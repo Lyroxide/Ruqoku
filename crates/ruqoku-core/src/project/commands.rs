@@ -128,6 +128,8 @@ pub enum MetaChange {
     /// Gives each item a target of this many characters, keeping its upper
     /// limit where that is at or above the target. 0 clears the target.
     TargetChars(usize),
+    /// Changes the upper limit of each existing target without creating one.
+    TargetMax(Option<usize>),
     /// Converts a folder to a document or back. Only those two kinds
     /// convert, and nothing else about the item changes.
     Kind(ItemKind),
@@ -843,6 +845,9 @@ impl Project {
                 MetaChange::Target(t) => it.target = t,
                 MetaChange::TargetChars(n) => {
                     it.target = DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
+                }
+                MetaChange::TargetMax(max) => {
+                    it.target = it.target.and_then(|t| DocumentTarget::new(t.chars(), max))
                 }
                 MetaChange::Kind(k) => it.kind = k,
                 MetaChange::Custom { field, value } => match value {

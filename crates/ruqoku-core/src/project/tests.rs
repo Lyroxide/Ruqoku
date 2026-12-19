@@ -2509,6 +2509,16 @@ fn target_chars_keeps_each_upper_limit_that_still_fits() {
     assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(2000, Some(3000)));
     assert_eq!(p.item(&c).unwrap().target, None);
 
+    p.set_meta(&all, MetaChange::TargetMax(Some(1500))).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, DocumentTarget::new(1000, Some(1500)));
+    assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(2000, None));
+    assert_eq!(p.item(&c).unwrap().target, None);
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(2000, Some(3000)));
+    p.set_meta(&all, MetaChange::TargetMax(None)).unwrap();
+    assert_eq!(p.item(&a).unwrap().target, DocumentTarget::new(1000, None));
+    assert_eq!(p.item(&b).unwrap().target, DocumentTarget::new(2000, None));
+
     p.set_meta(&all, MetaChange::TargetChars(0)).unwrap();
     assert!(all.iter().all(|id| p.item(id).unwrap().target.is_none()));
 }

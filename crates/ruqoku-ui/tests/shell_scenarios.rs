@@ -7915,6 +7915,88 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn outline_edits_the_entire_synopsis_of_one_row_even_in_a_selection(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let raw = format!("{}\n第二行", "あ".repeat(180));
+    project.update(cx, |p, cx| p.save_plain(&f.a, TextKind::Synopsis, &raw, cx));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms], w, cx)));
+    win.settle(cx);
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    outline.update(cx, |v, cx| {
+        v.select_only(&f.b, cx);
+        v.toggle_selected(&f.a, cx);
+    });
+    win.click_on(cx, "outline-synopsis");
+    assert!(win.shown(cx, "outline-synopsis-editor"));
+    win.press(cx, "down up");
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.type_text(cx, "fin");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    assert!(!win.shown(cx, "outline-synopsis-editor"));
+    win.press(cx, "down shift-f2");
+    assert!(win.shown(cx, "outline-synopsis-editor"), "an empty row can start a synopsis");
+    win.type_text(cx, "discard");
+    win.press(cx, "escape");
+    project.read_with(cx, |m, _| {
+        m.queue().flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(m.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap(), format!("{raw}\nfin"));
+        assert_eq!(m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "");
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_arrows_commit_the_same_column_and_skip_rows_without_targets(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::OutlineColumn;
+    use ruqoku_core::targets::DocumentTarget;
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let last = project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            p.set_meta(std::slice::from_ref(&f.a), MetaChange::TargetChars(100))?;
+            p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))
+        }).unwrap()
+    });
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms], w, cx)));
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    outline.update(cx, |v, cx| v.toggle_column(OutlineColumn::UpperLimit, cx));
+    win.settle(cx);
+    win.click_on(cx, "outline-limit");
+    win.type_text(cx, "500");
+    project.update(cx, |m, cx| m.command(cx, |p| {
+        p.set_meta(std::slice::from_ref(&last), MetaChange::TargetChars(200))
+    }).unwrap());
+    win.press(cx, "down");
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![last.clone()]);
+    win.type_text(cx, "700");
+    win.press(cx, "up escape");
+    project.read_with(cx, |m, _| {
+        assert_eq!(m.project().item(&f.a).unwrap().target, DocumentTarget::new(100, Some(500)));
+        assert_eq!(m.project().item(&f.b).unwrap().target, None);
+        assert_eq!(m.project().item(&last).unwrap().target, DocumentTarget::new(200, Some(700)));
+    });
+    outline.update(cx, |v, cx| v.cycle_sort(OutlineColumn::Title, cx));
+    win.press(cx, "f2");
+    win.type_text(cx, "z");
+    win.press(cx, "down");
+    assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.b.clone()], "the next row before re-sorting");
+    win.type_text(cx, "y");
+    win.press(cx, "enter");
+    project.read_with(cx, |m, _| {
+        assert_eq!(m.project().item(&f.a).unwrap().title, "z");
+        assert_eq!(m.project().item(&f.b).unwrap().title, "y");
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
 fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppContext) {
     use ruqoku_core::targets::DocumentTarget;
     use ruqoku_ui::actions::OutlineUndo;
@@ -9792,6 +9874,15 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     });
     assert_eq!(val_of(cx, &f.a, &f_cb), None);
     assert_eq!(val_of(cx, &f.b, &f_cb), None);
+
+    // Moving to another row ends the batch. The next edit affects that row alone.
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_custom_text_edit(&f.a, &f_text, w, cx)));
+    win.settle(cx);
+    win.press(cx, "down");
+    win.type_text(cx, "tokyo");
+    win.press(cx, "up escape");
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Nara".into())));
+    assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("tokyo".into())));
 
     // Sort by col_num, then delete the custom field: column disappears and active sort clears!
     outline.update(cx, |v, cx| v.cycle_sort(col_num.clone(), cx));

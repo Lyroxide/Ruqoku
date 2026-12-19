@@ -410,6 +410,7 @@ pub static COMMANDS: &[Command] = &[
     hidden("ruqoku::OutlineCollapse", "cmd.outline_collapse", O, &[(O, Any, "left")]),
     hidden("ruqoku::OutlineOpen", "cmd.outline_open", O, &[(O, Any, "enter")]),
     shown("ruqoku::OutlineRename", "cmd.outline_rename", O, &[(O, Any, "f2")]),
+    shown("ruqoku::OutlineEditSynopsis", "cmd.outline_edit_synopsis", O, &[(O, Any, "shift-f2")]),
     shown("ruqoku::OutlineTrash", "cmd.outline_trash", O, &[(O, Mac, "cmd-backspace"), (O, Any, "delete")]),
     shown("ruqoku::OutlineUndo", "cmd.outline_undo", O, &[(O, Any, "secondary-z")]),
     shown("ruqoku::OutlineRedo", "cmd.outline_redo", O, &[(O, Any, "secondary-shift-z"), (O, Pc, "ctrl-y")]),

@@ -155,6 +155,7 @@ gpui_kit::actions!(
         OutlineCollapse,
         OutlineOpen,
         OutlineRename,
+        OutlineEditSynopsis,
         OutlineTrash,
         OutlineUndo,
         OutlineRedo,

@@ -19,6 +19,7 @@ pub enum OutlineColumn {
     Chars,
     TotalChars,
     Target,
+    UpperLimit,
     Progress,
     IncludeInExport,
     Created,
@@ -49,7 +50,7 @@ impl<'de> Deserialize<'de> for OutlineColumn {
 }
 
 impl OutlineColumn {
-    pub const ALL: [OutlineColumn; 11] = [
+    pub const ALL: [OutlineColumn; 12] = [
         OutlineColumn::Title,
         OutlineColumn::Label,
         OutlineColumn::Status,
@@ -57,6 +58,7 @@ impl OutlineColumn {
         OutlineColumn::Chars,
         OutlineColumn::TotalChars,
         OutlineColumn::Target,
+        OutlineColumn::UpperLimit,
         OutlineColumn::Progress,
         OutlineColumn::IncludeInExport,
         OutlineColumn::Created,
@@ -73,6 +75,7 @@ impl OutlineColumn {
             OutlineColumn::Chars => "chars",
             OutlineColumn::TotalChars => "total_chars",
             OutlineColumn::Target => "target",
+            OutlineColumn::UpperLimit => "upper_limit",
             OutlineColumn::Progress => "progress",
             OutlineColumn::IncludeInExport => "include_in_export",
             OutlineColumn::Created => "created",
@@ -109,6 +112,7 @@ impl OutlineColumn {
             OutlineColumn::Chars => 88.0,
             OutlineColumn::TotalChars => 100.0,
             OutlineColumn::Target => 88.0,
+            OutlineColumn::UpperLimit => 108.0,
             OutlineColumn::Progress => 120.0,
             OutlineColumn::IncludeInExport => 68.0,
             OutlineColumn::Created => 140.0,
@@ -141,7 +145,7 @@ impl OutlineColumn {
             OutlineColumn::Keywords => 90.0,
             OutlineColumn::Chars => 64.0,
             OutlineColumn::TotalChars => 64.0,
-            OutlineColumn::Target => 64.0,
+            OutlineColumn::Target | OutlineColumn::UpperLimit => 64.0,
             OutlineColumn::Progress => 84.0,
             OutlineColumn::IncludeInExport => 52.0,
             OutlineColumn::Created => 100.0,
@@ -163,7 +167,7 @@ impl OutlineColumn {
 
     pub fn is_right_aligned_for(&self, custom_fields: &[CustomField]) -> bool {
         match self {
-            OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target => true,
+            OutlineColumn::Chars | OutlineColumn::TotalChars | OutlineColumn::Target | OutlineColumn::UpperLimit => true,
             OutlineColumn::Custom(id) => custom_fields
                 .iter()
                 .find(|f| f.id == id.as_ref())
@@ -181,6 +185,7 @@ impl OutlineColumn {
             OutlineColumn::Chars => "outline.col.chars",
             OutlineColumn::TotalChars => "outline.col.total_chars",
             OutlineColumn::Target => "outline.col.target",
+            OutlineColumn::UpperLimit => "outline.col.upper_limit",
             OutlineColumn::Progress => "outline.col.progress",
             OutlineColumn::IncludeInExport => "outline.col.include_in_export",
             OutlineColumn::Created => "outline.col.created",
@@ -714,6 +719,7 @@ impl<'a> SortContext<'a> {
             OutlineColumn::Chars => SortKey::Usize(node.own_chars),
             OutlineColumn::TotalChars => SortKey::Usize(node.total_chars),
             OutlineColumn::Target => SortKey::OptUsize(item.and_then(|i| i.target).map(|t| t.chars())),
+            OutlineColumn::UpperLimit => SortKey::OptUsize(item.and_then(|i| i.target?.max_chars())),
             OutlineColumn::Progress => {
                 let ratio = item
                     .and_then(|i| i.target)
@@ -1076,8 +1082,8 @@ mod tests {
         p.set_meta(&[a.clone()], MetaChange::Keywords(vec![kw_b.clone()])).unwrap();
         p.set_meta(&[b.clone()], MetaChange::Keywords(vec![kw_b.clone(), kw_a.clone()])).unwrap();
 
-        p.set_meta(&[a.clone()], MetaChange::Target(DocumentTarget::new(1000, None))).unwrap();
-        p.set_meta(&[b.clone()], MetaChange::Target(DocumentTarget::new(400, None))).unwrap();
+        p.set_meta(&[a.clone()], MetaChange::Target(DocumentTarget::new(1000, Some(1500)))).unwrap();
+        p.set_meta(&[b.clone()], MetaChange::Target(DocumentTarget::new(400, Some(2000)))).unwrap();
 
         p.set_meta(&[a.clone()], MetaChange::IncludeInExport(false)).unwrap();
         p.set_meta(&[c.clone()], MetaChange::IncludeInExport(false)).unwrap();
@@ -1125,6 +1131,8 @@ mod tests {
 
         assert_eq!(top_ids(OutlineColumn::Target, SortDirection::Ascending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
         assert_eq!(top_ids(OutlineColumn::Target, SortDirection::Descending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
+        assert_eq!(top_ids(OutlineColumn::UpperLimit, SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
+        assert_eq!(top_ids(OutlineColumn::UpperLimit, SortDirection::Descending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
 
         assert_eq!(top_ids(OutlineColumn::Progress, SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
         assert_eq!(top_ids(OutlineColumn::Progress, SortDirection::Descending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);

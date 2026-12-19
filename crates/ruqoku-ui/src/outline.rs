@@ -5,14 +5,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
     Pixels, Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    uniform_list,
 };
 
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
@@ -64,20 +65,50 @@ pub enum OutlineEvent {
     ConfigChanged(OutlineConfig),
 }
 
-/// A cell being edited in place: the row it is on, the items the edit
-/// goes to, and the input with the text it started with.
-struct CellEdit {
-    targets: Vec<ItemId>,
-    anchor: ItemId,
-    input: Entity<InputState>,
-    initial: String,
-    kind: EditKind,
-    _sub: Subscription,
+enum CellEdit {
+    Field {
+        targets: Vec<ItemId>,
+        anchor: ItemId,
+        input: Entity<InputState>,
+        initial: String,
+        kind: EditKind,
+        _sub: Subscription,
+    },
+    Synopsis {
+        anchor: ItemId,
+        input: Entity<TextareaState>,
+        initial: String,
+        _sub: Subscription,
+    },
 }
 
+impl CellEdit {
+    fn anchor(&self) -> &ItemId {
+        match self {
+            Self::Field { anchor, .. } | Self::Synopsis { anchor, .. } => anchor,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetPart {
+    Goal,
+    UpperLimit,
+}
+
+impl TargetPart {
+    fn value(self, target: DocumentTarget) -> Option<usize> {
+        match self {
+            Self::Goal => Some(target.chars()),
+            Self::UpperLimit => target.max_chars(),
+        }
+    }
+}
+
+#[derive(Clone)]
 enum EditKind {
     Title,
-    Target,
+    Target(TargetPart),
     Keywords,
     CustomText(String),
     CustomNumber(String),
@@ -95,7 +126,7 @@ impl EditKind {
             EditKind::CustomText(f) => Some((f, CustomFieldType::Text)),
             EditKind::CustomNumber(f) => Some((f, CustomFieldType::Number)),
             EditKind::CustomDate { field, .. } => Some((field, CustomFieldType::Date)),
-            EditKind::Title | EditKind::Target | EditKind::Keywords => None,
+            EditKind::Title | EditKind::Target(_) | EditKind::Keywords => None,
         }
     }
 }
@@ -188,6 +219,7 @@ fn col_key(col: &OutlineColumn) -> String {
         OutlineColumn::Chars => "chars".into(),
         OutlineColumn::TotalChars => "total_chars".into(),
         OutlineColumn::Target => "target".into(),
+        OutlineColumn::UpperLimit => "upper_limit".into(),
         OutlineColumn::Progress => "progress".into(),
         OutlineColumn::IncludeInExport => "include_in_export".into(),
         OutlineColumn::Created => "created".into(),
@@ -439,7 +471,7 @@ impl OutlineView {
     /// written, so a project with none keeps rows of one line rather than
     /// a blank line under every title.
     fn shows_synopses(&self) -> bool {
-        self.config.show_synopsis && self.synopses.values().any(|s| !s.is_empty())
+        self.config.show_synopsis && self.synopses.values().any(|s| !s.trim().is_empty())
     }
 
     fn row_height(&self) -> f32 {
@@ -540,26 +572,34 @@ impl OutlineView {
         cx.notify();
     }
 
+    fn field_editor(&self) -> Option<(&EditKind, &Entity<InputState>)> {
+        let CellEdit::Field { kind, input, .. } = self.editing.as_ref()? else { return None };
+        Some((kind, input))
+    }
+
     pub fn title_input(&self) -> Option<&Entity<InputState>> {
-        self.editing.as_ref().filter(|e| matches!(e.kind, EditKind::Title)).map(|e| &e.input)
+        let (EditKind::Title, input) = self.field_editor()? else { return None };
+        Some(input)
     }
 
     pub fn target_input(&self) -> Option<&Entity<InputState>> {
-        self.editing.as_ref().filter(|e| matches!(e.kind, EditKind::Target)).map(|e| &e.input)
+        let (EditKind::Target(_), input) = self.field_editor()? else { return None };
+        Some(input)
     }
 
     pub fn keywords_input(&self) -> Option<&Entity<InputState>> {
-        self.editing.as_ref().filter(|e| matches!(e.kind, EditKind::Keywords)).map(|e| &e.input)
+        let (EditKind::Keywords, input) = self.field_editor()? else { return None };
+        Some(input)
     }
 
     pub fn custom_input(&self) -> Option<(&str, &Entity<InputState>)> {
-        let e = self.editing.as_ref()?;
-        Some((e.kind.custom()?.0, &e.input))
+        let (kind, input) = self.field_editor()?;
+        Some((kind.custom()?.0, input))
     }
 
     pub fn custom_date_month(&self) -> Option<(i32, widgets::Month)> {
         match &self.editing {
-            Some(CellEdit { kind: EditKind::CustomDate { month, .. }, .. }) => Some(*month),
+            Some(CellEdit::Field { kind: EditKind::CustomDate { month, .. }, .. }) => Some(*month),
             _ => None,
         }
     }
@@ -590,8 +630,7 @@ impl OutlineView {
             {
                 self.sort = None;
             }
-            let editing_deleted_custom =
-                self.editing.as_ref().and_then(|e| e.kind.custom()).is_some_and(|(f, _)| m.custom_field(f).is_none());
+            let editing_deleted_custom = self.custom_input().is_some_and(|(f, _)| m.custom_field(f).is_none());
             if editing_deleted_custom {
                 self.editing = None;
             }
@@ -734,12 +773,7 @@ impl OutlineView {
             self.loading_synopses.insert(id.clone());
         }
         let read = cx.background_spawn(async move {
-            jobs.into_iter()
-                .map(|(id, file)| {
-                    let raw = file.read().unwrap_or_default();
-                    (id, single_line_synopsis(&raw))
-                })
-                .collect::<Vec<_>>()
+            jobs.into_iter().map(|(id, file)| (id, file.read().ok())).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let loaded = read.await;
@@ -748,7 +782,7 @@ impl OutlineView {
                 let known: HashSet<ItemId> = this.projection.all_items.iter().cloned().collect();
                 for (id, syn) in loaded {
                     this.loading_synopses.remove(&id);
-                    if known.contains(&id) {
+                    if let Some(syn) = syn && known.contains(&id) {
                         this.synopses.entry(id).or_insert(syn);
                         changed = true;
                     }
@@ -810,7 +844,7 @@ impl OutlineView {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.projection.all_items.contains(id) => {
-                self.synopses.insert(id.clone(), single_line_synopsis(text));
+                self.synopses.insert(id.clone(), text.clone());
                 if is_collection {
                     self.projection_dirty = true;
                 }
@@ -1065,11 +1099,42 @@ impl OutlineView {
     }
 
     pub fn start_target_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_target(id, TargetPart::Goal, window, cx);
+    }
+
+    fn edit_target(&mut self, id: &ItemId, part: TargetPart, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
-        let editable = self.batch_non_roots(id, cx);
+        let mut editable = self.batch_non_roots(id, cx);
         let p = self.project.read(cx).project();
-        let current = p.item(id).and_then(|it| it.target).map(|t| t.chars().to_string()).unwrap_or_default();
-        self.begin_edit(id, editable, EditKind::Target, current, window, cx);
+        if part == TargetPart::UpperLimit {
+            editable.retain(|t| p.item(t).is_some_and(|it| it.target.is_some()));
+        }
+        let current = p.item(id).and_then(|it| part.value(it.target?)).map(|n| n.to_string()).unwrap_or_default();
+        self.begin_edit(id, editable, EditKind::Target(part), current, window, cx);
+    }
+
+    fn edit_synopsis(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(false, window, cx);
+        let p = self.project.read(cx).project();
+        if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) || p.in_trash(id) {
+            return;
+        }
+        let Some(initial) = self.synopses.get(id).cloned().or_else(|| p.plain_file(id, TextKind::Synopsis).read().ok())
+        else {
+            return;
+        };
+        self.select_only(id, cx);
+        self.scroll_to_row(id);
+        let hint = cx.t("inspector.synopsis_hint");
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(hint).default_value(initial.clone()));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Blur) {
+                this.commit_edit(false, window, cx);
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.editing = Some(CellEdit::Synopsis { anchor: id.clone(), input, initial, _sub: sub });
+        cx.notify();
     }
 
     pub fn start_keywords_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,12 +1163,10 @@ impl OutlineView {
         if targets.is_empty() {
             return;
         }
-        if matches!(kind, EditKind::Title) {
-            self.scroll_to_row(id);
-        }
+        self.scroll_to_row(id);
         let placeholder = match kind {
             EditKind::Title => Some(cx.t("item.untitled")),
-            EditKind::Target => Some(cx.t("target.chars_placeholder")),
+            EditKind::Target(_) => Some(cx.t("target.chars_placeholder")),
             EditKind::Keywords => Some(cx.t("outline.add_keyword")),
             EditKind::CustomDate { .. } => Some(cx.t("date.placeholder")),
             EditKind::CustomText(_) | EditKind::CustomNumber(_) => None,
@@ -1132,13 +1195,50 @@ impl OutlineView {
                 s.select_all(window, cx);
             }
         });
-        self.editing = Some(CellEdit { targets, anchor: id.clone(), input, initial, kind, _sub: sub });
+        self.editing = Some(CellEdit::Field { targets, anchor: id.clone(), input, initial, kind, _sub: sub });
         cx.notify();
+    }
+
+    fn step_edit(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CellEdit::Field { anchor, kind, input, .. }) = &self.editing else { return };
+        if matches!(kind, EditKind::Keywords | EditKind::CustomDate { .. }) || input.read(cx).is_composing() {
+            return;
+        }
+        cx.stop_propagation();
+        // Committing can move the current row in a sorted column. Follow the
+        // neighbour the writer saw before the sort, not its old row number.
+        let Some(mut index) = self.row_index(anchor) else { return };
+        let p = self.project.read(cx).project();
+        let next = loop {
+            let Some(i) = index.checked_add_signed(delta) else { return };
+            let Some(row) = self.projection.rows.get(i) else { return };
+            index = i;
+            if let Some(item) = p.item(&row.id)
+                && item.kind != ItemKind::Root
+                && (!matches!(kind, EditKind::Target(TargetPart::UpperLimit)) || item.target.is_some())
+            {
+                break row.id.clone();
+            }
+        };
+        let kind = kind.clone();
+        self.commit_edit(false, window, cx);
+        if self.row_index(&next).is_none() {
+            self.focus.focus(window, cx);
+            return;
+        }
+        self.select_only(&next, cx);
+        match kind {
+            EditKind::Title => self.start_title_edit(&next, window, cx),
+            EditKind::Target(part) => self.edit_target(&next, part, window, cx),
+            EditKind::CustomText(f) => self.start_custom_text_edit(&next, &f, window, cx),
+            EditKind::CustomNumber(f) => self.start_custom_number_edit(&next, &f, window, cx),
+            EditKind::Keywords | EditKind::CustomDate { .. } => {}
+        }
     }
 
     pub fn toggle_keyword_in_editor(&mut self, kw_id: &str, cx: &mut Context<Self>) {
         let targets = match &self.editing {
-            Some(CellEdit { kind: EditKind::Keywords, targets, .. }) => targets.clone(),
+            Some(CellEdit::Field { kind: EditKind::Keywords, targets, .. }) => targets.clone(),
             _ => return,
         };
         let all_have = {
@@ -1156,7 +1256,7 @@ impl OutlineView {
 
     pub fn add_typed_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (targets, input) = match &self.editing {
-            Some(CellEdit { kind: EditKind::Keywords, targets, input, .. }) => (targets.clone(), input.clone()),
+            Some(CellEdit::Field { kind: EditKind::Keywords, targets, input, .. }) => (targets.clone(), input.clone()),
             _ => return,
         };
         let name = input.read(cx).value().trim().to_string();
@@ -1233,7 +1333,7 @@ impl OutlineView {
     }
 
     fn sync_custom_date_month_from_input(&mut self, cx: &mut Context<Self>) {
-        let Some(CellEdit { kind: EditKind::CustomDate { month, .. }, input, .. }) = &mut self.editing else { return };
+        let Some(CellEdit::Field { kind: EditKind::CustomDate { month, .. }, input, .. }) = &mut self.editing else { return };
         let raw = input.read(cx).value().trim().to_string();
         if let Some(day) = timestamp::parse_day(&raw) {
             let next = (day.year(), day.month());
@@ -1245,7 +1345,7 @@ impl OutlineView {
     }
 
     pub fn shift_custom_date_month(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(CellEdit { kind: EditKind::CustomDate { month: (year, month), .. }, .. }) = &mut self.editing {
+        if let Some(CellEdit::Field { kind: EditKind::CustomDate { month: (year, month), .. }, .. }) = &mut self.editing {
             let (y, m) = widgets::shift_month(*year, *month, delta);
             *year = y;
             *month = m;
@@ -1254,7 +1354,7 @@ impl OutlineView {
     }
 
     pub fn pick_custom_date(&mut self, day: Option<Day>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(CellEdit { kind: EditKind::CustomDate { field, .. }, targets, .. }) = self.editing.take() else {
+        let Some(CellEdit::Field { kind: EditKind::CustomDate { field, .. }, targets, .. }) = self.editing.take() else {
             return;
         };
         self.set_custom_if_changed(&targets, field, day.map(CustomValue::Date), cx);
@@ -1263,49 +1363,75 @@ impl OutlineView {
     }
 
     pub fn commit_edit(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(CellEdit { targets, input, initial, kind, .. }) = self.editing.take() else { return };
+        match self.editing.take() {
+            Some(CellEdit::Synopsis { anchor, initial, input, .. }) => {
+                let text = input.read(cx).value().to_string();
+                if text != initial && self.project.read(cx).project().item(&anchor).is_some() {
+                    self.project.update(cx, |p, cx| p.save_plain(&anchor, TextKind::Synopsis, &text, cx));
+                }
+            }
+            Some(CellEdit::Field { targets, input, initial, kind, .. }) => {
+                self.commit_field(&targets, kind, &initial, &input.read(cx).value().to_string(), enter, cx);
+            }
+            None => return,
+        }
+        if enter {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn commit_field(
+        &mut self,
+        targets: &[ItemId],
+        kind: EditKind,
+        initial: &str,
+        raw: &str,
+        enter: bool,
+        cx: &mut Context<Self>,
+    ) {
         match (&kind, kind.custom()) {
             (_, Some((field, t))) => {
-                let raw = input.read(cx).value().to_string();
-                let typed = if t == CustomFieldType::Text { raw.as_str() } else { raw.trim() };
-                if let Some(value) = widgets::parse_custom_input(t, &raw).filter(|_| enter || typed != initial) {
-                    self.set_custom_if_changed(&targets, field.to_string(), value, cx);
+                let typed = if t == CustomFieldType::Text { raw } else { raw.trim() };
+                if let Some(value) = widgets::parse_custom_input(t, raw).filter(|_| enter || typed != initial) {
+                    self.set_custom_if_changed(targets, field.to_string(), value, cx);
                 }
             }
             (EditKind::Title, _) => {
-                let new = input.read(cx).value().trim().to_string();
+                let new = raw.trim();
                 let differs = (enter || new != initial.trim()) && {
                     let p = self.project.read(cx).project();
                     targets.iter().any(|id| p.item(id).is_some_and(|it| it.title != new))
                 };
                 if differs {
-                    self.apply_meta_to(&targets, MetaChange::Title(new), cx);
+                    self.apply_meta_to(targets, MetaChange::Title(new.to_string()), cx);
                 }
             }
-            (EditKind::Target, _) => {
-                let raw = input.read(cx).value().trim().to_string();
-                let parsed = if raw.is_empty() { Some(0) } else { widgets::parse_count(&raw) };
+            (EditKind::Target(part), _) => {
+                let raw = raw.trim();
+                let parsed = if raw.is_empty() { Some(0) } else { widgets::parse_count(raw) };
                 if let Some(n) = parsed.filter(|_| enter || raw != initial) {
-                    let differs = {
-                        let p = self.project.read(cx).project();
-                        targets.iter().any(|id| {
-                            p.item(id).is_some_and(|it| {
-                                it.target != DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))
-                            })
-                        })
+                    let p = self.project.read(cx).project();
+                    let max = (n != 0).then_some(n);
+                    let differs = targets.iter().any(|id| {
+                        let target = p.item(id).and_then(|it| it.target);
+                        target != match part {
+                            TargetPart::Goal => DocumentTarget::new(n, target.and_then(DocumentTarget::max_chars)),
+                            TargetPart::UpperLimit => target.and_then(|t| DocumentTarget::new(t.chars(), max)),
+                        }
+                    });
+                    let change = match part {
+                        TargetPart::Goal => MetaChange::TargetChars(n),
+                        TargetPart::UpperLimit => MetaChange::TargetMax(max),
                     };
                     if differs {
-                        self.apply_meta_to(&targets, MetaChange::TargetChars(n), cx);
+                        self.apply_meta_to(targets, change, cx);
                     }
                 }
             }
             // Keywords are applied as they are added or toggled.
             _ => {}
         }
-        if enter {
-            self.focus.focus(window, cx);
-        }
-        cx.notify();
     }
 
     /// Sets custom field `field` of `targets` to `value`, unless every one
@@ -1793,7 +1919,7 @@ impl OutlineView {
             Some(OutlineDrop::OnRow(t, at)) if ctx.dragging && ctx.can_reorder && t == id => Some(*at),
             _ => None,
         };
-        let is_editing_this = self.editing.as_ref().is_some_and(|e| e.anchor == *id);
+        let is_editing_this = self.editing.as_ref().is_some_and(|e| e.anchor() == id);
 
         let mut row_div = div()
             .id(SharedString::from(format!("ol-row-{id}")))
@@ -1870,6 +1996,49 @@ impl OutlineView {
         )
     }
 
+    fn synopsis_editor(&self, id: &ItemId, width: f32, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let CellEdit::Synopsis { anchor, input, .. } = self.editing.as_ref()? else { return None };
+        if anchor != id {
+            return None;
+        }
+        let editor = div()
+            .id("outline-synopsis-editor")
+            .debug_selector(|| "outline-synopsis-editor".into())
+            .occlude()
+            .w(px(width.clamp(224.0, 520.0)))
+            .h(px(112.0))
+            .bg(c.raised)
+            .border_1()
+            .border_color(c.accent)
+            .rounded(px(6.0))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .capture_action(cx.listener(|this, action: &text_input::Enter, window, cx| {
+                if action.secondary {
+                    cx.stop_propagation();
+                    this.commit_edit(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+            .child(
+                Textarea::new(input)
+                    .small()
+                    .appearance(false)
+                    .bordered(false)
+                    .h_full()
+                    .aria_label(cx.t("inspector.synopsis")),
+            );
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(TITLE_LINE))
+                .child(deferred(anchored().snap_to_window_with_margin(px(8.0)).child(editor)).with_priority(2))
+                .into_any_element(),
+        )
+    }
+
     fn render_cell(
         &self,
         spec: &ColumnSpec,
@@ -1886,7 +2055,7 @@ impl OutlineView {
         let weak = ctx.weak;
         // A row is two lines where it has a synopsis to show; one without
         // sets its title alone in the row's middle, with the figures.
-        let show_synopsis = ctx.show_synopsis && self.synopses.get(id).is_some_and(|s| !s.is_empty());
+        let show_synopsis = ctx.show_synopsis && self.synopses.get(id).is_some_and(|s| !s.trim().is_empty());
         let title_text = snap.title_text.as_str();
         let title_empty = snap.title_empty;
         let kind = snap.kind;
@@ -1961,7 +2130,7 @@ impl OutlineView {
                     _ => IconName::Folder.into(),
                 };
                 let editing_title = match &self.editing {
-                    Some(CellEdit { kind: EditKind::Title, anchor, input, .. }) if anchor == id => Some(input.clone()),
+                    Some(CellEdit::Field { kind: EditKind::Title, anchor, input, .. }) if anchor == id => Some(input.clone()),
                     _ => None,
                 };
                 let title_line: AnyElement = match editing_title {
@@ -1988,8 +2157,11 @@ impl OutlineView {
                         .into_any_element(),
                 };
                 let synopsis_line = show_synopsis.then(|| {
-                    let syn = self.synopses.get(id).cloned().unwrap_or_default();
+                    let syn = single_line_synopsis(&self.synopses[id]);
+                    let item = id.clone();
                     div()
+                        .id(SharedString::from(format!("ol-synopsis-{id}")))
+                        .debug_selector(|| "outline-synopsis".into())
                         .w_full()
                         .min_w_0()
                         .truncate()
@@ -1998,6 +2170,14 @@ impl OutlineView {
                         // Content, a shade under the title, as on a card: not
                         // the muted grey of headings and hints.
                         .text_color(c.fg.opacity(0.8))
+                        .cursor_text()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            if !ev.modifiers().modified() {
+                                cx.stop_propagation();
+                                this.edit_synopsis(&item, window, cx);
+                            }
+                        }))
                         .child(syn)
                 });
                 // The chevron and the icon sit on the title's line, not
@@ -2026,8 +2206,10 @@ impl OutlineView {
                             .flex()
                             .flex_col()
                             .justify_center()
+                            .relative()
                             .child(title_line)
-                            .children(synopsis_line),
+                            .children(synopsis_line)
+                            .children(self.synopsis_editor(id, spec.width - indent - 64.0, c, cx)),
                     )
                     .into_any_element()
             }
@@ -2229,9 +2411,18 @@ impl OutlineView {
             OutlineColumn::TotalChars => {
                 base.ui_small().text_color(c.fg).child(i18n::format_int(row.total_chars)).into_any_element()
             }
-            OutlineColumn::Target => {
+            OutlineColumn::Target | OutlineColumn::UpperLimit => {
+                let part = if *col == OutlineColumn::UpperLimit {
+                    if target.is_none() {
+                        return base.into_any_element();
+                    }
+                    TargetPart::UpperLimit
+                } else {
+                    TargetPart::Goal
+                };
                 let editing_target = match &self.editing {
-                    Some(CellEdit { kind: EditKind::Target, anchor, input, .. }) if anchor == id => Some(input.clone()),
+                    Some(CellEdit::Field { kind: EditKind::Target(field), anchor, input, .. })
+                        if anchor == id && *field == part => Some(input.clone()),
                     _ => None,
                 };
                 match editing_target {
@@ -2239,26 +2430,21 @@ impl OutlineView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_action(|_: &text_input::Enter, _, _| {})
                         .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                        .child(
-                            div()
-                                .w_full()
-                                .child(Input::new(&input).small().aria_label(lang.t("outline.col.target"))),
-                        )
+                        .child(div().w_full().child(Input::new(&input).small().aria_label(lang.t(col.label_key()))))
                         .into_any_element(),
                     None => {
                         let id_t = id.clone();
                         // Without a target of its own, a folder shows its
                         // items' together, in the bold of its count.
                         let summed = (target.is_none() && rolled && row.total_target > 0).then_some(row.total_target);
-                        let label = target
-                            .map(|t| t.chars())
-                            .or(summed)
-                            .map(i18n::format_int)
-                            .unwrap_or_else(|| "—".into());
+                        let value = target.and_then(|t| part.value(t)).or(summed);
+                        let label = value.map(i18n::format_int).unwrap_or_else(|| "—".into());
+                        let key = if part == TargetPart::Goal { "tgt" } else { "limit" };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("ol-tgt-{id}")))
+                                    .id(SharedString::from(format!("ol-{key}-{id}")))
+                                    .debug_selector(move || format!("outline-{key}").into())
                                     .when(summed.is_some(), widgets::strong)
                                     .role(Role::Button)
                                     .aria_label(label.clone())
@@ -2278,12 +2464,12 @@ impl OutlineView {
                                     .justify_end()
                                     .cursor_pointer()
                                     .ui_small()
-                                    .text_color(if target.is_some() || summed.is_some() { c.fg } else { unset })
+                                    .text_color(if value.is_some() { c.fg } else { unset })
                                     .hover(|d| d.bg(c.hover))
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.start_target_edit(&id_t, window, cx);
+                                        this.edit_target(&id_t, part, window, cx);
                                     })),
                             )
                             .into_any_element()
@@ -2348,7 +2534,7 @@ impl OutlineView {
                 match &field.kind {
                     CustomFieldKind::Text => {
                         let editing = match &self.editing {
-                            Some(CellEdit { kind: EditKind::CustomText(f), anchor, input, .. })
+                            Some(CellEdit::Field { kind: EditKind::CustomText(f), anchor, input, .. })
                                 if f == &field.id && anchor == id =>
                             {
                                 Some(input.clone())
@@ -2401,7 +2587,7 @@ impl OutlineView {
                     }
                     CustomFieldKind::Number => {
                         let editing = match &self.editing {
-                            Some(CellEdit { kind: EditKind::CustomNumber(f), anchor, input, .. })
+                            Some(CellEdit::Field { kind: EditKind::CustomNumber(f), anchor, input, .. })
                                 if f == &field.id && anchor == id =>
                             {
                                 Some(input.clone())
@@ -2584,7 +2770,7 @@ impl OutlineView {
     }
 
     fn render_keywords_popover(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(CellEdit { kind: EditKind::Keywords, targets, anchor, input, .. }) = &self.editing else {
+        let Some(CellEdit::Field { kind: EditKind::Keywords, targets, anchor, input, .. }) = &self.editing else {
             return None;
         };
         let lang = cx.lang();
@@ -2714,7 +2900,7 @@ impl OutlineView {
     }
 
     fn render_date_popover(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(CellEdit {
+        let Some(CellEdit::Field {
             kind: EditKind::CustomDate { field, month: (year, month) }, targets, anchor, input, ..
         }) = &self.editing
         else {
@@ -2866,10 +3052,15 @@ fn row_context_menu(
     menu = menu.separator();
 
     if !p.is_fixed_root(id) {
+        let synopsis = id.clone();
         menu = menu.item(widgets::menu_item(lang.t("cmd.outline_rename"), "ruqoku::OutlineRename", cx).on_click(act(
             view,
             move |v, w, cx| v.start_title_edit(&id_rename, w, cx),
         )));
+        menu = menu.item(
+            widgets::menu_item(lang.t("cmd.outline_edit_synopsis"), "ruqoku::OutlineEditSynopsis", cx)
+                .on_click(act(view, move |v, w, cx| v.edit_synopsis(&synopsis, w, cx))),
+        );
     }
 
     let (view_meta, anchor_meta) = (view.clone(), id.clone());
@@ -3083,6 +3274,8 @@ impl Render for OutlineView {
             .aria_label(lang.t("pane.view_outline"))
             .when(!is_editing, |d| d.key_context(OUTLINE))
             .track_focus(&self.focus)
+            .capture_action(cx.listener(|this, _: &text_input::MoveUp, w, cx| this.step_edit(-1, w, cx)))
+            .capture_action(cx.listener(|this, _: &text_input::MoveDown, w, cx| this.step_edit(1, w, cx)))
             .on_action(cx.listener(|this, _: &OutlineUp, _, cx| this.step(-1, false, cx)))
             .on_action(cx.listener(|this, _: &OutlineDown, _, cx| this.step(1, false, cx)))
             .on_action(cx.listener(|this, _: &OutlineSelectUp, _, cx| this.step(-1, true, cx)))
@@ -3093,6 +3286,11 @@ impl Render for OutlineView {
             .on_action(cx.listener(|this, _: &OutlineRename, window, cx| {
                 if let Some(id) = this.active_row() {
                     this.start_title_edit(&id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OutlineEditSynopsis, window, cx| {
+                if let Some(id) = this.active_row() {
+                    this.edit_synopsis(&id, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OutlineTrash, _, cx| this.trash_selected(cx)))

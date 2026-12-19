@@ -1074,6 +1074,7 @@ cmd.outline_expand: {en: "Expand row", ja: "行を展開"}
 cmd.outline_collapse: {en: "Collapse row", ja: "行を折りたたむ"}
 cmd.outline_open: {en: "Open row", ja: "行を開く"}
 cmd.outline_rename: {en: "Rename row", ja: "行の名前を変更"}
+cmd.outline_edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
 cmd.outline_trash: {en: "Move row to trash", ja: "行をごみ箱に移動"}
 cmd.outline_undo: {en: "Undo in outline", ja: "アウトラインの操作を元に戻す"}
 cmd.outline_redo: {en: "Redo in outline", ja: "アウトラインの操作をやり直す"}
@@ -1087,6 +1088,7 @@ outline.col.keywords: {en: "Keywords", ja: "キーワード"}
 outline.col.chars: {en: "Chars", ja: "文字数"}
 outline.col.total_chars: {en: "Total chars", ja: "合計文字数"}
 outline.col.target: {en: "Target", ja: "目標"}
+outline.col.upper_limit: {en: "Upper limit", ja: "上限"}
 outline.col.progress: {en: "Progress", ja: "進捗"}
 outline.col.include_in_export: {en: "Export", ja: "書き出し"}
 outline.col.created: {en: "Created", ja: "作成"}

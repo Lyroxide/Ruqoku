@@ -150,6 +150,7 @@ Rows follow the tree. Click the arrow beside a row, or press **Right** and **Lef
 | Select every row | **Ctrl+A** |
 | Open a row | **Enter**, or double-click it |
 | Rename a row | **F2** |
+| Edit a synopsis | Click it, or press **Shift+F2** |
 | Delete rows | **Delete**. On a Mac, **Command+Backspace** also works. |
 | Undo or redo | **Ctrl+Z**, **Ctrl+Shift+Z** or **Ctrl+Y** |
 
@@ -166,6 +167,7 @@ If you select several items in the tree and open Outline, you see those items an
 | **Chars** | The item's own character count. A folder row shows the total of what it contains. |
 | **Total chars** | The item's count plus everything under it |
 | **Target**, **Progress** | The character target and how far you are toward it |
+| **Upper limit** | The most characters you want to write for an item with a target |
 | **Export** | Whether export includes the document |
 | **Created**, **Modified** | When the item was created and last changed |
 
@@ -181,13 +183,18 @@ Column choices apply to every pane in the project.
 
 ### Edit fields in place
 
+- Click the synopsis under a title. To start one, press **Shift+F2** or right-click the row and choose **Edit synopsis**. **Enter** adds a line. Press **Ctrl+Enter** or click elsewhere to save, or **Esc** to cancel.
 - Click a **Label** or **Status** cell and choose a value, or **None**.
 - Click a **Keywords** cell to open **Edit keywords**. Click a keyword to add or remove it. Type a new keyword and press **Enter** to create it.
-- Click a **Target** cell, type a number and press **Enter**. Press **Esc** to cancel.
+- Click a **Target** cell, type a number and press **Enter**. To set a maximum, turn on **Columns > Upper limit** and edit that cell. An empty limit or one below the target clears the limit.
 - Click the **Export** box to include or exclude the document.
 - Fields of your own take text, numbers, dates, check boxes or choices in the same way.
 
-If the row you edit is part of a selection, the change applies to every selected row. Right-click a row for **Open row**, **Open in other pane**, **Expand** or **Collapse**, **Rename row**, the label and status menus, **Edit keywords**, **Clear target** and **Move row to trash**. In a manual collection, the menu also has **Remove from collection**.
+In a title, target, upper limit, or custom text or number field, **Up** and **Down** save changes and move to the next editable row in the same column. **Esc** cancels the current edit.
+
+When you edit a selected row, the change applies to all selected rows. A synopsis changes only on its own row. An upper limit applies only to rows with a target.
+
+Right-click a row for **Open row**, **Open in other pane**, **Expand** or **Collapse**, **Rename row**, **Edit synopsis**, the label and status menus, **Edit keywords**, **Clear target** and **Move row to trash**. In a manual collection, the menu also has **Remove from collection**.
 
 ### Totals
 
