@@ -254,7 +254,7 @@ impl Split {
     }
 }
 
-/// Which titles a file holds. A title is a line of its own, with a
+/// Where to insert headings. A heading is a line of its own, with a
 /// blank line after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,7 +262,7 @@ pub enum Titles {
     Omit,
     /// The file's heading as its first line.
     File,
-    /// Each document's title before its text.
+    /// Each document's heading before its text.
     Every,
     /// Top-level items head chapters; each nonempty document starts a page.
     PixivTopLevel,
@@ -277,6 +277,12 @@ impl Titles {
         } else {
             &[Self::Omit, Self::File, Self::Every]
         }
+    }
+
+    /// A shared posting profile can change without the writer choosing
+    /// another heading option. Only apply the fallback to this export.
+    pub fn for_profile(self, profile: Profile) -> Self {
+        if Self::choices(profile).contains(&self) { self } else { Self::Omit }
     }
 
     pub fn pixiv_pages(self) -> bool {
@@ -383,7 +389,18 @@ pub fn export_files_in(
     files: &Files,
     lang: Lang,
 ) -> Vec<OutFile> {
-    let text = |i: usize| members[i].doc.filter(|d| !d.is_empty());
+    let text = |i: usize| {
+        let member = &members[i];
+        let doc = member.doc.filter(|d| !d.is_empty())?;
+        // Several pictures can occupy separate blank paragraphs.
+        if files.heading != Heading::Original
+            && doc.paragraphs().iter().all(|p| p.is_empty())
+            && member.comments.iter().any(|c| matches!(c.kind, Kind::Illustration(_)))
+        {
+            return None;
+        }
+        Some(doc)
+    };
     let level = files.split.level();
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
     for (i, m) in members.iter().enumerate() {
@@ -394,6 +411,7 @@ pub fn export_files_in(
     }
     groups.retain(|(_, held)| held.iter().any(|&i| text(i).is_some()));
     let width = groups.len().to_string().len().max(2);
+    let titles = files.titles.for_profile(profile);
     let title_line = |t: &str| convert_paragraph(&Paragraph::new(t), profile, opts);
     let mut taken = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(groups.len());
@@ -402,16 +420,16 @@ pub fn export_files_in(
         let head = &members[*head];
         let file_heading = files.heading.title(head.title, k + 1);
         let mut lines = Vec::new();
-        if files.titles == Titles::File {
+        if titles == Titles::File {
             lines.extend([title_line(&file_heading), String::new()]);
         }
         let (mut problems, mut chars, mut first) = (Vec::new(), 0, None);
-        let pages = profile == Profile::Pixiv && files.titles.pixiv_pages();
+        let pages = titles.pixiv_pages();
         // A folder can have no text of its own. Defer its heading until the
         // first included page, so empty chapters never enter the contents.
         let mut chapter = None;
         for &i in held {
-            if pages && (members[i].depth == 1 || i == held[0] || files.titles == Titles::PixivDocuments) {
+            if pages && (members[i].depth == 1 || i == held[0] || titles == Titles::PixivDocuments) {
                 chapter = Some(members[i].title);
             }
             let Some(d) = text(i) else { continue };
@@ -423,7 +441,7 @@ pub fn export_files_in(
                 }
             }
             first = first.or(Some(i));
-            let original = if files.titles == Titles::Every { Some(members[i].title) } else { chapter.take() };
+            let original = if titles == Titles::Every { Some(members[i].title) } else { chapter.take() };
             if let Some(original) = original {
                 headings += 1;
                 let title = files.heading.title(original, headings);
@@ -762,6 +780,29 @@ mod tests {
             let d = read_document(&"あ".repeat(n));
             assert_eq!(convert_documents(&[&d], Profile::Hameln, &o).1.is_empty(), ok);
         }
+    }
+
+    #[test]
+    fn illustrated_blanks_do_not_take_a_number_or_a_file() {
+        use crate::doc::Pos;
+        use crate::project::ItemId;
+        let plates = Document::from_plain("\n");
+        let pictures = [0, 1].map(|para| {
+            let at = Pos::new(para, 0);
+            let kind = Kind::Illustration(ItemId::parse("sunset").unwrap());
+            Comment::new(&plates, at..at, kind, String::new())
+        });
+        let prose = read_document("夕暮れ");
+        let members = [
+            Member { title: "絵", parent: "", depth: 1, doc: Some(&plates), comments: &pictures },
+            Member { title: "駅", parent: "", depth: 1, doc: Some(&prose), comments: &[] },
+        ];
+        let files =
+            Files { heading: Heading::ChapterKanji, ..files(Split::PerDocument, "{heading}.txt", Titles::Every) };
+        let output = export_files(&members, Profile::PlainText, &ExportOptions::default(), &files);
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].name, "第一章.txt");
+        assert_eq!(output[0].text, "第一章\n\n夕暮れ");
     }
 
     #[test]

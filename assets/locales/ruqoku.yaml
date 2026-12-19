@@ -454,10 +454,10 @@ export.split.document: {en: "One per document", ja: "文書ごと"}
 export.names: {en: "File names", ja: "ファイル名"}
 export.names_hint: {en: "{n} number, {heading} heading, {title} title, {parent} parent’s title", ja: "{n} 番号、{heading} 見出し、{title} タイトル、{parent} 親のタイトル"}
 export.names_empty: {en: "Type a file name", ja: "ファイル名を入力してください"}
-export.titles: {en: "Titles", ja: "タイトル"}
+export.titles: {en: "Headings", ja: "見出し"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
-export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
-export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
+export.titles.file: {en: "Heading per file", ja: "ファイルの先頭に見出し"}
+export.titles.every: {en: "Heading per document", ja: "文書ごとに見出し"}
 export.titles.pixiv_top: {en: "Chapters by top-level item, pages by document", ja: "最上位の項目ごとに章、文書ごとに改ページ"}
 export.titles.pixiv_documents: {en: "Chapter and page per document", ja: "文書ごとに章と改ページ"}
 export.heading: {en: "Heading style", ja: "見出しの形式"}

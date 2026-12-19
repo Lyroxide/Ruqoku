@@ -7,7 +7,7 @@ use std::io::{self, Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::book::{Annotation, Block, Book, Paper, annotated_runs, xml};
+use crate::book::{Annotation, Block, Book, Paper, annotated_runs, illustration_only, xml};
 use crate::doc::{ExplicitMark, Paragraph};
 use crate::images;
 
@@ -88,7 +88,7 @@ pub fn encode(book: &Book, paper: Paper, numbered: bool) -> io::Result<Vec<u8>> 
             if !first && (i == 0 || picture || after_picture) {
                 document.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
             }
-            if numbered && i == 0 {
+            if numbered && i == 0 && !illustration_only(&chapter.blocks) {
                 document.push_str(&format!(
                     r#"<w:bookmarkStart w:id="{index}" w:name="{}"/><w:bookmarkEnd w:id="{index}"/>"#,
                     xml(&chapter.title)

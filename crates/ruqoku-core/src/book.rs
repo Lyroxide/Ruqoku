@@ -26,6 +26,18 @@ pub struct Chapter {
     pub blocks: Vec<Block>,
 }
 
+pub(crate) fn illustration_only(blocks: &[Block]) -> bool {
+    !blocks.iter().any(|b| matches!(b, Block::Text(p) if !p.is_empty()))
+        && blocks.iter().any(|b| matches!(b, Block::Illustration { .. }))
+}
+
+/// Source titles follow the same filtering as chapters, but stay out of
+/// the book sent to the writers.
+pub struct ChapterSet<'a> {
+    pub chapters: Vec<Chapter>,
+    pub source_titles: Vec<&'a str>,
+}
+
 /// Locate a caret in the publication, where a plate on a blank replaces
 /// that paragraph and every other plate inserts one extra block.
 pub fn block_position(doc: &Document, comments: &[Comment], caret: Pos) -> Pos {
@@ -132,9 +144,11 @@ impl Artwork {
         &self,
         documents: impl IntoIterator<Item = (&'a str, &'a Document, &'a [Comment])>,
         heading: Heading,
-    ) -> Result<Vec<Chapter>, (&'a str, ImageError)> {
+    ) -> Result<ChapterSet<'a>, (&'a str, ImageError)> {
         let mut pictures = HashMap::new();
         let mut chapters = Vec::new();
+        let mut source_titles = Vec::new();
+        let mut number = 0;
         for (title, doc, comments) in documents {
             let mut illustrations = comments
                 .iter()
@@ -161,9 +175,16 @@ impl Artwork {
                     blocks.push(Block::Illustration { alt: alt.clone(), png });
                 }
             }
-            chapters.push(Chapter { title: heading.title(title, chapters.len() + 1), blocks });
+            let label = if heading != Heading::Original && illustration_only(&blocks) {
+                "挿絵".into()
+            } else {
+                number += 1;
+                heading.title(title, number)
+            };
+            source_titles.push(title);
+            chapters.push(Chapter { title: label, blocks });
         }
-        Ok(chapters)
+        Ok(ChapterSet { chapters, source_titles })
     }
 }
 
@@ -271,13 +292,14 @@ mod tests {
     fn book_numbering_skips_empty_chapters_without_rewriting_prose() {
         let art = Artwork { sources: HashMap::new(), cover: None };
         let (first, empty, last) = (read_document("朝"), read_document(""), read_document("夜"));
-        let chapters = art
+        let ChapterSet { chapters, source_titles } = art
             .chapters(
                 [("駅での再会", &first, &[][..]), ("下書き", &empty, &[][..]), ("別れ", &last, &[][..])],
                 Heading::ChapterArabic,
             )
             .unwrap();
         assert_eq!(chapters.len(), 2);
+        assert_eq!(source_titles, ["駅での再会", "別れ"]);
         assert_eq!(chapters[0].title, "第1章");
         assert_eq!(chapters[1].title, "第2章");
         assert!(matches!(&chapters[0].blocks[..], [Block::Text(p)] if p.text == "朝"));

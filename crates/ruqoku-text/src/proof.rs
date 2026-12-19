@@ -59,8 +59,8 @@ pub struct Picture {
 pub enum ProofError {
     #[error("missing glyph: {0}")]
     Missing(String),
-    #[error("{title}: reading does not fit on {base}")]
-    Reading { title: String, base: String },
+    #[error("reading does not fit on {base} in chapter {}", chapter + 1)]
+    Reading { chapter: usize, base: String },
     #[error(transparent)]
     Image(#[from] images::ImageError),
 }
@@ -123,7 +123,7 @@ impl Typesetter {
                 let layout = self.engine.layout_paragraph(text, &style, !paper.running_title);
                 if let Some(r) = layout.rubies.iter().find(|r| r.truncated) {
                     let base = text.text[text.spans[r.span].range()].chars().take(32).collect();
-                    return Err(ProofError::Reading { title: section.title.clone(), base });
+                    return Err(ProofError::Reading { chapter, base });
                 }
                 let first = if used == 0 { pages.len() } else { pages.len() - 1 };
                 for (i, line) in layout.lines.iter().enumerate() {

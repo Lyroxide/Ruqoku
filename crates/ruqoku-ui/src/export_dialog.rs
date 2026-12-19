@@ -73,18 +73,11 @@ impl Choice {
         if let Some(line) = saved.separator_line {
             opts.separator_line = line;
         }
-        let mut choice = Self { scope, profile, files: saved.files, opts, project };
-        if choice.files.template.trim().is_empty() {
-            choice.files.template = export::DEFAULT_TEMPLATE.into();
+        let mut files = saved.files;
+        if files.template.trim().is_empty() {
+            files.template = export::DEFAULT_TEMPLATE.into();
         }
-        choice.check_titles();
-        choice
-    }
-
-    fn check_titles(&mut self) {
-        if !Titles::choices(self.profile).contains(&self.files.titles) {
-            self.files.titles = Titles::Omit;
-        }
+        Self { scope, profile, files, opts, project }
     }
 
     pub(crate) fn preferences(&self, previous: Option<&Preferences>) -> Preferences {
@@ -341,7 +334,6 @@ impl ExportDialog {
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
         let before = self.choice.clone();
         f(&mut self.choice);
-        self.choice.check_titles();
         if self.choice != before {
             self.changed(cx);
         }
@@ -709,10 +701,11 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.split = v),
         );
-        let titles = widgets::menu_choice(
+        let titles = self.choice.files.titles.for_profile(self.choice.profile);
+        let title_menu = widgets::menu_choice(
             "export-titles",
             Titles::choices(self.choice.profile).iter().map(|&t| (t, lang.t(t.key()))).collect(),
-            self.choice.files.titles,
+            titles,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
         );
@@ -807,14 +800,14 @@ impl Render for ExportDialog {
                 .flex()
                 .items_center()
                 .gap_1()
-                .when(changed, |d| {
+                .child(menu(control))
+                .child(div().flex_none().size(scale::CONTROL).when(changed, |d| {
                     d.child(
                         widgets::bar_icon(id)
                             .on_click(cx.listener(move |this, _, window, cx| reset(this, window, cx)))
                             .icon_tip(IconName::Undo, lang.t("export.restore_separator")),
                     )
-                })
-                .child(menu(control))
+                }))
                 .into_any_element()
         };
         let blank = separator_field(
@@ -871,7 +864,7 @@ impl Render for ExportDialog {
                 .border_color(c.border)
                 .child(widgets::section_label(lang.t(heading), &c))
         };
-        let show_heading = self.choice.files.titles != Titles::Omit || self.choice.files.template.contains("{heading}");
+        let show_heading = titles != Titles::Omit || self.choice.files.template.contains("{heading}");
         let options = div()
             .px_4()
             .py(gap)
@@ -883,10 +876,10 @@ impl Render for ExportDialog {
             .child(
                 group("export.group.text")
                     .child(row("export.profile", menu(profile)))
-                    .child(row("export.titles", menu(titles)))
+                    .child(row("export.titles", menu(title_menu)))
                     .when(show_heading, |d| d.child(row("export.heading", menu(self.heading_picker(cx)))))
                     .child(row("export.comments", menu(comments)))
-                    .when(!self.choice.files.titles.pixiv_pages(), |d| {
+                    .when(!titles.pixiv_pages(), |d| {
                         d.child(row("export.separator", blank)).child(row("export.line", separator_line))
                     }),
             )
@@ -977,17 +970,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restored_choices_follow_the_shared_profile_and_reject_invalid_fields() {
+    fn restoring_export_rejects_invalid_fields() {
         let saved = Preferences {
-            files: Files { titles: Titles::PixivDocuments, template: " ".into(), ..Default::default() },
+            files: Files { template: " ".into(), ..Default::default() },
             separator_blank_lines: Some(usize::MAX),
             ..Default::default()
         };
         let project = ExportOptions { separator_blank_lines: 3, ..Default::default() };
-        let restore = |profile| Choice::new(Scope::Manuscript, profile, project.clone(), saved.clone());
-        assert_eq!(restore(Profile::Pixiv).files.titles, Titles::PixivDocuments);
-        let choice = restore(Profile::Kakuyomu);
-        assert_eq!(choice.files.titles, Titles::Omit);
+        let choice = Choice::new(Scope::Manuscript, Profile::Kakuyomu, project, saved);
         assert_eq!(choice.files.template, export::DEFAULT_TEMPLATE);
         assert_eq!(choice.opts.separator_blank_lines, 3);
     }

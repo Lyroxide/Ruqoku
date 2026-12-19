@@ -77,10 +77,11 @@ fn grid_ruby_keeps_a_readable_size_or_identifies_the_unprintable_span() {
         let ruby: Vec<_> = proof.pages[0].glyphs.iter().filter(|g| g.text.is_none()).collect();
         assert_eq!(ruby.len(), 6);
         assert!(ruby.iter().all(|g| (g.size - paper.size / 3.0).abs() < 0.01));
-        let too_long = book("｜駅《すてーしょん》《《前》》");
+        let mut too_long = book("序文");
+        too_long.chapters.extend(book("｜駅《すてーしょん》《《前》》").chapters);
         assert!(matches!(
             setter.paginate(&too_long, paper),
-            Err(ProofError::Reading { title, base }) if title == "第一話" && base == "駅"
+            Err(ProofError::Reading { chapter: 1, base }) if base == "駅"
         ));
         assert!(setter.paginate(&too_long, Layout::Bunko.paper()).is_ok());
     }

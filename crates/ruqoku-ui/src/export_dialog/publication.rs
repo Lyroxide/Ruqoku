@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
     Bounds, GlyphId, Image, ImageFormat, KeyDownEvent, TransformationMatrix, canvas, fill, img, point, rgb, size,
 };
-use ruqoku_core::book::{Artwork, Block, Book, Layout};
+use ruqoku_core::book::{Artwork, Block, Book, ChapterSet, Layout};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::{Project, WritingMode};
 use ruqoku_core::{docx, epub, fsx};
@@ -193,12 +193,14 @@ impl ExportDialog {
                     docs.push((m.title.as_str(), doc.as_ref().map_err(failed)?, notes.as_deref().map_err(failed)?));
                 }
             }
-            book.chapters = art.chapters(docs.iter().copied(), heading).map_err(|(title, e)| {
-                lang.t_args("book.art_error", &[("title", title), ("error", &e.message(lang))])
-            })?;
-            if book.chapters.is_empty() {
+            let ChapterSet { chapters, source_titles } =
+                art.chapters(docs.iter().copied(), heading).map_err(|(title, e)| {
+                    lang.t_args("book.art_error", &[("title", title), ("error", &e.message(lang))])
+                })?;
+            if chapters.is_empty() {
                 return Err(lang.t("export.nothing"));
             }
+            book.chapters = chapters;
             let name = |ext| export::file_name(&format!("{{title}}.{ext}"), "", &book.title, "", "");
             let mut page = 0;
             let output = match format {
@@ -206,8 +208,8 @@ impl ExportDialog {
                     let proof = setter.unwrap().paginate(&book, layout.paper()).map_err(|e| match e {
                         ProofError::Image(e) => e.message(lang),
                         ProofError::Missing(s) => lang.t_args("book.missing", &[("glyph", &s)]),
-                        ProofError::Reading { title, base } => {
-                            lang.t_args("book.reading", &[("title", &title), ("base", &base)])
+                        ProofError::Reading { chapter, base } => {
+                            lang.t_args("book.reading", &[("title", source_titles[chapter]), ("base", &base)])
                         }
                     })?;
                     if let Some(font) = pdf::restricted_font(&proof) {
@@ -452,7 +454,9 @@ impl ExportDialog {
                         .py_2()
                         .border_t_1()
                         .border_color(c.border)
-                        .child(div().ui_small().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
+                        .when(self.choice.files.heading == Heading::Original, |d| {
+                            d.child(div().ui_small().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
+                        })
                         .child(div().flex_1().min_w_0().truncate().child(chapter.title.clone()))
                         .when(n > 0, |d| {
                             d.child(
