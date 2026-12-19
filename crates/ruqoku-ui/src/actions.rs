@@ -102,6 +102,7 @@ gpui_kit::actions!(
         OtherVersion,
         ToggleSideBySide,
         QuickOpen,
+        RevealInTree,
         CommandPalette,
         Find,
         Replace,

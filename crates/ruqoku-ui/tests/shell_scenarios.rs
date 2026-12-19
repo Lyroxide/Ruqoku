@@ -548,6 +548,50 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_open_jumps_to_dialogue_and_reveals_its_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "序章", "雨。\n「待って」");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-p");
+    win.type_text(cx, "待って");
+    win.settle(cx);
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().unwrap().clone());
+    finder.read_with(cx, |f, _| assert_eq!(f.rows(), [["「待って」", "", "B"]]));
+    win.press(cx, "alt-enter");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
+    let pane = win.pane(cx, 1);
+    assert_eq!(selected(cx, &pane), ((1, 3), (1, 12)));
+    win.press(cx, "ctrl-shift-p");
+    win.type_text(cx, "Reveal in Tree");
+    win.press(cx, "enter");
+    let tree = win.tree(cx);
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn quick_open_snippets_bypass_a_remembered_board(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.move_items(&[f.b.clone()], Place::LastIn(f.a.clone()))).unwrap();
+    });
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-2");
+    win.settle(cx);
+    let pane = win.pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.cards().is_some()));
+    win.press(cx, "ctrl-p");
+    win.type_text(cx, " 一二 ");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 6)));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -1648,6 +1692,28 @@ fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replace_one_passage_within_the_selected_paragraphs(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "前\n後\n前\n後", "別");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(2, 0)..Pos::new(3, 3), cx)));
+    win.press(cx, "ctrl-h");
+    assert_eq!(find_count(cx, &pane).map(|c| c.1), Some(2));
+    pane.update(cx, |p, cx| p.toggle_within(cx));
+    assert_eq!(find_count(cx, &pane), Some((Some(0), 1)));
+    let input = pane.read_with(cx, |p, _| p.replace_input().unwrap().clone());
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("合", w, cx)));
+    pane.update(cx, |p, cx| p.replace_one(cx));
+    win.settle(cx);
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "前\n後\n合");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn replace_all_within_the_selection(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
@@ -1739,6 +1805,150 @@ fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "犬犬と狐と狐");
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 1, "replace all is left out");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_large_selection_does_not_fill_the_search_fields(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, &format!("先\n{}", "あ".repeat(1023)), "別");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    win.press(cx, "ctrl-a ctrl-f");
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some(String::new()));
+    win.type_text(cx, "先");
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-a ctrl-h");
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)).as_deref(), Some("先"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-a ctrl-shift-f");
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    assert!(search.read_with(cx, |s, cx| s.query_input().read(cx).value().is_empty()));
+    pane.update(cx, |p, cx| {
+        assert!(p.select_in(&f.a, Pos::new(0, 0)..Pos::new(1, 1022 * 3), cx));
+        assert_eq!(p.selected_phrase(cx), Some(format!("先\\n{}", "あ".repeat(1022))));
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_passage_can_be_found_replaced_and_recalled(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "前一\n二後", "別");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 3), cx)));
+    win.press(cx, "ctrl-shift-f");
+    win.settle(cx);
+    win.press(cx, "enter");
+    assert_eq!(selected(cx, &pane), ((0, 3), (1, 3)));
+    assert_eq!(find_count(cx, &pane), Some((Some(0), 1)));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-h");
+    replace_all(cx, &win, &pane, "合");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "前合後");
+    let replaced_selection = selected(cx, &pane);
+    win.focus_pane(cx, 0);
+    win.press(cx, "escape ctrl-z");
+    assert_eq!(text(cx, &doc), "前一\n二後");
+    win.press(cx, "ctrl-shift-z");
+    win.settle(cx);
+    assert_eq!(text(cx, &doc), "前合後");
+    assert_eq!(selected(cx, &pane), replaced_selection);
+    win.press(cx, "ctrl-z");
+    win.press(cx, "ctrl-shift-f ctrl-a backspace");
+    win.type_text(cx, "unfinished");
+    win.settle(cx);
+    win.click_on(cx, "find.history");
+    win.settle(cx);
+    win.press(cx, "down enter");
+    win.settle(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    assert_eq!(search.read_with(cx, |s, _| s.results().len()), 1);
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    win.settle(cx);
+    win.click_on(cx, "find.replace_history");
+    win.settle(cx);
+    win.press(cx, "down enter");
+    win.settle(cx);
+    assert_eq!(search.read_with(cx, |s, cx| s.replace_input().read(cx).value().to_string()), "合");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn reveal_falls_back_to_the_pane_and_clears_the_tree_filter(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.move_items(&[f.b.clone()], Place::LastIn(f.a.clone()))).unwrap();
+    });
+    win.open_item(cx, &f.b);
+    let tree = win.tree(cx);
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("missing", w, cx)));
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "absent");
+    win.settle(cx);
+    win.press(cx, "ctrl-shift-p");
+    win.type_text(cx, "Reveal in Tree");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    tree.read_with(cx, |t, cx| {
+        assert!(t.filter_input().read(cx).value().is_empty());
+        assert!(t.expanded().contains(&f.a));
+        assert_eq!(t.selection(cx), [f.b.clone()]);
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn reveal_from_a_collection_member_menu(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionRef;
+
+    let (f, win) = start(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "四五");
+    win.settle(cx);
+    win.click_on(cx, "sidebar-collections");
+    let panel = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+    panel.update(cx, |p, cx| p.select_collection(CollectionRef::SearchResults, cx));
+    win.settle(cx);
+    let position = win.bounds_of(cx, Box::leak(format!("col-member-{}", f.b).into_boxed_str())).center();
+    win.with(cx, |w, cx| {
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+    });
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Open item", "Open in other pane", "Reveal in Tree"]);
+    win.settle(cx);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    assert_eq!(win.tree(cx).read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn revealing_a_result_does_not_open_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "四五");
+    win.settle(cx);
+    win.press(cx, "ctrl-shift-p");
+    win.type_text(cx, "Reveal in Tree");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    assert_eq!(win.tree(cx).read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.close(cx);
 }
 
@@ -12258,6 +12468,100 @@ impl Win {
             frame(w, cx);
         });
     }
+}
+
+#[gpui::test]
+fn saved_page_hits_follow_rendered_headings_quotes_and_tables(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let web = fake_web(cx);
+    let page = story_page(
+        "<h2>合図<br>続き</h2><blockquote><p>引用</p></blockquote>\
+         <table><tr><th>名前</th><th>場所</th></tr><tr><td>門</td></tr></table>\
+         <ul><li>項目</li></ul><p>合図 続き</p>",
+    );
+    web.serve(PAGE, "text/html; charset=utf-8", page);
+    win.add_page(cx, PAGE);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "合図 続き");
+    win.settle(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let hits = search.read_with(cx, |s, _| s.results()[0].hits.clone());
+    assert_eq!(hits.len(), 2);
+    win.press(cx, "enter enter");
+    win.settle(cx);
+    let rendered = win.page_text(cx, 0);
+    let view = win.web_view(cx, 0);
+    view.read_with(cx, |v, _| {
+        let (matches, current) = v.matches().unwrap();
+        assert_eq!(current, Some(1));
+        assert_eq!(matches.len(), hits.len());
+        for (hit, range) in hits.iter().zip(matches) {
+            let prefix = &rendered[..range.start];
+            assert_eq!(hit.para, prefix.matches('\n').count());
+            assert_eq!(hit.range.start, prefix.rsplit('\n').next().unwrap().len());
+            assert_eq!(&rendered[range.clone()], "合図 続き");
+        }
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn project_search_opens_the_chosen_saved_page_match(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let _web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "下人");
+    win.settle(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    search.read_with(cx, |s, _| {
+        assert_eq!(s.results().len(), 1);
+        assert_eq!(s.results()[0].id, id);
+        assert!(s.results()[0].hits.len() >= 4);
+    });
+    win.press(cx, "enter enter");
+    win.settle(cx);
+    let page = win.web_view(cx, 0);
+    assert_eq!(page.read_with(cx, |v, _| v.matches().unwrap().1), Some(1));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "蟋蟀", "別");
+    let win = open(cx, &f.root);
+    let _web = fake_web(cx);
+    let page = win.add_page(cx, PAGE);
+    win.open_item(cx, &f.b);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "蟋蟀");
+    win.settle(cx);
+    win.press(cx, "enter enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(page.clone())]);
+    win.focus_pane(cx, 0);
+    win.press(cx, "f3");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.focus_pane(cx, 0);
+    win.press(cx, "shift-f3");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(page)]);
+    win.click_on(cx, "web-find-next");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.focus_pane(cx, 0);
+    win.press(cx, "shift-f3");
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-f enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
 }
 
 #[gpui::test]

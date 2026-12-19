@@ -14,7 +14,7 @@ Ruqoku treats everything outside the **Manuscript** as material, not story.
 - Images and web pages can't go in **原稿** (Manuscript). Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in **資料** (Research), or in another top-level folder outside the Manuscript, such as **登場人物** (Characters) in a **Web novel** project.
 - New paragraphs in documents outside the Manuscript are not indented. **Settings > Writing** sets this with **Indent new paragraphs (elsewhere)**. See [Settings](../settings/).
 
-Project search looks in Research too. To leave Research out, turn off its button in the search panel. See [Find and search](../search/).
+Project search looks in Research too, including the text of saved web pages. The saved copy is read-only. To leave Research out, turn off its button in the search panel. See [Find and search](../search/).
 
 ## Write notes
 

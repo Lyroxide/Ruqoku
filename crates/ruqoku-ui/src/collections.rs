@@ -1071,6 +1071,7 @@ impl CollectionsPanel {
 
             let mut row = div()
                 .id(SharedString::from(format!("col-member-{id}")))
+                .debug_selector(|| format!("col-member-{id}"))
                 .role(Role::ListBoxOption)
                 .aria_label(title.clone())
                 .aria_selected(selected)
@@ -1190,12 +1191,16 @@ fn member_context_menu(
     let lang = cx.lang();
     let (p1, id1) = (panel.clone(), id.clone());
     let (p2, id2) = (panel.clone(), id.clone());
+    let (reveal, target) = (panel.clone(), id.clone());
     let mut menu = menu
         .item(PopupMenuItem::new(lang.t("cmd.tree_open")).on_click(move |_, _, cx| {
             let _ = p1.update(cx, |_, cx| cx.emit(CollectionsEvent::OpenItem { item: id1.clone(), focus: true }));
         }))
         .item(PopupMenuItem::new(lang.t("outline.open_other_pane")).on_click(move |_, _, cx| {
             let _ = p2.update(cx, |_, cx| cx.emit(CollectionsEvent::OpenInNext(id2.clone())));
+        }))
+        .item(PopupMenuItem::new(lang.t("cmd.reveal_in_tree")).on_click(move |_, _, cx| {
+            let _ = reveal.update(cx, |_, cx| cx.emit(CollectionsEvent::Reveal(target.clone())));
         }));
     if is_manual {
         let (p3, id3) = (panel.clone(), id.clone());

@@ -794,6 +794,7 @@ cmd.previous_change: {en: "Previous change", ja: "前の変更箇所"}
 cmd.other_version: {en: "Go to the other version", ja: "もう一方の版へ移る"}
 cmd.toggle_side_by_side: {en: "Toggle inline / side by side", ja: "まとめて表示／並べて表示を切り替え"}
 cmd.quick_open: {en: "Quick open", ja: "クイックオープン"}
+cmd.reveal_in_tree: {en: "Reveal in Tree", ja: "ツリーで表示"}
 cmd.command_palette: {en: "Command palette", ja: "コマンドパレット"}
 cmd.find: {en: "Find", ja: "検索"}
 cmd.replace: {en: "Replace", ja: "置換"}
@@ -881,7 +882,7 @@ split.new_title: {en: "{title} 2", ja: "{title} 2"}
 split.need_selection: {en: "Select the text to use as the title", ja: "題名にする文字列を選択してください"}
 merge.done: {en: "Merged {n} documents", ja: "{n}件の文書を結合しました"}
 snapshot.taken: {en: "Snapshot taken", ja: "スナップショットを撮りました"}
-finder.items: {en: "Go to document…", ja: "文書へ移動…"}
+finder.items: {en: "Search titles and text…", ja: "タイトルと本文を検索…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
 finder.name_folders: {en: "Choose the folder for the name page…", ja: "名前のページを作るフォルダを選択…"}
@@ -1232,6 +1233,9 @@ compare.newer_detail: {en: "The newer version. What the older version did not ha
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search
+find.history: {en: "Search history", ja: "検索履歴"}
+find.no_history: {en: "No history yet", ja: "履歴はありません"}
+find.replace_history: {en: "Replace history", ja: "置換履歴"}
 find.placeholder: {en: "Find", ja: "検索"}
 find.with: {en: "Replace with", ja: "置換後の文字列"}
 find.count: {en: "{n} / {total}", ja: "{n} / {total}"}

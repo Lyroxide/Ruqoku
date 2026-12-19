@@ -151,6 +151,7 @@ const VIEW_ITEMS: &[Entry] = &[
     toggle_cmd("cmd.toggle_name_underlines", || Box::new(ToggleNameUnderlines), name_underlines_on),
     Entry::Separator,
     cmd("cmd.quick_open", || Box::new(QuickOpen)),
+    cmd("cmd.reveal_in_tree", || Box::new(RevealInTree)),
     cmd("cmd.command_palette", || Box::new(CommandPalette)),
 ];
 

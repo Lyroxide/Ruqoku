@@ -7,7 +7,7 @@ Ruqoku has two ways to look for text. The find bar searches the text in front of
 
 ## Find in the current view
 
-Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens at the top of the active pane. If you selected text within one paragraph, it becomes the search text.
+Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens at the top of the active pane. A selection of up to 1,024 characters in one document fills the search field. Each paragraph break counts as one character. For a longer passage, paste it into the field.
 
 As you type, Ruqoku highlights every match and selects the first one after the caret. The bar shows where you are:
 
@@ -42,9 +42,13 @@ The buttons beside the find field change how text matches. A button is lit while
 | `《》` | **Include ruby text** | Readings are searched too. | Off |
 | `[ ]` | **Within selection** | Only matches inside the selection count. | Off |
 
-Find looks at the base text of each paragraph, so a word matches even where part of it carries ruby. For example, `潮待駅` finds 潮待駅 although 潮待 has the reading しおまち. With **Include ruby text** on, `しおまち` finds 潮待 too. A match never runs across a paragraph break.
+Find looks at the base text of each document, so a word matches even where part of it carries ruby. For example, `潮待駅` finds 潮待駅 although 潮待 has the reading しおまち. With **Include ruby text** on, `しおまち` finds 潮待 too.
 
-**Within selection** keeps to the text that was selected when you opened the find bar, or to the selection you have now. If nothing is selected, Ruqoku says **Select the text to search within first**.
+To find a passage across paragraphs, select it before opening Find or Project Search, paste it in the search field, or type `\n` for each break. For example, `「待って」\n「何？」` finds two consecutive lines of dialogue. In a literal search or a replacement, type `\n` for a break or `\\` for a backslash. Pasting a path such as `C:\new` preserves its backslashes. A match on a break highlights a short space at the end of the paragraph. Matches stay inside one document or memo.
+
+The down arrows in the search and replacement fields open **Search history** and **Replace history**. Pick an entry to reuse it. Find and Project Search share the last 15 entries in each list while the project is open. Opening the list doesn't add what you're typing.
+
+**Within selection** keeps to the text that was selected when you opened the find bar, or to the selection you have now. If you already have a search term, selecting several paragraphs and pressing **Ctrl+H** keeps that term. If nothing is selected, Ruqoku says **Select the text to search within first**.
 
 ## Replace in the current view
 
@@ -77,24 +81,28 @@ A vertical bar between two patterns matches either of them. For example, `明日
 
 In **Replace with**, `$1` stands for the text of the first group, `${name}` for a group named `name`, and `$$` for a dollar sign. For example, find `「(.+?)」` and replace with `『$1』` to change every 「…」 to 『…』.
 
+Ruqoku searches one paragraph at a time unless the pattern contains an explicit break (`\n` or a pasted line break). For example, replacing `^\s+` with nothing removes indentation without removing blank lines.
+
 The other options still apply. With **Match full-width and half-width forms** on, a full-width character in the pattern matches its half-width form too. If the pattern is not valid, the find bar says **Invalid regular expression**.
 
 Rule-based collections use the same patterns in their **matches regex** condition. See [Planning](../planning/).
 
 ## Search the whole project
 
-Press **Ctrl+Shift+F**, or choose **Edit > Search in project**. The sidebar switches to **Search** and its field takes the keyboard. If you selected text within one paragraph, it becomes the search text.
+Press **Ctrl+Shift+F**, or choose **Edit > Search in project**. The sidebar switches to **Search** and its field takes the keyboard. As in Find, a selection of up to 1,024 characters in one document fills the search field.
 
 You can also type in the search field in the title bar, which shows **Search** and the project's title. The results appear in the sidebar's **Search** tab. Type `>` first to run a command instead.
 
 Ruqoku searches as you type. The panel has the same option buttons as the find bar, except **Within selection**. Under them are two rows of buttons that set where to look.
 
-- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** is the text of documents and folders. The text of a saved web page is not searched.
+- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** includes documents, folders and the body of each saved web page. Page bodies are read-only. Bookmarks have no saved text.
 - The second row has a button for each top-level folder, such as **Manuscript**, **Research** and **Trash**. All are on at first except **Trash**.
 
 The line under the buttons sums up the search, for example **24 results in 5 items**. It adds **Searching…** while the search runs. If there are more than 10,000 matches, it says **Too many results; showing the first ones**. If a file could not be read, it says how many.
 
 ### Go through the results
+
+Right-click a result and choose **Reveal in Tree** to select the item in the project tree without opening it.
 
 The results list each item that matches, with its number of matches. Under each item are its matches, each with a few characters around it.
 
@@ -105,7 +113,7 @@ Click a match to open the item with the match selected. Click an item's row to g
 
 Press **Enter** in the search field for the next result and **Shift+Enter** for the previous one. Going past the last result goes round to the first.
 
-After you open a result, the pane's find bar holds the same search. **F3** moves through the matches in that document, and past the last one it goes on to the next item with results. **Shift+F3** goes back the same way.
+After you open a result, the pane's find bar holds the same search. **F3**, **Enter** in the find field and the next arrow move through the document or saved page, then on to the next item with results. **Shift+F3** goes back the same way.
 
 When a match is in a synopsis or notes, the inspector opens on the **Details** tab and shows the match. The results stay up to date as you edit.
 
@@ -136,6 +144,8 @@ When a search has finished, click the bookmark button (**Save as collection**) b
 The collection is named after the search text and opens in the **Collections** tab. See [Planning](../planning/).
 
 A rule-based collection matches with the default options, whatever options the search had. For **Keywords**, it lists the keywords that matched when you saved it. If several fields were on and some top-level folders were off, the folder choice can't be kept. Ruqoku then says **Saved without folder scope because multiple search fields were selected**.
+
+Rule-based collections don't search saved web page bodies. To keep pages that matched only in the body, save the results as a manual collection.
 
 Clear the search field to see **Rule collections**, including any searches you saved as rules. Click a name to open it in **Collections**.
 

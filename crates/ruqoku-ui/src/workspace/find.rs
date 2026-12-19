@@ -86,6 +86,7 @@ impl Workspace {
 
     pub(super) fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
+            SearchEvent::Reveal(item) => self.reveal_in_tree(item, window, cx),
             SearchEvent::Open { item, hit, query } => {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 self.open_result(i, item, hit, query, window, cx);
@@ -113,10 +114,23 @@ impl Workspace {
         }
     }
 
-    fn open_result(&mut self, i: usize, item: &ItemId, hit: &Hit, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_result(
+        &mut self,
+        i: usize,
+        item: &ItemId,
+        hit: &Hit,
+        query: &Query,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_in(i, item, false, window, cx);
         let Some(pane) = self.pane_at(i) else { return };
-        if pane.read(cx).shows(item) {
+        if let Some(page) = pane.read(cx).web_view().cloned()
+            && pane.read(cx).shows(item)
+            && hit.field == Field::Text
+        {
+            page.update(cx, |v, cx| v.show_match(query, hit, window, cx));
+        } else if pane.read(cx).shows(item) && pane.read(cx).web_view().is_none() {
             pane.update(cx, |p, cx| {
                 p.find_linked(query, window, cx);
                 if let Some(r) = text_range(hit) {

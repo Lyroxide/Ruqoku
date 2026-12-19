@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
@@ -17,13 +17,14 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_core::search::{
-    self, BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, search_batch,
+    BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, encode_breaks, search_batch,
 };
 use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
+use crate::web_view::rendered_page_text;
 use crate::widgets::{self, IconButton};
 
 /// Past this many matches the search stops, and says so.
@@ -32,6 +33,131 @@ pub const MAX_HITS: usize = 10_000;
 const ROW: f32 = widgets::LIST_ROW;
 
 const LEAD: usize = 8;
+
+#[derive(Default)]
+pub(crate) struct History {
+    queries: Vec<String>,
+    replacements: Vec<String>,
+}
+
+pub(crate) fn remember(project: &Entity<ProjectModel>, input: &Entity<InputState>, replace: bool, cx: &mut App) {
+    let value = input.read(cx).value();
+    if value.is_empty() {
+        return;
+    }
+    project.update(cx, |model, _| {
+        let history = &mut model.search_history;
+        let list = if replace { &mut history.replacements } else { &mut history.queries };
+        list.retain(|v| v != value.as_ref());
+        list.insert(0, value.to_string());
+        list.truncate(15);
+    });
+}
+
+pub(crate) fn track_history<T: 'static>(
+    project: &Entity<ProjectModel>,
+    input: &Entity<InputState>,
+    replace: bool,
+    cx: &mut Context<T>,
+) -> Subscription {
+    let project = project.clone();
+    cx.subscribe(input, move |_, input, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            remember(&project, &input, replace, cx);
+        }
+    })
+}
+
+/// Bound automatic fills, not passages the writer explicitly pastes.
+pub(crate) fn selection_query<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    const LIMIT: usize = 1024;
+    let mut text = String::new();
+    let mut remaining = LIMIT;
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            remaining = remaining.checked_sub(1)?;
+            text.push('\n');
+        }
+        remaining = remaining.checked_sub(line.chars().take(remaining + 1).count())?;
+        text.push_str(line);
+    }
+    (!text.is_empty()).then(|| encode_breaks(&text))
+}
+
+pub(crate) enum HistoryField {
+    Query { regex: bool },
+    Replacement,
+}
+
+pub(crate) fn history_input(
+    project: &Entity<ProjectModel>,
+    input: &Entity<InputState>,
+    kind: HistoryField,
+    field: Input,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    use gpui_kit::EntityInputHandler;
+    let replace = matches!(kind, HistoryField::Replacement);
+    let regex = matches!(kind, HistoryField::Query { regex: true });
+    let id = if replace { "find.replace_history" } else { "find.history" };
+    let tip = cx.t(id);
+    let project = project.clone();
+    let target = input.clone();
+    let menu = widgets::button(id)
+        .debug_selector(move || id.into())
+        .ghost()
+        .small()
+        .icon(IconName::ChevronDown)
+        .accessibility_label(tip.clone())
+        .dropdown_menu(move |mut menu, _, cx| {
+            let history = &project.read(cx).search_history;
+            let list = if replace { &history.replacements } else { &history.queries };
+            if list.is_empty() {
+                return menu.item(PopupMenuItem::new(cx.t("find.no_history")).disabled(true));
+            }
+            for text in list {
+                let input = target.clone();
+                let value = text.clone();
+                let label = if text.chars().count() > 48 {
+                    format!("{}…", text.chars().take(47).collect::<String>())
+                } else {
+                    text.clone()
+                };
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    input.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.select_all(window, cx);
+                        s.replace_text_in_range(None, &value, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+    div().capture_action(paste_passage(input, regex)).child(field.small().suffix(widgets::tip(id, menu, tip)))
+}
+
+pub(crate) fn paste_passage(
+    input: &Entity<InputState>,
+    regex: bool,
+) -> impl Fn(&gpui_kit::component::input::Paste, &mut Window, &mut App) + use<> {
+    use gpui_kit::EntityInputHandler;
+    let input = input.clone();
+    move |_, window, cx| {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && (text.contains(['\n', '\r']) || (!regex && text.contains('\\')))
+        {
+            cx.stop_propagation();
+            let value = if regex {
+                text.replace("\r\n", "\n").replace(['\r', '\n'], "\\n")
+            } else {
+                encode_breaks(&text)
+            };
+            input.update(cx, |s, cx| s.replace_text_in_range(None, &value, window, cx));
+        } else {
+            cx.propagate();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -49,6 +175,7 @@ pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) ->
 
 #[derive(Clone, Debug)]
 pub enum SearchEvent {
+    Reveal(ItemId),
     Open {
         item: ItemId,
         hit: Hit,
@@ -115,6 +242,8 @@ impl SearchPanel {
         let query = cx.new(|cx| InputState::new(window, cx));
         let with = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            track_history(&project, &query, false, cx),
+            track_history(&project, &with, true, cx),
             widgets::placeholder(&query, "search.placeholder", window, cx),
             widgets::placeholder(&with, "find.with", window, cx),
             cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
@@ -128,9 +257,10 @@ impl SearchPanel {
                 }
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| match ev {
-                ProjectEvent::TextChanged(id) | ProjectEvent::PlainChanged(id, ..) | ProjectEvent::PlainSaved(id) => {
-                    this.item_changed(id.clone(), cx)
-                }
+                ProjectEvent::TextChanged(id)
+                | ProjectEvent::PageChanged(id)
+                | ProjectEvent::PlainChanged(id, ..)
+                | ProjectEvent::PlainSaved(id) => this.item_changed(id.clone(), cx),
                 _ => {}
             }),
             cx.observe(&project, |this: &mut Self, project, cx| {
@@ -179,6 +309,10 @@ impl SearchPanel {
 
     pub fn results(&self) -> &[ItemResult] {
         &self.results
+    }
+
+    pub(crate) fn regex(&self) -> bool {
+        self.opts.regex
     }
 
     /// The query the results are of.
@@ -335,7 +469,9 @@ impl SearchPanel {
                 while running.len() < width && !jobs.is_empty() {
                     let batch: Vec<TextSource> = jobs.drain(..jobs.len().min(BATCH)).collect();
                     let (m, f) = (matcher.clone(), fields.clone());
-                    running.push_back(cx.background_executor().spawn(async move { search_batch(batch, &m, &f) }));
+                    running.push_back(cx.background_executor().spawn(async move {
+                        search_batch(batch, &m, &f, rendered_page_text)
+                    }));
                 }
                 let Some(next) = running.pop_front() else { break };
                 let found = next.await;
@@ -421,7 +557,7 @@ impl SearchPanel {
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    let search = |s: TextSource| search::search_item(&matcher, &s.read().0.texts(), &fields);
+                    let search = |s: TextSource| s.search(&matcher, &fields, rendered_page_text).0.hits;
                     jobs.into_iter().map(|(id, s)| (id, s.map(search).unwrap_or_default())).collect()
                 })
                 .await;
@@ -466,10 +602,15 @@ impl SearchPanel {
         }
     }
 
+    pub fn current_item(&self) -> Option<ItemId> {
+        self.results.get(self.current.map_or(0, |(i, _)| i)).map(|r| r.id.clone())
+    }
+
     fn open_result(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {
         let (Some(r), Some((query, _))) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
         self.current = Some((i, k));
+        remember(&self.project, &self.query, false, cx);
         cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: query.clone() });
         cx.notify();
     }
@@ -531,6 +672,8 @@ impl SearchPanel {
         }
         let Some((query, fields)) = self.searched.clone() else { return };
         let with = self.with.read(cx).value().to_string();
+        remember(&self.project, &self.query, false, cx);
+        remember(&self.project, &self.with, true, cx);
         let items = self.results.iter().map(|r| r.id.clone()).collect();
         cx.emit(SearchEvent::Replace { query, fields, items, with });
     }
@@ -643,7 +786,18 @@ impl SearchPanel {
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, k, cx)))
                 }
             };
-            out.push(el.into_any_element());
+            let (Row::Item(i) | Row::Hit(i, _)) = row;
+            let target = self.results[i].id.clone();
+            let weak = cx.weak_entity();
+            out.push(
+                el.context_menu(move |menu, _, cx| {
+                    let (weak, target) = (weak.clone(), target.clone());
+                    menu.item(PopupMenuItem::new(cx.t("cmd.reveal_in_tree")).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.emit(SearchEvent::Reveal(target.clone())));
+                    }))
+                })
+                .into_any_element(),
+            );
         }
         out
     }
@@ -652,7 +806,18 @@ impl SearchPanel {
 pub(crate) fn excerpt(hit: &Hit) -> (String, Range<usize>) {
     let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
     let indent = (text.len() - text.trim_start().len()).min(hl.start);
-    (text[indent..].to_string(), hl.start - indent..hl.end - indent)
+    single_row(&text[indent..], hl.start - indent..hl.end - indent)
+}
+
+/// Results and replace previews have fixed-height rows. Keep the byte
+/// offsets in sync with the visible paragraph marks.
+pub(crate) fn single_row(text: &str, mark: Range<usize>) -> (String, Range<usize>) {
+    let mut row = text[..mark.start].rsplit('\n').next().unwrap_or_default().to_owned();
+    let start = row.len();
+    row.push_str(&text[mark.clone()].replace('\n', "↵"));
+    let end = row.len();
+    row.push_str(text[mark.end..].split('\n').next().unwrap_or_default());
+    (row, start..end)
 }
 
 pub(crate) fn marked(text: String, hl: Range<usize>, c: &Chrome) -> StyledText {
@@ -789,12 +954,15 @@ impl Render for SearchPanel {
                             ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_1().min_w_0().child(history_input(
+                            &self.project,
+                            &self.query,
+                            HistoryField::Query { regex: o.regex },
                             Input::new(&self.query)
-                                .small()
                                 .cleanable(true)
                                 .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
-                        ),
+                            cx,
+                        )),
                     ),
             )
             .when(replacing, |d| {
@@ -804,7 +972,13 @@ impl Render for SearchPanel {
                         .items_center()
                         .gap_1()
                         .pl(px(26.0))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.with).small()))
+                        .child(div().flex_1().min_w_0().child(history_input(
+                            &self.project,
+                            &self.with,
+                            HistoryField::Replacement,
+                            Input::new(&self.with),
+                            cx,
+                        )))
                         .child(
                             crate::widgets::bar_icon("search-replace-all")
                                 .disabled(!can_replace)
@@ -954,7 +1128,7 @@ fn collection_name_from_query(query: &str, fallback: String) -> String {
 /// Where a match is in its item, for the pane to select: a range of
 /// the text, or None for a match in another field.
 pub fn text_range(hit: &Hit) -> Option<Range<Pos>> {
-    (hit.field == Field::Text).then(|| Pos::new(hit.para, hit.range.start)..Pos::new(hit.para, hit.range.end))
+    (hit.field == Field::Text).then(|| hit.positions())
 }
 
 #[cfg(test)]

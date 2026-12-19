@@ -87,7 +87,7 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
             let (tx, queue, m) = (tx.clone(), &queue, &m);
             s.spawn(move || {
                 while let Some((k, batch)) = next_batch(queue) {
-                    let (found, failed) = search::search_batch(batch, m, &Field::ALL);
+                    let (found, failed) = search::search_batch(batch, m, &Field::ALL, |_| unreachable!("no web pages"));
                     assert_eq!(failed, 0, "every text reads");
                     tx.send((k, found.iter().map(|r| r.hits.len()).sum::<usize>())).unwrap();
                 }

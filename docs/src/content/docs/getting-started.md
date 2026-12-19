@@ -104,7 +104,7 @@ Every command is in the command palette, with its shortcut.
 3. Press **Enter**. Faint marks appear in the text: a box for each full-width space at the start of a paragraph, and a return mark at the end of each paragraph.
 4. Run the command again to hide the marks. To close the palette without running anything, press **Esc**.
 
-Typing `>` in the title bar's search field opens the same palette. **Ctrl+P** opens **Quick open**, which finds a document by its title. Both work while a project is open.
+Typing `>` in the title bar's search field opens the same palette. **Ctrl+P** opens **Quick open**, which finds a document by its title or a phrase in its text. Both work while a project is open.
 
 ## Get help with F1
 

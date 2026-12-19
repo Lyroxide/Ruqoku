@@ -494,11 +494,12 @@ impl TreeView {
         }
     }
 
-    pub(crate) fn show_root(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_item(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if self.filtering() {
             self.set_filter("", window, cx);
         }
-        if self.expanded.insert(id.clone()) {
+        let root = self.project.read(cx).project().item(id).is_some_and(|it| it.kind == ItemKind::Root);
+        if root && self.expanded.insert(id.clone()) {
             self.expansion_changed(cx);
         }
         self.select_and_show(id, cx);

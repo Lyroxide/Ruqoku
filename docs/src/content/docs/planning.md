@@ -124,7 +124,7 @@ Click a collection to list its items under it.
 - Click an item to open it. Double-click to open it and move the keyboard to it. **Alt**+click opens it in the next pane.
 - **Ctrl**+click adds an item to the selection, and **Shift**+click selects a range. **Up** and **Down** move through the list, and **Enter** opens the item.
 - The buttons below the list open the whole collection in a view: **Open as continuous view**, **Open in cards view** and **Open in outline view**. See [Views](../views/).
-- Right-click an item for **Open item** and **Open in other pane**.
+- Right-click an item for **Open item**, **Open in other pane** or **Reveal in Tree**. The last command selects the item in the tree without opening it.
 
 ### Create a manual collection
 

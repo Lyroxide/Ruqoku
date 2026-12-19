@@ -3515,6 +3515,29 @@ fn a_webpage_table_keeps_unknown_keys_and_no_other_scheme() {
 }
 
 #[test]
+fn search_reads_saved_web_text_but_replace_never_edits_it() {
+    use crate::search::{Field, Matcher, Query, TextSource};
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    let source = |p: &Project, fields: &[Field]| TextSource::new(p, &id, fields, || None).unwrap();
+    let m = Matcher::new(&Query::new("本文")).unwrap();
+    let render = |markdown: &str| {
+        assert!(markdown.contains("本文"));
+        Some("羅生門\n本文\n".to_string())
+    };
+    let (bookmark, failed) = source(&p, &Field::ALL).search(&m, &Field::ALL, render);
+    assert!(!failed && bookmark.hits.is_empty());
+    p.apply_capture(&id, saved_page("羅生門", &[])).unwrap();
+    let (page, failed) = source(&p, &Field::ALL).search(&m, &Field::ALL, render);
+    assert!(!failed);
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].field, Field::Text);
+    assert_eq!(page.hits[0].excerpt, "本文");
+    assert!(source(&p, &[Field::Title]).search(&m, &[Field::Title], render).0.hits.is_empty());
+    assert!(source(&p, &Field::ALL).read().0.body.is_none());
+}
+
+#[test]
 fn a_capture_writes_the_copy_and_takes_the_page_title() {
     let (_dir, mut p) = new_project(Template::Blank);
     let id = add_page(&mut p);

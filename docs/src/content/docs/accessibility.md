@@ -11,7 +11,7 @@ The command palette holds every command. Press **Ctrl+Shift+P**, type part of a 
 
 Other keys that help you move around:
 
-- **Ctrl+P** opens **Quick open**, which finds a document by its title.
+- **Ctrl+P** opens **Quick open**, which finds a document by its title or a phrase in its text.
 - **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the inspector and dialogs.
 - In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Writing > Tab inserts**. **Nothing** makes it type nothing.
 - In the project tree and the outline, the arrow keys move between items. **Enter** opens one, **F2** renames it and **Delete** moves it to the trash.

@@ -717,12 +717,12 @@ impl<'a> CompiledRule<'a> {
             Rule::Text { field, op: TextRuleOp::Contains, value } => CompiledRule::TextContains {
                 field: *field,
                 negate: false,
-                matcher: Matcher::new(&Query::new(value)).ok(),
+                matcher: Matcher::new(&Query::literal(value)).ok(),
             },
             Rule::Text { field, op: TextRuleOp::NotContains, value } => CompiledRule::TextContains {
                 field: *field,
                 negate: true,
-                matcher: Matcher::new(&Query::new(value)).ok(),
+                matcher: Matcher::new(&Query::literal(value)).ok(),
             },
             Rule::Text { field, op: TextRuleOp::Matches, value } => CompiledRule::TextContains {
                 field: *field,
@@ -736,12 +736,12 @@ impl<'a> CompiledRule<'a> {
             Rule::CustomField { field_id, op: CustomRuleOp::Contains(value) } => CompiledRule::CustomContains {
                 field_id,
                 negate: false,
-                matcher: Matcher::new(&Query::new(value)).ok(),
+                matcher: Matcher::new(&Query::literal(value)).ok(),
             },
             Rule::CustomField { field_id, op: CustomRuleOp::NotContains(value) } => CompiledRule::CustomContains {
                 field_id,
                 negate: true,
-                matcher: Matcher::new(&Query::new(value)).ok(),
+                matcher: Matcher::new(&Query::literal(value)).ok(),
             },
             other => CompiledRule::Direct(other),
         }
@@ -988,7 +988,8 @@ pub fn rules_from_search(
                     continue;
                 }
             };
-            field_rules.push(Rule::Text { field, op: text_op, value: query.text.clone() });
+            let value = if query.opts.regex { query.text.clone() } else { crate::search::decode_breaks(&query.text) };
+            field_rules.push(Rule::Text { field, op: text_op, value });
         }
     }
 
@@ -1276,7 +1277,7 @@ query = "x > 1"
         let mut data = EvalData::default();
         data.texts.insert(ep1.clone(), "雨が降る夜、Ｈｅｌｌｏの世界".into());
         data.texts.insert(ep2.clone(), "晴れた朝".into());
-        data.synopses.insert(ep1.clone(), "主人公が旅立つ".into());
+        data.synopses.insert(ep1.clone(), "主人公が旅立つ\n\n続き\n".into());
         data.notes.insert(note.clone(), "重要メモ: 42".into());
         data.chars.insert(ep1.clone(), 1200);
         data.chars.insert(ep2.clone(), 400);
@@ -1335,7 +1336,7 @@ query = "x > 1"
         assert_eq!(
             eval(MatchMode::All, &[Rule::Text { field: TextRuleField::Synopsis, op: TextRuleOp::Matches, value: "^$".into() }]),
             vec![ch1.clone(), ep2.clone(), note.clone(), img.clone()],
-            "an empty match finds the items with no synopsis"
+            "an empty match finds only empty fields, not synopses containing blank lines"
         );
         assert_eq!(
             eval(
@@ -1640,6 +1641,23 @@ query = "x > 1"
         assert_eq!(top[1], tied[0]);
         assert_eq!(top[2], docs[32]);
         assert_eq!(top[29], docs[5]);
+    }
+
+    #[test]
+    fn contains_rules_store_literal_paths_and_real_breaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Project::create(dir.path(), "Search", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+        let p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        for text in [r"C:\new", r"\\server\notes", "一\n二"] {
+            let query = Query::literal(text);
+            let result = rules_from_search(&query, &[Field::Text], &HashSet::new(), &p);
+            let stored = Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: text.into() };
+            assert_eq!(result.rules, [stored.clone()]);
+            let CompiledRule::TextContains { matcher: Some(m), .. } = CompiledRule::compile(&stored) else {
+                panic!("literal rule must compile");
+            };
+            assert!(m.is_match(text));
+        }
     }
 
     #[test]

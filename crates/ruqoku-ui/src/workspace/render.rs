@@ -49,6 +49,7 @@ impl Workspace {
         let empty = self.title_search.read(cx).value().is_empty();
         let search = div()
             .debug_selector(|| "title-search".into())
+            .capture_action(crate::search::paste_passage(&self.title_search, self.search.read(cx).regex()))
             .relative()
             .w(px(search_w))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -648,6 +649,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_board(ViewKind::Cards, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_board(ViewKind::Outline, w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
+            .on_action(cx.listener(|ws, _: &RevealInTree, w, cx| {
+                if let Some(id) = ws.reveal_target(w, cx) {
+                    ws.reveal_in_tree(&id, w, cx);
+                }
+            }))
             .on_action(cx.listener(|ws, _: &CommandPalette, w, cx| ws.open_finder(FinderKind::Commands, w, cx)))
             .on_action(cx.listener(|ws, _: &InsertName, w, cx| ws.choose_name(w, cx)))
             .on_action(cx.listener(|ws, _: &AddLink, w, cx| ws.choose_link_target(w, cx)))

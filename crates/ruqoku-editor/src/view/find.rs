@@ -51,7 +51,10 @@ impl Find {
     }
 
     fn search(m: &Matcher, p: &Paragraph) -> ParaMatches {
-        let mut out: Vec<(Range<usize>, Option<usize>)> = m.find_in(&p.text).into_iter().map(|r| (r, None)).collect();
+        let mut out = Vec::new();
+        if !m.multiline() {
+            out.extend(m.find_in(&p.text).into_iter().map(|r| (r, None)));
+        }
         if m.includes_ruby() {
             for (k, s) in p.spans.iter().enumerate() {
                 if let SpanKind::Ruby(reading) = &s.kind
@@ -98,7 +101,21 @@ impl EditorView {
                 continue;
             }
             let mut src_matches = Vec::new();
-            for (i, p) in s.model.read(cx).doc().paragraphs().iter().enumerate() {
+            let doc = s.model.read(cx).doc();
+            let matcher = &f.query.matcher;
+            if matcher.multiline() {
+                for range in matcher.document_matches(doc) {
+                    let (start, end) = (DocPos::new(src, range.start), DocPos::new(src, range.end));
+                    if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
+                        src_matches.push(FindMatch { start, end, ruby: None });
+                    }
+                }
+                if !matcher.includes_ruby() {
+                    f.per_source[src] = src_matches;
+                    continue;
+                }
+            }
+            for (i, p) in doc.paragraphs().iter().enumerate() {
                 let key = ParaKey::new(p);
                 let reused = if same_shape { None } else { old.remove(&key) };
                 let found = f
@@ -112,6 +129,9 @@ impl EditorView {
                         src_matches.push(FindMatch { start, end, ruby: *ruby });
                     }
                 }
+            }
+            if matcher.multiline() {
+                src_matches.sort_by_key(|m| (m.start, m.ruby.is_some()));
             }
             f.per_source[src] = src_matches;
         }
@@ -179,12 +199,9 @@ impl EditorView {
             return false;
         }
         let range = m.start.pos..m.end.pos;
-        let line = &self.doc(src, cx).para(range.start.para).text;
-        let with = f.query.matcher.replacement(line, range.start.off..range.end.off, template);
+        let with = f.query.matcher.replacement_in(self.doc(src, cx), range.clone(), template);
         let before = self.sel_in(src).unwrap_or(Selection::new(range.start, range.end));
-        let edit = self.edit_doc(src, cx, |b| {
-            b.replace(StepKind::Replace, range, &[Paragraph::new(with)], InsertMode::Typed, before)
-        });
+        let edit = self.edit_doc(src, cx, |b| b.replace(StepKind::Replace, range, &with, InsertMode::Typed, before));
         let Some(e) = edit else { return false };
         self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));
         self.goal = None;
@@ -231,7 +248,15 @@ impl EditorView {
                 b.command(StepKind::Command, before, |d| {
                     let changes = search::replace_all(d, &matcher, template, local);
                     let k = changes.len();
-                    (changes, before, k)
+                    // Redo restores this selection after applying the edits.
+                    // Follow the same changes as the live view, in edit order.
+                    let mut after = before;
+                    for change in &changes {
+                        let r = change.replacement();
+                        after.anchor = r.map(after.anchor, false);
+                        after.head = r.map(after.head, false);
+                    }
+                    (changes, after, k)
                 })
             });
             n += done.unwrap_or(0);

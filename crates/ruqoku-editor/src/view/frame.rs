@@ -651,21 +651,44 @@ impl EditorView {
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
             }
+            let break_rect = || {
+                let last = l.line_count() - 1;
+                let ext = l.lines.get(last).map(|x| x.extent).unwrap_or(0.0);
+                let b0 = pb + last as f32 * pitch;
+                g.rect(ext, ext + g.style.size * 0.5, b0, b0 + pitch, scroll)
+            };
             if let Some(fd) = &self.find
                 && comp.is_none()
             {
                 let ms = &fd.matches;
                 let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
+                if fd.query.matcher.multiline()
+                    && let Some(prev) = ms[..k].iter().rposition(|m| m.ruby.is_none())
+                    && ms[prev].end.src == src
+                    && ms[prev].end.pos.para >= i
+                {
+                    k = prev;
+                }
                 while let Some(m) = ms.get(k)
                     && m.start.src == src
-                    && m.start.pos.para == i
+                    && m.start.pos.para <= i
                 {
+                    if m.end.pos.para < i {
+                        k += 1;
+                        continue;
+                    }
                     let color = if current_match == Some(k) { f.found_current } else { f.found };
                     match m.ruby {
                         None => {
-                            for (line, i0, i1) in l.range_rects(m.start.pos.off..m.end.pos.off) {
+                            let start = if m.start.pos.para == i { m.start.pos.off } else { 0 };
+                            let end =
+                                if m.end.pos.para == i { m.end.pos.off } else { self.rows.row(row).para.text.len() };
+                            for (line, i0, i1) in l.range_rects(start..end) {
                                 let b0 = pb + line as f32 * pitch;
                                 f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), color));
+                            }
+                            if i < m.end.pos.para {
+                                f.quads.push((break_rect(), color));
                             }
                         }
                         Some(span) => {
@@ -780,10 +803,7 @@ impl EditorView {
                         f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), f.selection));
                     }
                     if i < r.end.para || src < self.sel.end().src {
-                        let last = l.line_count() - 1;
-                        let ext = l.lines.get(last).map(|x| x.extent).unwrap_or(0.0);
-                        let b0 = pb + last as f32 * pitch;
-                        f.quads.push((g.rect(ext, ext + g.style.size * 0.5, b0, b0 + pitch, scroll), f.selection));
+                        f.quads.push((break_rect(), f.selection));
                     }
                 }
             }

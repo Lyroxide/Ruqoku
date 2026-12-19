@@ -1,6 +1,6 @@
 //! Find, replace and project search.
 //!
-//! Search runs over each paragraph's base text, so a word matches even where
+//! Search runs over the base text, so a word matches even where
 //! part of it carries ruby. Width and kana folding search a
 //! normalised shadow of the text and map matches back through an offset map.
 //! Every query, literal or not, is compiled for the `regex` crate,
@@ -50,6 +50,11 @@ impl Query {
     pub fn new(text: &str) -> Query {
         Query { text: text.to_string(), ..Query::default() }
     }
+
+    /// Raw text, not a search field with backslash escapes.
+    pub fn literal(text: &str) -> Query {
+        Query { text: encode_breaks(text), ..Query::default() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +77,7 @@ impl QueryError {
 #[derive(Clone, Debug)]
 pub struct Matcher {
     re: Regex,
+    multiline: bool,
     regex: bool,
     fold_width: bool,
     fold_kana: bool,
@@ -199,6 +205,37 @@ fn can_result_from_fold_width(c: char) -> bool {
     matches!(c, ' '..='~' | '。' | '「' | '」' | '、' | '・' | 'ー' | '\u{3099}' | '\u{309A}' | '\u{30A1}'..='\u{30F6}')
 }
 
+/// All matches in a paragraph (or a whole field for multiline search)
+/// share the same offset map, including when expanding capture groups.
+struct Subject<'a> {
+    matcher: &'a Matcher,
+    text: &'a str,
+    shadow: Option<Shadow>,
+}
+
+impl Subject<'_> {
+    fn ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        let text = self.shadow.as_ref().map_or(self.text, |sh| sh.text.as_str());
+        self.matcher
+            .re
+            .find_iter(text)
+            .filter(|m| !m.is_empty())
+            .map(|m| self.shadow.as_ref().map_or_else(|| m.range(), |sh| sh.original(m.range())))
+    }
+
+    fn replacement(&self, range: Range<usize>, template: &str) -> String {
+        let m = self.matcher;
+        if let Some(sh) = &self.shadow
+            && m.regex
+            && template.contains('$')
+        {
+            m.replacement_with_shadow(self.text, sh, range, template)
+        } else {
+            m.replacement(self.text, range, template)
+        }
+    }
+}
+
 impl Matcher {
     pub fn new(q: &Query) -> Result<Matcher, QueryError> {
         if q.text.is_empty() {
@@ -206,10 +243,14 @@ impl Matcher {
         }
         let o = q.opts;
         let mut fold_width = o.fold_width;
+        // A regex like ^\s+ must not consume paragraph breaks unless the
+        // writer opted in. Inspect escapes without rewriting the pattern.
+        let text = decode_breaks(&q.text);
+        let multiline = text.contains('\n');
         let pattern = if o.regex {
             fold_regex_pattern_escaping_folded_ascii(&q.text, o.fold_width, o.fold_kana)
         } else {
-            let folded = Shadow::fold_text_only(&q.text, o.fold_width, o.fold_kana);
+            let folded = Shadow::fold_text_only(&text, o.fold_width, o.fold_kana);
             // A literal query with no characters that width-folding can ever produce
             // matches identically on the raw text, skipping the shadow allocation.
             if fold_width && !o.fold_kana && !folded.chars().any(can_result_from_fold_width) {
@@ -218,21 +259,56 @@ impl Matcher {
             regex::escape(&folded)
         };
         let re = RegexBuilder::new(&pattern)
+            .multi_line(multiline)
             .case_insensitive(!o.match_case)
             .size_limit(1 << 22)
             .build()
             .map_err(|e| QueryError::Invalid(e.to_string()))?;
-        Ok(Matcher {
-            re,
-            regex: o.regex,
-            fold_width,
-            fold_kana: o.fold_kana,
-            include_ruby: o.include_ruby,
-        })
+        Ok(Matcher { re, multiline, regex: o.regex, fold_width, fold_kana: o.fold_kana, include_ruby: o.include_ruby })
     }
 
     pub fn includes_ruby(&self) -> bool {
         self.include_ruby
+    }
+
+    pub fn multiline(&self) -> bool {
+        self.multiline
+    }
+
+    pub fn document_matches(&self, d: &Document) -> Vec<Range<Pos>> {
+        let mut found = Vec::new();
+        self.scan_document(d, |_, _, range| found.push(range));
+        found
+    }
+
+    fn scan_document(&self, d: &Document, mut visit: impl FnMut(&Subject<'_>, Range<usize>, Range<Pos>)) {
+        if self.multiline {
+            let text = d.plain_text();
+            let Some(subject) = self.subject(&text) else { return };
+            let lines = Lines::new(&text);
+            for r in subject.ranges() {
+                visit(&subject, r.clone(), lines.pos(r.start)..lines.pos(r.end));
+            }
+        } else {
+            for (i, p) in d.paragraphs().iter().enumerate() {
+                let Some(subject) = self.subject(&p.text) else { continue };
+                for r in subject.ranges() {
+                    visit(&subject, r.clone(), Pos::new(i, r.start)..Pos::new(i, r.end));
+                }
+            }
+        }
+    }
+
+    pub fn replacement_in(&self, d: &Document, range: Range<Pos>, template: &str) -> Vec<Paragraph> {
+        let template = decode_breaks(template);
+        let with = if self.multiline {
+            let text = d.plain_text();
+            let lines = Lines::new(&text);
+            self.replacement(&text, lines.offset(range.start)..lines.offset(range.end), &template)
+        } else {
+            self.replacement(&d.para(range.start.para).text, range.start.off..range.end.off, &template)
+        };
+        with.split('\n').map(Paragraph::new).collect()
     }
 
     fn needs_shadow(&self) -> bool {
@@ -253,17 +329,41 @@ impl Matcher {
         self.re.is_match(&folded)
     }
 
+    fn subject<'a>(&'a self, text: &'a str) -> Option<Subject<'a>> {
+        let shadow = if self.needs_shadow() {
+            // Avoid allocating the offset map for paragraphs with no matches.
+            if !self.is_match(text) {
+                return None;
+            }
+            Some(self.shadow(text))
+        } else {
+            None
+        };
+        Some(Subject { matcher: self, text, shadow })
+    }
+
+    pub fn first_in(&self, s: &str) -> Option<Range<usize>> {
+        self.subject(s)?.ranges().next()
+    }
+
     /// The matches in `s`, as byte ranges of `s`. Empty matches are skipped.
     pub fn find_in(&self, s: &str) -> Vec<Range<usize>> {
-        if !self.needs_shadow() {
-            return self.re.find_iter(s).filter(|m| !m.is_empty()).map(|m| m.range()).collect();
+        self.subject(s).map_or_else(Vec::new, |sub| sub.ranges().collect())
+    }
+
+    /// The viewer indexes a single string, but regex anchors and whitespace
+    /// must work just as they did on the paragraphs in project search.
+    pub fn find_in_lines(&self, text: &str) -> Vec<Range<usize>> {
+        if self.multiline || !self.regex {
+            return self.find_in(text);
         }
-        let folded = Shadow::fold_text_only(s, self.fold_width, self.fold_kana);
-        if !self.re.is_match(&folded) {
-            return Vec::new();
+        let mut offset = 0;
+        let mut matches = Vec::new();
+        for line in text.split('\n') {
+            matches.extend(self.find_in(line).into_iter().map(|r| offset + r.start..offset + r.end));
+            offset += line.len() + 1;
         }
-        let sh = self.shadow(s);
-        self.re.find_iter(&sh.text).filter(|m| !m.is_empty()).map(|m| sh.original(m.range())).collect()
+        matches
     }
 
     /// The replacement for the match at `range` of `s`. For a
@@ -304,6 +404,44 @@ impl Matcher {
     }
 }
 
+/// Single-line fields spell a paragraph break as \n and a backslash as \\.
+pub fn encode_breaks(text: &str) -> String {
+    text.replace('\\', "\\\\").replace("\r\n", "\n").replace(['\r', '\n'], "\\n")
+}
+
+pub fn decode_breaks(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next_if_eq(&'n').is_some() {
+            out.push('\n');
+        } else {
+            if c == '\\' {
+                chars.next_if_eq(&'\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn new(text: &str) -> Self {
+        Self(std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect())
+    }
+
+    fn pos(&self, offset: usize) -> Pos {
+        let para = self.0.partition_point(|&start| start <= offset) - 1;
+        Pos::new(para, offset - self.0[para])
+    }
+
+    fn offset(&self, pos: Pos) -> usize {
+        self.0[pos.para] + pos.off
+    }
+}
+
 fn expand_template(template: &str, group: impl Fn(&str) -> String) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -336,30 +474,20 @@ fn expand_template(template: &str, group: impl Fn(&str) -> String) -> String {
 /// record as one undo step. Within `within`, when given, only.
 pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option<Range<Pos>>) -> Vec<Change> {
     let mut edits: Vec<(Range<Pos>, String)> = Vec::new();
-    let needs_expand = m.regex && template.contains('$');
-    for (i, p) in d.paragraphs().iter().enumerate() {
-        let sh = if m.needs_shadow() { Some(m.shadow(&p.text)) } else { None };
-        let matches: Vec<Range<usize>> = match &sh {
-            Some(sh) => m.re.find_iter(&sh.text).filter(|x| !x.is_empty()).map(|x| sh.original(x.range())).collect(),
-            None => m.re.find_iter(&p.text).filter(|x| !x.is_empty()).map(|x| x.range()).collect(),
-        };
-        for r in matches {
-            let range = Pos::new(i, r.start)..Pos::new(i, r.end);
-            if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
-                continue;
-            }
-            let with = match (&sh, needs_expand) {
-                (Some(sh), true) => m.replacement_with_shadow(&p.text, sh, r.clone(), template),
-                _ => m.replacement(&p.text, r.clone(), template),
-            };
-            if with != p.text[r] {
-                edits.push((range, with));
-            }
+    let template = decode_breaks(template);
+    m.scan_document(d, |subject, r, range| {
+        if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
+            return;
         }
-    }
+        let with = subject.replacement(r.clone(), &template);
+        if with != subject.text[r] {
+            edits.push((range, with));
+        }
+    });
     let mut changes = Vec::with_capacity(edits.len());
     for (range, with) in edits.into_iter().rev() {
-        let e = edit::replace(d, range, &[Paragraph::new(with)], InsertMode::Typed);
+        let paras: Vec<_> = with.split('\n').map(Paragraph::new).collect();
+        let e = edit::replace(d, range, &paras, InsertMode::Typed);
         changes.push(e.change);
     }
     changes
@@ -425,7 +553,7 @@ impl Field {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub field: Field,
-    /// The paragraph or line, and the range in it.
+    /// First paragraph or line, and byte range relative to its start (including any line feeds).
     pub para: usize,
     pub range: Range<usize>,
     pub excerpt: String,
@@ -446,14 +574,57 @@ pub struct ItemTexts<'a> {
     pub keywords: Vec<&'a str>,
 }
 
-fn field_lines<'a>(t: &ItemTexts<'a>, f: Field) -> Vec<&'a str> {
-    match f {
-        Field::Title => vec![t.title],
-        Field::Text => t.body.map_or_else(Vec::new, |d| d.paragraphs().iter().map(|p| p.text.as_str()).collect()),
-        Field::Synopsis => t.synopsis.split('\n').collect(),
-        Field::Notes => t.notes.split(crate::memos::SEPARATOR)
-            .flat_map(|part| crate::memos::parse(part).text.split('\n')).collect(),
-        Field::Keywords => t.keywords.clone(),
+impl Hit {
+    pub fn positions(&self) -> Range<Pos> {
+        let start = Pos::new(self.para, self.range.start);
+        let matched = &self.excerpt[self.highlight.clone()];
+        let end = if !self.ruby
+            && let Some((before, last)) = matched.rsplit_once('\n')
+        {
+            Pos::new(self.para + 1 + before.matches('\n').count(), last.len())
+        } else {
+            Pos::new(self.para, self.range.end)
+        };
+        start..end
+    }
+}
+
+/// Separate documents, memos and keywords are never joined by a search.
+fn scan_field(m: &Matcher, t: &ItemTexts<'_>, field: Field, mut visit: impl FnMut(&Subject<'_>, Range<usize>, Pos)) {
+    if field == Field::Text {
+        if let Some(d) = t.body {
+            m.scan_document(d, |s, r, positions| visit(s, r, positions.start));
+        }
+        return;
+    }
+    let mut para = 0;
+    let mut scan = |s: &str| {
+        if m.multiline {
+            let lines = Lines::new(s);
+            if let Some(subject) = m.subject(s) {
+                for r in subject.ranges() {
+                    let pos = lines.pos(r.start);
+                    visit(&subject, r, Pos::new(para + pos.para, pos.off));
+                }
+            }
+            para += lines.0.len();
+        } else {
+            for line in s.split('\n') {
+                if let Some(subject) = m.subject(line) {
+                    for r in subject.ranges() {
+                        visit(&subject, r.clone(), Pos::new(para, r.start));
+                    }
+                }
+                para += 1;
+            }
+        }
+    };
+    match field {
+        Field::Title => scan(t.title),
+        Field::Synopsis => scan(t.synopsis),
+        Field::Notes => t.notes.split(crate::memos::SEPARATOR).for_each(|part| scan(crate::memos::parse(part).text)),
+        Field::Keywords => t.keywords.iter().for_each(|k| scan(k)),
+        Field::Text => unreachable!(),
     }
 }
 
@@ -463,12 +634,11 @@ pub fn search_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field]) -> Vec<Hit>
     let mut out = Vec::new();
     for &field in fields {
         let first = out.len();
-        for (para, line) in field_lines(t, field).into_iter().enumerate() {
-            for range in m.find_in(line) {
-                let (excerpt, highlight) = excerpt(line, range.clone(), CONTEXT);
-                out.push(Hit { field, para, range, excerpt, highlight, ruby: false });
-            }
-        }
+        scan_field(m, t, field, |line, r, pos| {
+            let range = pos.off..pos.off + r.len();
+            let (excerpt, highlight) = excerpt(line.text, r, CONTEXT);
+            out.push(Hit { field, para: pos.para, range, excerpt, highlight, ruby: false });
+        });
         if field == Field::Text
             && m.include_ruby
             && let Some(d) = t.body
@@ -530,16 +700,17 @@ pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: 
             continue;
         }
         let before = out.lines.len();
-        for (para, line) in field_lines(t, field).into_iter().enumerate() {
-            for range in m.find_in(line) {
-                let with = m.replacement(line, range.clone(), template);
-                if with == line[range.clone()] {
-                    continue;
-                }
-                let (excerpt, highlight) = excerpt(line, range, CONTEXT);
-                out.lines.push(ReplaceLine { field, para, excerpt, highlight, with });
-            }
+        let decoded = decode_breaks(template);
+        if field == Field::Title && decoded.contains('\n') {
+            continue;
         }
+        scan_field(m, t, field, |line, range, pos| {
+            let with = line.replacement(range.clone(), &decoded);
+            if with != line.text[range.clone()] {
+                let (excerpt, highlight) = excerpt(line.text, range, CONTEXT);
+                out.lines.push(ReplaceLine { field, para: pos.para, excerpt, highlight, with });
+            }
+        });
         if out.lines.len() == before {
             continue;
         }
@@ -569,15 +740,18 @@ pub fn plan_replace(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: 
 /// Replaces the matches in plain text, a synopsis or notes.
 pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for (i, line) in s.split('\n').enumerate() {
+    let template = decode_breaks(template);
+    for (i, line) in s.split(|c| !m.multiline && c == '\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
         let mut last = 0;
-        for r in m.find_in(line) {
-            out.push_str(&line[last..r.start]);
-            out.push_str(&m.replacement(line, r.clone(), template));
-            last = r.end;
+        if let Some(subject) = m.subject(line) {
+            for r in subject.ranges() {
+                out.push_str(&line[last..r.start]);
+                out.push_str(&subject.replacement(r.clone(), &template));
+                last = r.end;
+            }
         }
         out.push_str(&line[last..]);
     }
@@ -601,6 +775,7 @@ enum Body {
 /// as they are now, the rest to be read from their files, or from what the
 /// save queue is about to write there, on a background thread.
 pub struct TextSource {
+    page: Option<crate::project::WebPageSource>,
     id: ItemId,
     title: String,
     keywords: Vec<String>,
@@ -659,6 +834,11 @@ impl TextSource {
             false => Vec::new(),
         };
         Some(TextSource {
+            page: if wants(Field::Text) && it.webpage.as_ref().is_some_and(|w| !w.bookmark_only) {
+                p.web_page_source(id)
+            } else {
+                None
+            },
             id: id.clone(),
             title: it.title.clone(),
             keywords,
@@ -666,6 +846,26 @@ impl TextSource {
             synopsis: wants(Field::Synopsis).then(|| p.plain_file(id, TextKind::Synopsis)),
             notes: wants(Field::Notes).then(|| p.plain_file(id, TextKind::Notes)),
         })
+    }
+
+    /// Only searches read page bodies. Replace planning never gets an editable
+    /// document for a web snapshot.
+    pub fn search(
+        mut self,
+        m: &Matcher,
+        fields: &[Field],
+        render_markdown: fn(&str) -> Option<String>,
+    ) -> (ItemResult, bool) {
+        let page = self.page.take();
+        let (mut t, mut failed) = self.read();
+        if let Some(page) = page {
+            match page.read_page().ok().and_then(|html| render_markdown(&crate::web::markdown(&html).markdown)) {
+                Some(text) => t.body = Some(Document::from_plain(&text)),
+                None => failed = true,
+            }
+        }
+        let hits = search_item(m, &t.texts(), fields);
+        (ItemResult { id: t.id, hits }, failed)
     }
 
     /// Reads what is not in memory. A text that cannot be read is left out,
@@ -704,15 +904,19 @@ pub struct ItemResult {
 }
 
 /// Reads and searches a batch of items; also says how many could not be read.
-pub fn search_batch(batch: Vec<TextSource>, m: &Matcher, fields: &[Field]) -> (Vec<ItemResult>, usize) {
+pub fn search_batch(
+    batch: Vec<TextSource>,
+    m: &Matcher,
+    fields: &[Field],
+    render_markdown: fn(&str) -> Option<String>,
+) -> (Vec<ItemResult>, usize) {
     let mut out = Vec::new();
     let mut failed = 0;
     for s in batch {
-        let (t, bad) = s.read();
+        let (result, bad) = s.search(m, fields, render_markdown);
         failed += usize::from(bad);
-        let hits = search_item(m, &t.texts(), fields);
-        if !hits.is_empty() {
-            out.push(ItemResult { id: t.id, hits });
+        if !result.hits.is_empty() {
+            out.push(result);
         }
     }
     (out, failed)
@@ -731,6 +935,58 @@ mod tests {
     fn find(q: Query, s: &str) -> Vec<&str> {
         let m = Matcher::new(&q).unwrap();
         m.find_in(s).into_iter().map(|r| &s[r]).collect()
+    }
+
+    #[test]
+    fn only_explicit_breaks_opt_regex_into_document_search() {
+        let regex = |s: &str| {
+            Matcher::new(&Query { text: s.into(), opts: QueryOptions { regex: true, ..Default::default() } }).unwrap()
+        };
+        let mut doc = Document::from_plain("一\n\n　二");
+        let indent = regex(r"^\s+");
+        assert!(!indent.multiline());
+        replace_all(&mut doc, &indent, "", None);
+        assert_eq!(doc.plain_text(), "一\n\n二");
+        assert_eq!(replace_plain("一　\n\n二", &regex(r"\s+$"), ""), "一\n\n二");
+        assert!(regex("「[^」]+」").document_matches(&Document::from_plain("「一\n二」")).is_empty());
+        assert!(!regex(r"\\n").multiline());
+        assert_eq!(regex("^二").find_in_lines("一\n二"), [4..7]);
+        assert_eq!(regex(r"一\n二").find_in_lines("一\n二"), [0..7]);
+        assert_eq!(regex(r"一$\n\n^二").document_matches(&doc), [Pos::new(0, 0)..Pos::new(2, 3)]);
+    }
+
+    #[test]
+    fn paragraph_breaks_map_to_document_positions_and_replace_as_edits() {
+        let d = Document::from_plain("前Ａ\n\n後ろ\nＡ\n\n後");
+        let t = ItemTexts { body: Some(&d), synopsis: "前Ａ\n\n後ろ", ..Default::default() };
+        let m = Matcher::new(&Query::new(r"A\n\n後")).unwrap();
+        let hits = search_item(&m, &t, &Field::ALL);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].positions(), Pos::new(0, 3)..Pos::new(2, 3));
+        assert_eq!(hits[1].positions(), Pos::new(3, 0)..Pos::new(5, 3));
+        assert_eq!(&hits[2].excerpt[hits[2].highlight.clone()], "Ａ\n\n後");
+        let plan = plan_replace(&m, &t, &Field::ALL, r"一\n二");
+        assert_eq!(plan.lines.len(), 3);
+        assert_eq!(plan.body.unwrap().plain_text(), "前一\n二ろ\n一\n二");
+        assert_eq!(plan.synopsis.as_deref(), Some("前一\n二ろ"));
+        let q = Query { text: r"(A)$\n\n^(後)".into(), opts: QueryOptions { regex: true, ..Default::default() } };
+        let mut d = d.clone();
+        let m = Matcher::new(&q).unwrap();
+        assert_eq!(replace_all(&mut d, &m, "$2$1", Some(hits[0].positions())).len(), 1);
+        assert_eq!(d.plain_text(), "前後Ａろ\nＡ\n\n後");
+        assert!(d.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn a_break_can_be_found_alone_but_not_between_fields_or_memos() {
+        let d = Document::from_plain("一\n二");
+        let notes = format!("一{}二", crate::memos::SEPARATOR);
+        let t = ItemTexts { body: Some(&d), notes: &notes, keywords: vec!["一", "二"], ..Default::default() };
+        let m = Matcher::new(&Query::new("\n")).unwrap();
+        let hits = search_item(&m, &t, &Field::ALL);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].positions(), Pos::new(0, 3)..Pos::new(1, 0));
+        assert_eq!(decode_breaks(r"\\n"), r"\n");
     }
 
     #[test]

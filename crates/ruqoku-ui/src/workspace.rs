@@ -202,6 +202,7 @@ impl Workspace {
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
         let subs = vec![
+            crate::search::track_history(&project, &title_search, false, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
                 match ev {
                     text_input::InputEvent::Change => ws.title_typed(window, cx),
@@ -1175,10 +1176,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            CollectionsEvent::Reveal(id) => {
-                self.show_sidebar(SidebarTab::Tree, window, cx);
-                self.tree.update(cx, |tree, cx| tree.show_root(id, window, cx));
-            }
+            CollectionsEvent::Reveal(id) => self.reveal_in_tree(id, window, cx),
             CollectionsEvent::OpenItem { item, focus } => self.open_from_sidebar(item, *focus, true, window, cx),
             CollectionsEvent::OpenInNext(item) => self.open_in_next(item, window, cx),
             CollectionsEvent::OpenCollection { collection, view } => {
@@ -1439,24 +1437,64 @@ impl Workspace {
         }
     }
 
+    fn reveal_target(&self, window: &Window, cx: &App) -> Option<ItemId> {
+        if self.sidebar == SidebarTab::Collections
+            && self.collections.read(cx).focus_handle(cx).contains_focused(window, cx)
+            && let Some(id) = self.collections.read(cx).selection().into_iter().next()
+        {
+            return Some(id);
+        }
+        if self.sidebar == SidebarTab::Search
+            && self.search.read(cx).focus_handle(cx).contains_focused(window, cx)
+            && let Some(id) = self.search.read(cx).current_item()
+        {
+            return Some(id);
+        }
+        self.active_pane().read(cx).inspected_items(cx).into_iter().next()
+    }
+
+    fn reveal_in_tree(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read(cx).project().item(id).is_none() {
+            return;
+        }
+        self.show_sidebar(SidebarTab::Tree, window, cx);
+        self.tree.update(cx, |tree, cx| tree.show_item(id, window, cx));
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
     fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_new_link(cx);
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);
         let from_tree = tree.contains_focused(window, cx);
+        let reveal = self.reveal_target(window, cx);
         let finder = cx.new(|cx| Finder::new(kind, &project, window, cx));
         let sub = cx.subscribe_in(&finder, window, move |ws: &mut Self, _, ev: &FinderEvent, window, cx| {
             ws.close_finder(window, cx);
             match ev {
-                FinderEvent::Open { item, other_pane } => {
-                    let i = if *other_pane {
-                        ws.next_unlocked(window, cx)
-                    } else {
-                        ws.unlocked_pane(window, cx)
-                    };
+                FinderEvent::Open { item, range, other_pane } => {
+                    let i = if *other_pane { ws.next_unlocked(window, cx) } else { ws.unlocked_pane(window, cx) };
                     let Some(i) = i else { return };
-                    ws.open_in(i, item, true, window, cx);
+                    if let Some(range) = range {
+                        let Some(pane) = ws.pane_at(i) else { return };
+                        ws.inspect_result = None;
+                        // A snippet targets the text even if this container last opened as a board.
+                        pane.update(cx, |p, cx| {
+                            if !p.shows(item) {
+                                p.open(item, window, cx);
+                            }
+                            p.select_in(item, range.clone(), cx);
+                            p.focus(window, cx);
+                        });
+                    } else {
+                        ws.open_in(i, item, true, window, cx);
+                    }
                     ws.activate_pane(i, window, cx);
+                }
+                FinderEvent::Run("ruqoku::RevealInTree") => {
+                    if let Some(id) = &reveal {
+                        ws.reveal_in_tree(id, window, cx);
+                    }
                 }
                 FinderEvent::Run(id) => {
                     let scope = command(id).map(|c| c.scope);

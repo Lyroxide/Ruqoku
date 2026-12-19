@@ -787,7 +787,12 @@ impl Pane {
         self.find = None;
         let (project, notices) = (self.project.clone(), self.notices.clone());
         let view = cx.new(|cx| WebView::new(project, notices, id.clone(), window, cx));
-        self.content_subs = vec![cx.observe(&view, |_, _, cx| cx.notify())];
+        self.content_subs = vec![
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.subscribe(&view, |_, _, ev: &crate::web_view::FindBeyond, cx| {
+                cx.emit(PaneEvent::FindBeyond { forward: ev.forward });
+            }),
+        ];
         self.content = PaneContent::Viewer { item: id, view: Viewer::Page(view) };
         cx.emit(PaneEvent::Changed);
         cx.notify();

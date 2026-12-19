@@ -339,6 +339,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::OtherVersion", "cmd.other_version", Scope::Compare, &[(Scope::Compare, Any, "f6")]),
     shown("ruqoku::ToggleSideBySide", "cmd.toggle_side_by_side", Scope::Compare, &[]),
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),
+    shown("ruqoku::RevealInTree", "cmd.reveal_in_tree", W, &[]),
     shown("ruqoku::CommandPalette", "cmd.command_palette", W, &[(W, Any, "secondary-shift-p")]),
     shown("ruqoku::Find", "cmd.find", W, &[(W, Any, "secondary-f")]),
     shown("ruqoku::Replace", "cmd.replace", W, &[(W, Pc, "ctrl-h"), (W, Mac, "cmd-alt-f")]),

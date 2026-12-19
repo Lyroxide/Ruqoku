@@ -6,10 +6,12 @@ use gpui_kit::component::input::{Escape, Input, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::comments::Target as LinkTarget;
+use ruqoku_core::doc::Pos;
+use ruqoku_core::search::{self, Field, Matcher, Query};
 use ruqoku_core::fuzzy;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{COMMANDS, Keys};
@@ -41,7 +43,11 @@ pub enum FinderKind {
 
 #[derive(Clone, Debug)]
 pub enum FinderEvent {
-    Open { item: ItemId, other_pane: bool },
+    Open {
+        item: ItemId,
+        range: Option<Range<Pos>>,
+        other_pane: bool,
+    },
     /// Run a command by its action name.
     Run(&'static str),
     Insert(Name),
@@ -55,6 +61,7 @@ pub enum FinderEvent {
 #[derive(Clone, PartialEq)]
 enum Target {
     Item(ItemId),
+    Line { item: ItemId, range: Range<Pos>, highlight: Range<usize> },
     Command(&'static str),
     Name(Name),
     Chosen(ItemId),
@@ -80,6 +87,7 @@ const MAX_ROWS: usize = 13;
 pub struct Finder {
     kind: FinderKind,
     entries: Vec<Entry>,
+    lines: Option<Task<()>>,
     shown: Vec<(usize, Vec<usize>)>,
     index: usize,
     project: Entity<ProjectModel>,
@@ -151,6 +159,7 @@ impl Finder {
         let mut f = Finder {
             kind,
             entries,
+            lines: None,
             shown: Vec::new(),
             index: 0,
             project: model,
@@ -213,7 +222,9 @@ impl Finder {
         cx.notify();
     }
 
-    fn filter(&mut self, cx: &App) {
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        self.lines = None;
+        self.entries.retain(|e| !matches!(e.target, Target::Line { .. }));
         let q = self.input.read(cx).value().to_string();
         self.shown = if self.kind == FinderKind::Names {
             self.names.look_up(&q).into_iter().map(|i| (i, Vec::new())).collect()
@@ -227,6 +238,58 @@ impl Finder {
                 .collect()
         };
         self.query = q;
+        if self.kind == FinderKind::Items && !self.query.trim().is_empty() {
+            self.find_lines(cx);
+        }
+    }
+
+    fn find_lines(&mut self, cx: &mut Context<Self>) {
+        const LIMIT: usize = 200;
+        let mut query = Query::literal(self.query.trim());
+        query.opts.fold_kana = true;
+        let Ok(matcher) = Matcher::new(&query) else { return };
+        let model = self.project.read(cx);
+        let mut jobs = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let Target::Item(id) = &entry.target else { return None };
+                if !model.project().is_document(id) {
+                    return None;
+                }
+                Some((entry.label.clone(), crate::search::text_source(model, id, &[Field::Text], cx)?))
+            })
+            .collect::<std::collections::VecDeque<_>>();
+        // Keep titles immediately usable. Dropping this task on the next
+        // keystroke discards its results and leaves at most one batch running.
+        self.lines = Some(cx.spawn(async move |this, cx| {
+            let mut remaining = LIMIT;
+            while !jobs.is_empty() && remaining > 0 {
+                let batch: Vec<_> = jobs.drain(..jobs.len().min(search::BATCH)).collect();
+                let matcher = matcher.clone();
+                let lines = cx.background_executor().spawn(async move {
+                    line_entries(batch, &matcher, remaining)
+                }).await;
+                remaining -= lines.len();
+                if !lines.is_empty()
+                    && this
+                        .update(cx, |this, cx| {
+                            for entry in lines {
+                                this.shown.push((this.entries.len(), Vec::new()));
+                                this.entries.push(entry);
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.lines = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn step(&mut self, d: isize, cx: &mut Context<Self>) {
@@ -241,7 +304,10 @@ impl Finder {
     fn confirm(&mut self, index: usize, other_pane: bool, cx: &mut Context<Self>) {
         let Some((i, _)) = self.shown.get(index) else { return };
         match &self.entries[*i].target {
-            Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
+            Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), range: None, other_pane }),
+            Target::Line { item, range, .. } => {
+                cx.emit(FinderEvent::Open { item: item.clone(), range: Some(range.clone()), other_pane })
+            }
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Name(n) => cx.emit(FinderEvent::Insert(n.clone())),
             Target::Chosen(id) => cx.emit(FinderEvent::Chosen(id.clone())),
@@ -257,9 +323,13 @@ impl Finder {
             let Some((i, hits)) = self.shown.get(row) else { break };
             let e = &self.entries[*i];
             let mut label = div().flex().min_w_0().truncate();
-            for (k, ch) in e.label.chars().enumerate() {
-                let s = div().child(ch.to_string());
-                label = label.child(if hits.contains(&k) { s.text_color(c.accent_text) } else { s });
+            if let Target::Line { highlight, .. } = &e.target {
+                label = label.child(crate::search::marked(e.label.clone(), highlight.clone(), &c));
+            } else {
+                for (k, ch) in e.label.chars().enumerate() {
+                    let s = div().child(ch.to_string());
+                    label = label.child(if hits.contains(&k) { s.text_color(c.accent_text) } else { s });
+                }
             }
             if !e.note.is_empty() {
                 label = label.child(div().pl_3().text_color(c.muted).child(e.note.clone()));
@@ -287,7 +357,12 @@ impl Finder {
                     .child(label)
                     .child(match &e.keys {
                         Some(keys) => widgets::key_caps(keys, platform, &c),
-                        None => div().flex_none().ui_small().text_color(c.muted).child(e.detail.clone()),
+                        None => div()
+                            .flex_none()
+                            .when(matches!(e.target, Target::Line { .. }), |d| d.max_w(px(230.)).truncate())
+                            .ui_small()
+                            .text_color(c.muted)
+                            .child(e.detail.clone()),
                     })
                     .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
                         this.confirm(row, ev.modifiers().alt, cx)
@@ -297,6 +372,31 @@ impl Finder {
         }
         out
     }
+}
+
+fn line_entries(batch: Vec<(String, search::TextSource)>, matcher: &Matcher, limit: usize) -> Vec<Entry> {
+    let mut lines = Vec::new();
+    for (title, source) in batch {
+        let (item, _) = source.read();
+        let Some(doc) = item.body else { continue };
+        for (i, p) in doc.paragraphs().iter().enumerate() {
+            let Some(r) = matcher.first_in(&p.text) else { continue };
+            let (label, highlight) = search::excerpt(&p.text, r.clone(), 12);
+            let range = Pos::new(i, r.start)..Pos::new(i, r.end);
+            lines.push(Entry {
+                target: Target::Line { item: item.id.clone(), range, highlight },
+                label,
+                detail: title.clone(),
+                note: String::new(),
+                keys: None,
+                search: String::new(),
+            });
+            if lines.len() == limit {
+                return lines;
+            }
+        }
+    }
+    lines
 }
 
 fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameIndex, cx: &mut App) -> Vec<Entry> {
@@ -457,7 +557,9 @@ impl Render for Finder {
                 .py_2()
                 .ui_body()
                 .text_color(c.muted)
-                .child(cx.t(if self.kind == FinderKind::Illustrations && self.entries.is_empty() {
+                .child(cx.t(if self.lines.is_some() {
+                    "search.searching"
+                } else if self.kind == FinderKind::Illustrations && self.entries.is_empty() {
                     "illustration.no_images"
                 } else {
                     "finder.nothing"

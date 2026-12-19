@@ -35,12 +35,9 @@ impl PreviewItem {
         let lines = plan
             .lines
             .iter()
-            .map(|l| PreviewLine {
-                field: l.field,
-                excerpt: l.excerpt.clone(),
-                old: l.highlight.clone(),
-                with: l.with.clone(),
-                tick: Tick::Item,
+            .map(|l| {
+                let (excerpt, old) = crate::search::single_row(&l.excerpt, l.highlight.clone());
+                PreviewLine { field: l.field, excerpt, old, with: l.with.replace('\n', "↵"), tick: Tick::Item }
             })
             .collect();
         PreviewItem { id, title, lines, checked: true }

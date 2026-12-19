@@ -15,6 +15,7 @@ use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent};
 use crate::scale::TypeScale;
+use crate::search::{HistoryField, history_input, remember, selection_query, track_history};
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
@@ -36,10 +37,12 @@ pub(super) struct FindBar {
 }
 
 impl FindBar {
-    fn new(window: &mut Window, cx: &mut Context<Pane>) -> Self {
+    fn new(project: &Entity<crate::project::ProjectModel>, window: &mut Window, cx: &mut Context<Pane>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx));
         let with = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
+            track_history(project, &query, false, cx),
+            track_history(project, &with, true, cx),
             widgets::placeholder(&query, "find.placeholder", window, cx),
             widgets::placeholder(&with, "find.with", window, cx),
             cx.subscribe_in(&query, window, |pane: &mut Pane, _, ev: &InputEvent, window, cx| match ev {
@@ -104,24 +107,32 @@ impl Pane {
         Some(e.update(cx, |e, cx| (e.current_match(cx), e.matches(cx).len())))
     }
 
-    /// The selected text when it lies within one paragraph.
+    /// A selection within one document, encoded for a single-line field.
     pub fn selected_phrase(&self, cx: &App) -> Option<String> {
         let e = self.editor()?.read(cx);
         let (src, sel) = e.selection().in_one()?;
         let (a, b) = (sel.start(), sel.end());
-        (a != b && a.para == b.para).then(|| e.source(src).read(cx).doc().para(a.para).text[a.off..b.off].to_string())
+        let doc = e.source(src).read(cx).doc();
+        selection_query((a.para..=b.para).map(|i| {
+            let line = &doc.para(i).text;
+            let start = if i == a.para { a.off } else { 0 };
+            let end = if i == b.para { b.off } else { line.len() };
+            &line[start..end]
+        }))
     }
 
     /// `Mod+F`, or `Mod+H` with the replace field. The bar
-    /// takes the selection as its query when it lies within one paragraph,
+    /// takes the selection as its query when it lies within one document,
     /// and its field takes focus with the query selected.
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         if self.find.is_none() {
-            self.find = Some(FindBar::new(window, cx));
+            self.find = Some(FindBar::new(&self.project, window, cx));
         }
-        let phrase = self.selected_phrase(cx);
         let sel = self.selection(cx);
+        let spans_lines = sel.is_some_and(|s| s.start().pos.para != s.end().pos.para);
+        let keep_query = replace && spans_lines && self.find_input().is_some_and(|q| !q.read(cx).value().is_empty());
+        let phrase = if keep_query { None } else { self.selected_phrase(cx) };
         let Some(bar) = &mut self.find else { return };
         bar.replacing |= replace;
         bar.linked = false;
@@ -131,7 +142,9 @@ impl Pane {
         if let Some(t) = &phrase {
             query.update(cx, |q, cx| q.set_value(t.clone(), window, cx));
         }
-        let field = if replace && !query.read(cx).value().is_empty() { with } else { query };
+        // A selection spanning paragraphs also commonly sets the scope for
+        // "Within selection". Keep the query selected so typing narrows it.
+        let field = if replace && !spans_lines && !query.read(cx).value().is_empty() { with } else { query };
         field.update(cx, |f, cx| {
             f.focus(window, cx);
             f.select_all(window, cx);
@@ -143,7 +156,7 @@ impl Pane {
     /// highlighted, and F3 goes on past the last match into the next item.
     pub fn find_linked(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
-            self.find = Some(FindBar::new(window, cx));
+            self.find = Some(FindBar::new(&self.project, window, cx));
         }
         let Some(bar) = &mut self.find else { return };
         bar.linked = true;
@@ -209,6 +222,7 @@ impl Pane {
             return self.open_find(false, window, cx);
         }
         let linked = bar.linked;
+        remember(&self.project, &bar.query, false, cx);
         let Some(e) = self.editor().cloned() else {
             if linked {
                 cx.emit(PaneEvent::FindBeyond { forward });
@@ -229,9 +243,9 @@ impl Pane {
     }
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.take().is_none() {
-            return;
-        }
+        let Some(bar) = self.find.take() else { return };
+        remember(&self.project, &bar.query, false, cx);
+        remember(&self.project, &bar.with, true, cx);
         if let Some(e) = self.editor() {
             e.update(cx, |e, cx| e.set_find(None, cx));
         }
@@ -244,6 +258,8 @@ impl Pane {
     pub fn replace_one(&mut self, cx: &mut Context<Self>) {
         let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
         let with = bar.with.read(cx).value().to_string();
+        remember(&self.project, &bar.query, false, cx);
+        remember(&self.project, &bar.with, true, cx);
         let skipped = e.update(cx, |e, cx| {
             let skipped = match e.current_match(cx) {
                 Some(i) => !e.replace_match(i, &with, cx) && e.matches(cx)[i].ruby.is_some(),
@@ -267,6 +283,8 @@ impl Pane {
         self.commit_composition(window, cx);
         let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
         let with = bar.with.read(cx).value().to_string();
+        remember(&self.project, &bar.query, false, cx);
+        remember(&self.project, &bar.with, true, cx);
         let docs = e.update(cx, |e, cx| e.replaceable(cx));
         for (src, _) in &docs {
             let (id, doc) = {
@@ -400,7 +418,13 @@ impl Pane {
                         cx,
                     ),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&bar.query).small()))
+            .child(div().flex_1().min_w_0().child(history_input(
+                &self.project,
+                &bar.query,
+                HistoryField::Query { regex: o.regex },
+                Input::new(&bar.query),
+                cx,
+            )))
             .child(options)
             .child(div().flex_none().min_w(px(64.0)).ui_small().when_some(status, |d, (s, color)| {
                 d.text_color(color).child(widgets::readout("find-status", s, alert))
@@ -418,7 +442,13 @@ impl Pane {
                 .items_center()
                 .gap_1()
                 .pl(px(26.0))
-                .child(div().flex_1().min_w_0().child(Input::new(&bar.with).small()))
+                .child(div().flex_1().min_w_0().child(history_input(
+                    &self.project,
+                    &bar.with,
+                    HistoryField::Replacement,
+                    Input::new(&bar.with),
+                    cx,
+                )))
                 .child(
                     widgets::button("find-replace")
                         .ghost()
