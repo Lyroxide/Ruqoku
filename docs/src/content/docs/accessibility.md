@@ -18,7 +18,7 @@ Other keys that help you move around:
 - In the cards view, the arrow keys move between cards and **Ctrl+Enter** opens one. **Enter** adds a new card after the selected one.
 - To move from the editor to the project tree, run a tree command such as **Next item** from the command palette. The keyboard goes to the tree, and the tree appears if it was hidden.
 - **Ctrl+Alt+Left**, **Ctrl+Alt+Right**, **Ctrl+Alt+Up** and **Ctrl+Alt+Down** move between panes.
-- **F1** opens this guide. Inside it, **Up** and **Down** in the list of topics change the topic. In the text, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll. **Esc** closes the guide.
+- **F1** opens this guide. On the chapter tabs, use **Left** and **Right** to change chapters or **Up** and **Down** to move through topics. In the article, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll. **Esc** clears a search or closes the guide if the search is empty.
 
 On Windows and Linux the menus are in the title bar. When a menu name has the focus, **Enter** or **Space** opens it. While a menu is open, **Left** and **Right** open the menu beside it, and **Esc** closes it. On macOS the menus are in the system's menu bar.
 

@@ -148,35 +148,12 @@ pub const SLIM_BAND: f32 = 29.0;
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
 
-/// The width of the guide's list of sections: the main window's
-/// sidebar's own, so its rows sit in from the edge as the tree's do.
-pub const SECTION_LIST_W: f32 = 240.0;
-
 /// How far each level of a hierarchy steps in, in the tree and the outline
 /// alike, so an item sits as deep in one as in the other.
 pub const INDENT: f32 = 14.0;
 
-/// The height of a row in every list: the tree, the collections, search
-/// results, the palette and the guide's sections, so a highlight is one
-/// size wherever it lands.
+/// The common row height for the tree, collections, search results and palette.
 pub const LIST_ROW: f32 = 28.0;
-
-/// The guide's list of sections, with one moving highlight behind them.
-pub fn section_list(selected: Option<usize>, c: &Chrome) -> Div {
-    div().relative().flex_none().flex().flex_col().when_some(selected, |list, index| {
-        list.child(
-            div()
-                .absolute()
-                .w_full()
-                .h(px(LIST_ROW))
-                .rounded(px(6.0))
-                .bg(c.selected)
-                .with_spring("section-highlight", crate::motion::selection(index as f32), |d, row| {
-                    d.top(px(row * LIST_ROW))
-                }),
-        )
-    })
-}
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
 /// reuses the cache.

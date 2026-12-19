@@ -297,16 +297,16 @@ These work in the command palette, quick open and the other lists you choose fro
 | Choose, in the next pane | **Alt+Enter** |
 | Close the list | **Esc** |
 
-## Settings
+## Settings and the user guide
 
-These work on the Settings page. While the search field holds text, the first **Esc** clears the search. See [Settings](../settings/).
+These work in [Settings](../settings/) and the [user guide](../getting-started/). While the search field holds text, the first **Esc** clears the search.
 
 | Command | Shortcut | macOS |
 |---|---|---|
-| Search settings | **Ctrl+F** |  |
-| Next settings tab | **Ctrl+Page Down**, **Ctrl+Tab** | **Control+Page Down**, **Control+Tab** |
-| Previous settings tab | **Ctrl+Page Up**, **Ctrl+Shift+Tab** | **Control+Page Up**, **Control+Shift+Tab** |
-| Close settings | **Esc** |  |
+| Search | **Ctrl+F** |  |
+| Next tab | **Ctrl+Page Down**, **Ctrl+Tab** | **Control+Page Down**, **Control+Tab** |
+| Previous tab | **Ctrl+Page Up**, **Ctrl+Shift+Tab** | **Control+Page Up**, **Control+Shift+Tab** |
+| Close | **Esc** |  |
 
 ## Ruby and note boxes
 

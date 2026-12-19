@@ -118,42 +118,20 @@ fn catalogue() -> &'static Catalogue {
     C.get_or_init(|| serde_norway::from_str(CATALOGUE).expect("translation catalogue is valid YAML"))
 }
 
-/// The initial language: Japanese when the system prefers it.
+/// Prefer Japanese anywhere in the system's list of UI languages.
 pub fn system_lang() -> Lang {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
-        if let Ok(v) = std::env::var(var) {
-            if v.is_empty() {
-                continue;
-            }
-            return if v.to_ascii_lowercase().starts_with("ja") { Lang::Ja } else { Lang::En };
-        }
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if let Some(l) = sys_locale() {
-        if l.to_ascii_lowercase().starts_with("ja") {
+    preferred_lang(sys_locale::get_locales())
+}
+
+fn preferred_lang(locales: impl IntoIterator<Item = impl AsRef<str>>) -> Lang {
+    for locale in locales {
+        let tag = locale.as_ref();
+        let language = tag.split_once('-').map_or(tag, |(language, _)| language);
+        if language.eq_ignore_ascii_case("ja") {
             return Lang::Ja;
         }
     }
     Lang::En
-}
-
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code, reason = "GetUserDefaultLocaleName has no safe wrapper")]
-fn sys_locale() -> Option<String> {
-    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-    let mut buf = [0u16; 85];
-    // SAFETY: `buf` is writable for `buf.len()` UTF-16 units, the length passed in.
-    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
-}
-
-#[cfg(target_os = "macos")]
-fn sys_locale() -> Option<String> {
-    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
-    s.split(['"', ',', '(', ')', '\n', ' '])
-        .find(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .map(str::to_string)
 }
 
 pub fn keys() -> impl Iterator<Item = &'static String> {
@@ -186,6 +164,14 @@ mod tests {
         for key in keys().filter_map(|k| k.strip_suffix(".one")) {
             assert!(catalogue().contains_key(key), "{key}.one has no plural");
         }
+    }
+
+    #[test]
+    fn japanese_wins_anywhere_in_the_preferred_languages() {
+        assert_eq!(preferred_lang(["en-US", "JA-JP"]), Lang::Ja);
+        assert_eq!(preferred_lang(["ja"]), Lang::Ja);
+        assert_eq!(preferred_lang(["fr", "jam", "en-JP"]), Lang::En);
+        assert_eq!(preferred_lang(std::iter::empty::<&str>()), Lang::En);
     }
 
     #[test]

@@ -41,7 +41,7 @@ The project settings are in the project's `project.ruqoku` file. See [The projec
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Interface language** | Shows menus, dialogs and this guide in **English** or **日本語**. The start screen has the same choice. Names a project already holds, such as **Manuscript**, stay as written. | The system's language: Japanese if the system uses Japanese, otherwise English |
+| **Interface language** | Sets the language of menus, dialogs and this guide. You can also choose **English** or **日本語** on the start screen. Names a project already holds, such as **Manuscript**, stay as written. | **Follow system**: Japanese if it appears anywhere in your system's preferred languages, otherwise English |
 | **Theme** | **Follow system**, **Light** or **Dark**, for the whole interface. | **Follow system** |
 | **Accent colour** | Colours buttons, selections, switches, focus rings, links and the manuscript grid on the start screen. The choices are **Blue**, **Indigo**, **Purple**, **Pink**, **Vermilion**, **Orange**, **Green** and **Teal**. | **Vermilion** |
 

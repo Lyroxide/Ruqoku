@@ -11,7 +11,7 @@ This guide writes shortcuts for Windows and Linux. On macOS, read **Ctrl** as **
 
 ## Choose your language
 
-The start screen opens in your system's language. Look to the right of the brush circle for **New project** and **Open project**. On your first visit, the cover of *Shiomachi Station* and **Try the sample** appear below these buttons. Later, **Try the sample** sits beside **Recent projects**.
+On first launch, Ruqoku opens in Japanese if Japanese is anywhere in your system's preferred languages. Otherwise it opens in English. Look to the right of the brush circle for **New project** and **Open project**. On your first visit, the cover of *Shiomachi Station* and **Try the sample** appear below these buttons. Later, **Try the sample** sits beside **Recent projects**.
 
 1. Look at the bottom right of the start screen. Next to a globe are **English** and **日本語**.
 2. Choose the language you want for the menus, buttons and messages. The start screen changes at once.
@@ -108,10 +108,12 @@ Typing `>` in the title bar's search field opens the same palette. **Ctrl+P** op
 
 ## Get help with F1
 
-1. Press **F1**. The help covers the window. Topics are on the left, and the page is on the right.
-2. Press **Up** and **Down** to choose a topic.
-3. Press **Tab** to move to the page, and **Page Up** and **Page Down** to scroll it.
-4. Press **Esc** or **F1**, or choose **Back** above the topics, to close the help.
+1. Press **F1** to open the guide across the window.
+2. Choose a chapter from the tabs at the top. If it has several topics, choose one above the article.
+3. Press **Ctrl+F** (**Command+F** on macOS) to search the whole guide. Choose a result or press **Enter** to open the first match.
+4. **Esc** clears a search, then closes the guide. **F1** and **Back** always close it.
+
+Inside an article, a vertical bar marks each new section. A thin line under a heading marks a subsection. Paragraphs have more space between them than lines within a paragraph.
 
 The help shows the pages of this guide in the interface language. It needs no internet connection. You can also open it with **Help > User guide**, or with **User guide** at the bottom left of the start screen.
 

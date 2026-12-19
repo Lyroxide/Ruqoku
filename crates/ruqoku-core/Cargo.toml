@@ -25,6 +25,7 @@ encoding_rs.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
 dirs.workspace = true
+sys-locale.workspace = true
 notify.workspace = true
 tracing.workspace = true
 libc.workspace = true

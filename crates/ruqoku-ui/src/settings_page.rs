@@ -36,6 +36,7 @@ use ruqoku_text::{
 };
 
 use crate::actions::*;
+use crate::page;
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::ProjectModel;
@@ -926,15 +927,6 @@ impl SettingsPage {
     /// A row's height at the least: a control's, with room above and below.
     pub(crate) const ROW_H: f32 = 56.0;
 
-    /// The widest the column of cards grows, and how far it and the header
-    /// keep from the window's sides.
-    const COLUMN_W: f32 = 800.0;
-    const MARGIN: f32 = 32.0;
-
-    /// A tab's height in the tab bar, and its width when it shows its icon
-    /// alone.
-    const TAB_H: f32 = 36.0;
-
     /// A text field at the page's size.
     pub(crate) fn field(state: &Entity<InputState>) -> Input {
         // A large field's text and padding, at the page's field height.
@@ -1303,7 +1295,8 @@ impl SettingsPage {
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
         let lang = cx.lang();
-        let langs: Vec<(Lang, String)> = Lang::ALL.iter().map(|l| (*l, l.native_name().to_string())).collect();
+        let mut langs = vec![(None, lang.t("theme.system"))];
+        langs.extend(Lang::ALL.map(|l| (Some(l), l.native_name().to_string())));
         let themes = vec![
             (ThemeChoice::System, lang.t("theme.system")),
             (ThemeChoice::Light, lang.t("theme.light")),
@@ -1348,7 +1341,7 @@ impl SettingsPage {
                     c,
                     "lang",
                     lang.t("settings.language"),
-                    Self::choice("lang", langs, lang, cx, |this, l, cx| this.set(cx, |s| s.language = Some(l))),
+                    Self::choice("lang", langs, s.language, cx, |this, l, cx| this.set(cx, |s| s.language = l)),
                     s.language != def.language,
                     cx,
                     |this, _, cx| this.set(cx, |s| s.language = None),
@@ -2599,101 +2592,8 @@ impl SettingsPage {
         }
     }
 
-    /// Whether every tab can show its name beside its icon in `room`.
-    fn tab_names_fit(names: &[String], room: f32, window: &mut Window, cx: &App) -> bool {
-        let mut font = crate::app::interface_font(cx);
-        // The chosen tab's name is bold, so measure every name as it.
-        font.weight = gpui_kit::FontWeight::BOLD;
-        let text = window.text_system().clone();
-        let gaps = 4.0 * (names.len().saturating_sub(1)) as f32;
-        // The track's padding and edge, and each tab's padding, icon and gap.
-        let mut width = 2.0 * 5.0 + gaps;
-        for name in names {
-            let run = gpui_kit::TextRun {
-                len: name.len(),
-                font: font.clone(),
-                color: gpui_kit::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = text.shape_line(SharedString::from(name.clone()), scale::PAGE, &[run], None);
-            width += line.width.as_f32() + 2.0 * 14.0 + 16.0 + 8.0;
-        }
-        width <= room
-    }
-
-    /// The bar of tabs: each a pill with its icon and name, or its icon
-    /// alone with the name in a tooltip where the names don't all fit. A
-    /// search lights none, as its results come from all of them.
-    fn tab_bar(&self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let names: Vec<String> = Category::ALL.iter().map(|k| lang.t(k.key())).collect();
-        let room = window.viewport_size().width.as_f32() - 2.0 * Self::MARGIN;
-        let named = Self::tab_names_fit(&names, room, window, cx);
-        let mut bar = div()
-            .id("settings-tabs")
-            .role(Role::TabList)
-            .aria_label(lang.t("settings.title"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .p_1()
-            .rounded_full()
-            .border_1()
-            .border_color(c.card_edge)
-            .bg(c.card);
-        for (i, (k, name)) in Category::ALL.into_iter().zip(names).enumerate() {
-            let sel = !searching && self.category == k;
-            let tip = name.clone();
-            // The name in bold, unseen, holds the tab at the width it takes
-            // when chosen, so choosing a tab doesn't shift the bar.
-            let label = div()
-                .relative()
-                .child(widgets::strong(div().ui_page().invisible()).child(name.clone()))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .justify_center()
-                        .map(|d| if sel { widgets::strong(d.ui_page()) } else { d.ui_page() })
-                        .child(name.clone()),
-                );
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("cat-{i}")))
-                    .debug_selector(move || format!("cat-{i}"))
-                    .role(Role::Tab)
-                    .aria_label(name)
-                    .aria_selected(sel)
-                    .h(px(Self::TAB_H))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .map(|d| if named { d.px(px(14.0)) } else { d.w(px(Self::TAB_H)) })
-                    .text_color(if sel { widgets::chosen_ink(&c) } else { widgets::offered_ink(&c) })
-                    .when(sel, |d| d.bg(c.selected))
-                    .when(!sel, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
-                    .child(k.icon())
-                    .when(named, |d| d.child(label))
-                    .when(!named, |d| d.tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show(k, window, cx))),
-            );
-        }
-        bar.into_any_element()
-    }
-
-    /// The fixed head of the page: Back and the search field over the tabs.
     fn header(&self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
-        let c = chrome(cx);
         let back = widgets::button("settings-back")
             .debug_selector(|| "settings-back".into())
             .ghost()
@@ -2703,45 +2603,15 @@ impl SettingsPage {
             .label(lang.t("common.back"))
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
             .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
-        // The keys that reach the field, at its end while it's empty.
-        let platform = widgets::key_platform(cx);
-        let keys = self
-            .search
-            .read(cx)
-            .value()
-            .is_empty()
-            .then(|| widgets::shortcut(cx, "ruqoku::FocusSettingsSearch"))
-            .flatten()
-            .map(|k| widgets::key_caps_sized(&k, platform, &c, 22.0));
-        let search = Input::new(&self.search)
-            .large()
-            .h(scale::PAGE_SEARCH)
-            .py_0()
-            .cleanable(true)
-            .prefix(Icon::new(IconName::Search).text_color(c.muted))
-            .when_some(keys, |i, keys| i.suffix(keys));
-        div()
-            .flex_none()
-            .px(px(Self::MARGIN))
-            .pt_4()
-            .pb_3()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(c.border)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(Self::COLUMN_W))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(back)
-                    .child(div().flex_1().min_w_0().child(search)),
-            )
-            .child(self.tab_bar(searching, window, cx))
+        let tabs = Category::ALL.into_iter().map(|k| page::Tab {
+            name: lang.t(k.key()),
+            icon: k.icon(),
+            selected: !searching && self.category == k,
+            focus: None,
+        }).collect();
+        let bar = page::tab_bar(lang.t("settings.title"), tabs,
+            |this, i, window, cx| this.show(Category::ALL[i], window, cx), window, cx);
+        page::header(back, &self.search, bar, cx)
     }
 
     /// One tab's matches under a search: the tab's name over its groups.
@@ -2821,7 +2691,7 @@ impl Render for SettingsPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(Self::MARGIN))
+            .px(px(page::MARGIN))
             .pt_6()
             .pb_12()
             .flex()
@@ -2830,7 +2700,7 @@ impl Render for SettingsPage {
             .child(crate::motion::rise(
                 div()
                     .w_full()
-                    .max_w(px(Self::COLUMN_W))
+                    .max_w(px(page::COLUMN_W))
                     .flex()
                     .flex_col()
                     .gap(px(if searching { 40.0 } else { 24.0 }))

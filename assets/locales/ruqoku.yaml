@@ -832,6 +832,16 @@ cmd.open_related: {en: "Related", ja: "関連"}
 cmd.show_foreshadowing: {en: "Foreshadowing in the project", ja: "作品の伏線"}
 cmd.about: {en: "About Ruqoku", ja: "鏤刻について"}
 cmd.guide: {en: "User guide", ja: "使い方ガイド"}
+guide.search: {en: "Search the guide", ja: "ガイドを検索"}
+guide.none: {en: "No matching topics", ja: "一致するトピックはありません"}
+guide.start: {en: "Start here", ja: "はじめに"}
+guide.write: {en: "Write", ja: "書く"}
+guide.plan: {en: "Plan", ja: "構想する"}
+guide.revise: {en: "Revise", ja: "推敲する"}
+guide.share: {en: "Share", ja: "取り込みと書き出し"}
+guide.work: {en: "Your work", ja: "作品の保管"}
+guide.customize: {en: "Customize", ja: "カスタマイズ"}
+guide.help: {en: "Help", ja: "ヘルプ"}
 
 # Where shortcuts apply
 scope.global: {en: "Everywhere", ja: "全体"}

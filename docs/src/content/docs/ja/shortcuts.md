@@ -297,16 +297,16 @@ macOSでは、エディタの次のショートカットが、CommandとOption�
 | 次のペインで決定 | **Alt+Enter** |
 | 一覧を閉じる | **Esc** |
 
-## 設定
+## 設定と使い方ガイド
 
-設定画面で働きます。検索欄に文字があるときは、最初の **Esc** で検索が消えます。[設定](../settings/)を参照してください。
+[設定](../settings/)と[使い方ガイド](../getting-started/)で使えます。検索欄に文字があるときは、最初の **Esc** で検索が消えます。
 
 | コマンド | ショートカット | macOS |
 |---|---|---|
-| 設定を検索 | **Ctrl+F** |  |
-| 次の設定タブ | **Ctrl+Page Down**、**Ctrl+Tab** | **Control+Page Down**、**Control+Tab** |
-| 前の設定タブ | **Ctrl+Page Up**、**Ctrl+Shift+Tab** | **Control+Page Up**、**Control+Shift+Tab** |
-| 設定を閉じる | **Esc** |  |
+| 検索 | **Ctrl+F** |  |
+| 次のタブ | **Ctrl+Page Down**、**Ctrl+Tab** | **Control+Page Down**、**Control+Tab** |
+| 前のタブ | **Ctrl+Page Up**、**Ctrl+Shift+Tab** | **Control+Page Up**、**Control+Shift+Tab** |
+| 閉じる | **Esc** |  |
 
 ## ルビ・メモの入力欄
 

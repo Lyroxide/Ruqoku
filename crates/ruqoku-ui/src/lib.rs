@@ -11,6 +11,7 @@ pub mod finder;
 pub mod focus;
 pub mod fonts_ui;
 mod guide;
+mod page;
 pub mod history_dialog;
 pub mod image_view;
 mod motion;

@@ -24,6 +24,9 @@ pub const TITLE: Pixels = px(16.0);
 /// A dialog's or a page's heading.
 pub const HEADING: Pixels = px(18.0);
 
+/// The title of a guide article, above its section headings.
+pub const ARTICLE_TITLE: Pixels = px(24.0);
+
 /// The height of every control, in a bar, a row or a form: a button, a
 /// field, a dropdown, a segmented control's track. A small button's and a
 /// small field's own height, so the controls set beside them match. Even,
