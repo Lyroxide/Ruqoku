@@ -1248,6 +1248,73 @@ fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn snapshot_all_episodes_marks_only_the_chosen_branch(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    let folder = p.create_item(ItemKind::Folder, "Second act", Place::LastIn(ms.clone())).unwrap();
+    let scene = p.create_item(ItemKind::Text, "Scene", Place::LastIn(folder.clone())).unwrap();
+    let nested = p.create_item(ItemKind::Text, "Aside", Place::LastIn(scene.clone())).unwrap();
+    let notes = p.create_item(ItemKind::Text, "Notes", Place::LastIn(p.manifest().research.clone())).unwrap();
+    p.set_meta(std::slice::from_ref(&nested), MetaChange::IncludeInExport(false)).unwrap();
+    p.set_meta(std::slice::from_ref(&nested), MetaChange::Locked(true)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+
+    let win = open(cx, &f.root);
+    win.open_item(cx, &scene);
+    win.type_text(cx, "未保存");
+    let draft = win.doc(cx, 0).read_with(cx, |m, _| m.doc().clone());
+    assert!(draft.plain_text().contains("未保存"));
+    for scope in [&folder, &ms] {
+        win.focus_tree(cx);
+        win.tree(cx).update(cx, |t, cx| t.select_only(scope, cx));
+        win.press(cx, "ctrl-shift-p");
+        win.type_text(cx, "Snapshot all episodes");
+        win.press(cx, "enter");
+    }
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let snapshots = p.snapshots(&scene);
+    let list = snapshots.list();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|s| s.title.contains("Second act")));
+    for s in &list {
+        assert_eq!(s.kind, SnapshotKind::Manual);
+        assert_eq!(snapshots.read(&s.id).unwrap(), draft);
+        assert!(p.snapshots(&nested).list().iter().any(|n| n.title == s.title));
+    }
+    assert_eq!(p.snapshots(&nested).list().len(), 2);
+    assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    for id in [&notes, &folder, &ms] {
+        assert!(p.snapshots(id).list().is_empty());
+    }
+}
+
+#[gpui::test]
+fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (ms, path) = win.project(cx).read_with(cx, |m, _| {
+        (m.project().manifest().manuscript.clone(), m.project().text_path(&f.b))
+    });
+    fs::rename(&path, path.with_extension("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, vec![ms])));
+    cx.run_until_parked();
+    win.ws.read_with(cx, |ws, cx| {
+        let last = ws.notices().read(cx).list().last().unwrap();
+        assert!(last.error);
+        assert!(last.text.contains("Skipped: 1"));
+        assert!(last.detail[0].0.starts_with("B:"));
+    });
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    assert!(p.snapshots(&f.b).list().is_empty());
+}
+
+#[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let tree = win.tree(cx);

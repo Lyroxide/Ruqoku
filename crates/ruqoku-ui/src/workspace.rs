@@ -1207,6 +1207,21 @@ impl Workspace {
     fn run_tree_command(&mut self, command: TreeCommand, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
+            TreeCommand::SnapshotAllEpisodes => {
+                let p = self.project.read(cx).project();
+                let batch = crate::tree::episode_folder(p, &items).and_then(|folder| {
+                    let mut ids = p.subtree(&folder.id);
+                    ids.retain(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Text));
+                    (!ids.is_empty()).then(|| (ids, display_title(folder, cx.lang())))
+                });
+                let Some((ids, name)) = batch else {
+                    self.notices.update(cx, |n, cx| n.text(cx.t("snapshot.choose_folder"), cx));
+                    return;
+                };
+                let time = cx.lang().format_timestamp(Timestamp::now());
+                let title = cx.t_args("snapshot.milestone", &[("folder", &name), ("time", &time)]);
+                self.take_snapshots(ids, &title, window, cx);
+            }
             TreeCommand::Merge => self.merge_items(items, window, cx),
             TreeCommand::CopyForPosting => self.open_chooser_for(Subject::Items(items), window, cx),
             TreeCommand::Export => self.open_export(Some(items), window, cx),

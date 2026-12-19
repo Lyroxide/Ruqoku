@@ -17,6 +17,12 @@ What the snapshot covers depends on where you are working:
 
 Folders have text of their own, so they can have snapshots too. Images, web pages and top-level folders can't.
 
+### Take a snapshot of every episode
+
+Before a rewrite, right-click **Manuscript** or a folder inside it and choose **Snapshot all episodes**. Ruqoku takes a manual snapshot of each episode under it, including nested episodes, locked episodes and those left out of export. It skips the folders' own text. Use **Take snapshot** for that text.
+
+The snapshots share a title with the folder name, date and time. Find that title in each episode's **Snapshots** tab to compare or restore the episodes one at a time. If Ruqoku can't read an episode, it reports the skipped count and keeps the snapshots of the others.
+
 ### Give a snapshot a title
 
 A title helps you find the version later, for example *Before the new ending*.

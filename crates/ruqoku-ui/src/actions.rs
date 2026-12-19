@@ -97,6 +97,7 @@ gpui_kit::actions!(
         Merge,
         TakeSnapshot,
         TakeSnapshotTitled,
+        SnapshotAllEpisodes,
         NextChange,
         PreviousChange,
         OtherVersion,

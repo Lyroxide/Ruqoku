@@ -23,7 +23,7 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, TemplateDefault,
+    DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, TemplateDefault,
     display_title,
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
@@ -42,6 +42,7 @@ use crate::widgets::{self, IconButton, act};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeCommand {
     Snapshot,
+    SnapshotAllEpisodes,
     Merge,
     CopyForPosting,
     Export,
@@ -1643,6 +1644,8 @@ fn context_menu(
         .cloned()
         .collect();
     let subtree = with_descendants(p, &targets);
+    let episodes = episode_folder(p, &targets)
+        .map(|_| subtree.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Text)));
     let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
     let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
@@ -1817,6 +1820,13 @@ fn context_menu(
                 }
             }));
     }
+    if let Some(has_episodes) = episodes {
+        menu = menu.item(
+            widgets::menu_item(lang.t("cmd.snapshot_all_episodes"), "ruqoku::SnapshotAllEpisodes", cx)
+                .disabled(!has_episodes)
+                .on_click(emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, targets.clone()))),
+        );
+    }
     if opens && !panes.is_empty() {
         let (tree3, ids3) = (tree.clone(), targets.clone());
         let new_pane = (panes.len() < MAX_PANES).then(|| lang.t("tree.open_in_new_pane"));
@@ -1931,6 +1941,12 @@ pub fn names_change(p: &Project, items: &[ItemId]) -> Option<bool> {
     (!items.is_empty() && items.iter().all(markable)).then(|| !items.iter().all(marked))
 }
 
+pub(crate) fn episode_folder<'a>(p: &'a Project, ids: &[ItemId]) -> Option<&'a Item> {
+    let [id] = ids else { return None };
+    let item = p.item(id)?;
+    (matches!(item.kind, ItemKind::Root | ItemKind::Folder) && p.in_manuscript(id)).then_some(item)
+}
+
 fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {
     let mut seen = HashSet::new();
     ids.iter().flat_map(|id| p.subtree(id)).filter(|d| p.is_document(d) && seen.insert(d.clone())).collect()
@@ -2036,6 +2052,9 @@ impl Render for TreeView {
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|this, _: &SnapshotAllEpisodes, _, cx| {
+                cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, this.selection(cx)));
+            }))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
                 if let Some(s) = this.cursor.clone() {
                     this.start_rename(&s, window, cx);

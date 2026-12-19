@@ -789,6 +789,7 @@ cmd.split_with_title: {en: "Split with selection as title", ja: "選択範囲を
 cmd.merge: {en: "Merge documents", ja: "文書を結合"}
 cmd.take_snapshot: {en: "Take snapshot", ja: "スナップショットを撮る"}
 cmd.take_snapshot_titled: {en: "Take snapshot with title", ja: "題を付けてスナップショットを撮る"}
+cmd.snapshot_all_episodes: {en: "Snapshot all episodes", ja: "全話のスナップショットを撮る"}
 cmd.next_change: {en: "Next change", ja: "次の変更箇所"}
 cmd.previous_change: {en: "Previous change", ja: "前の変更箇所"}
 cmd.other_version: {en: "Go to the other version", ja: "もう一方の版へ移る"}
@@ -882,6 +883,9 @@ split.new_title: {en: "{title} 2", ja: "{title} 2"}
 split.need_selection: {en: "Select the text to use as the title", ja: "題名にする文字列を選択してください"}
 merge.done: {en: "Merged {n} documents", ja: "{n}件の文書を結合しました"}
 snapshot.taken: {en: "Snapshot taken", ja: "スナップショットを撮りました"}
+snapshot.milestone: {en: "{folder} · {time}", ja: "{folder}（{time}）"}
+snapshot.choose_folder: {en: "Select Manuscript or a folder in it that contains episodes.", ja: "「原稿」か、その中の話があるフォルダを選んでください。"}
+snapshot.skipped: {en: "Snapshots queued: {taken}. Skipped: {skipped}.", ja: "スナップショットを{taken}件受け付け、{skipped}件を飛ばしました。"}
 finder.items: {en: "Search titles and text…", ja: "タイトルと本文を検索…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}

@@ -139,6 +139,7 @@ Right-click a row to see what you can do with it. The menu shows only what appli
 | **Add to collection** | Adds the items to a manual collection, or to a **New manual collection…** |
 | **Exclude from export with descendants**, **Include in export with descendants** | Sets whether export uses these documents |
 | **Take snapshot**, **Take snapshot with title** | Saves a copy of the text, as [Snapshots and compare](../snapshots/) describes |
+| **Snapshot all episodes** | On **Manuscript** or a folder inside it, saves a [snapshot](../snapshots/) of each episode underneath it |
 | **Open in** | Opens the items in a chosen pane or a **New pane** |
 | **Open as continuous view**, **Open in cards view**, **Open in outline view** | Opens the items in that view |
 | **Copy for posting…**, **Export…** | Sends the items out, as [Copying and exporting](../export/) describes |
