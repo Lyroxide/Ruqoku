@@ -148,6 +148,7 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
+    pub(crate) backups: ruqoku_core::project::backup::Source,
     names: Arc<NameIndex>,
     docs: HashMap<ItemId, Entity<DocModel>>,
     counts: CountCache,
@@ -267,6 +268,7 @@ impl ProjectModel {
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
             names: Arc::new(NameIndex::build(&project)),
+            backups: ruqoku_core::project::backup::Source::new(&project),
             project,
             docs: HashMap::new(),
             counts: CountCache::default(),

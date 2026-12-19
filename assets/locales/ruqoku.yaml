@@ -287,6 +287,22 @@ project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
 quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
 quit.discard: {en: "Close without saving", ja: "保存せずに閉じる"}
+backup.title: {en: "Backups for this project", ja: "このプロジェクトのバックアップ"}
+backup.schedule: {en: "Automatic backups", ja: "自動バックアップ"}
+backup.off: {en: "Off", ja: "オフ"}
+backup.on_close: {en: "On close", ja: "閉じるとき"}
+backup.folder: {en: "Backup folder", ja: "バックアップ先"}
+backup.choose: {en: "Choose folder…", ja: "フォルダを選択…"}
+backup.keep: {en: "Backups to keep", ja: "残すバックアップの数"}
+backup.outside: {en: "Choose a backup folder outside this project.", ja: "プロジェクトの外にあるフォルダを選んでください。"}
+backup.unsafe: {en: "Can't back up through a link or unsupported path: {path}", ja: "リンクまたは扱えないパスのためバックアップできません：{path}"}
+backup.changed: {en: "The project changed during backup.", ja: "バックアップ中にプロジェクトが変更されました。"}
+backup.manifest: {en: "The project file is missing, damaged or belongs to another project.", ja: "プロジェクトファイルがないか、壊れているか、別のプロジェクトのものです。"}
+backup.working: {en: "Backing up the project…", ja: "プロジェクトをバックアップしています…"}
+backup.failed: {en: "The project was saved, but the backup failed.", ja: "プロジェクトは保存されましたが、バックアップに失敗しました。"}
+backup.cleanup: {en: "The backup was saved, but some old backups could not be removed.", ja: "バックアップは保存されましたが、古いバックアップの一部を削除できませんでした。"}
+backup.retry: {en: "Retry", ja: "再試行"}
+backup.skip: {en: "Close without backup", ja: "バックアップせずに閉じる"}
 
 # Saving
 save.saved: {en: "Saved", ja: "保存済み"}

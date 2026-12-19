@@ -1,6 +1,7 @@
 //! Application settings, stored as `settings.toml` in the configuration
 //! folder, and the application folders.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use crate::doc::ExplicitMark;
 use crate::font::FamilyId;
 use crate::i18n::Lang;
 use crate::project::WritingMode;
+use crate::project::backup::BackupSettings;
 use crate::text::Strictness;
 
 pub mod paths {
@@ -413,6 +415,8 @@ pub struct AppSettings {
     pub snapshot_daily: bool,
     /// How many automatic snapshots each document keeps.
     pub snapshot_limit: u32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backups: BTreeMap<String, BackupSettings>,
     /// Show a one-time notice when a target is reached.
     pub notify_target: bool,
     /// Local hour (0–23) when a writing day begins.
@@ -459,6 +463,7 @@ impl Default for AppSettings {
             cards_direction: GridDirection::LeftToRight,
             snapshot_daily: false,
             snapshot_limit: 20,
+            backups: BTreeMap::new(),
             notify_target: true,
             day_start_hour: 4,
             restart_session_on_day_change: false,
@@ -513,6 +518,9 @@ impl AppSettings {
         self.horizontal = self.horizontal.clamped();
         self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
         self.snapshot_limit = self.snapshot_limit.clamp(SNAPSHOT_LIMIT.0, SNAPSHOT_LIMIT.1);
+        for backup in self.backups.values_mut() {
+            backup.keep = backup.keep.clamp(1, BackupSettings::MAX_KEEP);
+        }
         self.day_start_hour = self.day_start_hour.clamp(DAY_START_HOUR.0, DAY_START_HOUR.1);
         self.reading_speed = self.reading_speed.clamp(READING_SPEED.0, READING_SPEED.1);
         self

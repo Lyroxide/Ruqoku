@@ -48,6 +48,7 @@ use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton};
 
 mod about;
+mod backups;
 mod fonts;
 mod presets;
 
@@ -1397,6 +1398,7 @@ impl SettingsPage {
             Group::titled("inspector.snapshots", snapshots),
         ]
         .into_iter()
+        .chain(self.backup_group(c, &s, cx))
         .chain(self.about_groups(c, cx))
         .collect()
     }

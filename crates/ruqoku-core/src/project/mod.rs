@@ -6,6 +6,7 @@
 //! its [`SaveQueue`] on a background thread, and bodies are
 //! read through a [`BodyFile`], which any thread can read.
 
+pub mod backup;
 mod commands;
 mod custom;
 mod images;

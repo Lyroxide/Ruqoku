@@ -12,6 +12,7 @@ use gpui_kit::{
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
+use ruqoku_core::project::backup::Schedule;
 use ruqoku_core::project::{ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, SaveStatus};
@@ -39,13 +40,18 @@ enum Screen {
 
 type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)>;
 
+enum Closing {
+    Saving(Then),
+    BackingUp,
+}
+
 pub struct RuqokuApp {
     screen: Screen,
     settings: Option<Entity<SettingsPage>>,
     guide: Option<Entity<crate::guide::Guide>>,
     focus: FocusHandle,
     discard_ok: bool,
-    after_flush: Option<Then>,
+    closing: Option<Closing>,
     placed: Option<PathBuf>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
@@ -80,7 +86,7 @@ impl RuqokuApp {
             guide: None,
             focus: cx.focus_handle(),
             discard_ok: false,
-            after_flush: None,
+            closing: None,
             placed: reopen.as_deref().and_then(Project::resolve),
             _subs: Vec::new(),
             screen_subs: Vec::new(),
@@ -300,15 +306,16 @@ impl RuqokuApp {
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
+        if self.closing.is_some() {
+            return;
+        }
         if let Some(page) = self.settings.clone() {
             page.update(cx, |p, cx| p.commit_pending(window, cx));
         }
         if self.discard_ok {
             return then(self, window, cx);
         }
-        if self.after_flush.replace(Box::new(then)).is_some() {
-            return;
-        }
+        self.closing = Some(Closing::Saving(Box::new(then)));
         let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
         cx.spawn_in(window, async move |this, cx| {
             let r = flush.await;
@@ -324,11 +331,11 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(then) = self.after_flush.take() else { return };
+        let Some(Closing::Saving(then)) = self.closing.take() else { return };
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
         match r {
             Ok(()) => match ws.read(cx).queue(cx).status() {
-                SaveStatus::Saved => then(self, window, cx),
+                SaveStatus::Saved => self.backup_then(ws, then, window, cx),
                 SaveStatus::Conflict(path) => {
                     self.guide = None;
                     self.settings = None;
@@ -343,6 +350,64 @@ impl RuqokuApp {
             },
             Err(failures) => self.ask_failing(ws, &failures, then, window, cx),
         }
+    }
+
+    fn backup_then(&mut self, ws: &Entity<Workspace>, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let source = &ws.read(cx).project().read(cx).backups;
+        let settings = &cx.global::<EditorConfig>().settings().backups;
+        let Some(config) = settings.get(source.key()).filter(|b| b.schedule == Schedule::OnClose) else {
+            return then(self, window, cx);
+        };
+        let (source, config) = (source.clone(), config.clone());
+        let folder = source.directory(&config.folder);
+        let queue = ws.read(cx).queue(cx);
+        let version = queue.version();
+        self.closing = Some(Closing::BackingUp);
+        self.focus.focus(window, cx);
+        cx.notify();
+        let work = cx.background_spawn(async move { source.write(&config) });
+        cx.spawn_in(window, async move |this, cx| {
+            enum Decision { Close, Retry, Cancel }
+            let decision = match work.await {
+                Ok(saved) => {
+                    if let Some(error) = saved.cleanup_error {
+                        let Ok(rx) = this.update_in(cx, |_, window, cx| {
+                            let detail = format!("{}\n{error}", folder.display());
+                            let ok = PromptButton::ok(cx.t("common.ok"));
+                            window.prompt(PromptLevel::Warning, &cx.t("backup.cleanup"), Some(&detail), &[ok], cx)
+                        }) else { return };
+                        let _ = rx.await;
+                    }
+                    Decision::Close
+                }
+                Err(error) => {
+                    let Ok(rx) = this.update_in(cx, |_, window, cx| {
+                        let detail = format!("{}\n{}", folder.display(), error.message(cx.lang()));
+                        let buttons = [
+                            PromptButton::new(cx.t("backup.retry")),
+                            PromptButton::new(cx.t("backup.skip")),
+                            PromptButton::cancel(cx.t("common.cancel")),
+                        ];
+                        window.prompt(PromptLevel::Warning, &cx.t("backup.failed"), Some(&detail), &buttons, cx)
+                    }) else { return };
+                    match rx.await {
+                        Ok(0) => Decision::Retry,
+                        Ok(1) => Decision::Close,
+                        _ => Decision::Cancel,
+                    }
+                }
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.closing = None;
+                cx.notify();
+                match decision {
+                    Decision::Close if queue.version() == version => then(app, window, cx),
+                    Decision::Close | Decision::Retry => app.flush_then(then, window, cx),
+                    Decision::Cancel => app.restore_focus(window, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn ask_failing(
@@ -567,6 +632,19 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.closing, Some(Closing::BackingUp)) {
+            let c = theme::chrome(cx);
+            return div()
+                .track_focus(&self.focus)
+                .size_full()
+                .bg(c.bg)
+                .text_color(c.fg)
+                .font(interface_font(cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(cx.t("backup.working"));
+        }
         let (screen, content) = match (&self.guide, &self.settings, &self.screen) {
             (Some(g), _, _) => (g.entity_id(), g.clone().into_any_element()),
             (_, Some(s), _) => (s.entity_id(), s.clone().into_any_element()),
@@ -1089,6 +1167,49 @@ mod tests {
         assert!(about.top().as_f32() >= 0.0 && about.bottom().as_f32() <= 600.0, "About is in view at {about:?}");
         let language = vcx.debug_bounds("row-lang").expect("the language row is drawn");
         assert!(language.bottom().as_f32() <= 0.0, "the page scrolled past the settings over About to {language:?}");
+    }
+
+    #[gpui_kit::test]
+    fn failed_backup_can_cancel_then_retry_close_once(cx: &mut gpui_kit::TestAppContext) {
+        use ruqoku_core::project::backup::{BackupSettings, Source};
+        use ruqoku_core::project::{Template, WritingMode};
+        let temp = tempfile::tempdir().unwrap();
+        let root = Project::create(temp.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+        let project = Project::open_unlocked(&root, Lang::En).unwrap();
+        let source = Source::new(&project);
+        let folder = temp.path().canonicalize().unwrap().join("drive");
+        let config = BackupSettings { folder: folder.clone(), schedule: Schedule::OnClose, keep: 7 };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install_interface_font(cx);
+            let mut settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
+            settings.backups.insert(source.key().to_owned(), config);
+            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+            keymap::install_defaults(cx);
+        });
+        let window = cx.open_window(size(px(1000.), px(800.)), move |window, cx| {
+            let mut app = RuqokuApp::new(None, window, cx);
+            app.screen = Screen::Project(cx.new(|cx| Workspace::new(project, window, cx)));
+            app
+        });
+        let close = |cx: &mut gpui_kit::TestAppContext| {
+            window.update(cx, |app, w, cx| {
+                assert!(!app.should_close(w, cx));
+                assert!(!app.should_close(w, cx));
+            }).unwrap();
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+        };
+        close(cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(window.update(cx, |app, _, _| app.workspace().is_some()).unwrap());
+        close(cx);
+        std::fs::create_dir(&folder).unwrap();
+        cx.simulate_prompt_answer("Retry");
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert_eq!(std::fs::read_dir(source.directory(&folder)).unwrap().count(), 1);
     }
 
     /// The title bar's close button closes the window as the compositor's

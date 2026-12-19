@@ -1298,7 +1298,7 @@ fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
     let (ms, path) = win.project(cx).read_with(cx, |m, _| {
         (m.project().manifest().manuscript.clone(), m.project().text_path(&f.b))
     });
-    fs::rename(&path, path.with_extension("original")).unwrap();
+    ruqoku_core::fsx::remove_durable(&path).unwrap();
     fs::create_dir(&path).unwrap();
     win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, vec![ms])));
     cx.run_until_parked();
@@ -9082,6 +9082,52 @@ impl Win {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| p.editor().and_then(|e| e.read(cx).look().map(|l| l.line_length)))
     }
+}
+
+#[gpui::test]
+fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestAppContext) {
+    use ruqoku_core::project::backup::{Schedule, Source};
+    let (f, win) = start(cx);
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("settings.toml");
+    let (files, _) = AppFiles::load(path.clone(), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx);
+    let source = project.read_with(cx, |m, _| Source::new(m.project()));
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let read = |cx: &mut TestAppContext| {
+        flush_app_files(cx);
+        AppSettings::load_from(&path).0.backups.remove(source.key())
+    };
+    assert!(read(cx).is_none());
+    sw.click_on(cx, "backup-schedule-1");
+    let inside = f.root.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![inside]));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert!(read(cx).is_none());
+    sw.click_on(cx, "backup-schedule-1");
+    let chosen = config.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let initial = read(cx).unwrap();
+    assert_eq!(initial.folder, config.path().canonicalize().unwrap());
+    assert_eq!((initial.schedule, initial.keep), (Schedule::OnClose, 7));
+    sw.click_on(cx, "backup-keep-minus");
+    sw.click_on(cx, "backup-schedule-0");
+    let changed = read(cx).unwrap();
+    assert_eq!((changed.schedule, changed.keep), (Schedule::Off, 6));
+    assert!(!fs::read_to_string(f.root.join("project.ruqoku")).unwrap().contains(source.key()));
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
 }
 
 #[gpui::test]
