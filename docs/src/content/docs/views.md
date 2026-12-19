@@ -52,7 +52,11 @@ Cards show the items inside a folder as index cards, in tree order. Use them to 
 
 An untouched built-in [document template](../project-tree/) leaves the card's text preview empty rather than showing the sheet headings. A synopsis still appears as usual.
 
-Each card has the item's title, its synopsis, its label and keywords, its character count and its status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture.
+By default, each card shows the item's title, synopsis, label, keywords, character count and status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture.
+
+Choose **Layout > Card fields** to hide the label, keywords, status or **Characters**, or to show custom fields such as *Location*. Hiding the label also hides its colour. Hiding the count hides the target bar. These choices apply to every Cards pane in this project.
+
+Custom values share one line in project settings order. Rest the pointer on it to read the whole line. Empty fields and unchecked boxes stay off the card. To change a value, use the [inspector](../planning/) or Outline.
 
 If you select several items in the tree and open Cards, you see those items grouped under their folders. You can't reorder or add cards in that case. A collection shows its members as cards. See [Planning](../planning/) for synopses, labels, keywords and collections.
 

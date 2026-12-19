@@ -1045,6 +1045,8 @@ cards.arrangement_lanes: {en: "Lanes", ja: "レーン"}
 cards.arrangement_freeform: {en: "Freeform", ja: "自由配置"}
 cards.aspect: {en: "Aspect ratio", ja: "縦横比"}
 cards.spacing: {en: "Spacing", ja: "間隔"}
+cards.fields: {en: "Card fields", ja: "カードの表示項目"}
+cards.field_value: {en: "{field}: {value}", ja: "{field}：{value}"}
 cards.edit_synopsis: {en: "Edit synopsis", ja: "あらすじを編集"}
 cards.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 cards.unassigned: {en: "Unassigned", ja: "未設定"}

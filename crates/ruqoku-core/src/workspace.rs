@@ -115,6 +115,10 @@ fn is_default_cards(c: &crate::cards::CardsLayout) -> bool {
     *c == crate::cards::CardsLayout::default()
 }
 
+fn is_default_card_face(face: &crate::cards::CardFace) -> bool {
+    *face == crate::cards::CardFace::default()
+}
+
 fn is_default_outline(o: &crate::outline::OutlineConfig) -> bool {
     *o == crate::outline::OutlineConfig::default()
 }
@@ -220,6 +224,8 @@ pub struct WorkspaceState {
     /// Per-project layout settings for the Cards view.
     #[serde(default, skip_serializing_if = "is_default_cards")]
     pub cards: crate::cards::CardsLayout,
+    #[serde(default, skip_serializing_if = "is_default_card_face")]
+    pub card_face: crate::cards::CardFace,
     /// Per-project column configuration for the Outline view.
     #[serde(default, skip_serializing_if = "is_default_outline")]
     pub outline: crate::outline::OutlineConfig,
@@ -291,6 +297,7 @@ impl Default for WorkspaceState {
             compare: None,
             views: HashMap::new(),
             cards: crate::cards::CardsLayout::default(),
+            card_face: crate::cards::CardFace::default(),
             outline: crate::outline::OutlineConfig::default(),
         }
     }
@@ -468,6 +475,24 @@ mod tests {
         let ws = WorkspaceState { cards: custom_cards, ..WorkspaceState::default() };
         let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
         assert_eq!(ws_back.cards, custom_cards);
+    }
+
+    #[test]
+    fn card_fields_are_optional_and_an_empty_face_stays_empty() {
+        use crate::cards::CardField;
+
+        let mut ws = WorkspaceState::default();
+        assert!(!String::from_utf8(ws.to_bytes()).unwrap().contains("card_face"));
+        for field in CardField::BUILTINS {
+            assert!(ws.card_face.shows(&field));
+            ws.card_face.toggle(field);
+        }
+        let back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
+        assert_eq!(back.card_face, ws.card_face);
+
+        let json = r#"{"card_face":["label","custom:pov","label","later","custom:"]}"#;
+        let back: WorkspaceState = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&back.card_face).unwrap(), r#"["label","custom:pov"]"#);
     }
 
     #[test]

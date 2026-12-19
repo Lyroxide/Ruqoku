@@ -1,5 +1,9 @@
 //! Pure layout, geometry, navigation and selection helpers for the Cards view.
 
+mod face;
+
+pub use face::{CardFace, CardField};
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};

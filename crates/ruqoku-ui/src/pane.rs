@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{
-    CARD_WIDTH, CardArrangement, CardAspect, CardSpacing, CardsBoardState, CardsLayout, LaneField, LanesConfig,
+    CARD_WIDTH, CardArrangement, CardAspect, CardFace, CardField, CardSpacing, CardsBoardState, CardsLayout,
+    LaneField, LanesConfig,
 };
 use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::count::{self, Counts};
@@ -29,7 +30,7 @@ use ruqoku_core::project::{
     CustomFieldKind, ItemId, ItemKind, MetaChange, Project, SnapshotId, WritingMode, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
-use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind};
+use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind, WorkspaceState};
 use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Meant, Translate, ViewSelection};
 
 use crate::actions::{CloseFind, LookUpName, OpenNamePage};
@@ -71,6 +72,7 @@ pub enum PaneEvent {
     Follow(ruqoku_core::comments::Target),
     /// Per-project Cards grid settings changed.
     CardsLayoutChanged(CardsLayout),
+    ToggleCardField(CardField),
     /// Per-project Outline column settings changed.
     OutlineConfigChanged(OutlineConfig),
     /// The find bar, opened from project search, went past the last match
@@ -188,6 +190,7 @@ pub struct Pane {
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
     cards_layout: CardsLayout,
+    card_face: CardFace,
     cards_board: CardsBoardState,
     outline_config: OutlineConfig,
     open_in_other: bool,
@@ -231,8 +234,7 @@ impl Pane {
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
         state: &PaneState,
-        cards_layout: CardsLayout,
-        outline_config: OutlineConfig,
+        workspace: &WorkspaceState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -271,7 +273,7 @@ impl Pane {
                 _ => {}
             }),
         ];
-        let outline_config = outline_config.sanitized_for(&project.read(cx).project().manifest().custom_fields);
+        let outline_config = workspace.outline.sanitized_for(&project.read(cx).project().manifest().custom_fields);
         Pane {
             project,
             notices,
@@ -288,7 +290,8 @@ impl Pane {
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
-            cards_layout: cards_layout.clamped(),
+            cards_layout: workspace.cards.clamped(),
+            card_face: workspace.card_face.clone(),
             cards_board: CardsBoardState {
                 arrangement: state.cards_arrangement.unwrap_or_default(),
                 lanes: state.cards_lanes.clone().unwrap_or_default(),
@@ -545,6 +548,14 @@ impl Pane {
         self.cards_layout = clamped;
         if let PaneContent::Cards { view, .. } = &self.content {
             view.update(cx, |v, cx| v.set_layout(clamped, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_card_face(&mut self, face: &CardFace, cx: &mut Context<Self>) {
+        self.card_face.clone_from(face);
+        if let Some(view) = self.cards() {
+            view.update(cx, |v, cx| v.set_face(face, cx));
         }
         cx.notify();
     }
@@ -885,7 +896,8 @@ impl Pane {
         let notices = self.notices.clone();
         let layout = self.cards_layout;
         let board = self.cards_board.clone();
-        let view = cx.new(|cx| CardsView::new(project, notices, subject.clone(), layout, board, select, cx));
+        let face = self.card_face.clone();
+        let view = cx.new(|cx| CardsView::new(project, notices, subject.clone(), layout, face, board, select, cx));
         self.content_subs = vec![
             cx.subscribe_in(&view, window, |this: &mut Self, view, ev: &CardsEvent, window, cx| match ev {
                 CardsEvent::SelectionChanged => {
@@ -2874,6 +2886,7 @@ impl Pane {
             widgets::tool("cards-options")
                 .child(
                     div()
+                        .debug_selector(|| "cards-options".into())
                         .flex()
                         .items_center()
                         .gap_1p5()
@@ -2883,7 +2896,7 @@ impl Pane {
                 )
                 .dropdown_caret(true)
                 .accessibility_label(lang.t("cards.options"))
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu(move |mut menu, window, cx| {
                     for (arr, label) in &arr_labels {
                         let arr = *arr;
                         let w = weak.clone();
@@ -2895,6 +2908,32 @@ impl Pane {
                                 }),
                         );
                     }
+                    let pane = weak.clone();
+                    menu = menu.separator().submenu(lang.t("cards.fields"), window, cx, move |mut sub, _, cx| {
+                        use ruqoku_core::outline::OutlineColumn;
+                        let Some(view) = pane.upgrade() else { return sub };
+                        let p = view.read(cx);
+                        let m = p.project.read(cx).project().manifest();
+                        let item = |field: CardField, label: String| {
+                            PopupMenuItem::new(label)
+                                .checked(p.card_face.shows(&field))
+                                .on_click(widgets::act(&pane, move |_, _, cx| {
+                                    cx.emit(PaneEvent::ToggleCardField(field.clone()));
+                                }))
+                        };
+                        sub = sub
+                            .item(item(CardField::Label, outline::column_title(&OutlineColumn::Label, m, lang)))
+                            .item(item(CardField::Keywords, lang.t("field.keywords")))
+                            .item(item(CardField::Status, outline::column_title(&OutlineColumn::Status, m, lang)))
+                            .item(item(CardField::Count, lang.t("inspector.chars_own")));
+                        if !m.custom_fields.is_empty() {
+                            sub = sub.separator();
+                            for field in &m.custom_fields {
+                                sub = sub.item(item(CardField::Custom(field.id.clone()), field.name.clone()));
+                            }
+                        }
+                        sub.scrollable(true)
+                    });
                     menu = menu.separator().label(aspect_heading.clone());
                     for aspect in CardAspect::ALL {
                         let w = weak.clone();

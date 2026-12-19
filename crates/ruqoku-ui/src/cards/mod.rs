@@ -16,7 +16,7 @@ use gpui_kit::{
     Styled, StyledImage, Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, CardArrangement, CardsBoardState, CardsLayout, GridMove};
+use ruqoku_core::cards::{self, CardArrangement, CardFace, CardField, CardsBoardState, CardsLayout, GridMove};
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
@@ -142,6 +142,7 @@ pub struct CardsView {
     runs: Vec<(Option<ItemId>, usize)>,
     cards_at: Option<u64>,
     layout: CardsLayout,
+    face: CardFace,
     board: CardsBoardState,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
@@ -177,6 +178,7 @@ impl CardsView {
         notices: Entity<Notices>,
         subject: Subject,
         layout: CardsLayout,
+        face: CardFace,
         board: CardsBoardState,
         initial_selection: Option<ItemId>,
         cx: &mut Context<Self>,
@@ -201,6 +203,7 @@ impl CardsView {
             runs: Vec::new(),
             cards_at: None,
             layout: layout.clamped(),
+            face,
             board,
             selection: Vec::new(),
             cursor: None,
@@ -303,6 +306,11 @@ impl CardsView {
 
     pub fn layout(&self) -> CardsLayout {
         self.layout
+    }
+
+    pub(crate) fn set_face(&mut self, face: &CardFace, cx: &mut Context<Self>) {
+        self.face.clone_from(face);
+        cx.notify();
     }
 
     pub fn set_layout(&mut self, layout: CardsLayout, cx: &mut Context<Self>) {
@@ -1216,12 +1224,12 @@ impl CardsView {
         let Some(it) = p.item(id) else {
             return (String::new(), c.muted, None, None);
         };
-        let status_name = it.status.as_deref().and_then(|s| {
+        let status_name = it.status.as_deref().filter(|_| self.face.shows(&CardField::Status)).and_then(|s| {
             let all = &p.manifest().statuses;
             let i = all.iter().position(|st| st.id == s)?;
             Some((all[i].name.clone(), i, all.len()))
         });
-        if matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
+        if !self.face.shows(&CardField::Count) || matches!(it.kind, ItemKind::Image | ItemKind::Webpage) {
             return (String::new(), c.muted, status_name, None);
         }
         let is_text = it.kind == ItemKind::Text;
@@ -1359,24 +1367,29 @@ impl CardsView {
         let label_mode = settings.cards_label;
         let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
 
-        let (title_text, title_empty, kind, label_color, label_name, keywords, drag_label) = {
+        let (title_text, title_empty, kind, label_color, label_name, keywords, custom, drag_label) = {
             let p = self.project.read(cx).project();
             let it = p.item(id)?;
-            let label = it.label.as_deref().and_then(|l| p.manifest().label(l));
+            let label = it.label.as_deref().filter(|_| self.face.shows(&CardField::Label))
+                .and_then(|l| p.manifest().label(l));
             let label_color = label.and_then(|l| parse_hex(&l.color));
             let label_name = label.map(|l| SharedString::from(l.name.clone())).filter(|n| !n.trim().is_empty());
             let keywords: Vec<String> = it
                 .keywords
                 .iter()
                 .filter_map(|k| Some(p.manifest().keyword(k)?.name.clone()))
-                .take(MAX_KEYWORDS)
+                .take(if self.face.shows(&CardField::Keywords) { MAX_KEYWORDS } else { 0 })
                 .collect();
+            let custom = self.face.custom_line(it, p.manifest(), lang);
             let dragged = self.targets(id);
             let drag_label = match dragged.as_slice() {
                 [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
                 many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
             };
-            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name, keywords, drag_label)
+            (
+                display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name,
+                keywords, custom, drag_label,
+            )
         };
 
         let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
@@ -1411,11 +1424,15 @@ impl CardsView {
         // The label's name and the keywords get a row of their own above the
         // footer, taking the synopsis's bottom padding and a few pixels more.
         let keyword_h = (15.0 * scale).max(7.0);
-        let has_meta = label_name.is_some() || !keywords.is_empty();
-        let keyword_extra = if has_meta { keyword_h - (6.0 * scale).max(2.0) } else { 0.0 };
+        let has_tags = label_name.is_some() || !keywords.is_empty();
+        let has_meta = has_tags || custom.is_some();
+        let has_footer = !count_label.is_empty() || status_name.is_some();
+        let meta_height = if has_tags && custom.is_some() { 2.0 * keyword_h } else { keyword_h };
+        let meta_extra = if has_meta { meta_height - pad_y.as_f32() } else { 0.0 };
         // As many whole lines of synopsis as the card holds under a one-line
         // title and above the footer, so none is cut through.
-        let body_lines = (((h - 92.0 * scale - keyword_extra) / body_lh_f).floor() as usize).max(1);
+        let reserved = if has_footer { 92.0 } else { 66.0 };
+        let body_lines = (((h - reserved * scale - meta_extra) / body_lh_f).floor() as usize).max(1);
         let radius = px((8.0 * scale).max(3.0));
         let stripe_w = px((4.0 * scale).max(2.0));
         let stripe_room = stripe_w;
@@ -1639,7 +1656,7 @@ impl CardsView {
                 .child(div().min_w_0().truncate().child(names.clone()))
                 .tooltip(move |window, cx| widgets::tooltip(names.clone(), cx).build(window, cx))
         });
-        let keyword_row = has_meta.then(|| {
+        let keyword_row = has_tags.then(|| {
             div()
                 .flex_none()
                 .h(px(keyword_h))
@@ -1652,6 +1669,20 @@ impl CardsView {
                 .children(label_el)
                 .children(keyword_el)
         });
+        let custom_row = custom.map(|text| {
+            div()
+                .id(SharedString::from(format!("card-fields-{id}")))
+                .debug_selector(|| "card-custom-fields".into())
+                .flex_none()
+                .h(px(keyword_h))
+                .line_height(px(keyword_h))
+                .px(pad_x)
+                .text_size(chip_size)
+                .text_color(c.muted)
+                .truncate()
+                .child(text.clone())
+                .tooltip(move |window, cx| widgets::tooltip(text.clone(), cx).build(window, cx))
+        });
 
         // The target's progress as a bar between the count and the
         // status, where it reads as the count's measure.
@@ -1659,11 +1690,10 @@ impl CardsView {
             div().flex_1().min_w(px(12.0)).child(widgets::target_bar(status, None, (4.0 * scale).max(2.0), c))
         });
 
-        let has_footer = !count_label.is_empty() || status_name.is_some();
         let footer = div()
             .flex()
             .items_center()
-            .justify_between()
+            .map(|d| if count_label.is_empty() { d.justify_end() } else { d.justify_between() })
             // The bar stands clear of the count and the status it sits between.
             .gap(px((10.0 * scale).max(3.0)))
             .px(pad_x)
@@ -1680,15 +1710,21 @@ impl CardsView {
             // The count leads; the target after it steps back, as it's the
             // same on every card of a run, and no further than it can still
             // be read at a glance.
-            .child({
-                let count = div().flex_none().min_w(body_size * 5.8).flex().gap_1().text_color(count_tone);
+            .children((!count_label.is_empty()).then(|| {
+                let count = div()
+                    .debug_selector(|| "card-count".into())
+                    .flex_none()
+                    .min_w(body_size * 5.8)
+                    .flex()
+                    .gap_1()
+                    .text_color(count_tone);
                 match count_label.split_once(" / ") {
                     Some((n, target)) => count
                         .child(n.to_string())
                         .child(div().text_color(count_tone.opacity(0.82)).child(format!("/ {target}"))),
                     None => count.child(count_label),
                 }
-            })
+            }))
             .children(progress_bar)
             .when_some(status_name, |d, (st, rank, count)| {
                 d.child(
@@ -1752,6 +1788,8 @@ impl CardsView {
                     .child(header)
                     .child(body)
                     .children(keyword_row)
+                    .children(custom_row)
+                    .when(has_meta && !has_footer, |d| d.pb(pad_y))
                     .when(has_footer, |d| d.child(footer)),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {

@@ -483,6 +483,18 @@ impl Item {
         }
     }
 
+    /// The value a writer sees, rather than a choice ID. A checked tag
+    /// reads as its name and an unchecked one contributes no text.
+    pub fn custom_value_text(&self, field: &CustomField) -> Option<String> {
+        match self.custom_value(field)? {
+            CustomValue::Text(text) => Some(text),
+            CustomValue::Number(n) => Some(n.format_plain()),
+            CustomValue::Date(day) => Some(crate::timestamp::format_day(day)),
+            CustomValue::Choice(id) => Some(field.option(&id)?.name.clone()),
+            CustomValue::Checkbox(checked) => checked.then(|| field.name.clone()),
+        }
+    }
+
     pub(super) fn to_toml(&self) -> String {
         self.to_document().to_string()
     }

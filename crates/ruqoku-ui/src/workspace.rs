@@ -186,7 +186,8 @@ impl Focusable for Workspace {
 
 impl Workspace {
     pub fn new(project: Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = WorkspaceState::load(&project.workspace_path());
+        let mut state = WorkspaceState::load(&project.workspace_path());
+        state.card_face.prune(project.manifest());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
         let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, window, cx));
@@ -253,7 +254,12 @@ impl Workspace {
                     cx.notify();
                 }
             }),
-            cx.observe(&project, |_, _, cx| cx.notify()),
+            cx.observe(&project, |ws: &mut Self, project, cx| {
+                if ws.state.card_face.prune(project.read(cx).project().manifest()) {
+                    ws.sync_card_face(cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) => {
@@ -290,9 +296,7 @@ impl Workspace {
             }),
         ];
         let saved = state.layout().unwrap_or_else(|| Layout::single(PaneState::default()));
-        let cards_layout = state.cards;
-        let outline_config = state.outline();
-        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, cards_layout, outline_config.clone(), window, cx));
+        let layout = saved.map_ref(|s| make_slot(&project, &notices, s, &state, window, cx));
         if let Some(e) = cx.try_global::<crate::app::EmergencyWriter>() {
             e.0.register(project.read(cx).project().root(), project.read(cx).queue());
         }
@@ -619,6 +623,10 @@ impl Workspace {
                 }
                 self.save_state(cx);
             }
+            PaneEvent::ToggleCardField(field) => {
+                self.state.card_face.toggle(field.clone());
+                self.sync_card_face(cx);
+            }
             PaneEvent::OutlineConfigChanged(config) => {
                 let clean = config.sanitized_for(&self.project.read(cx).project().manifest().custom_fields);
                 self.state.outline = clean.clone();
@@ -939,7 +947,7 @@ impl Workspace {
         if self.layout.count() >= MAX_PANES {
             return None;
         }
-        let slot = make_slot(&self.project, &self.notices, state, self.state.cards, self.state.outline(), window, cx);
+        let slot = make_slot(&self.project, &self.notices, state, &self.state, window, cx);
         let pane = slot.pane.clone();
         let j = self.layout.split_at(i, edge, slot).ok()?;
         if restore {
@@ -1236,6 +1244,13 @@ impl Workspace {
         self.active = i;
         self.activated(window, cx);
         self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        self.save_state(cx);
+    }
+
+    fn sync_card_face(&mut self, cx: &mut Context<Self>) {
+        for pane in self.panes() {
+            pane.update(cx, |p, cx| p.set_card_face(&self.state.card_face, cx));
+        }
         self.save_state(cx);
     }
 
@@ -1710,13 +1725,12 @@ fn make_slot(
     project: &Entity<ProjectModel>,
     notices: &Entity<Notices>,
     state: &PaneState,
-    cards_layout: ruqoku_core::cards::CardsLayout,
-    outline_config: ruqoku_core::outline::OutlineConfig,
+    workspace: &WorkspaceState,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Slot {
     let (project, notices) = (project.clone(), notices.clone());
-    let pane = cx.new(|cx| Pane::new(project, notices, state, cards_layout, outline_config, window, cx));
+    let pane = cx.new(|cx| Pane::new(project, notices, state, workspace, window, cx));
     let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event)];
     Slot { pane, _subs: subs }
 }

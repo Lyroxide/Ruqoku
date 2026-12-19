@@ -11077,6 +11077,53 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn card_fields_follow_layout_across_arrangements_and_reopen(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{CardArrangement, CardField};
+    use ruqoku_core::project::{CustomFieldType, CustomValue};
+
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let field = win.project(cx).update(cx, |m, cx| {
+        let field = m.values(cx, |p| p.add_custom_field("Location", CustomFieldType::Text)).unwrap();
+        let change = MetaChange::Custom { field: field.clone(), value: Some(CustomValue::Text("Tokyo".into())) };
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), change)).unwrap();
+        field
+    });
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![ms], w, cx)));
+    win.settle(cx);
+    assert!(!win.shown(cx, "card-custom-fields"));
+    assert!(win.shown(cx, "card-count"));
+
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "cards-options");
+    win.press(cx, "down down down down right");
+    assert!(win.a11y(cx).contains("Location"));
+    win.press(cx, "down down down down enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "card-custom-fields"));
+    pane.update(cx, |_, cx| cx.emit(PaneEvent::ToggleCardField(CardField::Count)));
+    for arrangement in [CardArrangement::Grid, CardArrangement::Lanes, CardArrangement::Freeform] {
+        pane.update(cx, |p, cx| p.set_cards_arrangement(arrangement, cx));
+        win.settle(cx);
+        assert!(win.shown(cx, "card-custom-fields"));
+        assert!(!win.shown(cx, "card-count"));
+    }
+    win.close(cx);
+    let win = open(cx, &f.root);
+    win.settle(cx);
+    assert!(win.shown(cx, "card-custom-fields"));
+    assert!(!win.shown(cx, "card-count"));
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.values(cx, |p| p.remove_custom_field(&field)).unwrap());
+    win.settle(cx);
+    assert!(!win.shown(cx, "card-custom-fields"));
+    win.close(cx);
+    let state = WorkspaceState::load(&project.read_with(cx, |m, _| m.project().workspace_path()));
+    assert!(!state.card_face.shows(&CardField::Custom(field)));
+}
+
+#[gpui::test]
 fn cards_arrangement_switching_and_workspace_persistence(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardArrangement, CardsBoardState, LaneField, LanesConfig};
     use ruqoku_ui::actions::{CardsArrangementFreeform, CardsArrangementGrid, CardsArrangementLanes};
