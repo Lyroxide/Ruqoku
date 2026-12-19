@@ -30,13 +30,21 @@ mark.middle_dot: {en: "Middle dot", ja: "中黒"}
 # Posting profiles
 profile.kakuyomu: {en: "カクヨム", ja: "カクヨム"}
 profile.narou: {en: "小説家になろう", ja: "小説家になろう"}
+profile.alpha_polis: {en: "アルファポリス", ja: "アルファポリス"}
+profile.hameln: {en: "ハーメルン", ja: "ハーメルン"}
+profile.pixiv: {en: "pixiv小説", ja: "pixiv小説"}
+profile.novel_up: {en: "ノベルアップ＋", ja: "ノベルアップ＋"}
+profile.tales: {en: "TALES", ja: "TALES"}
+profile.note: {en: "note", ja: "note"}
+profile.everystar: {en: "エブリスタ", ja: "エブリスタ"}
 profile.plain_readings: {en: "Plain text, readings in parentheses", ja: "プレーンテキスト（読みを括弧で）"}
 profile.plain_text: {en: "Plain text, no readings", ja: "プレーンテキスト（読みなし）"}
 
 # Posting checks
 check.ruby_base_too_long: {en: "Ruby base longer than {max} characters", ja: "ルビの親文字が{max}字を超えています"}
 check.ruby_text_too_long: {en: "Ruby text longer than {max} characters", ja: "ルビが{max}字を超えています"}
-check.ruby_symbol: {en: "Ruby base contains symbols the site may not accept", ja: "親文字にサイトが受け付けない記号があります"}
+check.ruby_symbol: {en: "Ruby contains symbols the site may not accept", ja: "親文字か読みにサイトが受け付けない記号があります"}
+check.reserved_notation: {en: "The site may treat this text as formatting", ja: "投稿先で書式として解釈される可能性があります"}
 check.bar_before_emphasis: {en: "A bar before emphasis may be read as ruby", ja: "傍点の前の縦線がルビと解釈される可能性があります"}
 check.too_short: {en: "Shorter than the site minimum of {min} characters", ja: "サイトの最低文字数（{min}字）に足りません"}
 check.too_long: {en: "Longer than the site maximum of {max} characters", ja: "サイトの最大文字数（{max}字）を超えています"}
@@ -194,7 +202,7 @@ accent.green: {en: "Green", ja: "緑"}
 accent.teal: {en: "Teal", ja: "青緑"}
 
 # Editor hints
-ruby.advisory: {en: "Exceeds the ruby limits of {sites}", ja: "{sites}のルビの制限を超えています"}
+ruby.advisory: {en: "Check ruby length or symbols for {sites}", ja: "{sites}でルビの字数や記号にご注意ください"}
 emphasis.select_first: {en: "Select text first", ja: "先に文字を選択してください"}
 warning.none_at_caret: {en: "No warning at the caret", ja: "カーソル位置に警告はありません"}
 format.indent_done: {en: "Indented {n} paragraphs", ja: "{n}段落を字下げしました"}
@@ -450,6 +458,8 @@ export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
 export.titles.file: {en: "File’s title as its first line", ja: "ファイルのタイトルを先頭行に"}
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
+export.titles.pixiv_top: {en: "Chapters by top-level item, pages by document", ja: "最上位の項目ごとに章、文書ごとに改ページ"}
+export.titles.pixiv_documents: {en: "Chapter and page per document", ja: "文書ごとに章と改ページ"}
 export.comments: {en: "Revision notes", ja: "推敲メモ"}
 export.comments.omit: {en: "Omit", ja: "含めない"}
 export.comments.inline_open: {en: "After each paragraph (open)", ja: "段落の後に挿入（未完了のみ）"}
@@ -599,7 +609,7 @@ settings.project_title: {en: "Title", ja: "タイトル"}
 settings.author: {en: "Author", ja: "著者"}
 settings.default_mode: {en: "Default writing mode", ja: "標準の書字方向"}
 settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に傍点の種類を保つ"}
-settings.narou_emphasis: {en: "小説家になろう emphasis character", ja: "小説家になろうの傍点文字"}
+settings.narou_emphasis: {en: "Emphasis character for ruby dots", ja: "ルビで表す傍点の文字"}
 settings.separator_blank: {en: "Blank lines between documents", ja: "文書間の空行"}
 settings.separator_line: {en: "Separator line between documents", ja: "文書間の区切り行"}
 settings.field_title: {en: "Field name", ja: "項目名"}
@@ -718,6 +728,13 @@ cmd.dismiss_notices: {en: "Dismiss notices", ja: "通知を閉じる"}
 cmd.copy_for_posting: {en: "Copy for posting…", ja: "投稿用にコピー…"}
 cmd.copy_kakuyomu: {en: "Copy for カクヨム", ja: "カクヨム用にコピー"}
 cmd.copy_narou: {en: "Copy for 小説家になろう", ja: "小説家になろう用にコピー"}
+cmd.copy_alpha_polis: {en: "Copy for アルファポリス", ja: "アルファポリス用にコピー"}
+cmd.copy_hameln: {en: "Copy for ハーメルン", ja: "ハーメルン用にコピー"}
+cmd.copy_pixiv: {en: "Copy for pixiv小説", ja: "pixiv小説用にコピー"}
+cmd.copy_novel_up: {en: "Copy for ノベルアップ＋", ja: "ノベルアップ＋用にコピー"}
+cmd.copy_tales: {en: "Copy for TALES", ja: "TALES用にコピー"}
+cmd.copy_note: {en: "Copy for note", ja: "note用にコピー"}
+cmd.copy_everystar: {en: "Copy for エブリスタ", ja: "エブリスタ用にコピー"}
 cmd.copy_plain_readings: {en: "Copy as plain text with readings", ja: "読み付きのプレーンテキストとしてコピー"}
 cmd.copy_plain_text: {en: "Copy as plain text", ja: "プレーンテキストとしてコピー"}
 cmd.export: {en: "Export…", ja: "書き出し…"}

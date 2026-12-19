@@ -109,7 +109,7 @@ To remove the ruby and keep the base text, delete the reading in the box and pre
 - A selection that covers part of an existing ruby gets the notice **The selection cuts through existing ruby**. A selection that contains whole rubies replaces them with one new reading.
 - The base can't contain `｜`, `|`, `《` or `》`. The reading can't contain `《` or `》`.
 - Ruby and emphasis don't share characters. Ruby added over emphasised characters removes their emphasis.
-- When the base or the reading goes over the ruby limits of カクヨム or 小説家になろう, the box names that site. This is advice and doesn't stop you. [Copying and exporting](../export/) has the limits.
+- When the base or the reading goes over a posting site's ruby limits, the box names that site. This is advice and doesn't stop you. [Copying and exporting](../export/) lists the sites checked and their limits.
 
 ## Add emphasis dots
 

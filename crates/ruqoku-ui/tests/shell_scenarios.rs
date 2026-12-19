@@ -1495,16 +1495,23 @@ fn copy_for_posting_uses_the_clicked_profile(cx: &mut TestAppContext) {
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-shift-c");
     win.settle(cx);
-    assert!(win.shown(cx, "chooser-3"));
+    assert!(win.shown(cx, "profile.plain_text"));
     win.click_at(cx, 10.0, 10.0);
-    assert!(!win.shown(cx, "chooser-3"), "a click outside still cancels");
+    assert!(!win.shown(cx, "profile.plain_text"), "a click outside still cancels");
     assert!(cx.read_from_clipboard().is_none());
 
     win.press(cx, "ctrl-shift-c");
-    win.click_popup(cx, "chooser-3");
-    assert!(!win.shown(cx, "chooser-3"));
+    win.click_popup(cx, "profile.plain_text");
+    assert!(!win.shown(cx, "profile.plain_text"));
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
     assert_eq!(copied.trim(), "東京", "the clicked plain text profile omits the reading");
+    win.press(cx, "ctrl-shift-c");
+    win.click_popup(cx, "profile.pixiv");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap().trim(), "[[rb:東京 > とうきょう]]");
+    win.press(cx, "ctrl-shift-c");
+    win.press(cx, "down enter");
+    win.settle(cx);
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap().trim(), "｜東京《とうきょう》");
     win.close(cx);
 }
 
@@ -4154,6 +4161,13 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
     for required in [
         "ruqoku::CopyKakuyomu",
         "ruqoku::CopyNarou",
+        "ruqoku::CopyAlphaPolis",
+        "ruqoku::CopyHameln",
+        "ruqoku::CopyPixiv",
+        "ruqoku::CopyNovelUp",
+        "ruqoku::CopyTales",
+        "ruqoku::CopyNote",
+        "ruqoku::CopyEverystar",
         "ruqoku::CopyPlainReadings",
         "ruqoku::CopyPlainText",
         "ruqoku::OpenKeyboardShortcuts",

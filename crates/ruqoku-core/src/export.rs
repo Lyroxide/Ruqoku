@@ -2,62 +2,14 @@
 
 use crate::comments::{Comment, Kind};
 use crate::count;
-use crate::doc::{Document, Mark, Paragraph, SpanKind};
+use crate::doc::{Document, Paragraph};
 use crate::i18n::Lang;
-use crate::text::{self, BAR, OPEN_RUBY};
 use crate::timestamp::Timestamp;
 use crate::util;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Profile {
-    Kakuyomu,
-    Narou,
-    PlainReadings,
-    PlainText,
-}
-
-impl Profile {
-    pub const ALL: [Profile; 4] = [Profile::Kakuyomu, Profile::Narou, Profile::PlainReadings, Profile::PlainText];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Profile::Kakuyomu => "profile.kakuyomu",
-            Profile::Narou => "profile.narou",
-            Profile::PlainReadings => "profile.plain_readings",
-            Profile::PlainText => "profile.plain_text",
-        }
-    }
-
-    pub fn site(self) -> Option<Site> {
-        match self {
-            Profile::Kakuyomu => Some(Site::Kakuyomu),
-            Profile::Narou => Some(Site::Narou),
-            _ => None,
-        }
-    }
-}
-
-/// A posting site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Site {
-    Kakuyomu,
-    Narou,
-}
-
-impl Site {
-    pub const ALL: [Site; 2] = [Site::Kakuyomu, Site::Narou];
-
-    pub fn profile(self) -> Profile {
-        match self {
-            Site::Kakuyomu => Profile::Kakuyomu,
-            Site::Narou => Profile::Narou,
-        }
-    }
-    pub fn key(self) -> &'static str {
-        self.profile().key()
-    }
-}
+mod destination;
+use destination::BodyLimit;
+pub use destination::{Profile, ruby_advisory};
 
 /// Whether and how anchored revision notes are included in exported text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -149,6 +101,7 @@ pub enum ProblemKind {
     RubyBaseTooLong { len: usize, max: usize },
     RubyTextTooLong { len: usize, max: usize },
     RubySymbol,
+    ReservedNotation,
     BarBeforeEmphasis,
     TooShort { len: usize, min: usize },
     TooLong { len: usize, max: usize },
@@ -160,6 +113,7 @@ impl ProblemKind {
             Self::RubyBaseTooLong { .. } => "check.ruby_base_too_long",
             Self::RubyTextTooLong { .. } => "check.ruby_text_too_long",
             Self::RubySymbol => "check.ruby_symbol",
+            Self::ReservedNotation => "check.reserved_notation",
             Self::BarBeforeEmphasis => "check.bar_before_emphasis",
             Self::TooShort { .. } => "check.too_short",
             Self::TooLong { .. } => "check.too_long",
@@ -167,160 +121,18 @@ impl ProblemKind {
     }
 }
 
-struct Limits {
-    base_max: usize,
-    ruby_max: usize,
-}
-
-fn limits(site: Site) -> Limits {
-    match site {
-        Site::Kakuyomu => Limits { base_max: 20, ruby_max: 50 },
-        Site::Narou => Limits { base_max: 10, ruby_max: 10 },
-    }
-}
-
-fn ruby_problems(site: Site, base: &str, ruby: &str) -> Vec<ProblemKind> {
-    let l = limits(site);
-    let (bl, rl) = (text::grapheme_count(base), text::grapheme_count(ruby));
-    let mut out = Vec::new();
-    if bl > l.base_max {
-        out.push(ProblemKind::RubyBaseTooLong { len: bl, max: l.base_max });
-    }
-    if rl > l.ruby_max {
-        out.push(ProblemKind::RubyTextTooLong { len: rl, max: l.ruby_max });
-    }
-    if site == Site::Narou && (base.contains(['&', '"', '<', '>']) || ruby.contains(['&', '"', '<', '>'])) {
-        out.push(ProblemKind::RubySymbol);
-    }
-    out
-}
-
-/// Sites whose limits a ruby exceeds, for the ruby popover's advisory,
-/// which never blocks.
-pub fn ruby_advisory(base: &str, ruby: &str) -> Vec<Site> {
-    Site::ALL.into_iter().filter(|s| !ruby_problems(*s, base, ruby).is_empty()).collect()
-}
-
-fn write_kakuyomu_or_narou(p: &Paragraph, profile: Profile, opts: &ExportOptions, out: &mut String) {
-    let narou = profile == Profile::Narou;
-    let mut pos = 0;
-    let literal = |out: &mut String, s: &str| {
-        for (i, c) in s.char_indices() {
-            if c == OPEN_RUBY {
-                out.push(BAR);
-                out.push(c);
-                continue;
-            }
-            if narou && (c == '（' || c == '(') {
-                // A literal parenthesis after kanji enclosing only kana, 10 or fewer,
-                // gets a bar so the site does not read it as ruby.
-                let prev_kanji = s[..i].chars().last().is_some_and(text::is_kanji);
-                if prev_kanji {
-                    let close = if c == '（' { '）' } else { ')' };
-                    let rest = &s[i + c.len_utf8()..];
-                    if let Some(end) = rest.find(close) {
-                        let inner = &rest[..end];
-                        let n = inner.chars().count();
-                        if n > 0 && n <= 10 && inner.chars().all(text::is_kana) {
-                            out.push(BAR);
-                        }
-                    }
-                }
-            }
-            out.push(c);
-        }
-    };
-    for s in &p.spans {
-        literal(out, &p.text[pos..s.start]);
-        let base = &p.text[s.start..s.end];
-        match &s.kind {
-            SpanKind::Ruby(r) => {
-                out.push(BAR);
-                out.push_str(base);
-                out.push(OPEN_RUBY);
-                out.push_str(r);
-                out.push('》');
-            }
-            SpanKind::Emphasis(m) => {
-                let explicit = match m {
-                    Mark::Explicit(e) if opts.keep_explicit_marks => Some(e.char()),
-                    _ => None,
-                };
-                if narou || explicit.is_some() {
-                    let mark = explicit.unwrap_or(opts.narou_emphasis);
-                    for (_, g) in text::graphemes(base) {
-                        let c = g.chars().next().unwrap();
-                        if text::is_whitespace_cluster(g) || text::is_punctuation(c) {
-                            out.push_str(g);
-                        } else {
-                            out.push(BAR);
-                            out.push_str(g);
-                            out.push(OPEN_RUBY);
-                            out.push(mark);
-                            out.push('》');
-                        }
-                    }
-                } else {
-                    out.push_str("《《");
-                    out.push_str(base);
-                    out.push_str("》》");
-                }
-            }
-        }
-        pos = s.end;
-    }
-    literal(out, &p.text[pos..]);
-}
-
 pub fn convert_paragraph(p: &Paragraph, profile: Profile, opts: &ExportOptions) -> String {
     let mut out = String::with_capacity(p.text.len() + 8);
-    match profile {
-        Profile::Kakuyomu | Profile::Narou => write_kakuyomu_or_narou(p, profile, opts, &mut out),
-        Profile::PlainReadings => {
-            let mut pos = 0;
-            for s in &p.spans {
-                out.push_str(&p.text[pos..s.start]);
-                out.push_str(&p.text[s.start..s.end]);
-                if let SpanKind::Ruby(r) = &s.kind {
-                    out.push('（');
-                    out.push_str(r);
-                    out.push('）');
-                }
-                pos = s.end;
-            }
-            out.push_str(&p.text[pos..]);
-        }
-        Profile::PlainText => out.push_str(&p.text),
-    }
+    profile.destination().write(p, opts, &mut out);
     out
 }
 
 /// Checks a document against a profile's site rules.
 pub fn check_document(doc_index: usize, d: &Document, profile: Profile, opts: &ExportOptions) -> Vec<Problem> {
-    let Some(site) = profile.site() else { return Vec::new() };
+    let site = profile.destination();
     let mut out = Vec::new();
-    for (pi, p) in d.paragraphs().iter().enumerate() {
-        for (si, s) in p.spans.iter().enumerate() {
-            let base = &p.text[s.start..s.end];
-            let push =
-                |out: &mut Vec<Problem>, kind| out.push(Problem { doc: doc_index, para: pi, off: s.start, kind });
-            if let SpanKind::Ruby(r) = &s.kind {
-                for kind in ruby_problems(site, base, r) {
-                    push(&mut out, kind);
-                }
-            }
-            let emits_double_brackets = match s.kind {
-                SpanKind::Emphasis(Mark::Standard) => true,
-                SpanKind::Emphasis(Mark::Explicit(_)) => !opts.keep_explicit_marks,
-                _ => false,
-            };
-            if site == Site::Kakuyomu && emits_double_brackets {
-                let prev_end = if si > 0 { p.spans[si - 1].end } else { 0 };
-                if s.start > prev_end && p.text[..s.start].chars().last().is_some_and(text::is_bar) {
-                    push(&mut out, ProblemKind::BarBeforeEmphasis);
-                }
-            }
-        }
+    for (para, p) in d.paragraphs().iter().enumerate() {
+        site.check(p, opts, |off, kind| out.push(Problem { doc: doc_index, para, off, kind }));
     }
     out
 }
@@ -342,9 +154,7 @@ pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOpti
         problems.extend(check_document(i, d, profile, opts));
     }
     let chars = docs.iter().map(|d| count::count_document(d).no_whitespace).sum();
-    if let Some(site) = profile.site()
-        && let Some(kind) = length_problems(site, chars)
-    {
+    if let Some(kind) = length_problem(profile, chars, &lines) {
         problems.push(Problem { doc: 0, para: 0, off: 0, kind });
     }
     (finish(&lines, opts), problems, chars)
@@ -368,12 +178,20 @@ fn finish(lines: &[String], opts: &ExportOptions) -> String {
     s
 }
 
-fn length_problems(site: Site, chars: usize) -> Option<ProblemKind> {
-    match site {
-        Site::Narou if chars < 200 => Some(ProblemKind::TooShort { len: chars, min: 200 }),
-        Site::Narou if chars > 70_000 => Some(ProblemKind::TooLong { len: chars, max: 70_000 }),
-        _ => None,
-    }
+fn length_problem(profile: Profile, chars: usize, lines: &[String]) -> Option<ProblemKind> {
+    // Preserve Narou's manuscript count. For input caps, include markup,
+    // titles and separators, with the single LF a text area uses per break.
+    let (len, max) = match profile.destination().body {
+        BodyLimit::None => return None,
+        BodyLimit::Manuscript { min, .. } | BodyLimit::Input { min, .. } if chars < min => {
+            return Some(ProblemKind::TooShort { len: chars, min });
+        }
+        BodyLimit::Manuscript { max, .. } => (chars, max),
+        BodyLimit::Input { max, .. } => {
+            (lines.iter().map(|line| line.chars().count()).sum::<usize>() + lines.len().saturating_sub(1), max)
+        }
+    };
+    (len > max).then_some(ProblemKind::TooLong { len, max })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,16 +260,32 @@ pub enum Titles {
     File,
     /// Each document's title before its text.
     Every,
+    /// Top-level items head chapters; each nonempty document starts a page.
+    PixivTopLevel,
+    /// Each nonempty document starts both a chapter and a page.
+    PixivDocuments,
 }
 
 impl Titles {
-    pub const ALL: [Titles; 3] = [Titles::Omit, Titles::File, Titles::Every];
+    pub fn choices(profile: Profile) -> &'static [Titles] {
+        if profile == Profile::Pixiv {
+            &[Self::Omit, Self::File, Self::Every, Self::PixivTopLevel, Self::PixivDocuments]
+        } else {
+            &[Self::Omit, Self::File, Self::Every]
+        }
+    }
+
+    pub fn pixiv_pages(self) -> bool {
+        matches!(self, Self::PixivTopLevel | Self::PixivDocuments)
+    }
 
     pub fn key(self) -> &'static str {
         match self {
             Titles::Omit => "export.titles.omit",
             Titles::File => "export.titles.file",
             Titles::Every => "export.titles.every",
+            Titles::PixivTopLevel => "export.titles.pixiv_top",
+            Titles::PixivDocuments => "export.titles.pixiv_documents",
         }
     }
 }
@@ -529,22 +363,38 @@ pub fn export_files_in(
             lines.extend([title_line(head.title), String::new()]);
         }
         let (mut problems, mut chars, mut first) = (Vec::new(), 0, None);
+        let pages = profile == Profile::Pixiv && files.titles.pixiv_pages();
+        // A folder can have no text of its own. Defer its heading until the
+        // first included page, so empty chapters never enter the contents.
+        let mut chapter = None;
         for &i in held {
+            if pages && (members[i].depth == 1 || i == held[0] || files.titles == Titles::PixivDocuments) {
+                chapter = Some(members[i].title);
+            }
             let Some(d) = text(i) else { continue };
             if first.is_some() {
-                push_separator(&mut lines, opts);
+                if pages {
+                    lines.push("[newpage]".to_owned());
+                } else {
+                    push_separator(&mut lines, opts);
+                }
             }
             first = first.or(Some(i));
-            if files.titles == Titles::Every {
+            if let Some(title) = chapter.take().filter(|t| !t.is_empty()) {
+                if title.contains(']') {
+                    problems.push(Problem { doc: i, para: 0, off: 0, kind: ProblemKind::ReservedNotation });
+                    lines.push(title.to_owned());
+                } else {
+                    lines.push(format!("[chapter:{title}]"));
+                }
+            } else if files.titles == Titles::Every {
                 lines.extend([title_line(members[i].title), String::new()]);
             }
             append_document_lines(&mut lines, d, members[i].comments, profile, opts, lang);
             problems.extend(check_document(i, d, profile, opts));
             chars += count::count_document(d).no_whitespace;
         }
-        if let Some(site) = profile.site()
-            && let Some(kind) = length_problems(site, chars)
-        {
+        if let Some(kind) = length_problem(profile, chars, &lines) {
             problems.push(Problem { doc: first.expect("a kept group holds text"), para: 0, off: 0, kind });
         }
         let n = format!("{:0width$}", k + 1);
@@ -786,6 +636,103 @@ mod tests {
     }
 
     #[test]
+    fn posting_profiles_use_the_same_notation_for_copy_and_files() {
+        let opts = ExportOptions::default();
+        let d = read_document("｜潮待《しおまち》の《《明、日》》");
+        let member = Member { title: "話", parent: "", depth: 1, doc: Some(&d), comments: &[] };
+        for (profile, expected) in [
+            (Profile::AlphaPolis, "#潮待__しおまち__#の《《明、日》》"),
+            (Profile::Hameln, "｜潮待《しおまち》の《《明、日》》"),
+            (Profile::Pixiv, "[[rb:潮待 > しおまち]]の[[emphasismark:明、日>﹅]]"),
+            (Profile::NovelUp, "｜潮待《しおまち》の｜明《・》、｜日《・》"),
+            (Profile::Tales, "｜潮待《しおまち》の《《明、日》》"),
+            (Profile::Note, "｜潮待《しおまち》の｜明《・》、｜日《・》"),
+            (Profile::Everystar, "｜潮待《しおまち》の《《明、日》》"),
+        ] {
+            let (copy, problems, _) = convert_documents(&[&d], profile, &opts);
+            let f = export_files(&[member], profile, &opts, &files(Split::One, "{n}", Titles::Omit));
+            assert_eq!(copy, expected, "{profile:?}");
+            assert_eq!(copy, f[0].text);
+            assert_eq!(problems, f[0].problems);
+            assert_eq!(problems.is_empty(), profile != Profile::Hameln);
+        }
+    }
+
+    #[test]
+    fn native_and_emulated_marks() {
+        let o = ExportOptions::default();
+        assert_eq!(conv("｜明日《●》", Profile::Pixiv, &o), "[[emphasismark:明日>●]]");
+        let o = ExportOptions { keep_explicit_marks: true, narou_emphasis: '○', ..o };
+        assert_eq!(conv("｜明日《●》", Profile::AlphaPolis, &o), "#明__●__##日__●__#");
+        assert_eq!(conv("《《明　日》》", Profile::Note, &o), "｜明《○》　｜日《○》");
+        assert_eq!(conv("｜明日《●》", Profile::NovelUp, &o), "｜明《●》｜日《●》");
+        assert_eq!(conv("｜明日《●》", Profile::PlainReadings, &o), "明日");
+    }
+
+    #[test]
+    fn destination_specific_literals_and_warnings() {
+        let o = ExportOptions::default();
+        let literal = Paragraph::new("《注》《《語》》");
+        assert_eq!(convert_paragraph(&literal, Profile::Hameln, &o), "《注》《！《語》》");
+        assert_eq!(convert_paragraph(&literal, Profile::Everystar, &o), "｜《注》｜《｜《語》》");
+        assert_eq!(convert_paragraph(&literal, Profile::AlphaPolis, &o), literal.text);
+        let d = read_document("語\nあ[newpage]｜字《a>b》");
+        let issues = check_document(3, &d, Profile::Pixiv, &o);
+        assert_eq!(
+            issues,
+            [
+                Problem { doc: 3, para: 1, off: "あ".len(), kind: ProblemKind::ReservedNotation },
+                Problem { doc: 3, para: 1, off: "あ[newpage]".len(), kind: ProblemKind::RubySymbol },
+            ]
+        );
+        assert!(check_document(3, &d, Profile::Note, &o).is_empty());
+        let d = read_document("｜A__B《えー》");
+        assert_eq!(check_document(0, &d, Profile::AlphaPolis, &o)[0].kind, ProblemKind::RubySymbol);
+    }
+
+    #[test]
+    fn hameln_splits_only_between_graphemes_and_checks_each_side_separately() {
+        let hundred = format!("{}か\u{3099}", "字".repeat(99));
+        let s = format!("《《{hundred}語》》");
+        assert_eq!(conv(&s, Profile::Hameln, &ExportOptions::default()), format!("《《{hundred}》》《《語》》"));
+        let over = |a: &str, b: &str| ruby_advisory(a, b).contains(&Profile::Hameln);
+        assert!(!over(&"語".repeat(20), &"A1".repeat(30)));
+        assert!(over(&"A".repeat(61), "字"));
+        assert!(over("A", &"あ".repeat(21)));
+        assert!(ruby_advisory("語", &"よ".repeat(51)).contains(&Profile::NovelUp));
+    }
+
+    #[test]
+    fn input_caps_include_notation_but_not_file_encoding() {
+        let o = ExportOptions { bom: true, crlf: true, ..Default::default() };
+        let d = read_document(&format!("{}\n｜字《じ》", "あ".repeat(99_992)));
+        let (_, problems, _) = convert_documents(&[&d], Profile::AlphaPolis, &o);
+        assert_eq!(problems[0].kind, ProblemKind::TooLong { len: 100_001, max: 100_000 });
+        assert!(convert_documents(&[&d], Profile::Everystar, &o).1.is_empty());
+        for (n, ok) in [(999, false), (1000, true), (150_000, true), (150_001, false)] {
+            let d = read_document(&"あ".repeat(n));
+            assert_eq!(convert_documents(&[&d], Profile::Hameln, &o).1.is_empty(), ok);
+        }
+    }
+
+    #[test]
+    fn pixiv_chapters_skip_empty_items_and_break_only_between_pages() {
+        let docs: Vec<Document> = ["", "あ", "", "い", "う", ""].map(read_document).into();
+        let members = manuscript(&docs);
+        let export = |titles, split| {
+            export_files(&members, Profile::Pixiv, &ExportOptions::default(), &files(split, "{n}", titles))
+        };
+        assert_eq!(
+            export(Titles::PixivTopLevel, Split::One)[0].text,
+            "[chapter:第一章]\nあ\n[newpage]\nい\n[newpage]\n[chapter:第二章]\nう"
+        );
+        let f = export(Titles::PixivDocuments, Split::TopLevel);
+        assert_eq!(f[0].text, "[chapter:第一話]\nあ\n[newpage]\n[chapter:第二話]\nい");
+        assert_eq!(f[1].text, "[chapter:第三話]\nう");
+        assert_eq!(export(Titles::Omit, Split::One)[0].text, "あ\n\nい\n\nう");
+    }
+
+    #[test]
     fn plain() {
         let o = ExportOptions::default();
         assert_eq!(conv("｜鏤刻《るこく》の《《街》》｜《", Profile::PlainReadings, &o), "鏤刻（るこく）の街《");
@@ -936,9 +883,12 @@ mod tests {
 
     #[test]
     fn the_ruby_advisory_names_every_site_whose_limits_a_ruby_exceeds() {
-        assert_eq!(ruby_advisory("一二三四五六七八九十一", "じゅういち"), [Site::Narou]);
-        assert_eq!(ruby_advisory("鏤刻", &"る".repeat(11)), [Site::Narou]);
-        assert_eq!(ruby_advisory(&"字".repeat(21), "じ"), Site::ALL);
+        assert_eq!(ruby_advisory("一二三四五六七八九十一", "じゅういち"), [Profile::Narou]);
+        assert_eq!(ruby_advisory("鏤刻", &"る".repeat(11)), [Profile::Narou]);
+        assert_eq!(
+            ruby_advisory(&"字".repeat(21), "じ"),
+            [Profile::Kakuyomu, Profile::Narou, Profile::Hameln, Profile::Everystar]
+        );
         assert!(ruby_advisory("鏤刻", "るこく").is_empty());
     }
 

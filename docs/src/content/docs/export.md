@@ -1,6 +1,6 @@
 ---
 title: Copying and exporting
-description: Preview vertical pages, export a PDF, EPUB, DOCX or text files, and copy text for カクヨム or 小説家になろう.
+description: Preview vertical pages, export a PDF, EPUB, DOCX or text files, and copy text for nine Japanese publishing sites.
 ---
 
 Press **F8** to see the current document on paper. Use **File > Export…** (**Ctrl+Shift+E**) to write files, or **Copy for posting** to put text on the clipboard. Ruqoku never posts anything itself.
@@ -86,15 +86,22 @@ A profile is the notation the text is written in.
 |---|---|---|
 | **カクヨム** | `｜潮待《しおまち》` | `《《明日》》` |
 | **小説家になろう** | `｜潮待《しおまち》` | `｜明《・》｜日《・》`, a mark on each character |
+| **アルファポリス** | `#潮待__しおまち__#` | `《《明日》》` |
+| **ハーメルン** | `｜潮待《しおまち》` | `《《明日》》` |
+| **pixiv小説** | `[[rb:潮待 > しおまち]]` | `[[emphasismark:明日>﹅]]` |
+| **ノベルアップ＋** | `｜潮待《しおまち》` | `｜明《・》｜日《・》` |
+| **TALES** | `｜潮待《しおまち》` | `《《明日》》` |
+| **note** | `｜潮待《しおまち》` | `｜明《・》｜日《・》` |
+| **エブリスタ** | `｜潮待《しおまち》` | `《《明日》》` |
 | **Plain text, readings in parentheses** | `潮待（しおまち）` | Left out. |
 | **Plain text, no readings** | `潮待` | Left out. |
 
-In the two site profiles, a literal `《` in your text is written as `｜《`, so the site shows it as it is. The 小説家になろう profile also puts `｜` before a literal parenthesis that follows kanji and holds up to 10 kana, such as `東京（とうきょう）`, so the site doesn't read it as ruby. In 小説家になろう emphasis, spaces and punctuation get no mark.
+カクヨム, 小説家になろう, ノベルアップ＋ and エブリスタ write a literal `《` as `｜《`. 小説家になろう also protects parentheses after kanji containing up to 10 kana, as in `東京（とうきょう）`. ハーメルン writes a literal `《《` as `《！《` and splits emphasis longer than 100 characters into adjacent runs.
 
 Two settings in **Settings > Project** change how emphasis is written:
 
-- **小説家になろう emphasis character** is the mark the 小説家になろう profile uses. It is the middle dot `・` at first. You can choose any emphasis mark instead, such as `﹅`.
-- **Keep explicit marks when posting** is off at first. Turn it on to keep a mark you chose for some emphasis, such as open sesame or a circle. Both site profiles then write that emphasis as the mark on each character, such as `｜明《﹅》｜日《﹅》`. While it is off, all emphasis is written the profile's usual way.
+- **Emphasis character for ruby dots** sets the mark for 小説家になろう, ノベルアップ＋ and note. The default is `・`. Per-character marks skip spaces and punctuation.
+- **Keep explicit marks when posting** writes individually chosen marks as ruby on each character, such as `｜明《﹅》｜日《﹅》`, using the destination's ruby notation. It is off by default. pixiv小説 always preserves explicit marks in its own tag.
 
 ## Copy for posting
 
@@ -114,7 +121,7 @@ The list shows the profiles in the order of the table above, and the profile you
 
 A notice confirms the copy, such as **Copied 3,200 chars for カクヨム**. When the checks below find problems, the notice lists up to 20 of them and stays until you close it. Click a problem to go to its place in the text.
 
-To copy in one profile without the list, use **File > Copy as**: **Copy for カクヨム**, **Copy for 小説家になろう**, **Copy as plain text with readings** and **Copy as plain text**. They have no default shortcut. You can give them keys in [Keyboard shortcuts](../shortcuts/). The tree's context menu also has **Copy for posting…** for the selected items.
+For direct copying, **File > Copy as** has one command per profile. They have no default shortcuts. Assign keys in [Keyboard shortcuts](../shortcuts/). The tree's context menu also has **Copy for posting…** for the selected items.
 
 **Ctrl+C** in the editor is for editing. It copies the selection in Ruqoku's own notation, which カクヨム also reads. **Edit > Copy selection as plain text** copies the selection without readings or notation.
 
@@ -122,20 +129,20 @@ To copy in one profile without the list, use **File > Copy as**: **Copy for カ�
 
 Ruqoku checks the text against the rules of the site the profile is for. A problem never stops the copy or the export.
 
-| Check | カクヨム | 小説家になろう |
+| Profile | Ruby base / reading | Length per copy or file |
 |---|---|---|
-| Ruby base too long | Over 20 characters | Over 10 characters |
-| Reading too long | Over 50 characters | Over 10 characters |
-| Symbols in ruby | No check | `&`, `"`, `<` or `>` in the base or the reading |
-| Bar before emphasis | A `｜` just before emphasis, which the site may read as ruby | No check |
-| Too short | No check | Under 200 characters |
-| Too long | No check | Over 70,000 characters |
+| カクヨム | 20 / 50 | Not checked |
+| 小説家になろう | 10 / 10 | 200 to 70,000 |
+| アルファポリス | Not checked | Up to 100,000 |
+| ハーメルン | 20 each, or 60 for a side containing only ASCII letters and digits | 1,000 to 150,000 |
+| ノベルアップ＋ | 50 / 50 (estimate) | Not checked |
+| エブリスタ | 20 / 50 | Up to 100,000 per page |
 
-Each problem is reported in words, such as **Ruby base longer than 10 characters**.
+The ruby box names sites where the base or reading exceeds these limits as you type. See [Writing Japanese](../writing/).
 
-The length checks count the characters of the whole copy, or of each exported file, without spaces. See [Targets and statistics](../targets/). The plain-text profiles have no checks.
+Minimums and the 小説家になろう maximum use the [manuscript count without spaces](../targets/). Other maximums estimate the input length including notation, titles, spaces and line breaks. The count shown for the manuscript doesn't change.
 
-The ruby box checks a reading against the ruby limits of both sites as you type it. When the base or the reading goes over a site's limits, the box says so, for example **Exceeds the ruby limits of 小説家になろう**. See [Writing Japanese](../writing/).
+Ruqoku also flags possible conflicts, such as `&`, `"`, `<` or `>` in 小説家になろう ruby, a bar before emphasis on カクヨム or エブリスタ, literal pixiv tags like `[newpage]`, and parentheses like `東京(とうきょう)` on TALES. Check the site's preview, especially for アルファポリス emphasis and ノベルアップ＋ ruby dots. The plain-text profiles have no checks.
 
 ## Export text files
 
@@ -172,6 +179,8 @@ The dialog opens with **Selection** when you start it from the tree's context me
 | **Line** | A separator line between documents, or nothing. Type it, or pick one of the **Common lines**: `＊　＊　＊`, `◇　◇　◇`, `＊＊＊` or `――――`. |
 
 **Blank lines between** and **Line** start from the project's settings. A change in the dialog applies to that export only.
+
+For a single **pixiv小説** work, choose **One file** under **Split**. Under **Titles**, choose **Chapters by top-level item, pages by document** to turn folders into chapters, or **Chapter and page per document**. Both insert `[chapter:第一章]` with the chosen title and use `[newpage]` between nonempty documents instead of the usual separator. A title containing `]` is left as text with a warning. These options apply only to file export.
 
 ### Files
 

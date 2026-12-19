@@ -681,6 +681,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &CopyKakuyomu, window, cx| ws.copy_direct(Profile::Kakuyomu, window, cx)))
             .on_action(cx.listener(|ws, _: &CopyNarou, window, cx| ws.copy_direct(Profile::Narou, window, cx)))
             .on_action(
+                cx.listener(|ws, _: &CopyAlphaPolis, window, cx| ws.copy_direct(Profile::AlphaPolis, window, cx)),
+            )
+            .on_action(cx.listener(|ws, _: &CopyHameln, window, cx| ws.copy_direct(Profile::Hameln, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyPixiv, window, cx| ws.copy_direct(Profile::Pixiv, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyNovelUp, window, cx| ws.copy_direct(Profile::NovelUp, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyTales, window, cx| ws.copy_direct(Profile::Tales, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyNote, window, cx| ws.copy_direct(Profile::Note, window, cx)))
+            .on_action(cx.listener(|ws, _: &CopyEverystar, window, cx| ws.copy_direct(Profile::Everystar, window, cx)))
+            .on_action(
                 cx.listener(|ws, _: &CopyPlainReadings, window, cx| ws.copy_direct(Profile::PlainReadings, window, cx)),
             )
             .on_action(cx.listener(|ws, _: &CopyPlainText, window, cx| ws.copy_direct(Profile::PlainText, window, cx)))

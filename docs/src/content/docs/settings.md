@@ -240,7 +240,7 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 | Setting | What it does | Default |
 |---|---|---|
 | **Keep explicit marks when posting** | When you copy for posting, writes an emphasis mark other than the standard one, such as ●, as that mark instead of the site's usual emphasis. | Off |
-| **小説家になろう emphasis character** | The character that stands for an emphasis mark in text for 小説家になろう. | **Middle dot** ・ |
+| **Emphasis character for ruby dots** | The mark used in place of emphasis on 小説家になろう, ノベルアップ＋ and note. | **Middle dot** ・ |
 | **Blank lines between documents** | Blank lines between documents in a posting copy or text file, from 0 to 5. | 1 |
 | **Separator line between documents** | A line of text, such as ＊＊＊, between documents in a posting copy or text file. | Empty |
 

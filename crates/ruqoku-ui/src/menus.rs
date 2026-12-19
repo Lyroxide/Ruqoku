@@ -57,6 +57,13 @@ fn name_underlines_on(cx: &App) -> bool {
 const COPY_AS_ITEMS: &[Entry] = &[
     cmd("cmd.copy_kakuyomu", || Box::new(CopyKakuyomu)),
     cmd("cmd.copy_narou", || Box::new(CopyNarou)),
+    cmd("cmd.copy_alpha_polis", || Box::new(CopyAlphaPolis)),
+    cmd("cmd.copy_hameln", || Box::new(CopyHameln)),
+    cmd("cmd.copy_pixiv", || Box::new(CopyPixiv)),
+    cmd("cmd.copy_novel_up", || Box::new(CopyNovelUp)),
+    cmd("cmd.copy_tales", || Box::new(CopyTales)),
+    cmd("cmd.copy_note", || Box::new(CopyNote)),
+    cmd("cmd.copy_everystar", || Box::new(CopyEverystar)),
     cmd("cmd.copy_plain_readings", || Box::new(CopyPlainReadings)),
     cmd("cmd.copy_plain_text", || Box::new(CopyPlainText)),
 ];

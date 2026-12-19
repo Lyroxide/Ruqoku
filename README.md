@@ -18,7 +18,7 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 - **Revision.** Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
 - **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode.
 - **Research.** Text notes, images, and web pages saved for offline reading.
-- **Posting.** Copy a scene in the notation カクヨム or 小説家になろう expects, or export plain-text files.
+- **Posting.** Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説, or export plain text.
 - **Private and offline.** No account, no telemetry and no automatic updates. Ruqoku goes online only when you ask it to save a web page.
 - English and Japanese interface, eight bundled Japanese fonts, and your system's or your own fonts.
 

@@ -632,7 +632,12 @@ impl Render for ExportDialog {
         let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
         let profiles = Profile::ALL.map(|p| (p, lang.t(p.key()))).to_vec();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
-            this.choose(cx, |choice| choice.profile = v)
+            this.choose(cx, |choice| {
+                choice.profile = v;
+                if v != Profile::Pixiv && choice.files.titles.pixiv_pages() {
+                    choice.files.titles = Titles::Omit;
+                }
+            })
         });
         let split = widgets::menu_choice(
             "export-split",
@@ -643,7 +648,7 @@ impl Render for ExportDialog {
         );
         let titles = widgets::menu_choice(
             "export-titles",
-            Titles::ALL.map(|t| (t, lang.t(t.key()))).to_vec(),
+            Titles::choices(self.choice.profile).iter().map(|&t| (t, lang.t(t.key()))).collect(),
             self.choice.files.titles,
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.files.titles = v),
@@ -786,11 +791,9 @@ impl Render for ExportDialog {
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(titles)))
                     .child(row("export.comments", menu(comments)))
-                    // The blank lines and the line between documents, each
-                    // on its own row of the one grid, as wide as the fields
-                    // above them so the form keeps one right edge.
-                    .child(row("export.separator", menu(blank)))
-                    .child(row("export.line", menu(separator_line))),
+                    .when(!self.choice.files.titles.pixiv_pages(), |d| {
+                        d.child(row("export.separator", menu(blank))).child(row("export.line", menu(separator_line)))
+                    }),
             )
             .child(
                 group("export.group.files")

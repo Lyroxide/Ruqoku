@@ -86,7 +86,7 @@ impl Render for Chooser {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("chooser-{i}")))
-                    .debug_selector(move || format!("chooser-{i}").into())
+                    .debug_selector(move || p.key().into())
                     .role(Role::ListBoxOption)
                     .aria_label(lang.t(p.key()))
                     .aria_selected(i == self.index)
