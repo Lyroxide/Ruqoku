@@ -164,7 +164,7 @@ impl Workspace {
         let (mut open, mut files) = (Vec::new(), Vec::new());
         for id in items.into_iter().filter(|id| p.is_document(id)) {
             match m.open_doc(&id) {
-                Some(d) => open.push((id, d.read(cx).doc().clone())),
+                Some(d) => open.push((id, Ok(d.read(cx).doc().clone()))),
                 None => files.push((id.clone(), p.body_file(&id))),
             }
         }
@@ -175,31 +175,46 @@ impl Workspace {
         let read = cx.background_spawn(async move {
             files.into_iter().map(|(id, f)| (id, f.read().map(|b| b.doc))).collect::<Vec<_>>()
         });
-        cx.spawn(async move |ws, cx| {
+        let previous = std::mem::replace(&mut self.snapshot_batch, Task::ready(()));
+        self.snapshot_batch = cx.spawn(async move |ws, cx| {
+            previous.await;
             let read = read.await;
             let _ = ws.update(cx, |ws: &mut Workspace, cx| {
                 let lang = cx.lang();
-                let mut failed = None;
-                for (id, doc) in read {
-                    match doc {
-                        Ok(d) => open.push((id, d)),
-                        Err(e) => failed = Some(e.message(lang)),
-                    }
-                }
-                let n = open.len();
-                for (id, doc) in open {
-                    let info =
-                        ws.project.read(cx).project().take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
+                let mut skipped = Vec::new();
+                let mut taken = 0;
+                for (id, result) in open.into_iter().chain(read) {
+                    let p = ws.project.read(cx).project();
+                    let Some(item) = p.item(&id).filter(|it| it.kind.has_text()) else {
+                        skipped.push((lang.t(StoreError::NoSuchItem.key()), None));
+                        continue;
+                    };
+                    let doc = match result {
+                        Ok(doc) => doc,
+                        Err(error) => {
+                            let name = display_title(item, lang);
+                            skipped.push((format!("{name}: {}", error.message(lang)), None));
+                            continue;
+                        }
+                    };
+                    let info = p.take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
                     ws.inspector.update(cx, |i, cx| i.snapshot_taken(&id, info, cx));
+                    taken += 1;
                 }
-                ws.notices.update(cx, |nt, cx| match (n, failed) {
-                    (_, Some(e)) => nt.error(lang.t_args("doc.read_failed", &[("error", &e)]), cx),
-                    (1, None) => nt.text(lang.t("snapshot.taken"), cx),
-                    (n, None) => nt.text(lang.t_args("snapshot.taken_n", &[("n", &i18n::format_int(n))]), cx),
+                ws.notices.update(cx, |nt, cx| {
+                    let n = i18n::format_int(taken);
+                    if !skipped.is_empty() {
+                        let count = i18n::format_int(skipped.len());
+                        let text = lang.t_args("snapshot.skipped", &[("taken", &n), ("skipped", &count)]);
+                        nt.post_with(text, skipped, true, true, None, cx);
+                    } else if taken == 1 {
+                        nt.text(lang.t("snapshot.taken"), cx);
+                    } else {
+                        nt.text(lang.t_args("snapshot.taken_n", &[("n", &n)]), cx);
+                    }
                 });
             });
-        })
-        .detach();
+        });
     }
 
     pub(super) fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {

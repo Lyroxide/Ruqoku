@@ -93,7 +93,7 @@ fn rand_u32() -> u32 {
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code, reason = "fcntl(F_FULLFSYNC) has no safe wrapper")]
-fn full_flush(f: &File) -> io::Result<()> {
+pub(crate) fn full_flush(f: &File) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     // F_FULLFSYNC reaches the physical device.
     // SAFETY: `f` keeps the descriptor open for the call, and F_FULLFSYNC takes no argument.
@@ -102,12 +102,12 @@ fn full_flush(f: &File) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn full_flush(f: &File) -> io::Result<()> {
+pub(crate) fn full_flush(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
 #[cfg(unix)]
-fn flush_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn flush_dir(dir: &Path) -> io::Result<()> {
     let d = File::open(dir)?;
     #[cfg(target_os = "macos")]
     {
@@ -118,7 +118,7 @@ fn flush_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn flush_dir(_dir: &Path) -> io::Result<()> {
+pub(crate) fn flush_dir(_dir: &Path) -> io::Result<()> {
     // The write-through replace below makes the rename durable.
     Ok(())
 }

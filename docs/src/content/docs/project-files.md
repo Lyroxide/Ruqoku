@@ -162,7 +162,7 @@ Don't edit these files. You can leave `.ruqoku/` out of backups and syncing. Del
 
 ## Back up, sync and version control
 
-- **Back up** by closing the project and copying the whole folder, hidden files included. See [Saving and recovery](../saving/).
+- **Automatic ZIP backups** include `project.ruqoku`, `collections.toml`, `.gitignore`, `items/`, `history/` and `memo-images/` when present. They omit temporary files, `.ruqoku/`, Git history and other files at the top level. See [Saving and recovery](../saving/). To make a manual copy, close the project and copy the whole folder, hidden files included.
 - **In a synced folder**, the lock travels with the project, so another computer sees the project as open while it is open here. Close the project on one computer and let the sync finish before you open it on another.
 - **Under git**, the `.gitignore` that Ruqoku creates already leaves out `.ruqoku/`. Each item is its own folder of plain text, so a change shows up in only the files it touches. Ruqoku waits until git has finished before it reads the changed files.
 

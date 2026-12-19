@@ -17,6 +17,12 @@ What the snapshot covers depends on where you are working:
 
 Folders have text of their own, so they can have snapshots too. Images, web pages and top-level folders can't.
 
+### Take a snapshot of every episode
+
+Before a rewrite, right-click **Manuscript** or a folder inside it and choose **Snapshot all episodes**. Ruqoku takes a manual snapshot of each episode under it, including nested episodes, locked episodes and those left out of export. It skips the folders' own text. Use **Take snapshot** for that text.
+
+The snapshots share a title with the folder name, date and time. Find that title in each episode's **Snapshots** tab to compare or restore the episodes one at a time. If Ruqoku can't read an episode, it reports the skipped count and keeps the snapshots of the others.
+
 ### Give a snapshot a title
 
 A title helps you find the version later, for example *Before the new ending*.
@@ -91,6 +97,7 @@ The header holds the controls.
 | **Change 3 of 12** | Which change you are at, and how many there are. It says **No changes** when the texts are the same. |
 | **+120 chars** | Characters added, less those removed. **Same length** when the two are equal. |
 | **Previous change**, **Next change** | Moves to the previous or next change. |
+| **Restore this change** | Takes just the highlighted passage from the snapshot, leaving other changes in the draft. |
 | **Restore this version**, **Restore older**, **Restore newer** | Restores a version, as described below. |
 | **Close** | Closes the compare view and shows the document again. |
 
@@ -110,6 +117,14 @@ These keys work in the compare view:
 | **F6** | **Go to the other version**, side by side |
 
 Stepping past the last change goes round to the first. The command palette also has **Toggle inline / side by side**.
+
+## Restore one change
+
+Compare a snapshot with the current text. In either view, use **F7** or **Shift+F7** to reach the change you want. Choose **Restore this change** to put the snapshot's text, ruby and emphasis back at that spot. A run of added or removed paragraphs can count as one change. To keep the draft's wording, just move on.
+
+The comparison stays open and highlights the nearest remaining change. To undo a restore, press **Ctrl+Z** in the document, not the tree. Each change takes one undo step, without a separate **Before restoring a snapshot** copy.
+
+You can't restore a single change between two snapshots, while the comparison is updating, or if the draft is locked, read-only or has an unresolved save conflict.
 
 ## Restore a snapshot
 

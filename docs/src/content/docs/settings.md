@@ -60,6 +60,16 @@ See [Snapshots and compare](../snapshots/).
 | **Take an automatic snapshot at the first edit of each day** | Saves a snapshot of a document before you first change it each day. | Off |
 | **Automatic snapshots kept per document** | How many automatic snapshots each document keeps, from 1 to 999. | 20 |
 
+### Backups for this project
+
+These settings apply to the open project on this computer. See [Saving and recovery](../saving/) for how to open a ZIP.
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Automatic backups** | **On close** makes a ZIP each time you close the project. **Daily** makes one after the first save of project content each day. | Off |
+| **Backup folder** | Choose a folder outside the project. Ruqoku shows the subfolder that holds this project's ZIPs. | None |
+| **Backups to keep** | Keep this many recent ZIPs, from 1 to 999. Appears after you choose a folder. | 7 |
+
 ### About
 
 The group starts with Ruqoku's seal, its name and its version, such as **Version 0.1.0**. The rows below it are these:

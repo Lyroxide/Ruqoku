@@ -59,6 +59,7 @@ pub enum WorkspaceEvent {
     OpenSettings,
     OpenTargets,
     OpenFocusPresets,
+    BackupDue,
     Close,
 }
 
@@ -153,6 +154,7 @@ pub struct Workspace {
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
+    snapshot_batch: Task<()>,
     web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
     templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
     import: Option<PendingImport>,
@@ -202,6 +204,7 @@ impl Workspace {
         let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
+        let mut backup_warning = None;
         let subs = vec![
             crate::search::track_history(&project, &title_search, false, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
@@ -260,7 +263,7 @@ impl Workspace {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&project, |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
+            cx.subscribe(&project, move |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
                 ProjectEvent::TextChanged(_) => {
                     ws.notices.update(cx, |n, cx| n.hover(false, cx));
@@ -272,6 +275,22 @@ impl Workspace {
                     let lang = cx.lang();
                     let msg = lang.t_args("history.write_failed", &[("error", &e.message(lang))]);
                     ws.notices.update(cx, |n, cx| n.error(msg, cx));
+                }
+                ProjectEvent::BackupWarning(message) => {
+                    // One notice until the drive is available again, even
+                    // if the writer dismisses it and keeps typing.
+                    if backup_warning.as_ref().map(|(_, text)| text) == message.as_ref() {
+                        return;
+                    }
+                    ws.notices.update(cx, |n, cx| {
+                        if let Some((id, _)) = backup_warning.take() {
+                            n.dismiss(id, cx);
+                        }
+                        if let Some(text) = message {
+                            n.error(text.clone(), cx);
+                            backup_warning = n.list().last().map(|notice| (notice.id, text.clone()));
+                        }
+                    });
                 }
                 ProjectEvent::Captured(id, outcome) => ws.captured(id, *outcome, cx),
                 ProjectEvent::PlainChanged(..)
@@ -326,6 +345,7 @@ impl Workspace {
             compare_focus: cx.focus_handle(),
             finder: None,
             snapshot_prompt: None,
+            snapshot_batch: Task::ready(()),
             web_prompt: None,
             templates: None,
             import: None,
@@ -415,6 +435,9 @@ impl Workspace {
                     ws.project.update(cx, |p, cx| {
                         p.check_day_rollover(Timestamp::now(), cx);
                     });
+                    if ws.project.read(cx).daily_due(false, cx).is_some() {
+                        cx.emit(WorkspaceEvent::BackupDue);
+                    }
                 }) else {
                     break;
                 };
@@ -1207,6 +1230,21 @@ impl Workspace {
     fn run_tree_command(&mut self, command: TreeCommand, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
+            TreeCommand::SnapshotAllEpisodes => {
+                let p = self.project.read(cx).project();
+                let batch = crate::tree::episode_folder(p, &items).and_then(|folder| {
+                    let mut ids = p.subtree(&folder.id);
+                    ids.retain(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Text));
+                    (!ids.is_empty()).then(|| (ids, display_title(folder, cx.lang())))
+                });
+                let Some((ids, name)) = batch else {
+                    self.notices.update(cx, |n, cx| n.text(cx.t("snapshot.choose_folder"), cx));
+                    return;
+                };
+                let time = cx.lang().format_timestamp(Timestamp::now());
+                let title = cx.t_args("snapshot.milestone", &[("folder", &name), ("time", &time)]);
+                self.take_snapshots(ids, &title, window, cx);
+            }
             TreeCommand::Merge => self.merge_items(items, window, cx),
             TreeCommand::CopyForPosting => self.open_chooser_for(Subject::Items(items), window, cx),
             TreeCommand::Export => self.open_export(Some(items), window, cx),
@@ -1671,11 +1709,17 @@ impl Workspace {
         self.state.window = Some(placement::state_of(window));
         self.remember_export(cx);
         self.save_state(cx);
-        let flush = self.flush(Duration::from_secs(5), cx);
+        // Closed episodes are read in the background before their snapshots
+        // reach the queue. Include them in the last flush and the backup.
+        let snapshots = std::mem::replace(&mut self.snapshot_batch, Task::ready(()));
+        let queue = self.queue(cx);
         let project = self.project.clone();
         // After this update, so that the session has counted the compositions committed above.
         cx.spawn(async move |_, cx| {
-            project.update(cx, |p, cx| p.finish_history(cx)).await;
+            let history = project.update(cx, |p, cx| p.finish_history(cx));
+            snapshots.await;
+            let flush = cx.background_spawn(async move { queue.flush(Duration::from_secs(5)) });
+            history.await;
             flush.await
         })
     }

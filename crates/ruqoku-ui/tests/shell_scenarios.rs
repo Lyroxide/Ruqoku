@@ -1248,6 +1248,85 @@ fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn snapshot_all_episodes_marks_only_the_chosen_branch(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    let folder = p.create_item(ItemKind::Folder, "Second act", Place::LastIn(ms.clone())).unwrap();
+    let scene = p.create_item(ItemKind::Text, "Scene", Place::LastIn(folder.clone())).unwrap();
+    let nested = p.create_item(ItemKind::Text, "Aside", Place::LastIn(scene.clone())).unwrap();
+    let notes = p.create_item(ItemKind::Text, "Notes", Place::LastIn(p.manifest().research.clone())).unwrap();
+    p.set_meta(std::slice::from_ref(&nested), MetaChange::IncludeInExport(false)).unwrap();
+    p.set_meta(std::slice::from_ref(&nested), MetaChange::Locked(true)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+
+    let win = open(cx, &f.root);
+    win.open_item(cx, &scene);
+    win.type_text(cx, "未保存");
+    let draft = win.doc(cx, 0).read_with(cx, |m, _| m.doc().clone());
+    assert!(draft.plain_text().contains("未保存"));
+    for scope in [&folder, &ms] {
+        win.focus_tree(cx);
+        win.tree(cx).update(cx, |t, cx| t.select_only(scope, cx));
+        win.press(cx, "ctrl-shift-p");
+        win.type_text(cx, "Snapshot all episodes");
+        win.press(cx, "enter");
+    }
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let snapshots = p.snapshots(&scene);
+    let list = snapshots.list();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|s| s.title.contains("Second act")));
+    for s in &list {
+        assert_eq!(s.kind, SnapshotKind::Manual);
+        assert_eq!(snapshots.read(&s.id).unwrap(), draft);
+        assert!(p.snapshots(&nested).list().iter().any(|n| n.title == s.title));
+    }
+    assert_eq!(p.snapshots(&nested).list().len(), 2);
+    assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    for id in [&notes, &folder, &ms] {
+        assert!(p.snapshots(id).list().is_empty());
+    }
+}
+
+#[gpui::test]
+fn closing_right_after_snapshot_all_episodes_waits_for_closed_documents(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.project(cx).read_with(cx, |m, _| m.project().manifest().manuscript.clone());
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, vec![ms])));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    for id in [&f.a, &f.b] {
+        assert_eq!(p.snapshots(id).list().len(), 1);
+    }
+}
+
+#[gpui::test]
+fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (ms, path) = win.project(cx).read_with(cx, |m, _| {
+        (m.project().manifest().manuscript.clone(), m.project().text_path(&f.b))
+    });
+    ruqoku_core::fsx::remove_durable(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, vec![ms])));
+    cx.run_until_parked();
+    win.ws.read_with(cx, |ws, cx| {
+        let last = ws.notices().read(cx).list().last().unwrap();
+        assert!(last.error);
+        assert!(last.text.contains("Skipped: 1"));
+        assert!(last.detail[0].0.starts_with("B:"));
+    });
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    assert!(p.snapshots(&f.b).list().is_empty());
+}
+
+#[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let tree = win.tree(cx);
@@ -4856,6 +4935,109 @@ fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn compare_restore_change_leaves_the_others_and_the_undo_history(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    let (f, win) = start_comparing(cx);
+    win.press(cx, "ctrl-end");
+    win.type_text(cx, "終");
+    let doc = win.doc(cx, 0);
+    doc.update(cx, |m, cx| {
+        m.add_comment(Pos::new(0, 6)..Pos::new(0, 9), Kind::REVISION, "丁".into(), cx);
+    });
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    win.press(cx, "f7");
+    win.click_on(cx, "compare-restore-change");
+    win.click_on(cx, "compare-restore-change");
+    let partial = "甲丙丁\n戊己庚\n辛壬癸丑寅終";
+    assert_eq!(text(cx, &doc), partial, "only the middle change, even on a double click");
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), current_change(v, cx))), (Some(2), Some(1)));
+    toggle_side_by_side(cx, &win);
+    assert_eq!(version_text(cx, &view, Side::Newer), partial);
+    assert_eq!(carets(cx, &view), [(2, "辛壬癸".len()); 2]);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::RestoreChange), cx));
+    wait(cx, &win, still());
+    assert_eq!(text(cx, &doc), "甲丙丁\n戊己庚\n辛壬癸");
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), current_change(v, cx))), (Some(0), None));
+    assert_eq!(text(cx, &doc), OLDER);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments()[0].start), Pos::new(0, 9));
+    close_compare(cx, &win, &view);
+    win.press(cx, "ctrl-z ctrl-z");
+    assert_eq!(text(cx, &doc), partial);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments()[0].start), Pos::new(0, 6));
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), format!("{NEWER}終"));
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), NEWER, "undo still reaches the edit before comparing");
+    assert!(!auto_snapshots(cx, &win, &f.a).iter().any(|s| s.0 == Some(Reason::Restore)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_opens_the_closed_draft_not_the_inline_text(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
+    cx.run_until_parked();
+    let view = compare_with(cx, &win, &f.a, "一二");
+    assert!(win.project(cx).read_with(cx, |m, _| m.open_doc(&f.a).is_none()));
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "一二\n");
+    close_compare(cx, &win, &view);
+    win.press(cx, "ctrl-z");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_cannot_replace_invalid_utf8(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a);
+    fs::write(&path, [0xff, b'a']).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()));
+    let view = compare_with(cx, &win, &f.a, "一二");
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    flush(cx, &win);
+    assert_eq!(view.read_with(cx, |v, cx| changes(v, cx)), Some(1));
+    assert_eq!(fs::read(path).unwrap(), [0xff, b'a']);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_refuses_stale_locked_and_conflicting_drafts(cx: &mut TestAppContext) {
+    let (f, win, _view) = comparing_beside(cx, OLDER, NEWER);
+    let doc = win.doc(cx, 1);
+    win.focus_pane(cx, 1);
+    win.press(cx, "ctrl-home");
+    win.type_text(cx, "続");
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    wait(cx, &win, still());
+    doc.update(cx, |d, cx| d.set_locked(true, cx));
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    doc.update(cx, |d, cx| d.set_locked(false, cx));
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "外の版\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path]);
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let snap = win.project(cx).read_with(cx, |m, _| {
@@ -5339,6 +5521,7 @@ fn either_snapshot_compared_is_restored_from_the_header(cx: &mut TestAppContext)
     win.click_on(cx, "snap-row-2");
     win.ctrl_click_on(cx, "snap-row-1");
     compare_selected(cx, &win);
+    assert!(!win.shown(cx, "compare-restore-change"), "neither side is the draft");
     win.click_on(cx, "compare-restore-older");
     assert!(shown_compare(cx, &win).is_none(), "the pane shows the document again");
     let doc = win.doc(cx, 0);
@@ -9244,6 +9427,54 @@ impl Win {
         let pane = self.pane(cx, i);
         pane.read_with(cx, |p, cx| p.editor().and_then(|e| e.read(cx).look().map(|l| l.line_length)))
     }
+}
+
+#[gpui::test]
+fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestAppContext) {
+    use ruqoku_core::project::backup::{Schedule, Source};
+    let (f, win) = start(cx);
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("settings.toml");
+    let (files, _) = AppFiles::load(path.clone(), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx);
+    let source = project.read_with(cx, |m, _| Source::new(m.project()));
+    let weak = project.downgrade();
+    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let read = |cx: &mut TestAppContext| {
+        flush_app_files(cx);
+        AppSettings::load_from(&path).0.backups.remove(source.key())
+    };
+    assert!(read(cx).is_none());
+    sw.click_on(cx, "backup-schedule-1");
+    let inside = f.root.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![inside]));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert!(read(cx).is_none());
+    sw.click_on(cx, "backup-schedule-1");
+    let chosen = config.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let initial = read(cx).unwrap();
+    assert_eq!(initial.folder, config.path().canonicalize().unwrap());
+    assert_eq!((initial.schedule, initial.keep), (Schedule::OnClose, 7));
+    sw.click_on(cx, "backup-keep-minus");
+    sw.click_on(cx, "backup-schedule-2");
+    assert_eq!(read(cx).unwrap().schedule, Schedule::Daily);
+    sw.click_on(cx, "backup-schedule-0");
+    let changed = read(cx).unwrap();
+    assert_eq!((changed.schedule, changed.keep), (Schedule::Off, 6));
+    assert!(!fs::read_to_string(f.root.join("project.ruqoku")).unwrap().contains(source.key()));
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
 }
 
 #[gpui::test]

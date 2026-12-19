@@ -164,6 +164,7 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.show_foreshadowing", || Box::new(ShowForeshadowing)),
     cmd("cmd.next_change", || Box::new(NextChange)),
     cmd("cmd.previous_change", || Box::new(PreviousChange)),
+    cmd("cmd.restore_change", || Box::new(RestoreChange)),
     cmd("cmd.other_version", || Box::new(OtherVersion)),
     cmd("cmd.toggle_side_by_side", || Box::new(ToggleSideBySide)),
     Entry::Separator,

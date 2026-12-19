@@ -32,7 +32,8 @@ tracing.workspace = true
 libc.workspace = true
 time.workspace = true
 image.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["deflate-flate2"] }
+tempfile.workspace = true
 resvg.workspace = true
 ureq.workspace = true
 ammonia.workspace = true
@@ -45,7 +46,6 @@ windows-sys.workspace = true
 [dev-dependencies]
 roxmltree.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 
 # Project search over a million characters, against its budgets of 100 ms
 # to the first results and 500 ms to the last:
