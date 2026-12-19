@@ -328,7 +328,7 @@ pub fn card_at_point(
 }
 
 /// Whether `p` lies in the rect `(x, y, w, h)`, its edges included.
-fn contains_point((x, y, w, h): (f32, f32, f32, f32), p: (f32, f32)) -> bool {
+pub fn contains_point((x, y, w, h): (f32, f32, f32, f32), p: (f32, f32)) -> bool {
     p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
 }
 
@@ -923,6 +923,38 @@ pub fn lane_step_index(current: usize, card_lanes: &[usize], dir: GridMove, rtl:
 
 /// Minimum and maximum zoom levels for the Freeform canvas.
 pub const FREEFORM_ZOOM: (f32, f32) = (0.25, 2.0);
+
+/// The whole group if the two cards are connected. Hidden cards can't
+/// bridge two groups, and the direction of an arrow doesn't matter.
+pub fn freeform_connected_group(
+    project: &Project,
+    board: &str,
+    visible: &[ItemId],
+    anchor: &ItemId,
+    target: &ItemId,
+) -> Option<Vec<ItemId>> {
+    let mut neighbors: HashMap<_, Vec<_>> = visible.iter().map(|id| (id, Vec::new())).collect();
+    for id in visible {
+        let Some(data) = project.item(id).and_then(|it| it.card_boards.get(board)) else { continue };
+        for link in &data.links {
+            if let Some(other) = neighbors.get_mut(&link.to) {
+                other.push(id);
+                neighbors.entry(id).or_default().push(&link.to);
+            }
+        }
+    }
+
+    // Removing a visited entry also handles cycles and reciprocal arrows.
+    let mut group = Vec::new();
+    let mut pending = vec![anchor];
+    while let Some(id) = pending.pop() {
+        if let Some(adjacent) = neighbors.remove(id) {
+            group.push(id.clone());
+            pending.extend(adjacent);
+        }
+    }
+    group.contains(target).then_some(group)
+}
 
 fn freeform_overlaps(existing: &[CardPos], x: f64, y: f64, cw: f64, ch: f64) -> bool {
     existing
@@ -1689,6 +1721,26 @@ mod tests {
         assert_eq!(lane_step_index(1, &sparse, GridMove::Up, false), 4, "lane 1 is nearest occupied lane above 3");
         assert_eq!(lane_step_index(0, &sparse, GridMove::Up, false), 0);
         assert_eq!(lane_step_index(0, &[], GridMove::Right, false), 0);
+    }
+
+    #[test]
+    fn freeform_groups_use_only_arrows_between_visible_cards_on_this_board() {
+        use crate::project::CardLinkChange;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let cards = ["A", "B", "C"].map(|s| p.create_item(ItemKind::Text, s, Place::LastIn(ms.clone())).unwrap());
+        let [a, b, c] = &cards;
+        for (board, from, to) in [("plot", b, a), ("plot", b, c), ("cast", a, c)] {
+            p.change_card_link(board, from, to, CardLinkChange::Set(String::new())).unwrap();
+        }
+        let endpoints = vec![a.clone(), c.clone()];
+        assert_eq!(freeform_connected_group(&p, "plot", &cards, a, c).unwrap(), cards);
+        assert_eq!(freeform_connected_group(&p, "plot", &endpoints, a, c), None);
+        assert_eq!(freeform_connected_group(&p, "cast", &cards, a, c).unwrap(), endpoints);
+        assert_eq!(freeform_connected_group(&p, "cast", &cards, a, b), None);
     }
 
     #[test]

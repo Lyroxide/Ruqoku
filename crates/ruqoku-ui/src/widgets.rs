@@ -1,5 +1,5 @@
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
@@ -534,6 +534,35 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
 /// interface's Japanese face, which has a bold of its own.
 pub fn strong<E: Styled>(e: E) -> E {
     e.font_family(crate::app::UI_CJK).font_weight(FontWeight::BOLD)
+}
+
+pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Div {
+    let name = cx.t("inspector.synopsis");
+    div()
+        .relative()
+        .rounded(px(8.0))
+        .shadow_sm()
+        .border_1()
+        .bg(c.card)
+        .border_color(if focused { c.accent_text } else { c.card_edge })
+        .hover(|s| s.border_color(c.accent_text.opacity(0.6)))
+        .px_1()
+        .py_2()
+        .child(
+            strong(div().flex().items_center().gap_2().px_2().ui_body())
+                .child(Icon::new(IconName::BookOpen).small().text_color(c.accent_text))
+                .child(name.clone()),
+        )
+        .child(input.small().aria_label(name).bg(gpui_kit::transparent_black()).bordered(false).py_1())
+        .child(
+            Icon::empty()
+                .path(crate::app::FOLD)
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .size(px(16.0))
+                .text_color(c.accent_text.opacity(0.3)),
+        )
 }
 
 /// A dialog's title bar, with `close` (a [`close_button`]) at its end. The

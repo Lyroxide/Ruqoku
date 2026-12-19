@@ -1030,6 +1030,7 @@ cmd.cards_apply_order: {en: "Apply card order to manuscript", ja: "カードの�
 cmd.cards_connect: {en: "Connect cards", ja: "カードを矢印で結ぶ"}
 cmd.cards_reverse_arrow: {en: "Reverse arrow", ja: "矢印を反転"}
 cmd.cards_cancel_arrow: {en: "Cancel arrow selection", ja: "矢印の選択を解除"}
+cards.arrow_handle: {en: "Drag to another card to connect", ja: "別のカードまでドラッグして矢印で結ぶ"}
 cards.arrow_label: {en: "Arrow label", ja: "矢印のラベル"}
 cards.arrow_edit: {en: "Edit arrow label", ja: "矢印のラベルを編集"}
 cards.arrow_remove: {en: "Remove arrow", ja: "矢印を削除"}

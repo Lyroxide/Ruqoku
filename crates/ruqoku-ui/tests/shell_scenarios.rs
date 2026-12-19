@@ -7947,17 +7947,61 @@ fn outline_edits_the_entire_synopsis_of_one_row_even_in_a_selection(cx: &mut Tes
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
     win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
     win.type_text(cx, "fin");
+    win.settle(cx);
+    let inspector = win.ws.read_with(cx, |ws, cx| ws.inspector().read(cx).synopsis_input().clone());
+    assert_eq!(inspector.read_with(cx, |s, _| s.value().to_string()), format!("{raw}\nfin"));
+    assert!(win.shown(cx, "outline-synopsis-editor"), "the inspector updates before closing the editor");
     win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
     assert!(!win.shown(cx, "outline-synopsis-editor"));
     win.press(cx, "down shift-f2");
     assert!(win.shown(cx, "outline-synopsis-editor"), "an empty row can start a synopsis");
-    win.type_text(cx, "discard");
+    win.type_text(cx, "駅で会う");
+    win.flush(cx);
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap()),
+        "駅で会う",
+        "typing saves without a commit key"
+    );
     win.press(cx, "escape");
+    assert!(!win.shown(cx, "outline-synopsis-editor"));
     project.read_with(cx, |m, _| {
         m.queue().flush(Duration::from_secs(5)).unwrap();
         assert_eq!(m.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap(), format!("{raw}\nfin"));
-        assert_eq!(m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "");
+        assert_eq!(m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "駅で会う");
     });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn outline_autosave_keeps_a_filtered_synopsis_open_until_escape(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "雨上がり", cx));
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(vec![ms], w, cx);
+            p.focus(w, cx);
+        });
+    });
+    win.settle(cx);
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.type_text(cx, "雨");
+    win.press(cx, "enter");
+    win.click_on(cx, "outline-synopsis");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    win.type_text(cx, "晴れ");
+    win.settle(cx);
+    assert!(win.shown(cx, "outline-synopsis-editor"));
+    assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 1);
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(outline.read_with(cx, |v, _| v.rows().is_empty()));
+    assert!(win.shown(cx, "board-filter"));
+    win.flush(cx);
+    assert_eq!(project.read_with(cx, |m, _| m.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap()), "晴れ");
     win.close(cx);
 }
 
@@ -11639,6 +11683,233 @@ fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn freeform_fits_the_measured_pane_on_entry_not_after_navigation(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::{CardArrangement, freeform_fit_viewport};
+    use ruqoku_core::project::CardPos;
+
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let a = CardPos::new(-720.0, -230.0).unwrap();
+    let b = CardPos::new(860.0, 550.0).unwrap();
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.set_card_positions(ms.as_str(), &[(f.a.clone(), a), (f.b.clone(), b)])).unwrap();
+    });
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+    });
+    let measure = |cx: &mut TestAppContext| {
+        win.settle(cx);
+        win.with(cx, |w, cx| {
+            w.simulate_next_frame(cx);
+            frame(w, cx);
+        });
+        pane.read_with(cx, |p, _| p.cards().cloned()).unwrap()
+    };
+    let cards = measure(cx);
+    let layout = cards.read_with(cx, |v, _| v.layout());
+    let fit = |cx: &mut TestAppContext| {
+        let canvas = win.bounds_of(cx, "cards-freeform-canvas").size;
+        let viewport = (canvas.width.as_f32(), canvas.height.as_f32());
+        let (x, y, zoom) = freeform_fit_viewport(&[a, b], layout, viewport, 20.0);
+        ((x, y), zoom)
+    };
+    let transform = |v: &ruqoku_ui::cards::CardsView, _: &App| (v.freeform_pan(), v.freeform_zoom());
+    let initial = fit(cx);
+    assert!(initial.1 < 1.0);
+    assert_eq!(cards.read_with(cx, transform), initial);
+
+    cx.simulate_window_resize(win.window, size(px(1520.0), px(990.0)));
+    let resized = measure(cx).read_with(cx, transform);
+    assert_ne!(resized, initial);
+    assert_eq!(resized, fit(cx));
+
+    cards.update(cx, |v, cx| v.set_freeform_zoom(1.25, cx));
+    win.press(cx, "right");
+    cx.simulate_window_resize(win.window, size(px(1280.0), px(820.0)));
+    assert_eq!(measure(cx).read_with(cx, |v, _| v.freeform_zoom()), 1.25);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-3 cmd-2" } else { "ctrl-3 ctrl-2" });
+    assert_eq!(measure(cx).read_with(cx, transform), fit(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn freeform_space_drag_over_a_card_pans_until_release_then_drag_moves_the_card(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::CardPos;
+
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+    });
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let canvas = win.bounds_of(cx, "cards-freeform-canvas");
+    let x = canvas.left().as_f32() + 100.0;
+    let top = f64::from(400.0 - canvas.top().as_f32() - 60.0);
+    let positions = [(f.a.clone(), CardPos::new(25.0, top).unwrap()), (f.b.clone(), CardPos::new(420.0, top).unwrap())];
+    cards.update(cx, |v, cx| {
+        v.move_freeform_cards(&positions, cx);
+        v.select_only(&f.b, cx);
+    });
+    win.settle(cx);
+    let space = |down, cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| {
+            let keystroke = Keystroke::parse_with_os("space", cx.platform_info().os).unwrap();
+            if down {
+                let event = gpui_kit::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+                w.dispatch_event(event.to_platform_input(), cx);
+            } else {
+                w.dispatch_event(gpui_kit::KeyUpEvent { keystroke }.to_platform_input(), cx);
+            }
+            frame(w, cx);
+        });
+    };
+    space(true, cx);
+    win.drag(cx, x, &[x + 25.0, x + 70.0]);
+    win.drag(cx, x + 70.0, &[x + 90.0, x + 120.0]);
+    space(false, cx);
+    cards.read_with(cx, |v, cx| {
+        assert_eq!(v.freeform_pan(), (120.0, 0.0));
+        assert_eq!(v.selection(), [f.b.clone()]);
+        assert_eq!(v.freeform_positions(cx), positions);
+    });
+    win.drag(cx, x + 120.0, &[x + 135.0, x + 160.0]);
+    win.settle(cx);
+    cards.read_with(cx, |v, cx| {
+        assert_eq!(v.freeform_pan(), (120.0, 0.0));
+        assert_eq!(v.freeform_positions(cx)[0].1, CardPos::new(65.0, top).unwrap());
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn freeform_shift_click_follows_the_whole_group_or_falls_back_to_a_range(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::{CardLinkChange, CardPos};
+
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let [c, d, e] = project.update(cx, |m, cx| {
+        ["C", "D", "E"]
+            .map(|name| m.command(cx, |p| p.create_item(ItemKind::Text, name, Place::LastIn(ms.clone()))).unwrap())
+    });
+    // B is unrelated despite being between A and D in the manuscript.
+    // C points at both endpoints; E is on a branch with a cycle.
+    for (from, to) in [(&c, &f.a), (&c, &d), (&c, &e), (&e, &c)] {
+        project.update(cx, |m, cx| {
+            m.command(cx, |p| p.change_card_link(ms.as_str(), from, to, CardLinkChange::Set(String::new()))).unwrap();
+        });
+    }
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    cards.update(cx, |v, cx| {
+        v.move_freeform_cards(
+            &[
+                (f.a.clone(), CardPos::new(20.0, 20.0).unwrap()),
+                (f.b.clone(), CardPos::new(310.0, 20.0).unwrap()),
+                (c.clone(), CardPos::new(20.0, 220.0).unwrap()),
+                (d.clone(), CardPos::new(310.0, 220.0).unwrap()),
+                (e.clone(), CardPos::new(20.0, 420.0).unwrap()),
+            ],
+            cx,
+        );
+    });
+    win.settle(cx);
+    let origin = win.bounds_of(cx, "cards-freeform-canvas").origin;
+    let (x, y) = (origin.x.as_f32() + 90.0, origin.y.as_f32() + 90.0);
+    let shift = Modifiers { shift: true, ..Default::default() };
+    win.click_at(cx, x, y);
+    win.click_at_with(cx, x + 290.0, y + 200.0, shift);
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), [f.a.clone(), c, d, e]);
+    win.click_at_with(cx, x + 290.0, y, shift);
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), [f.a.clone(), f.b.clone()]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn freeform_arrow_handle_connects_at_full_and_minimum_zoom(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::CardPos;
+
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let positions = [
+        (f.a.clone(), CardPos::new(30.0, 80.0).unwrap()),
+        (f.b.clone(), CardPos::new(440.0, 80.0).unwrap()),
+    ];
+    cards.update(cx, |v, cx| {
+        v.move_freeform_cards(&positions, cx);
+        v.select_only(&f.a, cx);
+    });
+    win.settle(cx);
+    let drag = |dx, cx: &mut TestAppContext| {
+        let start = win.bounds_of(cx, "arrow-handle").center();
+        let to = point(start.x + px(dx), start.y);
+        win.with(cx, |w, cx| {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            let down = MouseDownEvent { button, position: start, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for position in [point(start.x + px(dx * 0.5), start.y), to] {
+                let movement = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+                w.dispatch_event(movement.to_platform_input(), cx);
+                frame(w, cx);
+            }
+            w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        win.settle(cx);
+    };
+    let connected = |cx: &TestAppContext| {
+        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_link(ms.as_str(), &f.b).is_some())
+    };
+    drag(90.0, cx);
+    assert!(!connected(cx), "letting go over space cancels");
+    for zoom in [1.0, 0.25] {
+        cards.update(cx, |v, cx| {
+            v.set_freeform_zoom(zoom, cx);
+            v.select_only(&f.a, cx);
+        });
+        win.settle(cx);
+        drag(250.0 * zoom, cx);
+        assert!(connected(cx));
+        assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), positions);
+        win.press(cx, "delete");
+        assert!(!connected(cx));
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
 fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::CardPos;
@@ -11687,6 +11958,18 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     win.press(cx, "enter");
     assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some("幼なじみ"));
     assert!(win.shown(cx, "arrow-label"));
+    let normal = win.bounds_of(cx, "arrow-label").size;
+    for zoom in [2.0, 0.5, 0.25, 1.0] {
+        cards.update(cx, |v, cx| v.set_freeform_zoom(zoom, cx));
+        win.settle(cx);
+        let size = win.bounds_of(cx, "arrow-label").size;
+        assert_eq!(size.height.as_f32() % 2.0, 0.0);
+        if zoom > 1.0 {
+            assert!(size.width > normal.width && size.height > normal.height);
+        } else if zoom < 1.0 {
+            assert!(size.height < normal.height);
+        }
+    }
     win.press(cx, "escape");
     win.click_on(cx, "arrow-label");
     win.press(cx, "enter");

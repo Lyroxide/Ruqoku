@@ -78,7 +78,7 @@ enum CellEdit {
     Synopsis {
         anchor: ItemId,
         input: Entity<TextareaState>,
-        initial: String,
+        show_synopses: bool,
         _sub: Subscription,
     },
 }
@@ -482,6 +482,11 @@ impl OutlineView {
     /// written, so a project with none keeps rows of one line rather than
     /// a blank line under every title.
     fn shows_synopses(&self) -> bool {
+        // Starting the first synopsis (or emptying the last) must not
+        // change every row's height underneath the active editor.
+        if let Some(CellEdit::Synopsis { show_synopses, .. }) = self.editing {
+            return show_synopses;
+        }
         self.config.show_synopsis && self.synopses.values().any(|s| !s.trim().is_empty())
     }
 
@@ -644,6 +649,11 @@ impl OutlineView {
 
     fn rebuild_projection(&mut self, cx: &mut Context<Self>) {
         let rev = self.project.read(cx).project().revision();
+        // Live synopsis saves can change a collection or the Modified sort.
+        // Keep the row in place until close, unless the tree itself changed.
+        if matches!(self.editing, Some(CellEdit::Synopsis { .. })) && self.projection_rev == Some(rev) {
+            return;
+        }
         let resolved_collection = match &self.subject {
             Subject::Collection(col) => {
                 let col = col.clone();
@@ -786,7 +796,8 @@ impl OutlineView {
             let project = self.project.read(cx).project();
             let lang = cx.lang();
             (self.projection.rows, filter.hits) = filtered_rows(&filter.expanded, |id| {
-                filter.query.matches(project, id, self.synopses.get(id).map(String::as_str), lang)
+                matches!(&self.editing, Some(CellEdit::Synopsis { anchor, .. }) if anchor == id)
+                    || filter.query.matches(project, id, self.synopses.get(id).map(String::as_str), lang)
             });
         }
         let visible_set: HashSet<&ItemId> = self.projection.rows.iter().map(|r| &r.id).collect();
@@ -901,7 +912,9 @@ impl OutlineView {
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.projection.all_items.contains(id) => {
                 self.synopses.insert(id.clone(), text.clone());
-                if self.filter.is_some() {
+                if matches!(&self.editing, Some(CellEdit::Synopsis { anchor, .. }) if anchor == id) {
+                    self.projection_dirty = true;
+                } else if self.filter.is_some() {
                     self.apply_filter(cx);
                 }
                 if is_collection {
@@ -1189,14 +1202,24 @@ impl OutlineView {
         self.select_only(id, cx);
         self.scroll_to_row(id);
         let hint = cx.t("inspector.synopsis_hint");
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(hint).default_value(initial.clone()));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::Blur) {
+        let input =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12).placeholder(hint).default_value(initial));
+        let item = id.clone();
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                if this.project.read(cx).project().item(&item).is_some() {
+                    this.project.update(cx, |p, cx| p.save_plain(&item, TextKind::Synopsis, &text, cx));
+                }
+            }
+            InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
                 this.commit_edit(false, window, cx);
             }
+            _ => {}
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.editing = Some(CellEdit::Synopsis { anchor: id.clone(), input, initial, _sub: sub });
+        self.editing =
+            Some(CellEdit::Synopsis { anchor: id.clone(), input, show_synopses: self.shows_synopses(), _sub: sub });
         cx.notify();
     }
 
@@ -1427,10 +1450,10 @@ impl OutlineView {
 
     pub fn commit_edit(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
         match self.editing.take() {
-            Some(CellEdit::Synopsis { anchor, initial, input, .. }) => {
-                let text = input.read(cx).value().to_string();
-                if text != initial && self.project.read(cx).project().item(&anchor).is_some() {
-                    self.project.update(cx, |p, cx| p.save_plain(&anchor, TextKind::Synopsis, &text, cx));
+            Some(CellEdit::Synopsis { anchor, .. }) => {
+                self.rebuild_projection(cx);
+                if enter {
+                    self.scroll_to_row(&anchor);
                 }
             }
             Some(CellEdit::Field { targets, input, initial, kind, .. }) => {
@@ -2064,17 +2087,11 @@ impl OutlineView {
         if anchor != id {
             return None;
         }
-        let editor = div()
+        let editor = widgets::synopsis_card(Textarea::new(input), true, c, cx)
             .id("outline-synopsis-editor")
             .debug_selector(|| "outline-synopsis-editor".into())
             .occlude()
             .w(px(width.clamp(224.0, 520.0)))
-            .h(px(112.0))
-            .bg(c.raised)
-            .border_1()
-            .border_color(c.accent)
-            .rounded(px(6.0))
-            .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .capture_action(cx.listener(|this, action: &text_input::Enter, window, cx| {
@@ -2083,15 +2100,7 @@ impl OutlineView {
                     this.commit_edit(true, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-            .child(
-                Textarea::new(input)
-                    .small()
-                    .appearance(false)
-                    .bordered(false)
-                    .h_full()
-                    .aria_label(cx.t("inspector.synopsis")),
-            );
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.commit_edit(true, window, cx)));
         Some(
             div()
                 .absolute()

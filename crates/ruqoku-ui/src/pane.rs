@@ -903,7 +903,8 @@ impl Pane {
         let layout = self.cards_layout;
         let board = self.cards_board.clone();
         let face = self.card_face.clone();
-        let view = cx.new(|cx| CardsView::new(project, notices, subject.clone(), layout, face, board, select, cx));
+        let view =
+            cx.new(|cx| CardsView::new(project, notices, subject.clone(), layout, face, board, select, window, cx));
         self.content_subs = vec![
             cx.subscribe_in(&view, window, |this: &mut Self, view, ev: &CardsEvent, window, cx| match ev {
                 CardsEvent::SelectionChanged => {

@@ -30,9 +30,9 @@ fn edge((x, y, w, h): Rect, (dx, dy): Point, (ox, oy): Point) -> Point {
 }
 
 impl CardArrow {
-    /// Two opposite arrows take opposite sides of the centre line. Keep
-    /// enough room for the labels, but don't leave a card at low zoom.
-    pub fn between(from: Rect, to: Rect, reciprocal: bool) -> Option<Self> {
+    /// A nonzero offset separates opposite arrows by the room their labels
+    /// need. Keep the start of each ray inside even the smallest card.
+    pub fn between(from: Rect, to: Rect, offset: f32) -> Option<Self> {
         let (dx, dy) = direction(center(from), center(to))?;
         let small_side = from.2.min(from.3).min(to.2).min(to.3);
         if small_side <= 0.0
@@ -40,7 +40,7 @@ impl CardArrow {
         {
             return None;
         }
-        let side = if reciprocal { (small_side * 0.32).min(15.0) } else { 0.0 };
+        let side = offset.min(small_side * 0.4);
         let offset = (-dy * side, dx * side);
         let start = edge(from, (dx, dy), offset);
         let end = edge(to, (-dx, -dy), offset);
@@ -77,30 +77,30 @@ mod tests {
 
     #[test]
     fn card_arrows_stop_on_the_edges_and_pick_only_the_visible_span() {
-        let arrow = CardArrow::between(A, B, false).unwrap();
+        let arrow = CardArrow::between(A, B, 0.0).unwrap();
         assert_eq!((arrow.start, arrow.end), ((110.0, 45.0), (210.0, 45.0)));
         assert_eq!(arrow.midpoint(), (160.0, 45.0));
         assert_eq!(arrow.distance((160.0, 50.0)), 5.0);
         assert_eq!(arrow.distance((100.0, 45.0)), 10.0);
         assert_eq!(arrow.distance((216.0, 53.0)), 10.0);
-        let vertical = CardArrow::between(A, (10.0, -100.0, 100.0, 50.0), false).unwrap();
+        let vertical = CardArrow::between(A, (10.0, -100.0, 100.0, 50.0), 0.0).unwrap();
         assert_eq!((vertical.start, vertical.end), ((60.0, 20.0), (60.0, -50.0)));
-        let diagonal = CardArrow::between(A, (110.0, 120.0, 100.0, 50.0), false).unwrap();
+        let diagonal = CardArrow::between(A, (110.0, 120.0, 100.0, 50.0), 0.0).unwrap();
         assert_eq!((diagonal.start, diagonal.end), ((85.0, 70.0), (135.0, 120.0)));
         assert_eq!(CardArrow::toward(A, diagonal.end), Some(diagonal));
     }
 
     #[test]
     fn card_arrows_separate_opposite_directions_and_skip_overlaps() {
-        let ab = CardArrow::between(A, B, true).unwrap();
-        let ba = CardArrow::between(B, A, true).unwrap();
+        let ab = CardArrow::between(A, B, 15.0).unwrap();
+        let ba = CardArrow::between(B, A, 15.0).unwrap();
         assert!(ab.start.1 > 45.0 && ba.end.1 < 45.0);
         assert!(ba.distance(ab.midpoint()) > 20.0);
-        let tiny = CardArrow::between((0.0, 0.0, 30.0, 15.0), B, true).unwrap();
+        let tiny = CardArrow::between((0.0, 0.0, 30.0, 15.0), B, 15.0).unwrap();
         assert!((0.0..=15.0).contains(&tiny.start.1));
-        assert_eq!(CardArrow::between(A, A, false), None);
-        assert_eq!(CardArrow::between(A, (109.0, 69.0, 100.0, 50.0), true), None);
-        assert_eq!(CardArrow::between(A, (f32::INFINITY, 1.0, 10.0, 10.0), false), None);
+        assert_eq!(CardArrow::between(A, A, 0.0), None);
+        assert_eq!(CardArrow::between(A, (109.0, 69.0, 100.0, 50.0), 15.0), None);
+        assert_eq!(CardArrow::between(A, (f32::INFINITY, 1.0, 10.0, 10.0), 0.0), None);
         assert_eq!(CardArrow::toward(A, (25.0, 40.0)), None);
     }
 }

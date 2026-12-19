@@ -11,8 +11,8 @@ use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, 
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, StyledImage, Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
 };
@@ -103,7 +103,12 @@ struct CardText {
 
 enum FreeformInteraction {
     Idle,
+    Connecting {
+        from: ItemId,
+        pointer: Point<Pixels>,
+    },
     Panning {
+        button: MouseButton,
         start_window: Point<Pixels>,
         start_pan: (f32, f32),
     },
@@ -114,9 +119,18 @@ enum FreeformInteraction {
     },
 }
 
+#[derive(PartialEq)]
+enum FreeformFit {
+    Pending,
+    Fitted,
+    Manual,
+}
+
 struct FreeformState {
     pan: (f32, f32),
     zoom: f32,
+    fit: FreeformFit,
+    space_held: bool,
     ephemeral: HashMap<ItemId, CardPos>,
     grab: Option<(ItemId, Point<Pixels>)>,
     interaction: FreeformInteraction,
@@ -130,6 +144,8 @@ impl Default for FreeformState {
         FreeformState {
             pan: (0.0, 0.0),
             zoom: 1.0,
+            fit: FreeformFit::Pending,
+            space_held: false,
             ephemeral: HashMap::new(),
             grab: None,
             interaction: FreeformInteraction::Idle,
@@ -196,9 +212,17 @@ impl CardsView {
         face: CardFace,
         board: CardsBoardState,
         initial_selection: Option<ItemId>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
         let subs = vec![
+            cx.on_blur(&focus, window, |this: &mut Self, _, cx| this.release_pan(cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.release_pan(cx);
+                }
+            }),
             cx.observe(&project, |this: &mut Self, _, cx| {
                 this.refresh_cards(cx);
                 cx.notify();
@@ -211,7 +235,7 @@ impl CardsView {
         let mut view = CardsView {
             project,
             notices,
-            focus: cx.focus_handle(),
+            focus,
             subject,
             all_cards: Vec::new(),
             filter: None,
@@ -280,6 +304,8 @@ impl CardsView {
             if arrangement_changed {
                 self.drop = None;
                 self.rubber_band = None;
+                self.freeform.fit = FreeformFit::Pending;
+                self.freeform.space_held = false;
                 self.freeform.grab = None;
                 self.freeform.interaction = FreeformInteraction::Idle;
                 self.freeform.arrow = None;
@@ -342,7 +368,13 @@ impl CardsView {
     }
 
     pub fn selection(&self) -> Vec<ItemId> {
-        self.cards.iter().filter(|id| self.selection.contains(id)).cloned().collect()
+        if self.selection.len() <= 1 {
+            return self.selection.clone();
+        }
+        // A connected group can span the board. Return it in manuscript
+        // order without scanning the group again for every card.
+        let selected: HashSet<_> = self.selection.iter().collect();
+        self.cards.iter().filter(|id| selected.contains(id)).cloned().collect()
     }
 
     pub fn layout(&self) -> CardsLayout {
@@ -711,7 +743,6 @@ impl CardsView {
     }
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        self.freeform.arrow = None;
         let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
         let (Some(a), Some(b)) =
             (self.cards.iter().position(|c| *c == anchor), self.cards.iter().position(|c| c == id))
@@ -719,7 +750,11 @@ impl CardsView {
             return self.select_only(id, cx);
         };
         let (lo, hi) = (a.min(b), a.max(b));
-        let next: Vec<ItemId> = self.cards[lo..=hi].to_vec();
+        self.extend_selection_to(id, self.cards[lo..=hi].to_vec(), cx);
+    }
+
+    fn extend_selection_to(&mut self, id: &ItemId, next: Vec<ItemId>, cx: &mut Context<Self>) {
+        self.freeform.arrow = None;
         let changed = self.selection != next;
         self.selection = next;
         self.cursor = Some(id.clone());
@@ -1299,7 +1334,11 @@ impl CardsView {
         if m.secondary(cx) {
             self.toggle_selected(id, cx);
         } else if m.shift {
-            self.select_range(id, cx);
+            if let Some(group) = self.connected_group(id, cx) {
+                self.extend_selection_to(id, group, cx);
+            } else {
+                self.select_range(id, cx);
+            }
         } else {
             self.select_only(id, cx);
         }
@@ -1458,7 +1497,7 @@ impl CardsView {
         let label_mode = settings.cards_label;
         let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
 
-        let (title_text, title_empty, kind, label_color, label_name, keywords, custom, drag_label) = {
+        let (title_text, title_empty, kind, label_color, label_name, keywords, custom) = {
             let p = self.project.read(cx).project();
             let it = p.item(id)?;
             let label = it.label.as_deref().filter(|_| self.face.shows(&CardField::Label))
@@ -1472,15 +1511,7 @@ impl CardsView {
                 .take(if self.face.shows(&CardField::Keywords) { MAX_KEYWORDS } else { 0 })
                 .collect();
             let custom = self.face.custom_line(it, p.manifest(), lang);
-            let dragged = self.targets(id);
-            let drag_label = match dragged.as_slice() {
-                [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
-                many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
-            };
-            (
-                display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name,
-                keywords, custom, drag_label,
-            )
+            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name, keywords, custom)
         };
 
         let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
@@ -1832,8 +1863,6 @@ impl CardsView {
                         .text_color(c.muted),
                 )
             });
-        let dragged = self.targets(id);
-
         let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
         let weak = cx.entity().downgrade();
 
@@ -1845,7 +1874,7 @@ impl CardsView {
         let mut card = div()
             .id(SharedString::from(format!("card-{id}")))
             .role(Role::ListItem)
-            .aria_label(title_text)
+            .aria_label(title_text.clone())
             .aria_selected(selected)
             .size_full()
             .rounded(radius)
@@ -1907,9 +1936,19 @@ impl CardsView {
         }
 
         if !is_editing_this && self.filter.is_none() {
-            card = card.on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| {
-                cx.new(|_| d.clone())
-            });
+            let items = self.targets(id);
+            let label = if items.len() == 1 {
+                title_text
+            } else {
+                lang.t_args("tree.n_items", &[("n", &i18n::format_int(items.len()))])
+            };
+            let drag = DraggedItems::new(items, label);
+            // Freeform already moves the cards themselves with the pointer.
+            card = if freeform_mode {
+                card.on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+            } else {
+                card.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+            };
         }
 
         // Selection is a ring standing off the card, clear of the label's
@@ -2204,9 +2243,14 @@ impl Render for CardsView {
         let vw_measure = self.viewport_width.clone();
         let vh_measure = self.viewport_height.clone();
         let weak_vp = cx.entity().downgrade();
+        let freeform = self.board.arrangement == CardArrangement::Freeform;
+        let opening = freeform && self.freeform.fit == FreeformFit::Pending && !self.all_cards.is_empty();
         let viewport_probe = canvas(
             move |bounds, window, _| {
-                let (w, h) = visible_viewport_size(bounds, window);
+                let (w, visible_h) = visible_viewport_size(bounds, window);
+                // The pane rises into view. Its bottom is briefly clipped,
+                // but we want the fit for the full height, not that frame.
+                let h = if freeform { bounds.size.height.as_f32() } else { visible_h };
                 let w_changed = w > 0.0 && (vw_measure.get() - w).abs() > 0.5;
                 let h_changed = h > 0.0 && (vh_measure.get() - h).abs() > 0.5;
                 if w_changed {
@@ -2215,10 +2259,16 @@ impl Render for CardsView {
                 if h_changed {
                     vh_measure.set(h);
                 }
-                if w_changed || h_changed {
+                let measured = w > 0.0 && h > 0.0;
+                if w_changed || h_changed || (opening && measured) {
                     let weak = weak_vp.clone();
                     window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            if measured && this.board.arrangement == CardArrangement::Freeform {
+                                this.fit_to_pane(cx);
+                            }
+                            cx.notify();
+                        });
                     });
                 }
             },
@@ -2240,6 +2290,9 @@ impl Render for CardsView {
             .role(Role::List)
             .aria_label(lang.t("pane.view_cards"))
             .when(!suspend_cards_keys, |d| d.key_context(CARDS))
+            .when(!suspend_cards_keys && self.board.arrangement == CardArrangement::Freeform, |d| {
+                d.on_key_down(cx.listener(Self::freeform_key_down)).on_key_up(cx.listener(Self::freeform_key_up))
+            })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &CardsLeft, _, cx| this.step_selection(GridMove::Left, false, cx)))
             .on_action(cx.listener(|this, _: &CardsRight, _, cx| this.step_selection(GridMove::Right, false, cx)))

@@ -988,7 +988,6 @@ impl Inspector {
     }
 
     fn render_synopsis(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
         let c = chrome(cx);
         let p = self.project.read(cx).project();
         let ready = self.texts_of.is_some();
@@ -1012,48 +1011,14 @@ impl Inspector {
             }
         });
         let focused = self.synopsis.read(cx).focus_handle(cx).is_focused(window);
-        let name = lang.t("inspector.synopsis");
+        let input = Textarea::new(&self.synopsis).readonly(!ready);
         div()
             .flex_none()
             .flex()
             .flex_col()
             .gap_2()
             .children(picture)
-            .child(
-                div()
-                    .relative()
-                    .rounded(px(8.0))
-                    .shadow_sm()
-                    .border_1()
-                    .bg(c.card)
-                    .border_color(if focused { c.accent_text } else { c.card_edge })
-                    .hover(|s| s.border_color(c.accent_text.opacity(0.6)))
-                    .px_1()
-                    .py_2()
-                    .child(
-                        widgets::strong(div().flex().items_center().gap_2().px_2().ui_body())
-                            .child(Icon::new(IconName::BookOpen).small().text_color(c.accent_text))
-                            .child(name.clone()),
-                    )
-                    .child(
-                        Textarea::new(&self.synopsis)
-                            .small()
-                            .aria_label(name)
-                            .bg(gpui_kit::transparent_black())
-                            .border_0()
-                            .py_1()
-                            .readonly(!ready),
-                    )
-                    .child(
-                        Icon::empty()
-                            .path(crate::app::FOLD)
-                            .absolute()
-                            .bottom_0()
-                            .right_0()
-                            .size(px(16.0))
-                            .text_color(c.accent_text.opacity(0.3)),
-                    ),
-            )
+            .child(widgets::synopsis_card(input, focused, &c, cx))
             .into_any_element()
     }
 

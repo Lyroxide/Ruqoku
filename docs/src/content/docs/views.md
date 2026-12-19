@@ -74,7 +74,7 @@ If you select several items in the tree and open Cards, you see those items grou
 |---|---|
 | Select a card | Click it, or use the arrow keys |
 | Add or remove a card | **Ctrl+click** it |
-| Select a range | **Shift+click**, or **Shift** with an arrow key |
+| Select a range | **Shift+click** (a connected group in Freeform), or **Shift** with an arrow key |
 | Select with a box | Drag across empty space. Hold **Ctrl** or **Shift** to add to the selection. |
 | Select every card | **Ctrl+A** |
 | Open a card | **Ctrl+Enter**, or double-click its icon or picture |
@@ -124,11 +124,11 @@ Drag a card to another lane to change its value. Moving it to **Unassigned** cle
 
 ### Lay out cards freely
 
-In **Freeform**, drag cards anywhere on the board. This doesn't change the manuscript. The positions are saved with the folder or collection. For a selection of several items, they last only while the view is open.
+**Freeform** opens with the whole board in view, just like **Fit**. Drag cards anywhere on the board without changing the manuscript. The positions are saved with the folder or collection. For a selection of several items, they last only while the view is open.
 
 | To | Do this |
 |---|---|
-| Pan | Scroll, or drag with the middle button. **Shift** with the wheel pans sideways. |
+| Pan | Hold **Space** and drag, even over a card. You can also scroll or drag with the middle button. **Shift** with the wheel pans sideways. |
 | Zoom | **Ctrl** with the wheel, or the **Zoom out** and **Zoom in** buttons |
 | Reset the zoom | Click the percentage |
 | See every card | **Fit** |
@@ -138,9 +138,10 @@ In **Freeform**, drag cards anywhere on the board. This doesn't change the manus
 
 ### Connect cards with arrows
 
-Use arrows in **Freeform** to map relationships or put events in time order. Select the first card, **Ctrl+click** the second, then right-click either and choose **Connect cards**.
+Use arrows in **Freeform** to map relationships or put events in time order. Select a card and drag the round handle on its edge to another card. Or select the first card, **Ctrl+click** the second, then right-click either and choose **Connect cards**.
 
-- Click an arrow or its label to select it. Press **Enter** to edit the label, then **Enter** to save or **Esc** to cancel. Leave space between cards to see the label.
+- Select a card and **Shift+click** another. If visible arrows connect them, you select the whole group, including branches, regardless of arrow direction. Otherwise you select the usual range in manuscript order.
+- Click an arrow or its label to select it. Press **Enter** to edit the label, then **Enter** to save or **Esc** to cancel. Labels grow as you zoom in. Leave space between cards to see them.
 - Right-click an arrow and choose **Reverse arrow** to change its direction. To show both directions, draw a second arrow back instead. Each can have its own label.
 - Press **Delete** to remove the selected arrow without removing either card. **Ctrl+Z** undoes the change.
 
@@ -205,7 +206,7 @@ Column choices apply to every pane in the project.
 
 ### Edit fields in place
 
-- Click the synopsis under a title. To start one, press **Shift+F2** or right-click the row and choose **Edit synopsis**. **Enter** adds a line. Press **Ctrl+Enter** or click elsewhere to save, or **Esc** to cancel.
+- Click the synopsis under a title. To start one, press **Shift+F2** or right-click the row and choose **Edit synopsis**. As in the inspector, changes save as you type. **Enter** adds a line. Press **Esc** or click elsewhere to close the editor.
 - Click a **Label** or **Status** cell and choose a value, or **None**.
 - Click a **Keywords** cell to open **Edit keywords**. Click a keyword to add or remove it. Type a new keyword and press **Enter** to create it.
 - Click a **Target** cell, type a number and press **Enter**. To set a maximum, turn on **Columns > Upper limit** and edit that cell. An empty limit or one below the target clears the limit.

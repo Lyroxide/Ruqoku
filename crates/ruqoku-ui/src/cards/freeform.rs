@@ -2,8 +2,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
-    AnyElement, App, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window, canvas, div, point, px,
+    AnyElement, App, Context, CursorStyle, DragMoveEvent, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled,
+    Window, canvas, div, point, px,
 };
 
 use ruqoku_core::cards::{self, BoardKey, FreeformBoard, GridMove};
@@ -13,15 +14,15 @@ use ruqoku_editor::Translate;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
 
-use super::arrows::{DrawnArrow, arrow_menu};
-use super::{BOARD_PAD, CardDraw, CardsView, FreeformInteraction};
+use super::arrows::{Arrow, DrawnArrow, arrow_menu};
+use super::{BOARD_PAD, CardDraw, CardsView, FreeformFit, FreeformInteraction};
 
 impl CardsView {
-    pub(super) fn resolve_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
+    fn all_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
         let p = self.project.read(cx).project();
         let board_key = BoardKey::for_subject(&self.subject);
         let rtl = Self::is_rtl(cx);
-        let positions = cards::freeform_resolve_positions(
+        cards::freeform_resolve_positions(
             p,
             &self.all_cards,
             &board_key,
@@ -32,7 +33,11 @@ impl CardsView {
                 viewport_w: self.effective_viewport().0,
                 rtl,
             },
-        );
+        )
+    }
+
+    pub(super) fn resolve_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
+        let positions = self.all_freeform_positions(cx);
         if self.filter.is_none() {
             return positions;
         }
@@ -53,6 +58,7 @@ impl CardsView {
     }
 
     fn zoom_freeform_around(&mut self, next_zoom: f32, screen_anchor: (f32, f32), cx: &mut Context<Self>) {
+        self.freeform.fit = FreeformFit::Manual;
         let next = if next_zoom.is_finite() {
             next_zoom.clamp(cards::FREEFORM_ZOOM.0, cards::FREEFORM_ZOOM.1)
         } else {
@@ -85,12 +91,25 @@ impl CardsView {
         self.set_freeform_zoom(1.0, cx);
     }
 
-    pub fn fit_freeform(&mut self, cx: &mut Context<Self>) {
-        let positions = self.resolve_freeform_positions(cx);
-        let (vw, vh) = self.effective_viewport();
-        let (pan_x, pan_y, zoom) = cards::freeform_fit_viewport(&positions, self.layout, (vw, vh), BOARD_PAD);
+    fn fit_positions(&mut self, positions: &[CardPos]) {
+        let (pan_x, pan_y, zoom) =
+            cards::freeform_fit_viewport(positions, self.layout, self.effective_viewport(), BOARD_PAD);
         self.freeform.pan = (pan_x, pan_y);
         self.freeform.zoom = zoom;
+    }
+
+    pub(super) fn fit_to_pane(&mut self, cx: &App) {
+        // The window manager can resize a newly opened pane. Follow its
+        // measurements until the user moves the board or changes the zoom.
+        if self.freeform.fit != FreeformFit::Manual && !self.all_cards.is_empty() {
+            self.fit_positions(&self.all_freeform_positions(cx));
+            self.freeform.fit = FreeformFit::Fitted;
+        }
+    }
+
+    pub fn fit_freeform(&mut self, cx: &mut Context<Self>) {
+        self.fit_positions(&self.resolve_freeform_positions(cx));
+        self.freeform.fit = if self.filter.is_some() { FreeformFit::Manual } else { FreeformFit::Fitted };
         cx.notify();
     }
 
@@ -102,6 +121,7 @@ impl CardsView {
         if self.filter.is_some() || moves.is_empty() {
             return;
         }
+        self.freeform.fit = FreeformFit::Manual;
         let board_key = BoardKey::for_subject(&self.subject);
         let storage_key = board_key.storage_key();
         let derived_to_pin: Vec<(ItemId, CardPos)> = {
@@ -198,13 +218,14 @@ impl CardsView {
             dy = (vh - margin) - (sy + sh);
         }
         if dx.abs() > 0.5 || dy.abs() > 0.5 {
+            self.freeform.fit = FreeformFit::Manual;
             self.freeform.pan.0 += dx;
             self.freeform.pan.1 += dy;
             cx.notify();
         }
     }
 
-    fn freeform_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
+    pub(super) fn freeform_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
         let origin = self.freeform_bounds.get().origin;
         point(window_pos.x - origin.x, window_pos.y - origin.y)
     }
@@ -237,6 +258,7 @@ impl CardsView {
                 dy = 0.0;
             }
             if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                self.freeform.fit = FreeformFit::Manual;
                 self.freeform.pan.0 += dx;
                 self.freeform.pan.1 += dy;
                 cx.notify();
@@ -271,19 +293,66 @@ impl CardsView {
         }
     }
 
-    fn freeform_middle_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn freeform_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key != "space" || ev.keystroke.modifiers.modified() || !self.focus.is_focused(window) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if !ev.is_held && matches!(self.freeform.interaction, FreeformInteraction::Idle) && self.rubber_band.is_none() {
+            self.freeform.space_held = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn freeform_key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" && self.freeform.space_held {
+            self.freeform.space_held = false;
+            self.end_pan(MouseButton::Left, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn release_pan(&mut self, cx: &mut Context<Self>) {
+        let panning = matches!(self.freeform.interaction, FreeformInteraction::Panning { .. });
+        if panning || self.freeform.space_held {
+            self.freeform.space_held = false;
+            if panning {
+                self.freeform.interaction = FreeformInteraction::Idle;
+            }
+            cx.notify();
+        }
+    }
+
+    fn start_pan(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button != MouseButton::Middle && !(ev.button == MouseButton::Left && self.freeform.space_held) {
+            return;
+        }
+        // Capture before a card, label or the background can start its own drag.
+        cx.stop_propagation();
+        window.prevent_default();
         self.commit_edit(false, window, cx);
         self.focus.focus(window, cx);
-        self.freeform.interaction = FreeformInteraction::Panning {
-            start_window: ev.position,
-            start_pan: self.freeform.pan,
-        };
+        self.freeform.fit = FreeformFit::Manual;
+        self.freeform.interaction =
+            FreeformInteraction::Panning { button: ev.button, start_window: ev.position, start_pan: self.freeform.pan };
         cx.notify();
     }
 
     fn freeform_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if let FreeformInteraction::Panning { start_window, start_pan } = self.freeform.interaction {
-            if ev.pressed_button == Some(MouseButton::Middle) {
+        let local = self.freeform_local(ev.position);
+        if let FreeformInteraction::Connecting { pointer, .. } = &mut self.freeform.interaction {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                *pointer = local;
+            } else {
+                self.freeform.interaction = FreeformInteraction::Idle;
+            }
+            cx.notify();
+            return;
+        }
+        if let FreeformInteraction::Panning { button, start_window, start_pan } = self.freeform.interaction {
+            if ev.pressed_button == Some(button) {
                 self.freeform.pan = (
                     start_pan.0 + (ev.position.x - start_window.x).as_f32(),
                     start_pan.1 + (ev.position.y - start_window.y).as_f32(),
@@ -295,7 +364,7 @@ impl CardsView {
             }
             return;
         }
-        let Some((start, current)) = self.drag_rubber_band(ev, self.freeform_local(ev.position), cx) else { return };
+        let Some((start, current)) = self.drag_rubber_band(ev, local, cx) else { return };
         let a_board = self.screen_to_board(start);
         let b_board = self.screen_to_board(current);
         let positions = self.resolve_freeform_positions(cx);
@@ -304,8 +373,22 @@ impl CardsView {
         cx.notify();
     }
 
-    fn freeform_middle_up(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.freeform.interaction, FreeformInteraction::Panning { .. }) {
+    fn freeform_mouse_up(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if let FreeformInteraction::Connecting { from, .. } = &self.freeform.interaction {
+            let from = from.clone();
+            self.freeform.interaction = FreeformInteraction::Idle;
+            let point = self.screen_to_board(self.freeform_local(ev.position));
+            let positions = self.resolve_freeform_positions(cx);
+            if let Some(i) = cards::freeform_card_at_point(&positions, self.layout, point) {
+                self.connect(Arrow { from, to: self.cards[i].clone() }, cx);
+            }
+            cx.notify();
+        }
+        self.board_mouse_up(cx);
+    }
+
+    fn end_pan(&mut self, released: MouseButton, cx: &mut Context<Self>) {
+        if matches!(self.freeform.interaction, FreeformInteraction::Panning { button, .. } if button == released) {
             self.freeform.interaction = FreeformInteraction::Idle;
             cx.notify();
         }
@@ -461,8 +544,9 @@ impl CardsView {
         {
             self.freeform.arrow = None;
         }
-        let (lines, label) = self.render_arrows(arrows.clone(), c, cx);
+        let (lines, label) = self.render_arrows(arrows.clone(), &rects, c, cx);
         let editor = self.arrow_editor(&arrows, cx);
+        let handle = self.arrow_handle(&rects, rtl, c, cx);
         let right_arrows = arrows.clone();
         let weak = cx.entity().downgrade();
         let mut rendered_cards = Vec::with_capacity(card_ids.len());
@@ -484,6 +568,10 @@ impl CardsView {
 
         let empty_hint = card_ids.is_empty().then(|| self.render_empty_hint(lang, c));
         let rubber_band_overlay = self.render_rubber_band(c);
+        let panning = matches!(self.freeform.interaction, FreeformInteraction::Panning { .. });
+        let hand = (panning || self.freeform.space_held).then(|| {
+            div().absolute().inset_0().cursor(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+        });
 
         div()
             .id("cards-freeform-canvas")
@@ -496,9 +584,12 @@ impl CardsView {
             .children(lines)
             .children(rendered_cards)
             .children(label)
+            .children(handle)
             .children(rubber_band_overlay)
             .children(editor)
+            .children(hand)
             .on_scroll(cx.listener(Self::freeform_scroll))
+            .capture_any_mouse_down(cx.listener(Self::start_pan))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev, w, cx| this.freeform_mouse_down(ev, &arrows, w, cx)),
@@ -507,14 +598,25 @@ impl CardsView {
                 MouseButton::Right,
                 cx.listener(move |this, ev, w, cx| this.freeform_mouse_down(ev, &right_arrows, w, cx)),
             )
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::freeform_middle_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.freeform_mouse_move(ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _: &MouseUpEvent, _, cx| this.freeform_middle_up(cx)))
+            .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, _, cx| this.end_pan(ev.button, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.freeform_mouse_up(ev, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if matches!(this.freeform.interaction, FreeformInteraction::Connecting { .. }) {
+                        this.cancel_arrow(cx);
+                    }
+                    this.end_pan(MouseButton::Left, cx);
+                    this.board_mouse_up(cx);
+                }),
+            )
             .on_mouse_up_out(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.freeform_middle_up(cx)),
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.end_pan(ev.button, cx)),
             )
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                 this.drag_over_freeform(ev, cx);
