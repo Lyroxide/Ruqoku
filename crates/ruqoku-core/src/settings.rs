@@ -13,6 +13,7 @@ use crate::i18n::Lang;
 use crate::project::WritingMode;
 use crate::project::backup::BackupSettings;
 use crate::text::Strictness;
+use crate::warnings::Checks;
 
 pub mod paths {
     use std::path::PathBuf;
@@ -304,6 +305,11 @@ pub struct AssistSettings {
     pub pairs: String,
     pub wrap_selection: bool,
     pub convert_notation: bool,
+    // Existing settings must not silently change how typing behaves.
+    #[serde(default)]
+    pub substitute_marks: bool,
+    #[serde(default)]
+    pub space_after_marks: bool,
     pub indent_manuscript: bool,
     pub indent_elsewhere: bool,
     /// `None`: the opening brackets of the enabled pairs.
@@ -311,6 +317,10 @@ pub struct AssistSettings {
     pub indent_pasted: bool,
     pub warn_period: bool,
     pub warn_closing: String,
+    pub warn_paired_marks: bool,
+    pub warn_spacing: bool,
+    pub warn_indent: bool,
+    pub warn_trailing: bool,
     pub tab_inserts: TabInserts,
 }
 
@@ -321,18 +331,28 @@ impl Default for AssistSettings {
             pairs: "「」『』（）【】".into(),
             wrap_selection: true,
             convert_notation: true,
+            substitute_marks: true,
+            space_after_marks: true,
             indent_manuscript: true,
             indent_elsewhere: false,
             indent_suppressing: None,
             indent_pasted: false,
             warn_period: true,
             warn_closing: "」』".into(),
+            warn_paired_marks: true,
+            warn_spacing: true,
+            warn_indent: true,
+            warn_trailing: true,
             tab_inserts: TabInserts::FullWidthSpace,
         }
     }
 }
 
 impl AssistSettings {
+    fn legacy() -> Self {
+        Self { substitute_marks: false, space_after_marks: false, ..Self::default() }
+    }
+
     pub fn pair_list(&self) -> Vec<(char, char)> {
         let cs: Vec<char> = self.pairs.chars().filter(|c| !c.is_whitespace()).collect();
         cs.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect()
@@ -345,17 +365,25 @@ impl AssistSettings {
         }
     }
 
-    pub fn closing_watched(&self) -> Vec<char> {
-        self.warn_closing.chars().filter(|c| !c.is_whitespace()).collect()
+    pub fn checks(&self, manuscript: bool) -> Checks {
+        Checks {
+            closing: self.warn_closing.chars().filter(|c| self.warn_period && !c.is_whitespace()).collect(),
+            paired_marks: self.warn_paired_marks,
+            spacing: self.warn_spacing,
+            indent: (manuscript && self.warn_indent).then(|| self.suppressing()),
+            trailing: self.warn_trailing,
+        }
     }
 
     /// The assist configuration for a document; `indent` is resolved by the caller.
-    pub fn config(&self, indent: bool) -> AssistConfig {
+    pub fn config(&self, indent: bool, manuscript: bool) -> AssistConfig {
         AssistConfig {
             bracket_pairing: self.bracket_pairing,
             wrap_selection: self.wrap_selection,
             pairs: self.pair_list(),
             convert_notation: self.convert_notation,
+            substitute_marks: manuscript && self.substitute_marks,
+            space_after_marks: manuscript && self.space_after_marks,
             indent,
             indent_suppressing: self.suppressing(),
         }
@@ -398,6 +426,7 @@ pub struct AppSettings {
     pub tcy: Tcy,
     pub standard_mark_vertical: ExplicitMark,
     pub standard_mark_horizontal: ExplicitMark,
+    #[serde(default = "AssistSettings::legacy")]
     pub assists: AssistSettings,
     pub tree_label: TreeLabel,
     pub tree_badge: TreeBadge,
@@ -658,6 +687,21 @@ mod tests {
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());
         assert_eq!(s5, AppSettings::default());
+    }
+
+    #[test]
+    fn new_assists_are_opt_in_on_upgrade_and_scoped_to_manuscripts() {
+        for old in ["", "[assists]\nwarn_period = false"] {
+            let a = toml::from_str::<AppSettings>(old).unwrap().assists;
+            assert!(!a.substitute_marks && !a.space_after_marks);
+            assert!(a.checks(true).paired_marks && a.checks(true).spacing);
+        }
+        let a = AssistSettings::default();
+        let manuscript = a.config(false, true);
+        assert!(manuscript.substitute_marks && manuscript.space_after_marks);
+        let other = a.config(true, false);
+        assert!(!other.substitute_marks && !other.space_after_marks);
+        assert!(a.checks(false).indent.is_none());
     }
 
     #[test]

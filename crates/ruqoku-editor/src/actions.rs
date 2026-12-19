@@ -60,6 +60,7 @@ gpui_kit::actions!(
         QuickFix,
         RemoveAllPeriodWarnings,
         FormatIndentation,
+        TidyManuscript,
         ZoomIn,
         ZoomOut,
         ZoomReset,

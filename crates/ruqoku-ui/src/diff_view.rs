@@ -264,7 +264,7 @@ fn text_view(
     window: &mut Window,
     cx: &mut Context<DiffView>,
 ) -> Entity<EditorView> {
-    let config = DocConfig { warn_closing: Vec::new(), ..DocConfig::default() };
+    let config = DocConfig { checks: Default::default(), ..DocConfig::default() };
     let doc = text.doc.clone();
     let model = cx.new(|_| DocModel::new(ItemId::generate(), title, doc, true, config, Sequence::new()));
     cx.new(|cx| {

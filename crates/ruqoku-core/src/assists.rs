@@ -10,6 +10,7 @@ use crate::edit::{self, Change, InsertMode};
 use crate::history::{Selection, StepKind};
 use crate::notation;
 use crate::text::{self, FULLWIDTH_SPACE};
+use crate::warnings;
 
 /// Assist settings resolved for one document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub struct AssistConfig {
     pub wrap_selection: bool,
     pub pairs: Vec<(char, char)>,
     pub convert_notation: bool,
+    pub substitute_marks: bool,
+    pub space_after_marks: bool,
     /// Paragraph indentation for this document.
     pub indent: bool,
     pub indent_suppressing: Vec<char>,
@@ -32,6 +35,8 @@ impl Default for AssistConfig {
             indent_suppressing: pairs.iter().map(|p| p.0).collect(),
             pairs,
             convert_notation: true,
+            substitute_marks: true,
+            space_after_marks: true,
             indent: true,
         }
     }
@@ -295,19 +300,39 @@ pub fn on_insert(
         }
     }
 
+    let mut committed_start = ins;
+    if cfg.indent && cfg.is_suppressing(first) {
+        // The input length only locates the old indent before notation
+        // and punctuation substitutions change the committed text.
+        let first_line_len = input.find('\n').unwrap_or(input.len());
+        erase_indent(&mut w, ins, first_line_len, &mut [&mut caret, &mut committed_start], &mut st.pending);
+    }
+
     if cfg.convert_notation
         && last == text::CLOSE_RUBY
         && let Some((range, frag)) = find_construct(w.para(caret.para), caret.off)
     {
         let r = Pos::new(caret.para, range.start)..Pos::new(caret.para, range.end);
-        let new_end = Pos::new(caret.para, range.start + frag.text.len());
-        w.apply(Op { range: r, frag: vec![frag], mode: InsertMode::Paste }, &mut [(&mut caret, true)], &mut st.pending);
-        caret = new_end;
+        // The construct may start before the commit (even a half-width
+        // ruby bar). Both offsets must refer to the converted text.
+        w.apply(
+            Op { range: r, frag: vec![frag], mode: InsertMode::Paste },
+            &mut [(&mut committed_start, false), (&mut caret, true)],
+            &mut st.pending,
+        );
     }
 
-    if cfg.indent && cfg.is_suppressing(first) {
-        let first_line_len = input.find('\n').unwrap_or(input.len());
-        erase_indent(&mut w, ins, first_line_len, &mut [&mut caret], &mut st.pending);
+    if cfg.substitute_marks || cfg.space_after_marks {
+        for para in (committed_start.para..=caret.para).rev() {
+            let p = w.para(para);
+            let start = if para == committed_start.para { committed_start.off } else { 0 };
+            let end = if para == caret.para { caret.off } else { p.len() };
+            let fixes = warnings::typed(p, para, start..end, cfg.substitute_marks, cfg.space_after_marks);
+            for finding in fixes.into_iter().rev() {
+                let (range, replacement) = finding.fix();
+                w.apply(Op::replace_text(range, replacement), &mut [(&mut caret, true)], &mut st.pending);
+            }
+        }
     }
 
     if cfg.indent
@@ -631,6 +656,55 @@ mod tests {
         }
         fn show(&self) -> String {
             render(self.buf.doc(), self.sel.head)
+        }
+    }
+
+    #[test]
+    fn punctuation_follows_commits_and_undo_restores_literal_input() {
+        let mut e = Ed::new("▮");
+        assert_eq!(e.ty("「").ty(".").ty(".").ty(".").show(), "「……▮」");
+        assert_eq!(e.undo_once().show(), "「...▮」");
+        assert_eq!(e.ty("あ").show(), "「...あ▮」");
+        let mut e = Ed::new("▮");
+        assert_eq!(e.ty("「").ty("-").ty("-").ime("え！？").show(), "「――え！？▮」");
+        assert_eq!(e.ime("本当？").ty("」").show(), "「――え！？␣本当？」▮");
+        let mut e = Ed::new("前▮後");
+        assert_eq!(e.ime("え？本当...待て！！逃げるな--").show(), "前え？␣本当……待て！！␣逃げるな――▮後");
+        assert_eq!(e.undo_once().show(), "前え？本当...待て！！逃げるな--▮後");
+        assert_eq!(e.undo_once().show(), "前▮後");
+    }
+
+    #[test]
+    fn typing_does_not_reformat_existing_prose_or_interfere_with_punctuation() {
+        assert_eq!(Ed::new("雨…▮").ty("…").show(), "雨……▮");
+        assert_eq!(Ed::new("「何▮」").ty("？").ty("…").ty("…").show(), "「何？……▮」");
+        assert_eq!(Ed::new("前▮後").ty("！").show(), "前！▮後");
+        assert_eq!(Ed::new("前...▮").ty("後").show(), "前...後▮");
+        assert_eq!(Ed::new("▮").ime("「何！？」").show(), "「何！？」▮");
+        let mut e = Ed::new("前▮");
+        e.cfg.substitute_marks = false;
+        assert_eq!(e.ime("...え？次").show(), "前...え？␣次▮");
+        e.cfg.space_after_marks = false;
+        assert_eq!(e.ime("！次--").show(), "前...え？␣次！次--▮");
+    }
+
+    #[test]
+    fn punctuation_preserves_ruby_across_commits() {
+        let mut e = Ed::new("前|▮");
+        e.ime("東京《とうきょう》");
+        assert_eq!(e.doc().para(0).text, "前東京");
+        assert_eq!(e.sel.head, e.doc().end());
+        let mut e = Ed::new("前｜空《▮");
+        e.ty(".").ty(".").ty(".").ty("》");
+        assert_eq!(notation::write_paragraph(e.doc().para(0)), "前｜空《...》");
+    }
+
+    #[test]
+    fn punctuation_and_dialogue_indent_share_an_ime_commit() {
+        for before in ["▮␣続き", "␣▮続き"] {
+            let mut e = Ed::new(before);
+            assert_eq!(e.ime("「え？次...」").show(), "「え？␣次……」▮続き");
+            assert_eq!(e.undo_once().undo_once().show(), before);
         }
     }
 

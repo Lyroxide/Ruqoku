@@ -1619,9 +1619,11 @@ impl SettingsPage {
     }
 
     fn writing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
+        let a = cx.global::<EditorConfig>().settings().assists.clone();
         vec![
             Group::titled("settings.typesetting", self.typesetting(c, cx)),
-            Group::titled("settings.assists", self.assists(c, cx)),
+            Group::titled("settings.assists", self.assists(c, &a, cx)),
+            self.writing_checks(c, &a, &AssistSettings::default(), false, cx),
         ]
     }
 
@@ -1678,13 +1680,11 @@ impl SettingsPage {
         ]
     }
 
-    fn assists(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn assists(&mut self, c: &Chrome, a: &AssistSettings, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
-        let a = cx.global::<EditorConfig>().settings().assists.clone();
         let def = AssistSettings::default();
         let tabs = tab_inserts(lang);
         let def_pairs = def.pairs.clone();
-        let def_closing = def.warn_closing.clone();
         vec![
             Self::toggle_row(
                 c,
@@ -1758,31 +1758,81 @@ impl SettingsPage {
                 cx,
                 |s, v| s.assists.indent_pasted = v,
             ),
-            Self::toggle_row(c, "settings.warn_period", "warn", a.warn_period, def.warn_period, cx, |s, v| {
-                s.assists.warn_period = v
-            }),
-            Entry {
-                terms: terms_of(&["settings.warn_closing"]),
-                element: Self::row_with_reset(
-                    c,
-                    "closing",
-                    lang.t("settings.warn_closing"),
-                    div()
-                        .w(px(Self::TEXT_W))
-                        .child(Self::field(&self.closing).aria_label(lang.t("settings.warn_closing"))),
-                    a.warn_closing != def.warn_closing,
-                    cx,
-                    move |this, window, cx| {
-                        let v = def_closing.clone();
-                        this.closing.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                        this.set(cx, |s| s.assists.warn_closing = v);
-                    },
-                ),
-            },
+            Self::toggle_row(
+                c,
+                "settings.substitute_marks",
+                "substitute-marks",
+                a.substitute_marks,
+                def.substitute_marks,
+                cx,
+                |s, v| s.assists.substitute_marks = v,
+            ),
+            Self::toggle_row(
+                c,
+                "settings.space_after_marks",
+                "space-after-marks",
+                a.space_after_marks,
+                def.space_after_marks,
+                cx,
+                |s, v| s.assists.space_after_marks = v,
+            ),
             Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, def.tab_inserts, cx, |s, v| {
                 s.assists.tab_inserts = v
             }),
         ]
+    }
+
+    fn writing_checks(
+        &self,
+        c: &Chrome,
+        a: &AssistSettings,
+        def: &AssistSettings,
+        project: bool,
+        cx: &mut Context<Self>,
+    ) -> Group {
+        let mut toggle = |key: &str, id: &str, on, default, set: fn(&mut AssistSettings, bool)| {
+            if project {
+                Self::proj_assist_toggle(c, key, &format!("p-{id}"), on, default, cx, set)
+            } else {
+                Self::toggle_row(c, key, id, on, default, cx, move |s, v| set(&mut s.assists, v))
+            }
+        };
+        let mut rows = vec![
+            toggle("settings.warn_paired_marks", "warn-marks", a.warn_paired_marks, def.warn_paired_marks, |a, v| {
+                a.warn_paired_marks = v
+            }),
+            toggle("settings.warn_spacing", "warn-spacing", a.warn_spacing, def.warn_spacing, |a, v| a.warn_spacing = v),
+            toggle("settings.warn_indent", "warn-indent", a.warn_indent, def.warn_indent, |a, v| a.warn_indent = v),
+            toggle("settings.warn_trailing", "warn-trailing", a.warn_trailing, def.warn_trailing, |a, v| {
+                a.warn_trailing = v
+            }),
+            toggle("settings.warn_period", "warn", a.warn_period, def.warn_period, |a, v| a.warn_period = v),
+        ];
+        let input = if project { self.proj_closing.clone() } else { Some(self.closing.clone()) };
+        if let Some(input) = input {
+            let default = def.warn_closing.clone();
+            let name = cx.t("settings.warn_closing");
+            rows.push(Entry {
+                terms: terms_of(&["settings.warn_closing"]),
+                element: Self::row_with_reset(
+                    c,
+                    if project { "p-closing" } else { "closing" },
+                    name.clone(),
+                    div().w(px(Self::TEXT_W)).child(Self::field(&input).aria_label(name)),
+                    a.warn_closing != default,
+                    cx,
+                    move |this, window, cx| {
+                        input.update(cx, |i, cx| i.set_value(default.clone(), window, cx));
+                        if project {
+                            this.update_project_assists(cx, |a| a.warn_closing = default.clone());
+                        } else {
+                            this.set(cx, |s| s.assists.warn_closing = default.clone());
+                        }
+                    },
+                ),
+            });
+        }
+        Group::titled("settings.writing_checks", rows)
     }
 
     fn views(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
@@ -2378,35 +2428,22 @@ impl SettingsPage {
             ));
             out.push(Self::proj_assist_toggle(
                 c,
-                "settings.warn_period",
-                "p-warn",
-                pa.warn_period,
-                app_assists.warn_period,
+                "settings.substitute_marks",
+                "p-substitute-marks",
+                pa.substitute_marks,
+                app_assists.substitute_marks,
                 cx,
-                |a, v| a.warn_period = v,
+                |a, v| a.substitute_marks = v,
             ));
-            if let Some(pc) = self.proj_closing.clone() {
-                let def_closing = app_assists.warn_closing.clone();
-                let pc_reset = pc.clone();
-                out.push(Entry {
-                    terms: terms_of(&["settings.warn_closing"]),
-                    element: Self::row_with_reset(
-                        c,
-                        "p-closing",
-                        lang.t("settings.warn_closing"),
-                        div()
-                            .w(px(Self::TEXT_W))
-                            .child(Self::field(&pc).aria_label(lang.t("settings.warn_closing"))),
-                        pa.warn_closing != app_assists.warn_closing,
-                        cx,
-                        move |this, window, cx| {
-                            let v = def_closing.clone();
-                            pc_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                            this.update_project_assists(cx, |a| a.warn_closing = v);
-                        },
-                    ),
-                });
-            }
+            out.push(Self::proj_assist_toggle(
+                c,
+                "settings.space_after_marks",
+                "p-space-after-marks",
+                pa.space_after_marks,
+                app_assists.space_after_marks,
+                cx,
+                |a, v| a.space_after_marks = v,
+            ));
             let def_tab = app_assists.tab_inserts;
             let mut tab_terms = terms_of(&["settings.tab_inserts"]);
             tab_terms.extend(tabs.iter().map(|(_, l)| l.clone()));
@@ -2426,6 +2463,9 @@ impl SettingsPage {
             });
         }
         groups.push(Group::titled("settings.assists", out));
+        if !m.use_app_assists {
+            groups.push(self.writing_checks(c, &pa, &app_assists, true, cx));
+        }
         if let Some(v) = &self.values {
             let mut terms = terms_of(&["field.label", "field.status", "inspector.keywords"]);
             terms.push(m.label_title.clone());

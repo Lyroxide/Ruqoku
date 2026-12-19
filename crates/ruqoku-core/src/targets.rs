@@ -955,6 +955,7 @@ mod tests {
             convert_notation: false,
             indent: false,
             indent_suppressing: vec![],
+            ..Default::default()
         };
         let mut caret = Pos::new(0, 0);
         for ch in ["a", "b", "c"] {
@@ -1170,6 +1171,7 @@ mod tests {
             convert_notation: false,
             indent: false,
             indent_suppressing: vec![],
+            ..Default::default()
         };
         let mut caret = Pos::new(0, 0);
         let mut type_at = |buf: &mut Buffer, ledger: &mut SessionLedger, ch: &str, t: i64| {

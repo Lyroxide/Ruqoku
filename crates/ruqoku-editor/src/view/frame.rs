@@ -598,6 +598,7 @@ impl EditorView {
             f.quads.push((g.rect(-pad, g.style.line_length + pad, mid - half, mid + half, scroll), band));
         }
         let mut vis_comments: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut findings = Vec::new();
         for row in vis.clone() {
             let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
             if self.source(src).read(cx).comments().is_empty() {
@@ -839,22 +840,20 @@ impl EditorView {
                     }
                 }
             } else {
-                let closing = &self.source(src).read(cx).config().warn_closing;
-                if !closing.is_empty() {
-                    let mut ws = Vec::new();
-                    warnings::paragraph_warnings(&self.rows.row(row).para.text, i, closing, &mut ws);
-                    for w in ws {
-                        for (line, i0, i1) in l.range_rects(w.start..w.end) {
-                            let (_, e1) = l.line_em(line);
-                            let b = pb + e1 + 2.0;
-                            f.lines.push(super::element::Stroke {
-                                from: g.point(i0, b, scroll),
-                                to: g.point(i1, b, scroll),
-                                thickness: 1.0,
-                                color: f.warning,
-                                wavy: true,
-                            });
-                        }
+                let checks = &self.source(src).read(cx).config().checks;
+                findings.clear();
+                warnings::paragraph_warnings(&self.rows.row(row).para, i, checks, &mut findings);
+                for w in &findings {
+                    for (line, i0, i1) in l.range_rects(w.start..w.end) {
+                        let (_, e1) = l.line_em(line);
+                        let b = pb + e1 + 2.0;
+                        f.lines.push(super::element::Stroke {
+                            from: g.point(i0, b, scroll),
+                            to: g.point(i1, b, scroll),
+                            thickness: 1.0,
+                            color: f.warning,
+                            wavy: true,
+                        });
                     }
                 }
             }

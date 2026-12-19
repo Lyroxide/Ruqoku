@@ -10,7 +10,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
-/// A rotated glyph as an alpha-mask SVG, with its ink box in font units.
+/// A rotated glyph as an alpha-mask SVG, with its view box in font units.
 pub struct RotatedGlyph {
     pub key: SharedString,
     pub svg: Arc<[u8]>,
@@ -222,8 +222,12 @@ pub fn rotated_glyph(cx: &mut App, face: FaceId, glyph: u32) -> Option<Arc<Rotat
         }
         let x_min = ext.x_bearing;
         let x_max = ext.x_bearing + ext.width;
-        let y_max = ext.y_bearing;
-        let y_min = ext.y_bearing - ext.height;
+        // GPUI snaps the rotated width to pixels and scales the SVG by
+        // that width. A thin dash can vanish or stretch into the next cell.
+        // Pad its mask to an em without changing the outline or the advance.
+        let pad = if ext.height < f.upem / 4.0 { (f.upem - ext.height) / 2.0 } else { 0.0 };
+        let y_max = ext.y_bearing + pad;
+        let y_min = ext.y_bearing - ext.height - pad;
         let svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\"><path d=\"{}\"/></svg>",
             y_min,

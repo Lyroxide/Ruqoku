@@ -41,6 +41,8 @@ fn plain_assists() -> AssistConfig {
         bracket_pairing: false,
         wrap_selection: false,
         convert_notation: false,
+        substitute_marks: false,
+        space_after_marks: false,
         indent: false,
         ..AssistConfig::default()
     }
@@ -339,6 +341,139 @@ fn assists_on_commit_are_undone_on_their_own(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &m), "");
     ed.press(cx, "ctrl-shift-z ctrl-shift-z");
     assert_eq!(written(cx), "\u{3000}｜鏤刻《るこく》\n");
+}
+
+#[gpui::test]
+fn manuscript_dash_survives_vertical_pixel_snapping(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let config = EditorConfig::global(cx);
+        let id = config.font_chain(&FamilyId::default(), 400)[0];
+        let face = config.engine().fonts.face(id);
+        let glyph = face.glyph_for('―').unwrap();
+        let mask = ruqoku_editor::config::rotated_glyph(cx, id, glyph).unwrap();
+        for size in [10.0, 18.0, 20.0, 30.0] {
+            let width = (mask.y_max - mask.y_min) * size / face.upem;
+            let length = (mask.x_max - mask.x_min) * size / face.upem;
+            for phase in [0.0_f32, 0.25, 0.5, 0.75] {
+                let snapped = (phase + width).round() - phase.round();
+                assert!(snapped > 0.0, "the dash disappeared at {size}px");
+                assert!((length * snapped / width - length).abs() < 1.0, "the dash stretched at {size}px");
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn manuscript_assists_wait_for_commit_and_leave_paste_alone(cx: &mut TestAppContext) {
+    setup(cx);
+    for mode in MODES {
+        let m = model(cx, "「", AssistConfig::default());
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.press(cx, "ctrl-end");
+        ed.ime(cx, |i, cx| {
+            i.compose_text("え！？本当...--", None, cx);
+            assert!(i.marked_text_range(cx).is_some());
+            assert_eq!(m.read(cx).doc().plain_text(), "「");
+            i.commit_text("え！？本当...そう--」", cx);
+            assert!(i.marked_text_range(cx).is_none());
+        });
+        assert_eq!(text(cx, &m), "「え！？　本当……そう――」");
+        assert_eq!(ed.caret(cx), (0, text(cx, &m).len()));
+        ed.press(cx, "ctrl-z");
+        assert_eq!(text(cx, &m), "「え！？本当...そう--」");
+        ed.press(cx, "ctrl-z");
+        assert_eq!(text(cx, &m), "「");
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("え？次...--".into())));
+        ed.press(cx, "ctrl-v ctrl-shift-v");
+        assert_eq!(text(cx, &m), "「え？次...--え？次...--");
+    }
+}
+
+#[gpui::test]
+fn manuscript_next_warning_and_quick_fix_agree_in_both_modes(cx: &mut TestAppContext) {
+    setup(cx);
+    for mode in MODES {
+        let m = model(cx, "「え？本当...。」\n雨― ", plain_assists());
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        for expected in [
+            "「え？　本当...。」\n雨― ",
+            "「え？　本当……。」\n雨― ",
+            "「え？　本当……」\n雨― ",
+            "「え？　本当……」\n　雨― ",
+            "「え？　本当……」\n　雨―― ",
+            "「え？　本当……」\n　雨――",
+        ] {
+            ed.view.update(cx, |v, cx| v.goto_next_warning(cx));
+            ed.press(cx, "ctrl-.");
+            assert_eq!(text(cx, &m), expected, "{mode:?}");
+        }
+        ed.press(cx, "ctrl-z");
+        assert_eq!(text(cx, &m), "「え？　本当……」\n　雨―― ");
+    }
+}
+
+#[gpui::test]
+fn tidy_manuscript_preserves_notes_links_and_undo_in_one_step(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Kind, Target};
+    use ruqoku_core::doc::Pos;
+    setup(cx);
+    let original = "雨...風？東京―  \n「次。」";
+    let m = model(cx, original, plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    let at = |s: &str| {
+        let a = original.find(s).unwrap();
+        Pos::new(0, a)..Pos::new(0, a + s.len())
+    };
+    m.update(cx, |m, cx| {
+        m.add_comment(at("風"), Kind::REVISION, "語句".into(), cx);
+        let link = Kind::Link(Target::Document(ItemId::parse("place").unwrap()));
+        m.add_comment(at("東京"), link, String::new(), cx);
+    });
+    let before = m.read_with(cx, |m, _| m.comments().to_vec());
+    let tidy = |cx: &mut TestAppContext| {
+        ed.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::TidyManuscript), cx));
+    };
+    tidy(cx);
+    tidy(cx);
+    let expected = "　雨……風？　東京――\n「次」";
+    assert_eq!(text(cx, &m), expected);
+    m.read_with(cx, |m, _| {
+        for (i, word) in ["風", "東京"].iter().enumerate() {
+            let c = &m.comments()[i];
+            assert_eq!(c.id, before[i].id);
+            assert_eq!(&expected[c.start.off..c.end.off], *word);
+        }
+    });
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &m), original);
+    assert_eq!(m.read_with(cx, |m, _| m.comments().to_vec()), before);
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &m), expected);
+}
+
+#[gpui::test]
+fn tidy_manuscript_limits_continuous_edits_to_selected_unlocked_paragraphs(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "前…\n一…");
+    let b = titled(cx, "B", "二…");
+    let c = titled(cx, "C", "三…\n後…");
+    b.update(cx, |m, cx| m.set_locked(true, cx));
+    let ed = open(cx, &[a.clone(), b.clone(), c.clone()], WritingMode::Horizontal);
+    ed.select(cx, (2, 0, "三…".len()), (0, 1, 0));
+    ed.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::TidyManuscript), cx));
+    assert_eq!(text(cx, &a), "前…\n　一……");
+    assert_eq!(text(cx, &b), "二…");
+    assert_eq!(text(cx, &c), "　三……\n後…");
+    assert_eq!(ed.dsel(cx), ((2, 0, "　三……".len()), (0, 1, 0)));
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &c), "三…\n後…");
+    assert_eq!(text(cx, &a), "前…\n　一……");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &a), "前…\n一…");
+    ed.select(cx, (0, 0, 0), (0, 1, 0));
+    ed.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::TidyManuscript), cx));
+    assert_eq!(text(cx, &a), "　前……\n一…");
 }
 
 #[gpui::test]

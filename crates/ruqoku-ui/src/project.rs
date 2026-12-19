@@ -1516,9 +1516,10 @@ impl ProjectModel {
     fn config_for(&self, id: &ItemId, cx: &App) -> DocConfig {
         let s = self.effective_assists(cx);
         let indent = self.project.indent_enabled(id, s.indent_manuscript, s.indent_elsewhere);
+        let manuscript = self.project.in_manuscript(id);
         DocConfig {
-            assist: s.config(indent),
-            warn_closing: if s.warn_period { s.closing_watched() } else { Vec::new() },
+            assist: s.config(indent, manuscript),
+            checks: s.checks(manuscript),
             indent_pasted: s.indent_pasted,
             tab_inserts: s.tab_inserts,
         }
@@ -1641,13 +1642,13 @@ impl ProjectModel {
     pub fn warnings(&mut self, id: &ItemId, cx: &App) -> usize {
         let Some(m) = self.docs.get(id) else { return 0 };
         let m = m.read(cx);
-        let closing = &m.config().warn_closing;
-        if closing.is_empty() {
+        let checks = &m.config().checks;
+        if *checks == warnings::Checks::default() {
             return 0;
         }
         let version = m.buffer().version();
         if let Some(w) = self.counts.warnings.get_mut(id)
-            && w.closing == *closing
+            && w.checks == *checks
         {
             if w.version == version {
                 return w.total;
@@ -1658,7 +1659,7 @@ impl ProjectModel {
                 return w.total;
             }
         }
-        let w = OpenWarnings::from_doc(m.doc(), closing, version);
+        let w = OpenWarnings::from_doc(m.doc(), checks, version);
         let n = w.total;
         self.counts.warnings.insert(id.clone(), w);
         n
@@ -2304,28 +2305,28 @@ impl OpenCounts {
 
 struct OpenWarnings {
     version: u64,
-    closing: Vec<char>,
+    checks: warnings::Checks,
     total: usize,
     paras: Vec<usize>,
 }
 
 impl OpenWarnings {
-    fn count_para(p: &Paragraph, closing: &[char], scratch: &mut Vec<warnings::Warning>) -> usize {
+    fn count_para(p: &Paragraph, checks: &warnings::Checks, scratch: &mut Vec<warnings::Warning>) -> usize {
         scratch.clear();
-        warnings::paragraph_warnings(&p.text, 0, closing, scratch);
+        warnings::paragraph_warnings(p, 0, checks, scratch);
         scratch.len()
     }
 
-    fn from_doc(doc: &Document, closing: &[char], version: u64) -> Self {
+    fn from_doc(doc: &Document, checks: &warnings::Checks, version: u64) -> Self {
         let mut scratch = Vec::new();
         let mut paras = Vec::with_capacity(doc.len());
         let mut total = 0;
         for p in doc.paragraphs() {
-            let n = Self::count_para(p, closing, &mut scratch);
+            let n = Self::count_para(p, checks, &mut scratch);
             total += n;
             paras.push(n);
         }
-        OpenWarnings { version, closing: closing.to_vec(), total, paras }
+        OpenWarnings { version, checks: checks.clone(), total, paras }
     }
 
     fn apply_delta(&mut self, delta: &Delta, version: u64) -> bool {
@@ -2340,7 +2341,7 @@ impl OpenWarnings {
             for &old_n in &self.paras[ch.start..ch.start + ch.old.len()] {
                 self.total -= old_n;
             }
-            let fresh: Vec<usize> = ch.new.iter().map(|p| Self::count_para(p, &self.closing, &mut scratch)).collect();
+            let fresh: Vec<usize> = ch.new.iter().map(|p| Self::count_para(p, &self.checks, &mut scratch)).collect();
             for &n in &fresh {
                 self.total += n;
             }
