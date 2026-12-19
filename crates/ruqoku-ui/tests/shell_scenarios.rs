@@ -7172,11 +7172,9 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
     win.focus_input(cx, &title_in);
     win.press(cx, "enter");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Scene One");
+    assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()), "Enter ends an ordinary rename");
 
-    win.with(cx, |w, cx| {
-        cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx));
-        frame(w, cx);
-    });
+    win.press(cx, "f2 tab");
     let syn_in = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).expect("synopsis textarea active");
     assert_eq!(syn_in.read_with(cx, |s, _| s.value().to_string()), "");
     win.with(cx, |w, cx| {
@@ -7267,6 +7265,16 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     win.focus_input(cx, &title_in);
     win.press(cx, "enter");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&created).unwrap().title.clone()), "Between");
+    assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_some()));
+    win.type_text(cx, "one");
+    win.press(cx, "enter");
+    win.type_text(cx, "two");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()));
+    project.read_with(cx, |p, _| {
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(p.project().plain_file(&created, TextKind::Synopsis).read().unwrap(), "one\ntwo");
+    });
 
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| p.focus(w, cx));

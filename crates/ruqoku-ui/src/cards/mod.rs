@@ -865,7 +865,7 @@ impl CardsView {
                         }
                     }
                 }
-                self.start_rename(&id, window, cx);
+                self.edit_title(&id, true, window, cx);
             }
             Err(e) => self.refused(e, cx),
         }
@@ -878,6 +878,10 @@ impl CardsView {
     }
 
     pub fn start_rename(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_title(id, false, window, cx);
+    }
+
+    fn edit_title(&mut self, id: &ItemId, new_card: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         let p = self.project.read(cx).project();
         if p.is_fixed_root(id) || p.in_trash(id) {
@@ -886,11 +890,16 @@ impl CardsView {
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
         let placeholder = cx.t("item.untitled");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
-            InputEvent::Blur => this.commit_edit(false, window, cx),
-            _ => {}
-        })];
+        let item = id.clone();
+        let subs =
+            vec![cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { secondary: false, shift: false } if new_card => {
+                    this.start_synopsis_edit(&item, window, cx);
+                }
+                InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
+                InputEvent::Blur => this.commit_edit(false, window, cx),
+                _ => {}
+            })];
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -905,7 +914,13 @@ impl CardsView {
         if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
             return;
         }
-        let Some(original) = self.texts.get(id).map(|t| t.synopsis.clone()) else { return };
+        // A fast Enter can beat the board's background read of a new card.
+        let Some(original) =
+            self.texts.get(id).map(|t| t.synopsis.clone()).or_else(|| p.plain_file(id, TextKind::Synopsis).read().ok())
+        else {
+            self.focus.focus(window, cx);
+            return;
+        };
         let placeholder = cx.t("inspector.synopsis_hint");
         let initial = original.clone();
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
@@ -1434,6 +1449,10 @@ impl CardsView {
                 .flex_1()
                 .min_w_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .capture_action(cx.listener(move |this, _: &text_input::IndentInline, window, cx| {
+                    cx.stop_propagation();
+                    this.start_synopsis_edit(&id_title, window, cx);
+                }))
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                 .child(Input::new(&input).small().aria_label(lang.t("cmd.cards_rename")))
