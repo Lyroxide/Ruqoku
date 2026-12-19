@@ -382,6 +382,9 @@ impl EditorView {
         *mapped = delta.to;
         if continues {
             delta.map_all(self.positions_in(src), false);
+            if let Some(find) = &mut self.find {
+                find.edited(src, delta);
+            }
         }
         self.clamp_if_caught_up(src, delta.to, cx);
     }

@@ -2,10 +2,10 @@
 //! bookmark, taking what a capture made, and reading the saved copy back
 //! with nothing outside the item's own folder loaded.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::Project;
 use super::commands::{Outcome, Place, StoreError};
@@ -32,14 +32,17 @@ impl WebPageSource {
     /// Its file is never read through a link, its own or its
     /// folder's; a copy still being written is read as it will be.
     pub fn read_page(&self) -> Result<String, PageError> {
+        Ok(sanitized(&self.page_bytes()?))
+    }
+
+    fn page_bytes(&self) -> Result<Vec<u8>, PageError> {
         let path = self.dir.join(PAGE);
-        let bytes = match self.pending(&path) {
-            Some(bytes) => bytes.ok_or(PageError::Missing)?,
-            None if fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) => return Err(PageError::Redirected),
+        match self.pending(&path) {
+            Some(bytes) => bytes.ok_or(PageError::Missing),
+            None if fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) => Err(PageError::Redirected),
             None => read_capped(&path, Limits::CAPTURE.page_bytes)
-                .map_err(|too_large| if too_large { PageError::TooLarge } else { PageError::Missing })?,
-        };
-        Ok(web::sanitize_saved_page(&web::decode(&bytes, None, None)))
+                .map_err(|too_large| if too_large { PageError::TooLarge } else { PageError::Missing }),
+        }
     }
 
     /// The bytes of the saved page's picture `name`, the one place its
@@ -63,6 +66,41 @@ impl WebPageSource {
     /// waiting: none inside when it is to be removed.
     fn pending(&self, path: &Path) -> Option<Option<Vec<u8>>> {
         Some(self.queue.upgrade()?.pending(path)?.recoverable())
+    }
+}
+
+fn sanitized(bytes: &[u8]) -> String {
+    web::sanitize_saved_page(&web::decode(bytes, None, None))
+}
+
+/// Reuse the viewer's plain text between keystrokes, never the HTML. Each
+/// lookup still checks the file and pending writes, even for a cache hit.
+pub struct PageTextCache {
+    render: fn(&str) -> Option<String>,
+    texts: Mutex<HashMap<blake3::Hash, Arc<String>>>,
+}
+
+impl PageTextCache {
+    pub fn new(render: fn(&str) -> Option<String>) -> Self {
+        Self { render, texts: Mutex::default() }
+    }
+
+    pub(crate) fn read(&self, page: &WebPageSource) -> Option<Arc<String>> {
+        let bytes = page.page_bytes().ok()?;
+        let key = blake3::hash(&bytes);
+        if let Some(text) = self.texts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Some(text.clone());
+        }
+        let markdown = web::markdown(&sanitized(&bytes));
+        let text = Arc::new((self.render)(&markdown.markdown)?);
+        // A sequential scan can cycle through more pages than fit. Keep
+        // the first ones rather than evicting all of them on every query.
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
+        if texts.len() < 128 && texts.values().map(|s| s.capacity()).sum::<usize>() + text.capacity() <= MAX_BYTES {
+            texts.insert(key, text.clone());
+        }
+        Some(text)
     }
 }
 

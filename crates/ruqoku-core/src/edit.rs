@@ -218,9 +218,10 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     let (a, b) = if range.start <= range.end { (range.start, range.end) } else { (range.end, range.start) };
     let a = doc.clamp(a);
     let b = doc.clamp(b);
-    let frag: Vec<Paragraph> = if frag.is_empty() { vec![Paragraph::default()] } else { frag.to_vec() };
-    let pa = doc.para(a.para).clone();
-    let pb = doc.para(b.para).clone();
+    let empty = [Paragraph::default()];
+    let frag = if frag.is_empty() { &empty[..] } else { frag };
+    let pa = doc.para(a.para);
+    let pb = doc.para(b.para);
     let same = a.para == b.para;
     let ins_len: usize = frag.iter().map(|p| p.text.len()).sum::<usize>() + frag.len() - 1;
     let ins_nonempty = ins_len > 0;
@@ -296,7 +297,9 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     let n = frag.len();
     let mut new_paras: Vec<Paragraph> = Vec::with_capacity(n);
     for (i, fp) in frag.iter().enumerate() {
-        let mut text = String::new();
+        let prefix = if i == 0 { a.off } else { 0 };
+        let suffix = if i == n - 1 { pb.len() - b.off } else { 0 };
+        let mut text = String::with_capacity(prefix + fp.len() + suffix);
         let mut spans: Vec<Span> = Vec::new();
         let mut base = 0;
         if i == 0 {

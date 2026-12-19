@@ -1,6 +1,7 @@
 //! Canonical notation: reading and writing body text.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
@@ -10,134 +11,98 @@ pub fn read_paragraph(line: &str) -> Paragraph {
     if !line.contains(OPEN_RUBY) {
         return Paragraph::new(line);
     }
-    let (text, raw) = parse_raw(line);
-    Paragraph::with_spans(text, raw.into_iter().map(|(s, _)| s).collect())
+    let mut spans = Vec::new();
+    let text = parse_line(line, |base, _, reading| spans.push(raw_span(base, reading)));
+    Paragraph::with_spans(text, spans)
 }
 
 /// Parses a line and returns the base text and every span found, each with
 /// the byte range of the notation that produced it, before normalisation.
 /// Used to locate the construct a typed `》` completed, which then becomes
 /// the span it describes.
-pub fn parse_raw(line: &str) -> (String, Vec<(Span, std::ops::Range<usize>)>) {
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let n = chars.len();
-    let at = |i: usize| chars.get(i).map(|&(_, c)| c);
-    let byte = |i: usize| chars.get(i).map(|&(b, _)| b).unwrap_or(line.len());
-
-    let mut text = String::with_capacity(line.len());
-
-    let emphasis_at = |i: usize| -> Option<(usize, usize, usize)> {
-        if at(i) != Some(OPEN_RUBY) || at(i + 1) != Some(OPEN_RUBY) {
-            return None;
-        }
-        let mut j = i + 2;
-        while j < n {
-            let c = chars[j].1;
-            if c == OPEN_RUBY {
-                return None;
-            }
-            if c == CLOSE_RUBY {
-                break;
-            }
-            j += 1;
-        }
-        if j >= n || j == i + 2 || at(j + 1) != Some(CLOSE_RUBY) {
-            return None;
-        }
-        Some((i + 2, j, j + 2))
-    };
-    let ruby_text_at = |i: usize| -> Option<usize> {
-        let mut j = i;
-        while j < n {
-            let c = chars[j].1;
-            if c == OPEN_RUBY || c == '\n' || c == '\r' {
-                return None;
-            }
-            if c == CLOSE_RUBY {
-                break;
-            }
-            j += 1;
-        }
-        if j >= n || j == i {
-            return None;
-        }
-        Some(j)
-    };
-
-    let mut spans: Vec<(Span, std::ops::Range<usize>)> = Vec::new();
-
-    let mut i = 0;
-    while i < n {
-        let c = chars[i].1;
-        if let Some((cs, ce, next)) = emphasis_at(i) {
-            let start = text.len();
-            text.push_str(&line[byte(cs)..byte(ce)]);
-            spans.push((Span::new(start, text.len(), SpanKind::Emphasis(Mark::Standard)), byte(i)..byte(next)));
-            i = next;
-            continue;
-        }
-        if is_bar(c) {
-            if emphasis_at(i + 1).is_some() {
-                text.push(c);
-                i += 1;
-                continue;
-            }
-            if at(i + 1) == Some(OPEN_RUBY) {
-                text.push(OPEN_RUBY);
-                i += 2;
-                continue;
-            }
-            let mut j = i + 1;
-            while j < n {
-                let d = chars[j].1;
-                if is_bar(d) || d == OPEN_RUBY || d == CLOSE_RUBY || d == '\n' || d == '\r' {
-                    break;
-                }
-                j += 1;
-            }
-            if j > i + 1
-                && at(j) == Some(OPEN_RUBY)
-                && let Some(k) = ruby_text_at(j + 1)
-            {
-                let ruby = &line[byte(j + 1)..byte(k)];
-                let start = text.len();
-                text.push_str(&line[byte(i + 1)..byte(j)]);
-                spans.push((Span::new(start, text.len(), SpanKind::Ruby(ruby.to_string())), byte(i)..byte(k + 1)));
-                i = k + 1;
-                continue;
-            }
-            text.push(c);
-            i += 1;
-            continue;
-        }
-        if is_kanji(c) {
-            let j = consume_kanji_run(&chars, i);
-            if at(j) == Some(OPEN_RUBY)
-                && at(j + 1) != Some(OPEN_RUBY)
-                && let Some(k) = ruby_text_at(j + 1)
-            {
-                let ruby = &line[byte(j + 1)..byte(k)];
-                let start = text.len();
-                text.push_str(&line[byte(i)..byte(j)]);
-                spans.push((Span::new(start, text.len(), SpanKind::Ruby(ruby.to_string())), byte(i)..byte(k + 1)));
-                i = k + 1;
-                continue;
-            }
-            text.push_str(&line[byte(i)..byte(j)]);
-            i = j;
-            continue;
-        }
-        text.push(c);
-        i += 1;
-    }
+pub fn parse_raw(line: &str) -> (String, Vec<(Span, Range<usize>)>) {
+    let mut spans = Vec::new();
+    let text = parse_line(line, |base, source, reading| spans.push((raw_span(base, reading), source)));
     (text, spans)
 }
 
-fn consume_kanji_run(chars: &[(usize, char)], mut i: usize) -> usize {
-    while i < chars.len() && is_kanji(chars[i].1) {
-        i += 1;
+fn raw_span(base: Range<usize>, reading: Option<&str>) -> Span {
+    let kind = match reading {
+        Some(r) => SpanKind::Ruby(r.to_owned()),
+        None => SpanKind::Emphasis(Mark::Standard),
+    };
+    Span::new(base.start, base.end, kind)
+}
+
+/// Search needs the same base text as the editor, but not the spans.
+pub(crate) fn base_text(line: &str) -> Cow<'_, str> {
+    if line.contains(OPEN_RUBY) { Cow::Owned(parse_line(line, |_, _, _| {})) } else { Cow::Borrowed(line) }
+}
+
+// Only an opening bracket can change the base text. Copy the plain runs
+// in one go, looking backwards for a base only at a well-formed reading.
+fn parse_line(line: &str, mut span: impl FnMut(Range<usize>, Range<usize>, Option<&str>)) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find(OPEN_RUBY) {
+        let offset = line.len() - rest.len();
+        let prefix = &rest[..open];
+        let after = &rest[open + OPEN_RUBY.len_utf8()..];
+        if let Some(inner) = after.strip_prefix(OPEN_RUBY)
+            && let Some((base, tail)) = enclosed(inner)
+            && let Some(next) = tail.strip_prefix(CLOSE_RUBY)
+        {
+            text.push_str(prefix);
+            let start = text.len();
+            text.push_str(base);
+            span(start..text.len(), offset + open..line.len() - next.len(), None);
+            rest = next;
+            continue;
+        }
+        if let Some(literal) = prefix.strip_suffix(is_bar) {
+            text.push_str(literal);
+        } else if let Some((reading, next)) = enclosed(after)
+            && !reading.contains(['\n', '\r'])
+            && let Some((source, base)) = ruby_base(prefix)
+        {
+            text.push_str(&prefix[..source]);
+            let start = text.len();
+            text.push_str(&prefix[base..]);
+            span(start..text.len(), offset + source..line.len() - next.len(), Some(reading));
+            rest = next;
+            continue;
+        } else {
+            text.push_str(prefix);
+        }
+        text.push(OPEN_RUBY);
+        rest = after;
     }
-    i
+    text.push_str(rest);
+    text
+}
+
+fn enclosed(s: &str) -> Option<(&str, &str)> {
+    let end = s.find([OPEN_RUBY, CLOSE_RUBY])?;
+    let rest = s[end..].strip_prefix(CLOSE_RUBY)?;
+    (end != 0).then_some((&s[..end], rest))
+}
+
+// Start of the notation and of its base. An explicit bar takes precedence
+// over a trailing run of kanji. The caller has already handled an escape.
+fn ruby_base(prefix: &str) -> Option<(usize, usize)> {
+    let mut kanji = prefix.len();
+    for (i, c) in prefix.char_indices().rev() {
+        if is_bar(c) {
+            return Some((i, i + c.len_utf8()));
+        }
+        if matches!(c, CLOSE_RUBY | '\n' | '\r') {
+            break;
+        }
+        if i + c.len_utf8() == kanji && is_kanji(c) {
+            kanji = i;
+        }
+    }
+    (kanji < prefix.len()).then_some((kanji, kanji))
 }
 
 fn write_literal(out: &mut String, s: &str) {
@@ -225,9 +190,19 @@ pub fn normalize_line_endings(s: &str) -> String {
 /// Reads a whole body file. One trailing line feed is optional (files written
 /// by Ruqoku end with one).
 pub fn read_document(s: &str) -> Document {
-    let s = normalize_line_endings_cow(s);
-    let body = s.strip_suffix('\n').unwrap_or(&s);
-    Document::from_paragraphs(body.split('\n').map(read_paragraph).collect())
+    Document::from_paragraphs(document_text(s).split('\n').map(read_paragraph).collect())
+}
+
+pub(crate) fn document_text(s: &str) -> Cow<'_, str> {
+    match normalize_line_endings_cow(s) {
+        Cow::Borrowed(s) => Cow::Borrowed(s.strip_suffix('\n').unwrap_or(s)),
+        Cow::Owned(mut s) => {
+            if s.ends_with('\n') {
+                s.pop();
+            }
+            Cow::Owned(s)
+        }
+    }
 }
 
 /// Writes a whole body file. A non-empty document ends with a line feed; an
@@ -316,6 +291,16 @@ mod tests {
         let p = read_paragraph("｜漢｜《かん》");
         assert_eq!(p.text, "｜漢《かん》");
         assert!(p.spans.is_empty());
+    }
+
+    #[test]
+    fn escaped_brackets_do_not_join_adjacent_constructs() {
+        let input = "｜《字《じ》|《《強》》外｜かな漢《よみ》";
+        let (text, spans) = parse_raw(input);
+        assert_eq!(text, "《字|強外かな漢");
+        assert_eq!(base_text(input), text);
+        let slices: Vec<_> = spans.iter().map(|(s, r)| (&text[s.range()], &input[r.clone()])).collect();
+        assert_eq!(slices, [("字", "字《じ》"), ("強", "《《強》》"), ("かな漢", "｜かな漢《よみ》")]);
     }
 
     #[test]

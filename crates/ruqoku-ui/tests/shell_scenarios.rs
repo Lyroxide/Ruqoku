@@ -572,6 +572,48 @@ fn quick_open_jumps_to_dialogue_and_reveals_its_document(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn quick_open_caps_lines_and_reaches_the_next_batch_after_refiltering(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, &"待つ、待つ。\n".repeat(205), "待つ。");
+    let last = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let root = p.manifest().manuscript.clone();
+        for _ in 0..ruqoku_core::search::BATCH {
+            p.create_item(ItemKind::Text, "Extra", Place::LastIn(root.clone())).unwrap();
+        }
+        let last = p.create_item(ItemKind::Text, "Last", Place::LastIn(root)).unwrap();
+        p.save_text(&last, notation::read_document("東｜京《きょう》へ。"), Vec::new());
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        last
+    };
+    let win = open(cx, &f.root);
+    win.press(cx, "ctrl-p");
+    win.type_text(cx, "待");
+    win.settle(cx);
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().unwrap().clone());
+    finder.read_with(cx, |finder, _| {
+        let rows = finder.rows();
+        assert_eq!(rows.len(), 200);
+        assert!(rows.iter().all(|row| row == &["待つ、待つ。", "", "A"]));
+    });
+    win.with(cx, |w, cx| {
+        finder.update(cx, |f, cx| {
+            f.set_query("待つ", w, cx);
+            f.set_query("東京", w, cx);
+        })
+    });
+    win.settle(cx);
+    finder.read_with(cx, |f, _| assert_eq!(f.rows(), [["東京へ。", "", "Last"]]));
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(last)]);
+    let pane = win.pane(cx, 0);
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 6)));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn quick_open_snippets_bypass_a_remembered_board(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.project(cx).update(cx, |m, cx| {
@@ -2051,6 +2093,31 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
     project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&[f.b.clone()])).unwrap());
     cx.run_until_parked();
     assert_eq!(found(cx), [(f.a.clone(), vec![6..9])], "B in the trash is not searched");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn project_search_caps_edits_and_refills_after_undo(cx: &mut TestAppContext) {
+    use ruqoku_ui::search::MAX_HITS;
+    setup(cx);
+    let f = fixture();
+    let last = "の".repeat(MAX_HITS - 1);
+    set_texts(&f, "の", &last);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "の");
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    let counts = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        search.read_with(cx, |s, _| s.results().iter().map(|r| r.hits.len()).collect::<Vec<_>>())
+    };
+    assert_eq!(counts(cx), [1, MAX_HITS - 1]);
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "の");
+    assert_eq!(counts(cx), [2, MAX_HITS - 2]);
+    win.press(cx, "ctrl-z");
+    assert_eq!(counts(cx), [1, MAX_HITS - 1]);
     win.close(cx);
 }
 

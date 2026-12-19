@@ -10,24 +10,22 @@
 
 use crate::search::{fold_kana, fold_width, voiced};
 
-fn folded(cs: &[char]) -> Vec<(char, usize)> {
-    let mut out = Vec::with_capacity(cs.len());
-    let mut i = 0;
-    while i < cs.len() {
-        let w = fold_width(cs[i]);
-        let (c, n) = match cs.get(i + 1).and_then(|&m| voiced(w, m)) {
-            Some(v) => (v, 2),
-            None => (w, 1),
-        };
-        let c = fold_kana(c);
-        out.push((c.to_lowercase().next().unwrap_or(c), i));
-        i += n;
-    }
-    out
+fn folded(chars: impl Iterator<Item = char>) -> impl Iterator<Item = (char, usize)> {
+    let mut chars = chars.enumerate().peekable();
+    std::iter::from_fn(move || {
+        let (i, c) = chars.next()?;
+        let mut w = fold_width(c);
+        if let Some(v) = chars.peek().and_then(|&(_, m)| voiced(w, m)) {
+            w = v;
+            chars.next();
+        }
+        let c = fold_kana(w);
+        Some((c.to_lowercase().next().unwrap_or(c), i))
+    })
 }
 
 fn fold_str(s: &str) -> Vec<char> {
-    folded(&s.chars().collect::<Vec<_>>()).into_iter().map(|(c, _)| c).collect()
+    folded(s.chars()).map(|(c, _)| c).collect()
 }
 
 fn word_start(prev: Option<char>, c: char) -> bool {
@@ -57,18 +55,39 @@ pub struct Match {
 /// Matches `query` against `candidate`. An empty query matches everything
 /// with score 0. Spaces in the query are ignored.
 pub fn score(query: &str, candidate: &str) -> Option<Match> {
-    let q = fold_str(&query.chars().filter(|c| !c.is_whitespace()).collect::<String>());
+    score_folded(&fold_query(query), candidate, &mut Scratch::default())
+}
+
+fn fold_query(query: &str) -> Vec<char> {
+    folded(query.chars().filter(|c| !c.is_whitespace())).map(|(c, _)| c).collect()
+}
+
+#[derive(Default)]
+struct Scratch {
+    chars: Vec<char>,
+    folded: Vec<(char, usize)>,
+    hits: Vec<usize>,
+}
+
+fn score_folded(q: &[char], candidate: &str, scratch: &mut Scratch) -> Option<Match> {
     if q.is_empty() {
         return Some(Match { score: 0, positions: Vec::new() });
     }
-    let cand: Vec<char> = candidate.chars().collect();
-    let folded = folded(&cand);
-    let mut best: Option<(i32, Vec<usize>)> = None;
-    for start in (0..folded.len()).filter(|&i| folded[i].0 == q[0]) {
-        let mut hits = vec![start];
+    let Scratch { chars: cand, folded: letters, hits } = scratch;
+    cand.clear();
+    cand.extend(candidate.chars());
+    if q.len() > cand.len() {
+        return None;
+    }
+    letters.clear();
+    letters.extend(folded(cand.iter().copied()));
+    let mut best: Option<Match> = None;
+    for start in (0..letters.len()).filter(|&i| letters[i].0 == q[0]) {
+        hits.clear();
+        hits.push(start);
         let mut j = start + 1;
         for &qc in &q[1..] {
-            match (j..folded.len()).find(|&k| folded[k].0 == qc) {
+            match (j..letters.len()).find(|&k| letters[k].0 == qc) {
                 Some(k) => {
                     hits.push(k);
                     j = k + 1;
@@ -82,7 +101,7 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
         let mut s = 0i32;
         for (n, &k) in hits.iter().enumerate() {
             s += 1;
-            let p = folded[k].1;
+            let p = letters[k].1;
             if word_start(p.checked_sub(1).map(|i| cand[i]), cand[p]) {
                 s += 8;
             }
@@ -91,20 +110,28 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
             }
         }
         s -= (hits[0] as i32).min(10);
-        s -= ((folded.len() - q.len()) as i32).min(20) / 4;
-        if best.as_ref().is_none_or(|b| s > b.0) {
-            best = Some((s, hits));
+        s -= ((letters.len() - q.len()) as i32).min(20) / 4;
+        if best.as_ref().is_none_or(|b| s > b.score) {
+            let found = best.get_or_insert_with(|| Match { score: s, positions: Vec::with_capacity(q.len()) });
+            found.score = s;
+            found.positions.clear();
+            let end = |k: usize| letters.get(k + 1).map_or(cand.len(), |f| f.1);
+            found.positions.extend(hits.iter().flat_map(|&k| letters[k].1..end(k)));
         }
     }
-    let end = |k: usize| folded.get(k + 1).map_or(cand.len(), |f| f.1);
-    best.map(|(score, hits)| Match { score, positions: hits.iter().flat_map(|&k| folded[k].1..end(k)).collect() })
+    best
 }
 
 /// The indices of the candidates that match, best first; ties keep their order.
 pub fn rank<T>(query: &str, items: &[T], text: impl Fn(&T) -> &str) -> Vec<(usize, Match)> {
-    let mut out: Vec<(usize, Match)> =
-        items.iter().enumerate().filter_map(|(i, t)| score(query, text(t)).map(|m| (i, m))).collect();
-    out.sort_by(|a, b| b.1.score.cmp(&a.1.score).then(a.0.cmp(&b.0)));
+    let q = fold_query(query);
+    if q.is_empty() {
+        return (0..items.len()).map(|i| (i, Match { score: 0, positions: Vec::new() })).collect();
+    }
+    let mut scratch = Scratch::default();
+    let mut out: Vec<_> =
+        items.iter().enumerate().filter_map(|(i, t)| score_folded(&q, text(t), &mut scratch).map(|m| (i, m))).collect();
+    out.sort_unstable_by(|a, b| b.1.score.cmp(&a.1.score).then(a.0.cmp(&b.0)));
     out
 }
 

@@ -1074,6 +1074,34 @@ fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn find_tracks_splits_undo_and_reordered_sources(cx: &mut TestAppContext) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+    setup(cx);
+    let a = titled(cx, "A", "一一\n｜字《一》");
+    let b = titled(cx, "B", "二一");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    let other = open(cx, std::slice::from_ref(&a), WritingMode::Horizontal);
+    let mut query = Query::new("一");
+    query.opts.include_ruby = true;
+    let matcher = Matcher::new(&query).unwrap();
+    ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
+    let matches = |cx: &mut TestAppContext| {
+        ed.view.update(cx, |v, cx| {
+            v.matches(cx).iter().map(|m| (m.start.src, m.start.pos.para, m.end.pos.off, m.ruby)).collect::<Vec<_>>()
+        })
+    };
+    let before = [(0, 0, 3, None), (0, 0, 6, None), (0, 1, 3, Some(0)), (1, 0, 6, None)];
+    assert_eq!(matches(cx), before);
+    other.press(cx, "right enter");
+    assert_eq!(matches(cx), [(0, 0, 3, None), (0, 1, 3, None), (0, 2, 3, Some(0)), (1, 0, 6, None)]);
+    other.press(cx, "ctrl-z");
+    assert_eq!(matches(cx), before);
+    ed.view.update(cx, |v, cx| v.set_sources(vec![b, a], cx));
+    assert_eq!(matches(cx), [(0, 0, 6, None), (1, 0, 3, None), (1, 0, 6, None), (1, 1, 3, Some(0))]);
+}
+
+#[gpui::test]
 fn reordering_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
     setup(cx);
     let a = titled(cx, "A", "一二");

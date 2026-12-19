@@ -43,7 +43,7 @@ pub use item::{
 pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
-pub use webpages::WebPageSource;
+pub use webpages::{PageTextCache, WebPageSource};
 pub use crate::targets::{DocumentTarget, ProjectTargets};
 
 use crate::collections::{
@@ -206,10 +206,8 @@ pub struct Body {
 }
 
 fn body_from(bytes: &[u8]) -> Body {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => Body { doc: notation::read_document(s), invalid_utf8: false },
-        Err(_) => Body { doc: notation::read_document(&String::from_utf8_lossy(bytes)), invalid_utf8: true },
-    }
+    let (text, invalid_utf8) = encoding_rs::UTF_8.decode_without_bom_handling(bytes);
+    Body { doc: notation::read_document(&text), invalid_utf8 }
 }
 
 /// The text files of an item.
@@ -248,6 +246,22 @@ pub struct BodyFile {
     seen: Fingerprints,
 }
 
+/// Searching base text can read notation a line at a time. A queued save
+/// already has the document, including edits not yet written to disk.
+pub(crate) enum BodyData {
+    Document(Document),
+    Notation(Vec<u8>),
+}
+
+impl BodyData {
+    pub(crate) fn parse(self) -> Body {
+        match self {
+            Self::Document(doc) => Body { doc, invalid_utf8: false },
+            Self::Notation(bytes) => body_from(&bytes),
+        }
+    }
+}
+
 impl std::fmt::Debug for BodyFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BodyFile").field("path", &self.path).finish()
@@ -259,12 +273,17 @@ impl BodyFile {
     /// file or folder is refused. What was read is noted for
     /// the check before the next write.
     pub fn read(&self) -> Result<Body, ReadError> {
+        self.contents().map(BodyData::parse)
+    }
+
+    pub(crate) fn contents(&self) -> Result<BodyData, ReadError> {
         let read = read_item(&self.dir, &self.path, &self.queue)?;
-        if let Read::Pending(Content::Text { doc, .. }) = read {
-            return Ok(Body { doc, invalid_utf8: false });
-        }
         read.note(&self.path, &self.seen);
-        Ok(body_from(&read.bytes()))
+        Ok(match read {
+            Read::Pending(Content::Text { doc, .. }) => BodyData::Document(doc),
+            Read::Pending(c) => BodyData::Notation(c.bytes()),
+            Read::File(file) => BodyData::Notation(file.map(|(bytes, _)| bytes).unwrap_or_default()),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -1348,9 +1367,10 @@ impl Project {
 
     /// An item's body file, to read here or on a background thread.
     pub fn body_file(&self, id: &ItemId) -> BodyFile {
+        let dir = self.item_dir(id);
         BodyFile {
-            dir: self.item_dir(id),
-            path: self.text_path(id),
+            path: dir.join(TextKind::Body.file_name()),
+            dir,
             queue: Arc::downgrade(&self.queue),
             seen: self.queue.fingerprints().clone(),
         }

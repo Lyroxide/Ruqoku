@@ -3515,6 +3515,40 @@ fn a_webpage_table_keeps_unknown_keys_and_no_other_scheme() {
 }
 
 #[test]
+fn saved_search_and_quick_open_agree_with_the_open_document() {
+    use crate::search::{Field, ItemTexts, Matcher, Query, TextSource, search_item};
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = p.create_item(ItemKind::Text, "test", Place::LastIn(p.manifest().manuscript.clone())).unwrap();
+    flush(&p);
+    let mut bytes = "\u{feff}序\r\n東｜京《きょう》都と東京\r《《東京》》\nＡｶﾞ｜《".as_bytes().to_vec();
+    bytes.extend_from_slice(b"\xff\r\n\r\n");
+    fs::write(p.text_path(&id), &bytes).unwrap();
+    let doc = p.body_file(&id).read().unwrap().doc;
+    let source = |d| TextSource::new(&p, &id, &[Field::Text], || d).unwrap();
+    let t = ItemTexts { body: Some(&doc), ..Default::default() };
+    for (query, regex) in [("東京", false), ("aが", false), (r"東京\n東京", false), (r"^東.+", true), ("�\n", false)]
+    {
+        let mut q = Query::new(query);
+        q.opts.fold_kana = true;
+        q.opts.regex = regex;
+        let m = Matcher::new(&q).unwrap();
+        let expected = search_item(&m, &t, &[Field::Text]);
+        assert!(!expected.is_empty());
+        let (item, failed) = source(None).search(&m, &[Field::Text], |_| unreachable!());
+        assert!(!failed);
+        assert_eq!(item.hits, expected, "{query}");
+    }
+    let m = Matcher::new(&Query::new("東京")).unwrap();
+    for n in 0..=3 {
+        let saved = source(None).matching_lines(&m, 12, n).unwrap();
+        assert_eq!(saved.hits.len(), n.min(2));
+        assert_eq!(saved, source(Some(doc.clone())).matching_lines(&m, 12, n).unwrap());
+    }
+    p.save_text(&id, Document::from_plain("東京"), Vec::new());
+    assert_eq!(source(None).matching_lines(&m, 12, 200).unwrap().hits[0].para, 0);
+}
+
+#[test]
 fn search_reads_saved_web_text_but_replace_never_edits_it() {
     use crate::search::{Field, Matcher, Query, TextSource};
     let (_dir, mut p) = new_project(Template::Blank);
@@ -3535,6 +3569,45 @@ fn search_reads_saved_web_text_but_replace_never_edits_it() {
     assert_eq!(page.hits[0].excerpt, "本文");
     assert!(source(&p, &[Field::Title]).search(&m, &[Field::Title], render).0.hits.is_empty());
     assert!(source(&p, &Field::ALL).read().0.body.is_none());
+}
+
+#[test]
+fn page_search_reuses_only_the_same_saved_content() {
+    use crate::search::{Field, Matcher, Query, TextSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RENDERS: AtomicUsize = AtomicUsize::new(0);
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    p.apply_capture(&id, saved_page("題", &[])).unwrap();
+    let pages = PageTextCache::new(|markdown| {
+        RENDERS.fetch_add(1, Ordering::Relaxed);
+        Some(if markdown.contains("本文") { "題\n本文" } else { "題\n別文" }.into())
+    });
+    let search = |query| {
+        let source = TextSource::new(&p, &id, &[Field::Text], || None).unwrap();
+        let m = Matcher::new(&Query::new(query)).unwrap();
+        let (item, failed) = source.search_limited(&m, &[Field::Text], &pages, 10);
+        (item.hits.len(), failed)
+    };
+    assert_eq!(search("本"), (1, false));
+    flush(&p);
+    assert_eq!(search(r"題\n本文"), (1, false));
+    assert_eq!(RENDERS.load(Ordering::Relaxed), 1);
+    let path = p.item_dir(&id).join(web::PAGE);
+    let html = fs::read_to_string(&path).unwrap();
+    fs::write(&path, html.replace("本文", "別文")).unwrap();
+    assert_eq!(search("本文"), (0, false));
+    assert_eq!(search("別文"), (1, false));
+    assert_eq!(RENDERS.load(Ordering::Relaxed), 2);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(search("別文"), (0, true));
+    #[cfg(unix)]
+    {
+        let other = p.root().join("elsewhere.html");
+        fs::write(&other, html).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert_eq!(search("本文"), (0, true));
+    }
 }
 
 #[test]

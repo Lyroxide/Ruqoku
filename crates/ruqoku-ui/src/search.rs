@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
@@ -15,9 +16,10 @@ use gpui_kit::{
 use ruqoku_core::collections::{self, CollectionKind};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::project::{ItemId, PageTextCache, display_title};
 use ruqoku_core::search::{
-    BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, encode_breaks, search_batch,
+    BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, encode_breaks,
+    search_batch_limited,
 };
 use ruqoku_editor::Translate;
 
@@ -202,6 +204,61 @@ enum Row {
     Hit(usize, usize),
 }
 
+/// Only the header row of each item needs an index. Its hits immediately
+/// follow it, so a batch can append rows without revisiting earlier hits.
+#[derive(Default)]
+struct Rows {
+    headers: Vec<usize>,
+    len: usize,
+}
+
+impl Rows {
+    fn append(&mut self, hits: &mut Vec<Hit>) -> bool {
+        let remaining = MAX_HITS - self.hits();
+        let overflow = hits.len() > remaining;
+        hits.truncate(remaining);
+        if !hits.is_empty() {
+            self.headers.push(self.len);
+            self.len += 1 + hits.len();
+        }
+        overflow
+    }
+
+    fn hits(&self) -> usize {
+        self.len - self.headers.len()
+    }
+
+    fn hits_before(&self, item: usize) -> usize {
+        self.headers.get(item).copied().unwrap_or(self.len) - item
+    }
+
+    fn at(&self, row: usize) -> Option<Row> {
+        if row >= self.len {
+            return None;
+        }
+        let i = self.headers.partition_point(|&start| start <= row) - 1;
+        let k = row - self.headers[i];
+        Some(if k == 0 { Row::Item(i) } else { Row::Hit(i, k - 1) })
+    }
+
+    fn hit(&self, i: usize, k: usize) -> usize {
+        self.headers[i] + 1 + k
+    }
+}
+
+struct Request {
+    query: Query,
+    fields: Vec<Field>,
+    matcher: Matcher,
+    pages: Arc<PageTextCache>,
+}
+
+impl Request {
+    fn run(&self, batch: Vec<TextSource>, limit: usize) -> (Vec<ItemResult>, usize) {
+        search_batch_limited(batch, &self.matcher, &self.fields, &self.pages, limit)
+    }
+}
+
 pub struct SearchPanel {
     project: Entity<ProjectModel>,
     focus: FocusHandle,
@@ -212,12 +269,15 @@ pub struct SearchPanel {
     fields: Vec<Field>,
     skip: HashSet<ItemId>,
     results: Vec<ItemResult>,
-    rows: Vec<Row>,
-    searched: Option<(Query, Vec<Field>)>,
-    pending: Option<(Query, Vec<Field>)>,
+    rows: Rows,
+    searched: Option<Arc<Request>>,
+    pending: Option<Arc<Request>>,
     current: Option<(usize, usize)>,
     keep: Option<(ItemId, usize)>,
     revision: u64,
+    items: Vec<ItemId>,
+    order: HashMap<ItemId, usize>,
+    pages: Arc<PageTextCache>,
     dirty: HashSet<ItemId>,
     updating: Option<Task<()>>,
     searching: bool,
@@ -281,12 +341,15 @@ impl SearchPanel {
             fields: Field::ALL.to_vec(),
             skip: HashSet::from([trash]),
             results: Vec::new(),
-            rows: Vec::new(),
+            rows: Rows::default(),
             searched: None,
             pending: None,
             current: None,
             keep: None,
             revision: 0,
+            items: Vec::new(),
+            order: HashMap::new(),
+            pages: Arc::new(PageTextCache::new(rendered_page_text)),
             dirty: HashSet::new(),
             updating: None,
             searching: false,
@@ -317,11 +380,11 @@ impl SearchPanel {
 
     /// The query the results are of.
     pub fn searched(&self) -> Option<&Query> {
-        self.searched.as_ref().map(|(q, _)| q)
+        self.searched.as_ref().map(|r| &r.query)
     }
 
     fn requested(&self) -> Option<&Query> {
-        self.pending.as_ref().map(|(q, _)| q).or_else(|| self.searched())
+        self.pending.as_ref().or(self.searched.as_ref()).map(|r| &r.query)
     }
 
     /// `Mod+Shift+F`: the query field takes focus with its text
@@ -368,7 +431,10 @@ impl SearchPanel {
         self.keep = None;
         self.searching = false;
         self.results.clear();
-        self.rows.clear();
+        self.rows = Rows::default();
+        self.items.clear();
+        self.order.clear();
+        self.pages = Arc::new(PageTextCache::new(rendered_page_text));
         self.searched = None;
         self.pending = None;
         self.current = None;
@@ -385,7 +451,7 @@ impl SearchPanel {
 
     /// Saves the current search results as a manual collection.
     pub fn save_as_manual_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let (query, _) = self.searched.as_ref()?;
+        let query = self.searched()?;
         let items: Vec<ItemId> = self.results.iter().map(|r| r.id.clone()).collect();
         let name = collection_name_from_query(&query.text, cx.lang().t("collection.search_results"));
         let id = self
@@ -398,10 +464,10 @@ impl SearchPanel {
 
     /// Saves the current search query and scope as a rule-based collection.
     pub fn save_as_rule_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let (query, fields) = self.searched.clone()?;
+        let Request { query, fields, .. } = self.searched.as_deref()?;
         let result = {
             let p = self.project.read(cx).project();
-            collections::rules_from_search(&query, &fields, &self.skip, p)
+            collections::rules_from_search(query, fields, &self.skip, p)
         };
         let name = collection_name_from_query(&query.text, cx.lang().t("collection.search_results"));
         let id = self
@@ -446,18 +512,20 @@ impl SearchPanel {
         if self.fields.is_empty() {
             return self.clear(cx);
         }
-        let fields = self.fields.clone();
-        let mut jobs: VecDeque<TextSource> = {
-            let app: &App = cx;
-            let m = self.project.read(app);
-            candidates(m.project(), &self.skip).iter().filter_map(|id| text_source(m, id, &fields, app)).collect()
-        };
-        self.pending = Some((query, fields.clone()));
-        self.revision = self.project.read(cx).project().revision();
+        let p = self.project.read(cx).project();
+        if self.items.is_empty() || self.revision != p.revision() {
+            self.items = candidates(p, &self.skip);
+            self.order = self.items.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+            self.revision = p.revision();
+        }
+        self.task = None;
+        let request = Arc::new(Request { query, fields: self.fields.clone(), matcher, pages: self.pages.clone() });
+        self.pending = Some(request.clone());
         self.dirty.clear();
         self.updating = None;
         self.keep = None;
-        if jobs.is_empty() {
+        let count = self.items.len();
+        if count == 0 {
             self.add_results((Vec::new(), 0), true, cx);
             return;
         }
@@ -465,17 +533,27 @@ impl SearchPanel {
         let width = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PARALLEL);
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut running = VecDeque::new();
+            let (mut start, mut remaining) = (0, MAX_HITS + 1);
             loop {
-                while running.len() < width && !jobs.is_empty() {
-                    let batch: Vec<TextSource> = jobs.drain(..jobs.len().min(BATCH)).collect();
-                    let (m, f) = (matcher.clone(), fields.clone());
-                    running.push_back(cx.background_executor().spawn(async move {
-                        search_batch(batch, &m, &f, rendered_page_text)
-                    }));
+                while running.len() < width && start < count {
+                    let end = (start + BATCH).min(count);
+                    let Ok(batch) = this.read_with(cx, |this, cx| {
+                        let model = this.project.read(cx);
+                        this.items[start..end]
+                            .iter()
+                            .filter_map(|id| text_source(model, id, &request.fields, cx))
+                            .collect()
+                    }) else {
+                        return;
+                    };
+                    start = end;
+                    let request = request.clone();
+                    running.push_back(cx.background_executor().spawn(async move { request.run(batch, remaining) }));
                 }
                 let Some(next) = running.pop_front() else { break };
                 let found = next.await;
-                let last = jobs.is_empty() && running.is_empty();
+                remaining = remaining.saturating_sub(found.0.iter().map(|r| r.hits.len()).sum());
+                let last = start == count && running.is_empty();
                 let go_on = this.update(cx, |this, cx| this.add_results(found, last, cx)).unwrap_or(false);
                 if last || !go_on {
                     break;
@@ -486,22 +564,20 @@ impl SearchPanel {
     }
 
     fn add_results(&mut self, (found, failed): (Vec<ItemResult>, usize), last: bool, cx: &mut Context<Self>) -> bool {
+        let changed = self.pending.is_some() || !found.is_empty() || failed > 0;
         if let Some(request) = self.pending.take() {
             self.searched = Some(request);
             self.results.clear();
+            self.rows = Rows::default();
             self.current = None;
             self.unreadable = 0;
             self.truncated = false;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.unreadable += failed;
-        let mut total: usize = self.results.iter().map(|r| r.hits.len()).sum();
+        let first = self.results.len();
         for mut r in found {
-            if total + r.hits.len() > MAX_HITS {
-                r.hits.truncate(MAX_HITS - total);
-                self.truncated = true;
-            }
-            total += r.hits.len();
+            self.truncated = self.rows.append(&mut r.hits);
             if !r.hits.is_empty() {
                 self.results.push(r);
             }
@@ -510,25 +586,28 @@ impl SearchPanel {
             }
         }
         if let Some((id, k)) = &self.keep
-            && let Some(i) = self.results.iter().position(|r| r.id == *id)
+            && let Some((i, item)) = self.results.iter().enumerate().skip(first).find(|(_, r)| r.id == *id)
         {
-            self.current = Some((i, (*k).min(self.results[i].hits.len() - 1)));
+            self.current = Some((i, (*k).min(item.hits.len() - 1)));
             self.keep = None;
         }
-        self.rebuild_rows();
-        self.searching = !last && !self.truncated;
-        if !self.searching {
+        let go_on = !last && !self.truncated;
+        self.searching = go_on;
+        if !go_on {
             self.task = None;
             self.keep = None;
             self.emit_results_changed(cx);
             self.update_dirty(cx);
         }
-        cx.notify();
-        self.searching
+        if changed || !go_on {
+            cx.notify();
+        }
+        // A dirty item may already have started a new search.
+        go_on
     }
 
     fn item_changed(&mut self, id: ItemId, cx: &mut Context<Self>) {
-        if self.requested().is_some() {
+        if self.order.contains_key(&id) {
             self.dirty.insert(id);
             self.update_dirty(cx);
         }
@@ -538,68 +617,67 @@ impl SearchPanel {
         if self.searching || self.updating.is_some() || self.dirty.is_empty() {
             return;
         }
-        let Some((query, fields)) = self.searched.clone() else { return };
-        let Ok(matcher) = Matcher::new(&query) else { return };
-        let jobs: Vec<(ItemId, Option<TextSource>)> = {
-            let app: &App = cx;
-            let m = self.project.read(app);
-            let searched: HashSet<ItemId> = candidates(m.project(), &self.skip).into_iter().collect();
-            let source = |id: &ItemId| searched.contains(id).then(|| text_source(m, id, &fields, app)).flatten();
-            self.dirty
-                .drain()
-                .map(|id| {
-                    let s = source(&id);
-                    (id, s)
-                })
-                .collect()
-        };
+        let Some(request) = &self.searched else { return };
+        let mut dirty = std::mem::take(&mut self.dirty);
+        if self.truncated
+            && let Some(last) = self.results.last()
+        {
+            let cutoff = self.order[&last.id];
+            dirty.retain(|id| self.order[id] <= cutoff);
+        }
+        if dirty.is_empty() {
+            return;
+        }
+        if dirty.len() > BATCH {
+            return self.refresh(cx);
+        }
+        let request = request.clone();
+        let model = self.project.read(cx);
+        let mut changed: Vec<_> = dirty.iter().collect();
+        changed.sort_unstable_by_key(|id| self.order[*id]);
+        let first = self.order[changed[0]];
+        let prefix = self.results.partition_point(|r| self.order[&r.id] < first);
+        let limit = MAX_HITS + 1 - self.rows.hits_before(prefix);
+        let jobs = changed.into_iter().filter_map(|id| text_source(model, id, &request.fields, cx)).collect();
         self.updating = Some(cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move {
-                    let search = |s: TextSource| s.search(&matcher, &fields, rendered_page_text).0.hits;
-                    jobs.into_iter().map(|(id, s)| (id, s.map(search).unwrap_or_default())).collect()
-                })
-                .await;
+            let (found, _) = cx.background_spawn(async move { request.run(jobs, limit) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.updating = None;
-                this.replace_results(found, cx);
+                this.replace_results(&dirty, found, cx);
                 this.update_dirty(cx);
             });
         }));
     }
 
-    fn replace_results(&mut self, found: Vec<(ItemId, Vec<Hit>)>, cx: &mut Context<Self>) {
-        let keep = self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)));
-        let order: HashMap<ItemId, usize> = {
-            let p = self.project.read(cx).project();
-            candidates(p, &self.skip).into_iter().enumerate().map(|(i, id)| (id, i)).collect()
-        };
-        for (id, hits) in found {
-            let shown = self.results.iter().any(|r| r.id == id);
-            self.results.retain(|r| r.id != id);
-            let Some(&at) = order.get(&id) else { continue };
-            if hits.is_empty() || (self.truncated && !shown) {
-                continue;
+    fn replace_results(&mut self, dirty: &HashSet<ItemId>, found: Vec<ItemResult>, cx: &mut Context<Self>) {
+        // An edit can bring unseen hits into a truncated list, or remove
+        // the only overflow hit. Otherwise only the changed items matter.
+        if self.truncated {
+            let old: usize = self.results.iter().filter(|r| dirty.contains(&r.id)).map(|r| r.hits.len()).sum();
+            let new: usize = found.iter().map(|r| r.hits.len()).sum();
+            if new < old || (new == old && self.results.last().is_some_and(|r| dirty.contains(&r.id))) {
+                return self.refresh(cx);
             }
-            let i = self.results.partition_point(|r| order.get(&r.id).is_some_and(|&o| o < at));
-            self.results.insert(i, ItemResult { id, hits });
         }
+        let keep = self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)));
+        self.results.retain(|r| !dirty.contains(&r.id));
+        for item in found {
+            let at = self.order[&item.id];
+            let i = self.results.partition_point(|r| self.order[&r.id] < at);
+            self.results.insert(i, item);
+        }
+        self.rows.headers.clear();
+        self.rows.len = 0;
+        self.results.retain_mut(|r| {
+            self.truncated |= self.rows.append(&mut r.hits);
+            !r.hits.is_empty()
+        });
         self.current = keep.and_then(|(id, k)| {
             let i = self.results.iter().position(|r| r.id == id)?;
             Some((i, k.min(self.results[i].hits.len() - 1)))
         });
-        self.rebuild_rows();
         self.emit_results_changed(cx);
         cx.notify();
-    }
-
-    fn rebuild_rows(&mut self) {
-        self.rows.clear();
-        for (i, r) in self.results.iter().enumerate() {
-            self.rows.push(Row::Item(i));
-            self.rows.extend((0..r.hits.len()).map(|k| Row::Hit(i, k)));
-        }
     }
 
     pub fn current_item(&self) -> Option<ItemId> {
@@ -607,32 +685,29 @@ impl SearchPanel {
     }
 
     fn open_result(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {
-        let (Some(r), Some((query, _))) = (self.results.get(i), &self.searched) else { return };
+        let (Some(r), Some(request)) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
         self.current = Some((i, k));
         remember(&self.project, &self.query, false, cx);
-        cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: query.clone() });
+        cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: request.query.clone() });
         cx.notify();
     }
 
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let hits: Vec<(usize, usize)> =
-            self.rows.iter().filter_map(|r| if let Row::Hit(i, k) = *r { Some((i, k)) } else { None }).collect();
-        if hits.is_empty() {
+        let n = self.results.len();
+        if n == 0 {
             return;
         }
-        let at = self.current.and_then(|c| hits.iter().position(|h| *h == c));
-        let n = hits.len();
-        let next = match (at, forward) {
-            (None, true) => 0,
-            (None, false) => n - 1,
-            (Some(a), true) => (a + 1) % n,
-            (Some(a), false) => (a + n - 1) % n,
+        let (i, k) = match (self.current, forward) {
+            (Some((i, k)), true) if k + 1 < self.results[i].hits.len() => (i, k + 1),
+            (Some((i, k)), false) if k > 0 => (i, k - 1),
+            (current, true) => (current.map_or(0, |(i, _)| (i + 1) % n), 0),
+            (current, false) => {
+                let prev = (current.map_or(0, |(i, _)| i) + n - 1) % n;
+                (prev, self.results[prev].hits.len() - 1)
+            }
         };
-        let (i, k) = hits[next];
-        if let Some(row) = self.rows.iter().position(|r| *r == Row::Hit(i, k)) {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-        }
+        self.scroll.scroll_to_item(self.rows.hit(i, k), ScrollStrategy::Nearest);
         self.open_result(i, k, cx);
     }
 
@@ -659,9 +734,7 @@ impl SearchPanel {
         let mut text = (0..hits.len()).filter(|&k| hits[k].field == Field::Text);
         let k = if forward { text.next().unwrap_or(0) } else { text.next_back().unwrap_or(hits.len() - 1) };
         self.current = Some((i, k));
-        if let Some(row) = self.rows.iter().position(|r| *r == Row::Hit(i, k)) {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-        }
+        self.scroll.scroll_to_item(self.rows.hit(i, k), ScrollStrategy::Nearest);
         cx.notify();
         Some((self.results[i].id.clone(), self.results[i].hits[k].clone()))
     }
@@ -670,12 +743,12 @@ impl SearchPanel {
         if self.searching || self.truncated || self.results.is_empty() {
             return;
         }
-        let Some((query, fields)) = self.searched.clone() else { return };
+        let Some(request) = &self.searched else { return };
         let with = self.with.read(cx).value().to_string();
         remember(&self.project, &self.query, false, cx);
         remember(&self.project, &self.with, true, cx);
         let items = self.results.iter().map(|r| r.id.clone()).collect();
-        cx.emit(SearchEvent::Replace { query, fields, items, with });
+        cx.emit(SearchEvent::Replace { query: request.query.clone(), fields: request.fields.clone(), items, with });
     }
 
     fn toggle_option(&mut self, f: fn(&mut QueryOptions), cx: &mut Context<Self>) {
@@ -696,6 +769,7 @@ impl SearchPanel {
         if !self.skip.remove(&root) {
             self.skip.insert(root);
         }
+        self.items.clear();
         self.search(cx);
     }
 
@@ -705,7 +779,7 @@ impl SearchPanel {
             return Some((lang.t(e), true));
         }
         self.requested()?;
-        let hits: usize = self.results.iter().map(|r| r.hits.len()).sum();
+        let hits = self.rows.hits();
         if hits == 0 && !self.searching {
             return Some((lang.t("find.none"), false));
         }
@@ -729,7 +803,7 @@ impl SearchPanel {
         let p = self.project.read(cx).project();
         let mut out = Vec::with_capacity(range.len());
         for j in range {
-            let Some(&row) = self.rows.get(j) else { break };
+            let Some(row) = self.rows.at(j) else { break };
             let id = match row {
                 Row::Item(i) => format!("search-item-{}", self.results[i].id),
                 Row::Hit(i, k) => format!("search-hit-{}-{k}", self.results[i].id),
@@ -804,14 +878,18 @@ impl SearchPanel {
 }
 
 pub(crate) fn excerpt(hit: &Hit) -> (String, Range<usize>) {
-    let (text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
+    let (mut text, hl) = trim_lead(&hit.excerpt, hit.highlight.clone(), LEAD);
     let indent = (text.len() - text.trim_start().len()).min(hl.start);
-    single_row(&text[indent..], hl.start - indent..hl.end - indent)
+    text.drain(..indent);
+    single_row(text, hl.start - indent..hl.end - indent)
 }
 
 /// Results and replace previews have fixed-height rows. Keep the byte
 /// offsets in sync with the visible paragraph marks.
-pub(crate) fn single_row(text: &str, mark: Range<usize>) -> (String, Range<usize>) {
+pub(crate) fn single_row(text: String, mark: Range<usize>) -> (String, Range<usize>) {
+    if !text.contains('\n') {
+        return (text, mark);
+    }
     let mut row = text[..mark.start].rsplit('\n').next().unwrap_or_default().to_owned();
     let start = row.len();
     row.push_str(&text[mark.clone()].replace('\n', "↵"));
@@ -1089,7 +1167,7 @@ impl Render for SearchPanel {
         }
         let list = uniform_list(
             "search-rows",
-            self.rows.len(),
+            self.rows.len,
             cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.scroll)

@@ -9,12 +9,16 @@ use gpui_kit::{
     Window, point, px, size,
 };
 
+use ruqoku_core::history::Sequence;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::{ItemId, Project};
+use ruqoku_core::project::{ItemId, Project, WritingMode};
+use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap;
-use ruqoku_editor::{EditorConfig, EditorView};
+use ruqoku_editor::{DocConfig, DocModel, EditorConfig, EditorView, FindQuery};
 use ruqoku_text::FontRegistry;
+use ruqoku_ui::project::ProjectModel;
+use ruqoku_ui::search::{MAX_HITS, SearchPanel};
 use ruqoku_ui::workspace::Workspace;
 
 fn rss_mb() -> (f64, f64) {
@@ -79,6 +83,82 @@ fn stress_project_path() -> PathBuf {
     std::env::var_os("RUQOKU_STRESS_PROJECT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/ruqoku-stress/project"))
+}
+
+#[gpui_kit::test]
+#[ignore = "Aozora project search; run with cargo test --workspace -- stress_bench_search --ignored --nocapture"]
+fn stress_bench_search(cx: &mut TestAppContext) {
+    cx.update(install);
+    let p = Project::open_unlocked(&stress_project_path(), Lang::Ja).unwrap();
+    let project = cx.update(|cx| cx.new(|cx| ProjectModel::new(p, cx)));
+    let panel = cx.open_window(size(px(380.), px(820.)), move |w, cx| SearchPanel::new(project, w, cx));
+    let window = panel.into();
+    cx.run_until_parked();
+    for q in ["東京", "の"] {
+        let mut samples = Vec::new();
+        let mut counts = Vec::new();
+        for _ in 0..5 {
+            panel.update(cx, |s, w, cx| s.set_query("", w, cx)).unwrap();
+            cx.run_until_parked();
+            let t = Instant::now();
+            panel.update(cx, |s, w, cx| s.set_query(q, w, cx)).unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+            samples.push(t.elapsed());
+            let count = panel
+                .update(cx, |s, _, _| {
+                    assert_eq!(s.searched().unwrap().text, q);
+                    s.results().iter().map(|r| r.hits.len()).sum::<usize>()
+                })
+                .unwrap();
+            assert!((1..=MAX_HITS).contains(&count));
+            counts.push(count);
+        }
+        assert!(counts.iter().all(|n| *n == counts[0]));
+        report(&format!("Project search: {q}, {} hits through draw", counts[0]), &samples);
+    }
+    cx.update_window(window, |_, w, _| w.remove_window()).unwrap();
+}
+
+#[gpui_kit::test]
+#[ignore = "Aozora find; run with cargo test --workspace -- stress_bench_find --ignored --nocapture"]
+fn stress_bench_find(cx: &mut TestAppContext) {
+    cx.update(install);
+    let p = Project::open_unlocked(&stress_project_path(), Lang::Ja).unwrap();
+    let id = ItemId::parse("mega_doc_a").unwrap();
+    let doc = p.body_file(&id).read().unwrap().doc;
+    let expected: usize = doc.paragraphs().iter().map(|p| p.text.matches('の').count()).sum();
+    assert!(expected > 0);
+    let model = cx.update(|cx| cx.new(|_| DocModel::new(id, "", doc, false, DocConfig::default(), Sequence::new())));
+    let handle = cx.open_window(size(px(1280.), px(820.)), move |w, cx| {
+        EditorView::with_sources(vec![model], WritingMode::Vertical, w, cx)
+    });
+    let view = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+    let window = handle.into();
+    let mut scans = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        view.update(cx, |v, cx| {
+            let matcher = Matcher::new(&Query::new("の")).unwrap();
+            v.set_find(Some(FindQuery { matcher, within: None }), cx);
+            assert_eq!(v.matches(cx).len(), expected);
+        });
+        scans.push(t.elapsed());
+    }
+    report(&format!("Find: {expected} matches in A"), &scans);
+    let mut edits = Vec::new();
+    for i in 1..=20 {
+        let t = Instant::now();
+        cx.update_window(window, |_, w, cx| {
+            let mut input = ElementInputHandler::new(gpui_kit::Bounds::default(), view.clone());
+            input.replace_text_in_range(None, "の", w, cx);
+        })
+        .unwrap();
+        assert_eq!(view.update(cx, |v, cx| v.matches(cx).len()), expected + i);
+        edits.push(t.elapsed());
+    }
+    report("Find: type and refresh matches in A", &edits);
+    cx.update_window(window, |_, w, _| w.remove_window()).unwrap();
 }
 
 fn wait_all_panes_loaded(cx: &mut TestAppContext, ws: &Entity<Workspace>, window: gpui_kit::AnyWindowHandle) {

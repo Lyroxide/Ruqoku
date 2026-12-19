@@ -765,7 +765,7 @@ impl<'a> CompiledRule<'a> {
                     Some(CustomValue::Text(s)) => s,
                     _ => String::new(),
                 };
-                let found = matcher.as_ref().is_some_and(|m| !m.find_in(&text).is_empty());
+                let found = matcher.as_ref().is_some_and(|m| m.first_in(&text).is_some());
                 if *negate { !found } else { found }
             }
             CompiledRule::Direct(rule) => eval_direct_rule(project, item, rule, data, now),
@@ -980,7 +980,7 @@ pub fn rules_from_search(
                 Field::Keywords => {
                     if let Ok(matcher) = Matcher::new(query) {
                         for kw in &project.manifest().keywords {
-                            if !matcher.find_in(&kw.name).is_empty() {
+                            if matcher.first_in(&kw.name).is_some() {
                                 field_rules.push(Rule::Keywords(KeywordsRuleOp::Includes(kw.id.clone())));
                             }
                         }

@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::ItemId;
-use ruqoku_core::search::{Field, ItemReplace};
+use ruqoku_core::search::{Field, ReplaceLine};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
 
@@ -31,13 +31,13 @@ pub struct PreviewItem {
 
 impl PreviewItem {
     /// An item whose changes are taken or left together.
-    pub fn whole(id: ItemId, title: String, plan: &ItemReplace) -> Self {
-        let lines = plan
-            .lines
-            .iter()
+    pub fn whole(id: ItemId, title: String, lines: Vec<ReplaceLine>) -> Self {
+        let lines = lines
+            .into_iter()
             .map(|l| {
-                let (excerpt, old) = crate::search::single_row(&l.excerpt, l.highlight.clone());
-                PreviewLine { field: l.field, excerpt, old, with: l.with.replace('\n', "↵"), tick: Tick::Item }
+                let (excerpt, old) = crate::search::single_row(l.excerpt, l.highlight);
+                let with = if l.with.contains('\n') { l.with.replace('\n', "↵") } else { l.with };
+                PreviewLine { field: l.field, excerpt, old, with, tick: Tick::Item }
             })
             .collect();
         PreviewItem { id, title, lines, checked: true }

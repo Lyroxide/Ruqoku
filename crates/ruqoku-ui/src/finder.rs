@@ -77,7 +77,8 @@ struct Entry {
     detail: String,
     /// A command's live shortcut, drawn as key caps.
     keys: Option<Keys>,
-    search: String,
+    /// A label plus extra terms, only for commands and notes.
+    search: Option<String>,
 }
 
 const ROW: f32 = widgets::LIST_ROW;
@@ -224,16 +225,22 @@ impl Finder {
 
     fn filter(&mut self, cx: &mut Context<Self>) {
         self.lines = None;
-        self.entries.retain(|e| !matches!(e.target, Target::Line { .. }));
+        while self.entries.last().is_some_and(|e| matches!(e.target, Target::Line { .. })) {
+            self.entries.pop();
+        }
         let q = self.input.read(cx).value().to_string();
         self.shown = if self.kind == FinderKind::Names {
             self.names.look_up(&q).into_iter().map(|i| (i, Vec::new())).collect()
         } else {
-            fuzzy::rank(&q, &self.entries, |e| &e.search)
+            fuzzy::rank(&q, &self.entries, |e| e.search.as_deref().unwrap_or(&e.label))
                 .into_iter()
-                .map(|(i, m)| {
-                    let n = self.entries[i].label.chars().count();
-                    (i, m.positions.into_iter().filter(|&p| p < n).collect())
+                .map(|(i, mut m)| {
+                    let e = &self.entries[i];
+                    if e.search.is_some() && !m.positions.is_empty() {
+                        let n = e.label.chars().count();
+                        m.positions.retain(|&p| p < n);
+                    }
+                    (i, m.positions)
                 })
                 .collect()
         };
@@ -248,28 +255,31 @@ impl Finder {
         let mut query = Query::literal(self.query.trim());
         query.opts.fold_kana = true;
         let Ok(matcher) = Matcher::new(&query) else { return };
-        let model = self.project.read(cx);
-        let mut jobs = self
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                let Target::Item(id) = &entry.target else { return None };
-                if !model.project().is_document(id) {
-                    return None;
-                }
-                Some((entry.label.clone(), crate::search::text_source(model, id, &[Field::Text], cx)?))
-            })
-            .collect::<std::collections::VecDeque<_>>();
+        let matcher = Arc::new(matcher);
         // Keep titles immediately usable. Dropping this task on the next
-        // keystroke discards its results and leaves at most one batch running.
+        // keystroke also skips preparing file paths for later batches.
+        let titles = self.entries.len();
         self.lines = Some(cx.spawn(async move |this, cx| {
             let mut remaining = LIMIT;
-            while !jobs.is_empty() && remaining > 0 {
-                let batch: Vec<_> = jobs.drain(..jobs.len().min(search::BATCH)).collect();
+            for start in (0..titles).step_by(search::BATCH) {
+                let Ok(batch) = this.read_with(cx, |this, cx| {
+                    let model = this.project.read(cx);
+                    this.entries[start..titles.min(start + search::BATCH)]
+                        .iter()
+                        .filter_map(|entry| {
+                            let Target::Item(id) = &entry.target else { return None };
+                            if !model.project().is_document(id) {
+                                return None;
+                            }
+                            Some((entry.label.clone(), crate::search::text_source(model, id, &[Field::Text], cx)?))
+                        })
+                        .collect()
+                }) else {
+                    return;
+                };
                 let matcher = matcher.clone();
-                let lines = cx.background_executor().spawn(async move {
-                    line_entries(batch, &matcher, remaining)
-                }).await;
+                let lines =
+                    cx.background_executor().spawn(async move { line_entries(batch, &matcher, remaining) }).await;
                 remaining -= lines.len();
                 if !lines.is_empty()
                     && this
@@ -282,6 +292,9 @@ impl Finder {
                         })
                         .is_err()
                 {
+                    break;
+                }
+                if remaining == 0 {
                     break;
                 }
             }
@@ -377,19 +390,15 @@ impl Finder {
 fn line_entries(batch: Vec<(String, search::TextSource)>, matcher: &Matcher, limit: usize) -> Vec<Entry> {
     let mut lines = Vec::new();
     for (title, source) in batch {
-        let (item, _) = source.read();
-        let Some(doc) = item.body else { continue };
-        for (i, p) in doc.paragraphs().iter().enumerate() {
-            let Some(r) = matcher.first_in(&p.text) else { continue };
-            let (label, highlight) = search::excerpt(&p.text, r.clone(), 12);
-            let range = Pos::new(i, r.start)..Pos::new(i, r.end);
+        let Ok(item) = source.matching_lines(matcher, 12, limit - lines.len()) else { continue };
+        for hit in item.hits {
             lines.push(Entry {
-                target: Target::Line { item: item.id.clone(), range, highlight },
-                label,
+                target: Target::Line { item: item.id.clone(), range: hit.positions(), highlight: hit.highlight },
+                label: hit.excerpt,
                 detail: title.clone(),
                 note: String::new(),
                 keys: None,
-                search: String::new(),
+                search: None,
             });
             if lines.len() == limit {
                 return lines;
@@ -428,7 +437,7 @@ fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec
         let title = display_title(p.item(&f.doc)?, lang);
         let label = crate::inspector::quoted(&f.note.quote, lang);
         Some(Entry {
-            search: format!("{label} {} {title}", f.note.body),
+            search: Some(format!("{label} {} {title}", f.note.body)),
             note: f.note.body.clone(),
             detail: format!("{kind}　{title}"),
             keys: None,
@@ -456,7 +465,7 @@ fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<E
             let mut path = p.path_titles(&id, lang);
             path.pop();
             Some(Entry {
-                search: label.clone(),
+                search: None,
                 note: String::new(),
                 detail: path.join(" / "),
                 keys: None,
@@ -481,7 +490,7 @@ fn name_entries(project: &Entity<ProjectModel>, names: &NameIndex, lang: Lang, c
             },
             detail: p.item(&n.page).map(|it| display_title(it, lang)).unwrap_or_default(),
             keys: None,
-            search: String::new(),
+            search: None,
             target: Target::Name(n.clone()),
         })
         .collect()
@@ -503,7 +512,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
             let mut path = p.path_titles(&id, lang);
             path.pop();
             out.push(Entry {
-                search: label.clone(),
+                search: None,
                 note: String::new(),
                 detail: path.join(" / "),
                 keys: None,
@@ -526,7 +535,7 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
             let label = lang.t(c.label);
             let keys = keymap.and_then(|k| k.bindings_for(c.id).next().map(|b| b.keys.clone()));
             Entry {
-                search: format!("{label} {}", other.t(c.label)),
+                search: Some(format!("{label} {}", other.t(c.label))),
                 note: String::new(),
                 detail: keys.as_ref().map(|k| k.label(platform)).unwrap_or_default(),
                 keys,

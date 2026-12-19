@@ -21,6 +21,7 @@ serde_json.workspace = true
 serde_norway.workspace = true
 ulid.workspace = true
 regex.workspace = true
+memchr.workspace = true
 encoding_rs.workspace = true
 thiserror.workspace = true
 blake3.workspace = true

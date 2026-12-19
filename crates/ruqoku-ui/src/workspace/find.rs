@@ -5,7 +5,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EntityInputHandler, Focusable, 
 use ruqoku_core::collections::CollectionRef;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Replacement, Text, TextKind, display_title};
-use ruqoku_core::search::{self as rsearch, Field, Hit, ItemText, Matcher, Query, TextSource};
+use ruqoku_core::search::{self as rsearch, Field, Hit, ItemText, Matcher, Query, ReplaceLine, TextSource};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
@@ -13,6 +13,12 @@ use super::{InspectSource, PendingReplace, Workspace};
 use crate::finder::FinderKind;
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
+
+#[derive(Default)]
+struct ReplacementPreview {
+    items: Vec<(ItemText, Vec<ReplaceLine>)>,
+    failed: usize,
+}
 
 impl Workspace {
     pub(super) fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -185,9 +191,20 @@ impl Workspace {
             let m = self.project.read(app);
             items.iter().filter_map(|id| text_source(m, id, &fields, app)).collect()
         };
-        let read = cx.background_spawn(async move { sources.into_iter().map(TextSource::read).collect::<Vec<_>>() });
+        let read = cx.background_spawn(async move {
+            let mut preview = ReplacementPreview::default();
+            for source in sources {
+                let (text, failed) = source.read();
+                preview.failed += usize::from(failed);
+                let lines = rsearch::preview_replace(&matcher, &text.texts(), &fields, &with);
+                if !lines.is_empty() {
+                    preview.items.push((text, lines));
+                }
+            }
+            (matcher, fields, with, preview)
+        });
         cx.spawn_in(window, async move |ws, cx| {
-            let read = read.await;
+            let (matcher, fields, with, read) = read.await;
             let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
                 ws.show_replace_preview(matcher, fields, with, read, window, cx)
             });
@@ -200,42 +217,36 @@ impl Workspace {
         matcher: Matcher,
         fields: Vec<Field>,
         with: String,
-        read: Vec<(ItemText, bool)>,
+        read: ReplacementPreview,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let lang = cx.lang();
-        let failed = read.iter().filter(|(_, bad)| *bad).count();
-        let mut texts: Vec<ItemText> = read.into_iter().map(|(t, _)| t).collect();
+        let mut items = Vec::with_capacity(read.items.len());
+        let mut texts = Vec::with_capacity(read.items.len());
         // A locked document keeps its text; its title, synopsis and notes
         // still take their part.
         let mut locked = 0;
-        {
-            let p = self.project.read(cx).project();
-            for t in texts.iter_mut().filter(|t| t.body.is_some() && p.is_locked(&t.id)) {
-                if rsearch::plan_replace(&matcher, &t.texts(), &fields, &with).body.is_some() {
-                    locked += 1;
-                }
+        let p = self.project.read(cx).project();
+        for (mut t, mut lines) in read.items {
+            let Some(item) = p.item(&t.id) else { continue };
+            if t.body.is_some() && p.is_locked(&t.id) {
+                let count = lines.len();
+                lines.retain(|l| l.field != Field::Text);
+                locked += usize::from(lines.len() != count);
                 t.body = None;
+            }
+            if !lines.is_empty() {
+                items.push(PreviewItem::whole(t.id.clone(), display_title(item, lang), lines));
+                texts.push(t);
             }
         }
         if locked > 0 {
             let msg = lang.t_args("replace.locked", &[("n", &i18n::format_int(locked))]);
             self.notices.update(cx, |n, cx| n.text(msg, cx));
         }
-        let items: Vec<PreviewItem> = {
-            let p = self.project.read(cx).project();
-            texts
-                .iter()
-                .filter_map(|t| {
-                    let plan = rsearch::plan_replace(&matcher, &t.texts(), &fields, &with);
-                    let title = p.item(&t.id).map(|it| display_title(it, lang))?;
-                    (!plan.lines.is_empty()).then(|| PreviewItem::whole(t.id.clone(), title, &plan))
-                })
-                .collect()
-        };
-        if failed > 0 {
-            let msg = lang.t_args("search.unreadable", &[("n", &i18n::format_int(failed))]);
+        if read.failed > 0 {
+            let msg = lang.t_args("search.unreadable", &[("n", &i18n::format_int(read.failed))]);
             self.notices.update(cx, |n, cx| n.error(msg, cx));
         }
         if items.is_empty() {
@@ -264,8 +275,7 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
         let (mut reps, mut n) = (Vec::new(), 0);
-        for t in r.texts.iter().filter(|t| chosen.contains(&t.id)) {
-            let mut t = t.clone();
+        for mut t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
             if t.body.is_some()
                 && let Some(d) = self.project.read(cx).open_doc(&t.id)
             {
@@ -278,13 +288,13 @@ impl Workspace {
                 texts.push((TextKind::Body, Text::Body(before), Text::Body(after)));
             }
             if let Some(after) = plan.synopsis {
-                texts.push((TextKind::Synopsis, Text::Plain(t.synopsis.clone()), Text::Plain(after)));
+                texts.push((TextKind::Synopsis, Text::Plain(t.synopsis), Text::Plain(after)));
             }
             if let Some(after) = plan.notes {
-                texts.push((TextKind::Notes, Text::Plain(t.notes.clone()), Text::Plain(after)));
+                texts.push((TextKind::Notes, Text::Plain(t.notes), Text::Plain(after)));
             }
             if plan.title.is_some() || !texts.is_empty() {
-                reps.push(Replacement { id: t.id.clone(), title: plan.title, texts });
+                reps.push(Replacement { id: t.id, title: plan.title, texts });
             }
         }
         if !reps.is_empty() {

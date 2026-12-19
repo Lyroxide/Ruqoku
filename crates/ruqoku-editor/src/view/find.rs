@@ -1,10 +1,9 @@
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 
-use gpui_kit::{App, Context, EntityId};
+use gpui_kit::{App, Context};
 
-use ruqoku_core::doc::{ParaKey, Paragraph, Pos, SpanKind};
+use ruqoku_core::buffer::Delta;
+use ruqoku_core::doc::{Document, Paragraph, Pos, SpanKind};
 use ruqoku_core::edit::InsertMode;
 use ruqoku_core::history::{Group, Selection, StepKind};
 use ruqoku_core::search::{self, Matcher};
@@ -30,42 +29,98 @@ pub struct FindMatch {
     pub ruby: Option<usize>,
 }
 
-type ParaMatches = Arc<[(Range<usize>, Option<usize>)]>;
-
 pub(super) struct Find {
     pub(super) query: FindQuery,
-    seen: Vec<(EntityId, u64)>,
+    seen: Vec<u64>,
     pub(super) matches: Vec<FindMatch>,
-    per_source: Vec<Vec<FindMatch>>,
-    paras: HashMap<ParaKey, ParaMatches>,
 }
 
 impl Find {
     fn new(query: FindQuery) -> Self {
-        Find { query, seen: Vec::new(), matches: Vec::new(), per_source: Vec::new(), paras: HashMap::new() }
+        Find { query, seen: Vec::new(), matches: Vec::new() }
     }
 
     pub(super) fn invalidate(&mut self) {
         self.seen.clear();
-        self.per_source.clear();
+        self.matches.clear();
     }
 
-    fn search(m: &Matcher, p: &Paragraph) -> ParaMatches {
-        let mut out = Vec::new();
-        if !m.multiline() {
-            out.extend(m.find_in(&p.text).into_iter().map(|r| (r, None)));
+    /// A local edit cannot change matches outside its paragraphs. For a
+    /// passage, a moving selection or a compound edit, refresh the source
+    /// once from its final version instead.
+    pub(super) fn edited(&mut self, src: usize, delta: &Delta) {
+        if self.seen.get(src) != Some(&delta.from) || self.query.matcher.multiline() || self.query.within.is_some() {
+            return;
         }
-        if m.includes_ruby() {
+        let mut changes = delta.changes();
+        let Some(change) = changes.next() else { return };
+        if changes.next().is_some() {
+            return;
+        }
+        let at = |para| self.matches.partition_point(|m| m.start < DocPos::new(src, Pos::new(para, 0)));
+        let range = at(change.start)..at(change.start + change.old.len());
+        let mut found = Vec::new();
+        for (i, p) in change.new.iter().enumerate() {
+            self.query.paragraph(src, change.start + i, p, &mut found);
+        }
+        if change.old.len() != change.new.len() {
+            for m in self.matches[range.end..].iter_mut().take_while(|m| m.start.src == src) {
+                m.start.pos.para = m.start.pos.para - change.old.len() + change.new.len();
+                m.end.pos.para = m.start.pos.para;
+            }
+        }
+        self.matches.splice(range, found);
+        self.seen[src] = delta.to;
+    }
+}
+
+impl FindQuery {
+    fn push(&self, out: &mut Vec<FindMatch>, start: DocPos, end: DocPos, ruby: Option<usize>) {
+        if self.within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
+            out.push(FindMatch { start, end, ruby });
+        }
+    }
+
+    fn paragraph(&self, src: usize, i: usize, p: &Paragraph, out: &mut Vec<FindMatch>) {
+        let pos = |off| DocPos::new(src, Pos::new(i, off));
+        if self.within.as_ref().is_some_and(|w| pos(p.len()) <= w.start || w.end <= pos(0)) {
+            return;
+        }
+        let first = out.len();
+        if !self.matcher.multiline() {
+            self.matcher.for_each_in(&p.text, |r| self.push(out, pos(r.start), pos(r.end), None));
+        }
+        if self.matcher.includes_ruby() {
+            let base = out.len();
             for (k, s) in p.spans.iter().enumerate() {
                 if let SpanKind::Ruby(reading) = &s.kind
-                    && !m.find_in(reading).is_empty()
+                    && self.matcher.first_in(reading).is_some()
                 {
-                    out.push((s.start..s.end, Some(k)));
+                    self.push(out, pos(s.start), pos(s.end), Some(k));
                 }
             }
-            out.sort_by_key(|(r, ruby)| (r.start, r.end, ruby.is_some()));
+            if base > first && out.len() > base {
+                out[first..].sort_by_key(|m| (m.start, m.end, m.ruby.is_some()));
+            }
         }
-        out.into()
+    }
+
+    fn source(&self, src: usize, doc: &Document, out: &mut Vec<FindMatch>) {
+        let first = out.len();
+        if self.matcher.multiline() {
+            self.matcher.for_each_match(doc, |r| {
+                self.push(out, DocPos::new(src, r.start), DocPos::new(src, r.end), None);
+            });
+            if !self.matcher.includes_ruby() {
+                return;
+            }
+        }
+        for (i, p) in doc.paragraphs().iter().enumerate() {
+            self.paragraph(src, i, p, out);
+        }
+        if self.matcher.multiline() {
+            out[first..].sort_by_key(|m| (m.start, m.ruby.is_some()));
+        }
     }
 }
 
@@ -81,67 +136,26 @@ impl EditorView {
 
     pub(super) fn refresh_find(&mut self, cx: &App) {
         let Some(f) = &mut self.find else { return };
-        let seen: Vec<(EntityId, u64)> =
-            self.sources.iter().map(|s| (s.model.entity_id(), s.model.read(cx).buffer().version())).collect();
-        if f.seen == seen {
-            return;
-        }
-        let within = f.query.within.clone();
-        let same_shape = f.per_source.len() == self.sources.len()
-            && f.seen.len() == seen.len()
-            && f.seen.iter().zip(&seen).all(|((a, _), (b, _))| a == b);
-        // Other documents shown: search them all, keeping only the paragraphs still shown.
-        let mut old = if same_shape { HashMap::new() } else { std::mem::take(&mut f.paras) };
-        if !same_shape {
-            f.per_source = vec![Vec::new(); self.sources.len()];
-        }
         for (src, s) in self.sources.iter().enumerate() {
-            // Only re-search the source(s) whose buffer version actually changed.
-            if same_shape && f.seen[src] == seen[src] {
-                continue;
-            }
-            let mut src_matches = Vec::new();
-            let doc = s.model.read(cx).doc();
-            let matcher = &f.query.matcher;
-            if matcher.multiline() {
-                for range in matcher.document_matches(doc) {
-                    let (start, end) = (DocPos::new(src, range.start), DocPos::new(src, range.end));
-                    if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
-                        src_matches.push(FindMatch { start, end, ruby: None });
-                    }
+            let model = s.model.read(cx);
+            let version = model.buffer().version();
+            if src == f.seen.len() {
+                f.query.source(src, model.doc(), &mut f.matches);
+                f.seen.push(version);
+            } else if version != f.seen[src] {
+                let start = f.matches.partition_point(|m| m.start.src < src);
+                let end = f.matches.partition_point(|m| m.start.src <= src);
+                if end == f.matches.len() {
+                    f.matches.truncate(start);
+                    f.query.source(src, model.doc(), &mut f.matches);
+                } else {
+                    let mut found = Vec::new();
+                    f.query.source(src, model.doc(), &mut found);
+                    f.matches.splice(start..end, found);
                 }
-                if !matcher.includes_ruby() {
-                    f.per_source[src] = src_matches;
-                    continue;
-                }
+                f.seen[src] = version;
             }
-            for (i, p) in doc.paragraphs().iter().enumerate() {
-                let key = ParaKey::new(p);
-                let reused = if same_shape { None } else { old.remove(&key) };
-                let found = f
-                    .paras
-                    .entry(key)
-                    .or_insert_with(|| reused.unwrap_or_else(|| Find::search(&f.query.matcher, p)))
-                    .clone();
-                for (r, ruby) in found.iter() {
-                    let (start, end) = (DocPos::new(src, Pos::new(i, r.start)), DocPos::new(src, Pos::new(i, r.end)));
-                    if within.as_ref().is_none_or(|w| w.start <= start && end <= w.end) {
-                        src_matches.push(FindMatch { start, end, ruby: *ruby });
-                    }
-                }
-            }
-            if matcher.multiline() {
-                src_matches.sort_by_key(|m| (m.start, m.ruby.is_some()));
-            }
-            f.per_source[src] = src_matches;
         }
-        let total: usize = f.per_source.iter().map(Vec::len).sum();
-        f.matches.clear();
-        f.matches.reserve(total);
-        for sm in &f.per_source {
-            f.matches.extend(sm.iter().cloned());
-        }
-        f.seen = seen;
     }
 
     /// The matches in reading order, across every document shown.
