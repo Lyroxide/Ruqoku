@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Task, Window};
 
 use ruqoku_core::collections::{CollectionRef, Subject};
-use ruqoku_core::export::{self, Files, Profile, Split, Titles};
+use ruqoku_core::export::{self, Profile};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, ItemKind, Place, ReadError, display_title};
 use ruqoku_core::web::{CaptureError, WebUrl};
@@ -439,10 +439,12 @@ impl Workspace {
             collection_labels.push((col_id, col_name));
         }
         let profile = self.state.last_profile.unwrap_or(Profile::ALL[0]);
-        let mut opts = m.export_options();
-        opts.crlf = cfg!(target_os = "windows");
-        let files = Files { split: Split::TopLevel, template: export::DEFAULT_TEMPLATE.into(), titles: Titles::Omit };
-        let choice = export_dialog::Choice { scope: initial, profile, files, opts };
+        let choice = export_dialog::Choice::new(
+            initial,
+            profile,
+            m.export_options(),
+            self.state.last_export.clone().unwrap_or_default(),
+        );
         let texts: Vec<_> = texts.into_iter().map(|(id, (t, c))| (id, t, c)).collect();
         let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, publication, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
@@ -454,9 +456,18 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn remember_export(&mut self, cx: &App) {
+        let Some((dialog, _)) = &self.export else { return };
+        let choice = dialog.read(cx).choice();
+        self.state.last_export = Some(choice.preferences(self.state.last_export.as_ref()));
+        self.state.last_profile = Some(choice.profile);
+    }
+
     fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_export(cx);
         if let Some((dialog, _)) = self.export.take() {
             self.print_layout = dialog.read(cx).layout();
+            self.save_state(cx);
             self.overlay_closed(true, window, cx);
         }
     }
@@ -541,10 +552,6 @@ impl Workspace {
     fn write_export(&mut self, dir: PathBuf, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
         self.close_export(window, cx);
-        if let Some(profile) = pending.output.profile() {
-            self.state.last_profile = Some(profile);
-            self.save_state(cx);
-        }
         let file_count = pending.output.names().len();
         let profile = pending.output.label(lang);
         let to = dir.clone();

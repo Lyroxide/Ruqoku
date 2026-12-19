@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::comments::{Comment, Kind};
 use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Pos, SpanKind};
+use crate::export::Heading;
 use crate::images::{self, ImageError};
 use crate::project::{ImageSource, ItemId, Project};
 use crate::settings::Tcy;
@@ -130,6 +131,7 @@ impl Artwork {
     pub fn chapters<'a>(
         &self,
         documents: impl IntoIterator<Item = (&'a str, &'a Document, &'a [Comment])>,
+        heading: Heading,
     ) -> Result<Vec<Chapter>, (&'a str, ImageError)> {
         let mut pictures = HashMap::new();
         let mut chapters = Vec::new();
@@ -159,7 +161,7 @@ impl Artwork {
                     blocks.push(Block::Illustration { alt: alt.clone(), png });
                 }
             }
-            chapters.push(Chapter { title: title.to_owned(), blocks });
+            chapters.push(Chapter { title: heading.title(title, chapters.len() + 1), blocks });
         }
         Ok(chapters)
     }
@@ -261,6 +263,23 @@ mod tests {
         let notes = [picture(0), picture(1), picture(1)];
         assert_eq!(block_position(&doc, &notes, Pos::new(2, 0)), Pos::new(4, 0));
         let art = Artwork { sources: HashMap::new(), cover: None };
-        assert!(matches!(art.chapters([("第一話", &doc, notes.as_slice())]), Err(("第一話", ImageError::Missing))));
+        let result = art.chapters([("駅での再会", &doc, notes.as_slice())], Heading::EpisodeKanji);
+        assert!(matches!(result, Err(("駅での再会", ImageError::Missing))));
+    }
+
+    #[test]
+    fn book_numbering_skips_empty_chapters_without_rewriting_prose() {
+        let art = Artwork { sources: HashMap::new(), cover: None };
+        let (first, empty, last) = (read_document("朝"), read_document(""), read_document("夜"));
+        let chapters = art
+            .chapters(
+                [("駅での再会", &first, &[][..]), ("下書き", &empty, &[][..]), ("別れ", &last, &[][..])],
+                Heading::ChapterArabic,
+            )
+            .unwrap();
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title, "第1章");
+        assert_eq!(chapters[1].title, "第2章");
+        assert!(matches!(&chapters[0].blocks[..], [Block::Text(p)] if p.text == "朝"));
     }
 }

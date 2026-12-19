@@ -150,7 +150,7 @@ Don't rewrite a Shift_JIS file this way, because the placeholder characters repl
 
 | File or folder | What it holds |
 |---|---|
-| `workspace.json` | The window's size, the panes and what they show, the caret in each document, the folders open in the tree, and the inspector. |
+| `workspace.json` | The window's size, the panes and what they show, the caret in each document, the folders open in the tree, the inspector, and the last import and export settings. |
 | `lock` | Present while the project is open. See [Saving and recovery](../saving/). |
 | `journal/` | A record of an operation that changes several files, while it runs. |
 | `recovery/` | Text written when Ruqoku stopped unexpectedly, until you use or discard it. |

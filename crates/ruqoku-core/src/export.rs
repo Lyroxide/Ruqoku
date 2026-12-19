@@ -8,8 +8,10 @@ use crate::timestamp::Timestamp;
 use crate::util;
 
 mod destination;
+mod heading;
 use destination::BodyLimit;
 pub use destination::{Profile, ruby_advisory};
+pub use heading::Heading;
 
 /// Whether and how anchored revision notes are included in exported text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -221,7 +223,8 @@ impl Scope {
 }
 
 /// How a scope is cut into files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Split {
     One,
     TopLevel,
@@ -253,10 +256,11 @@ impl Split {
 
 /// Which titles a file holds. A title is a line of its own, with a
 /// blank line after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Titles {
     Omit,
-    /// The file's title, as `{title}` gives it, as its first line.
+    /// The file's heading as its first line.
     File,
     /// Each document's title before its text.
     Every,
@@ -293,12 +297,49 @@ impl Titles {
 pub const DEFAULT_TEMPLATE: &str = "{n}_{title}.txt";
 
 /// How a scope becomes files.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Files {
     pub split: Split,
-    /// The file name, with `{n}`, `{title}` and `{parent}` to replace.
+    /// The file name, with `{n}`, `{title}`, `{parent}` and `{heading}` to replace.
     pub template: String,
     pub titles: Titles,
+    pub heading: Heading,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            split: Split::TopLevel,
+            template: DEFAULT_TEMPLATE.into(),
+            titles: Titles::Omit,
+            heading: Heading::Original,
+        }
+    }
+}
+
+/// The part of the dialog that survives closing it. A missing separator
+/// follows the project setting; an empty line explicitly removes it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub files: Files,
+    pub separator_blank_lines: Option<usize>,
+    pub separator_line: Option<String>,
+    pub crlf: bool,
+    pub bom: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            files: Files::default(),
+            separator_blank_lines: None,
+            separator_line: None,
+            crlf: cfg!(target_os = "windows"),
+            bom: false,
+        }
+    }
 }
 
 /// A member of an export's scope, in the scope's order.
@@ -356,11 +397,13 @@ pub fn export_files_in(
     let title_line = |t: &str| convert_paragraph(&Paragraph::new(t), profile, opts);
     let mut taken = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(groups.len());
+    let mut headings = 0;
     for (k, (head, held)) in groups.iter().enumerate() {
         let head = &members[*head];
+        let file_heading = files.heading.title(head.title, k + 1);
         let mut lines = Vec::new();
         if files.titles == Titles::File {
-            lines.extend([title_line(head.title), String::new()]);
+            lines.extend([title_line(&file_heading), String::new()]);
         }
         let (mut problems, mut chars, mut first) = (Vec::new(), 0, None);
         let pages = profile == Profile::Pixiv && files.titles.pixiv_pages();
@@ -380,15 +423,18 @@ pub fn export_files_in(
                 }
             }
             first = first.or(Some(i));
-            if let Some(title) = chapter.take().filter(|t| !t.is_empty()) {
-                if title.contains(']') {
+            let original = if files.titles == Titles::Every { Some(members[i].title) } else { chapter.take() };
+            if let Some(original) = original {
+                headings += 1;
+                let title = files.heading.title(original, headings);
+                if !pages {
+                    lines.extend([title_line(&title), String::new()]);
+                } else if title.contains(']') {
                     problems.push(Problem { doc: i, para: 0, off: 0, kind: ProblemKind::ReservedNotation });
-                    lines.push(title.to_owned());
-                } else {
+                    lines.push(title);
+                } else if !title.is_empty() {
                     lines.push(format!("[chapter:{title}]"));
                 }
-            } else if files.titles == Titles::Every {
-                lines.extend([title_line(members[i].title), String::new()]);
             }
             append_document_lines(&mut lines, d, members[i].comments, profile, opts, lang);
             problems.extend(check_document(i, d, profile, opts));
@@ -398,7 +444,7 @@ pub fn export_files_in(
             problems.push(Problem { doc: first.expect("a kept group holds text"), para: 0, off: 0, kind });
         }
         let n = format!("{:0width$}", k + 1);
-        let name = unique_name(file_name(&files.template, &n, head.title, head.parent), &mut taken);
+        let name = unique_name(file_name(&files.template, &n, head.title, head.parent, &file_heading), &mut taken);
         out.push(OutFile { name, text: finish(&lines, opts), chars, problems });
     }
     out
@@ -564,11 +610,14 @@ fn note_line(line: String, profile: Profile, opts: &ExportOptions) -> String {
     convert_paragraph(&Paragraph::new(line), profile, opts)
 }
 
-/// A file name from a template: `{n}`, `{title}` and `{parent}`
+/// A file name from a template: `{n}`, `{title}`, `{parent}` and `{heading}`
 /// replaced, and characters a file name cannot hold replaced too.
-pub fn file_name(template: &str, n: &str, title: &str, parent: &str) -> String {
+pub fn file_name(template: &str, n: &str, title: &str, parent: &str, heading: &str) -> String {
     let part = |s: &str| if s.trim().is_empty() { String::new() } else { util::sanitize_folder_name(s) };
-    let out = util::fill(template, &[("{n}", n), ("{title}", &part(title)), ("{parent}", &part(parent))]);
+    let out = util::fill(
+        template,
+        &[("{n}", n), ("{title}", &part(title)), ("{parent}", &part(parent)), ("{heading}", &part(heading))],
+    );
     let name = util::sanitize_folder_name(&out);
     if name.len() <= MAX_NAME {
         return name;
@@ -789,7 +838,7 @@ mod tests {
     }
 
     fn files(split: Split, template: &str, titles: Titles) -> Files {
-        Files { split, template: template.into(), titles }
+        Files { split, template: template.into(), titles, heading: Heading::Original }
     }
 
     #[test]
@@ -850,14 +899,50 @@ mod tests {
     }
 
     #[test]
+    fn numbered_headings_follow_included_text_across_files() {
+        let docs = ["", "朝", "昼", "除外", "", "夜"].map(read_document);
+        let mut members = manuscript(&docs);
+        members[1].title = "駅での再会";
+        members[2].title = "再会";
+        members[4].doc = None;
+        let export = |titles, split, profile| {
+            let files =
+                Files { split, template: "{n}_{heading}_{title}.txt".into(), titles, heading: Heading::EpisodeKanji };
+            export_files(&members, profile, &ExportOptions::default(), &files)
+        };
+        let per_file = export(Titles::File, Split::TopLevel, Profile::PlainText);
+        assert_eq!(per_file.len(), 2);
+        assert_eq!(per_file[0].name, "01_第一話_駅での再会.txt");
+        assert_eq!(per_file[0].text, "第一話\n\n朝\n\n昼");
+        assert_eq!(per_file[1].name, "02_第二話_短編.txt");
+        assert_eq!(per_file[1].text, "第二話\n\n夜");
+        let every = export(Titles::Every, Split::TopLevel, Profile::PlainText);
+        assert_eq!(every[0].text, "第一話\n\n朝\n\n第二話\n\n昼");
+        assert_eq!(every[1].text, "第三話\n\n夜");
+        assert_eq!(every[0].chars, 2);
+        let omitted = export(Titles::Omit, Split::PerDocument, Profile::PlainText);
+        assert_eq!(omitted[0].name, "01_第一話_再会.txt");
+        assert_eq!(omitted[0].text, "朝");
+        let by_folder = export(Titles::PixivTopLevel, Split::One, Profile::Pixiv);
+        assert_eq!(by_folder[0].text, "[chapter:第一話]\n朝\n[newpage]\n昼\n[newpage]\n[chapter:第二話]\n夜");
+        let by_doc = export(Titles::PixivDocuments, Split::TopLevel, Profile::Pixiv);
+        assert_eq!(by_doc[0].text, "[chapter:第一話]\n朝\n[newpage]\n[chapter:第二話]\n昼");
+        assert_eq!(by_doc[1].text, "[chapter:第三話]\n夜");
+    }
+
+    #[test]
     fn file_names_follow_the_template() {
-        assert_eq!(file_name("{n}_{parent}_{title}.txt", "07", "第一話", "第一章"), "07_第一章_第一話.txt");
-        assert_eq!(file_name("{title}.txt", "01", "a/b: {parent}?", "x"), "a_b_ {parent}_.txt", "values are not read as placeholders");
-        assert_eq!(file_name("{x}{n}{", "01", "", ""), "{x}01{");
-        assert_eq!(file_name("{parent}{title}.txt", "01", "CON", " "), "_CON.txt");
-        let long = file_name(DEFAULT_TEMPLATE, "01", &"長".repeat(100), "");
+        assert_eq!(file_name("{n}_{parent}_{title}.txt", "07", "第一話", "第一章", ""), "07_第一章_第一話.txt");
+        assert_eq!(
+            file_name("{heading}.txt", "01", "", "x", "a/b: {parent}?"),
+            "a_b_ {parent}_.txt",
+            "values are not read as placeholders"
+        );
+        assert_eq!(file_name("{x}{n}{", "01", "", "", ""), "{x}01{");
+        assert_eq!(file_name("{parent}{title}.txt", "01", "CON", " ", ""), "_CON.txt");
+        let long = file_name(DEFAULT_TEMPLATE, "01", &"長".repeat(100), "", "");
         assert!(long.len() <= MAX_NAME && long.starts_with("01_長長") && long.ends_with("長.txt"), "{long}");
-        assert_eq!(file_name(&format!(".{}x", " ".repeat(199)), "01", "", ""), "_", "still a name once shortened");
+        assert_eq!(file_name(&format!(".{}x", " ".repeat(199)), "01", "", "", ""), "_", "still a name once shortened");
         let docs: Vec<Document> = (0..100).map(|i| read_document(&format!("本文{i}"))).collect();
         let m: Vec<Member> =
             docs.iter().map(|d| Member { title: "同じ", parent: "", depth: 1, doc: Some(d), comments: &[] }).collect();

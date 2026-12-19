@@ -1669,6 +1669,7 @@ impl Workspace {
             cx.notify();
         });
         self.state.window = Some(placement::state_of(window));
+        self.remember_export(cx);
         self.save_state(cx);
         let flush = self.flush(Duration::from_secs(5), cx);
         let project = self.project.clone();

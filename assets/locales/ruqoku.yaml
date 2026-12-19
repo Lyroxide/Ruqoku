@@ -452,7 +452,7 @@ export.split.top_level: {en: "One per top-level item", ja: "最上位の項目�
 export.split.second_level: {en: "One per item at depth 2", ja: "2階層目の項目ごと"}
 export.split.document: {en: "One per document", ja: "文書ごと"}
 export.names: {en: "File names", ja: "ファイル名"}
-export.names_hint: {en: "{n}: the number, {title}: the title, {parent}: the parent’s title", ja: "{n}は番号、{title}はタイトル、{parent}は親項目のタイトル"}
+export.names_hint: {en: "{n} number, {heading} heading, {title} title, {parent} parent’s title", ja: "{n} 番号、{heading} 見出し、{title} タイトル、{parent} 親のタイトル"}
 export.names_empty: {en: "Type a file name", ja: "ファイル名を入力してください"}
 export.titles: {en: "Titles", ja: "タイトル"}
 export.titles.omit: {en: "Omit", ja: "書かない"}
@@ -460,6 +460,12 @@ export.titles.file: {en: "File’s title as its first line", ja: "ファイル�
 export.titles.every: {en: "Every document’s title", ja: "文書ごとのタイトル"}
 export.titles.pixiv_top: {en: "Chapters by top-level item, pages by document", ja: "最上位の項目ごとに章、文書ごとに改ページ"}
 export.titles.pixiv_documents: {en: "Chapter and page per document", ja: "文書ごとに章と改ページ"}
+export.heading: {en: "Heading style", ja: "見出しの形式"}
+export.heading.original: {en: "Original title", ja: "元のタイトル"}
+export.heading.episode_kanji: {en: "Episode (第一話)", ja: "話数（第一話）"}
+export.heading.episode_arabic: {en: "Episode (第1話)", ja: "話数（第1話）"}
+export.heading.chapter_kanji: {en: "Chapter (第一章)", ja: "章番号（第一章）"}
+export.heading.chapter_arabic: {en: "Chapter (第1章)", ja: "章番号（第1章）"}
 export.comments: {en: "Revision notes", ja: "推敲メモ"}
 export.comments.omit: {en: "Omit", ja: "含めない"}
 export.comments.inline_open: {en: "After each paragraph (open)", ja: "段落の後に挿入（未完了のみ）"}
@@ -469,6 +475,7 @@ export.comments.endnotes_all: {en: "At end of document (all)", ja: "文書の末
 export.separator: {en: "Blank lines between", ja: "区切りの空行"}
 export.line: {en: "Line", ja: "区切り線"}
 export.line_presets: {en: "Common lines", ja: "よく使う区切り線"}
+export.restore_separator: {en: "Restore project setting", ja: "プロジェクトの設定に戻す"}
 export.line_endings: {en: "Line endings", ja: "改行コード"}
 export.encoding: {en: "Encoding", ja: "文字コード"}
 export.more: {en: "Line endings and encoding", ja: "改行コードと文字コード"}

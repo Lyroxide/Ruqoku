@@ -54,7 +54,9 @@ fn part(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: impl AsRef<[u8]>
     zip.write_all(data.as_ref())
 }
 
-pub fn encode(book: &Book, paper: Paper) -> io::Result<Vec<u8>> {
+/// Only generated chapter names are suitable for bookmarks. Working
+/// titles stay out of the Word file, as they do out of the body text.
+pub fn encode(book: &Book, paper: Paper, numbered: bool) -> io::Result<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     part(&mut zip, "[Content_Types].xml", TYPES)?;
     part(&mut zip, "_rels/.rels", ROOT)?;
@@ -79,12 +81,18 @@ pub fn encode(book: &Book, paper: Paper) -> io::Result<Vec<u8>> {
     let mut tcy_id = 0;
     let mut first = true;
     let mut after_picture = false;
-    for chapter in &book.chapters {
+    for (index, chapter) in book.chapters.iter().enumerate() {
         for (i, block) in chapter.blocks.iter().enumerate() {
             let picture = matches!(block, Block::Illustration { .. });
             document.push_str("<w:p>");
             if !first && (i == 0 || picture || after_picture) {
                 document.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
+            }
+            if numbered && i == 0 {
+                document.push_str(&format!(
+                    r#"<w:bookmarkStart w:id="{index}" w:name="{}"/><w:bookmarkEnd w:id="{index}"/>"#,
+                    xml(&chapter.title)
+                ));
             }
             match block {
                 Block::Text(p) => paragraph(&mut document, book, p, hps, &mut tcy_id),
@@ -275,7 +283,7 @@ mod tests {
     fn vertical_grid_exactly_fills_the_page_with_no_rounding_loss() {
         for layout in Layout::ALL {
             let paper = layout.paper();
-            let bytes = encode(&manuscript(), paper).unwrap();
+            let bytes = encode(&manuscript(), paper, false).unwrap();
             let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
             let mut attr = |part, tag, key| {
                 let xml = io::read_to_string(zip.by_name(part).unwrap()).unwrap();
@@ -296,13 +304,37 @@ mod tests {
     }
 
     #[test]
+    fn numbered_chapters_are_bookmarks_not_extra_paragraphs() {
+        let mut book = manuscript();
+        book.chapters[0].title = "第一話".into();
+        book.chapters[1].title = "第二話".into();
+        let contents = |numbered| {
+            let bytes = encode(&book, Layout::Bunko.paper(), numbered).unwrap();
+            let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+            io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap()
+        };
+        assert!(!contents(false).contains("bookmark"));
+        let xml = contents(true);
+        let doc = Document::parse(&xml).unwrap();
+        let paragraphs: Vec<_> = doc.descendants().filter(|n| n.has_tag_name((W, "p"))).collect();
+        assert_eq!(paragraphs.len(), 3);
+        for (i, name, id) in [(0, "第一話", "0"), (2, "第二話", "1")] {
+            let marker = |tag| paragraphs[i].children().find(|n| n.has_tag_name((W, tag))).unwrap();
+            assert_eq!(marker("bookmarkStart").attribute((W, "name")), Some(name));
+            assert_eq!(marker("bookmarkStart").attribute((W, "id")), Some(id));
+            assert_eq!(marker("bookmarkEnd").attribute((W, "id")), Some(id));
+            assert!(!paragraphs[i].descendants().any(|n| n.text() == Some(name)));
+        }
+    }
+
+    #[test]
     fn runs_and_illustrations_remain_editable_and_in_order() {
         let mut book = manuscript();
         let mut bytes = Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(2, 3).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         let png = Arc::new(bytes.into_inner());
         book.chapters[0].blocks.insert(1, Block::Illustration { alt: "灯 & 月".into(), png: png.clone() });
-        let bytes = encode(&book, Layout::Contest40.paper()).unwrap();
+        let bytes = encode(&book, Layout::Contest40.paper(), false).unwrap();
         let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut parts = HashMap::new();
         for i in 0..zip.len() {
