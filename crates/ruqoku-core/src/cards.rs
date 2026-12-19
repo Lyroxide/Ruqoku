@@ -1,7 +1,9 @@
 //! Pure layout, geometry, navigation and selection helpers for the Cards view.
 
+mod arrow;
 mod face;
 
+pub use arrow::CardArrow;
 pub use face::{CardFace, CardField};
 
 use std::collections::HashMap;
@@ -1010,7 +1012,7 @@ pub fn freeform_resolve_positions(
     let stored: Vec<Option<CardPos>> = cards
         .iter()
         .map(|id| match &storage_key {
-            Some(key) => project.item(id).and_then(|it| it.card_positions.get(key).copied()),
+            Some(key) => project.item(id).and_then(|it| it.card_position(key)),
             None => ephemeral.get(id).copied(),
         })
         .collect();

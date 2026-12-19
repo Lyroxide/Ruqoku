@@ -31,13 +31,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 pub use commands::{
-    DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
+    CardLinkChange, DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
     title_from_selection,
 };
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
 pub use images::{ImageSource, NewImage};
 pub use item::{
-    Alias, AssetName, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo, WebPageRef,
+    Alias, AssetName, CardBoard, CardLink, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo, WebPageRef,
     display_title,
 };
 pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};

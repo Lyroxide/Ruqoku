@@ -183,7 +183,7 @@ fn template_project_is_private_by_default_and_remaps_selected_content() {
     assert_ne!(copy.manifest.manuscript, ms);
     let copied = copy.items().find(|i| i.title == "Plot secret").unwrap();
     assert_ne!(copied.id, beat);
-    assert_eq!(copied.card_positions.get(copied.parent.as_ref().unwrap().as_str()), Some(&position));
+    assert_eq!(copied.card_position(copied.parent.as_ref().unwrap().as_str()), Some(position));
     let CollectionKind::Rules { rules, .. } = &copy.collections()[1].kind else { panic!() };
     assert_eq!(rules, &[Rule::Names { page: copied.id.clone() }]);
     assert!(!copy.body_file(&copied.id).read().unwrap().doc.is_empty());
@@ -2865,19 +2865,19 @@ x = 10.0
 note = "keep"
 "#;
     let mut it = Item::from_toml(ItemId::parse("item1").unwrap(), raw).unwrap();
-    assert_eq!(it.card_positions.len(), 3);
-    assert_eq!(it.card_positions.get("c1"), Some(&CardPos::new(120.0, 340.0).unwrap()));
-    assert_eq!(it.card_positions.get("c2"), Some(&CardPos::new(10.5, -20.25).unwrap()));
+    assert_eq!(it.card_boards.len(), 3);
+    assert_eq!(it.card_position("c1"), Some(CardPos::new(120.0, 340.0).unwrap()));
+    assert_eq!(it.card_position("c2"), Some(CardPos::new(10.5, -20.25).unwrap()));
     assert_eq!(
-        it.card_positions.get("collection:user:col-01"),
-        Some(&CardPos::new(0.0, 50.0).unwrap())
+        it.card_position("collection:user:col-01"),
+        Some(CardPos::new(0.0, 50.0).unwrap())
     );
-    assert!(!it.card_positions.contains_key("c_invalid"));
-    assert!(!it.card_positions.contains_key("c_incomplete"));
+    assert!(!it.card_boards.contains_key("c_invalid"));
+    assert!(!it.card_boards.contains_key("c_incomplete"));
 
-    it.card_positions.insert("c1".into(), CardPos::new(200.0, 400.0).unwrap());
-    it.card_positions.remove("c2");
-    it.card_positions.insert("c3".into(), CardPos::new(15.0, 25.0).unwrap());
+    it.card_boards.entry("c1".into()).or_default().pos = Some(CardPos::new(200.0, 400.0).unwrap());
+    it.card_boards.remove("c2");
+    it.card_boards.entry("c3".into()).or_default().pos = Some(CardPos::new(15.0, 25.0).unwrap());
 
     let out1 = it.to_toml();
     assert!(out1.contains("future_flag = true"), "{out1}");
@@ -2887,25 +2887,164 @@ note = "keep"
     assert!(!out1.contains("[card.c2]"), "{out1}");
 
     let reparsed = Item::from_toml(ItemId::parse("item1").unwrap(), &out1).unwrap();
-    assert_eq!(reparsed.card_positions, it.card_positions);
+    assert_eq!(reparsed.card_boards, it.card_boards);
     assert_eq!(reparsed.to_toml(), out1);
 
     let mut it2 = reparsed;
-    it2.card_positions.remove("c1");
+    it2.card_boards.remove("c1");
     let out2 = it2.to_toml();
     assert!(out2.contains("pinned = true"), "{out2}");
     let reparsed2 = Item::from_toml(ItemId::parse("item1").unwrap(), &out2).unwrap();
-    assert!(!reparsed2.card_positions.contains_key("c1"));
+    assert!(!reparsed2.card_boards.contains_key("c1"));
 
     let mut clean = Item::from_toml(
         ItemId::parse("item2").unwrap(),
         "kind = \"text\"\ntitle = \"Clean\"\norder = \"V\"\n[card.k1]\nx = 1.0\ny = 2.0\n",
     )
     .unwrap();
-    assert_eq!(clean.card_positions.len(), 1);
-    clean.card_positions.clear();
+    assert_eq!(clean.card_boards.len(), 1);
+    clean.card_boards.clear();
     let empty_out = clean.to_toml();
     assert!(!empty_out.contains("[card"), "{empty_out}");
+}
+
+#[test]
+fn card_links_tolerate_missing_targets_bad_records_and_future_attributes() {
+    let raw = r#"
+kind = "text"
+title = "Night"
+order = "V"
+[card.plot]
+note = "unknown"
+links = [
+  { to = "source" },
+  { to = "../invalid" },
+  { to = "missing", label = "  同級生  ", future = true },
+  { to = "missing", label = "duplicate" },
+  { to = "second" },
+  { label = "incomplete" },
+]
+[card.cast]
+x = -2
+y = 3
+links = [{ to = "second", label = "親友" }]
+"#;
+    let source = ItemId::parse("source").unwrap();
+    let missing = ItemId::parse("missing").unwrap();
+    let second = ItemId::parse("second").unwrap();
+    let mut item = Item::from_toml(source.clone(), raw).unwrap();
+    assert_eq!(item.card_position("plot"), None);
+    assert_eq!(item.card_boards["plot"].links.len(), 2);
+    assert_eq!(item.card_link("plot", &missing).unwrap().label, "同級生");
+    assert_eq!(item.card_link("plot", &second).unwrap().label, "");
+    assert_eq!(item.card_link("cast", &second).unwrap().label, "親友");
+    item.set_card_link("plot", &missing, Some("幼なじみ"));
+    item.set_card_link("cast", &second, None);
+    let output = item.to_toml();
+    assert!(output.contains("future = true"), "{output}");
+    let mut back = Item::from_toml(source.clone(), &output).unwrap();
+    assert_eq!(back.card_boards, item.card_boards);
+    assert_eq!(back.card_position("cast"), CardPos::new(-2.0, 3.0));
+    assert!(back.card_link("cast", &second).is_none());
+    back.set_card_link("plot", &missing, None);
+    back.set_card_link("plot", &second, None);
+    let output = back.to_toml();
+    assert!(output.contains("note = \"unknown\""));
+    assert!(!output.contains("links"));
+    assert_eq!(Item::from_toml(source, &output).unwrap().card_boards, back.card_boards);
+}
+
+#[test]
+fn card_links_are_directional_board_local_and_atomic_in_history() {
+    use CardLinkChange::{Remove, Reverse, Set};
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let board = ms.as_str();
+    let other = "collection:user:cast";
+    let a = written(&mut p, "A", "");
+    let b = written(&mut p, "B", "");
+    let pos = CardPos::new(13.0, -5.0).unwrap();
+    p.set_card_positions(board, &[(a.clone(), pos)]).unwrap();
+    let before = p.revision();
+    assert_eq!(p.change_card_link(board, &a, &a, Set("self".into())), Err(StoreError::BadPlace));
+    assert_eq!(p.change_card_link(board, &a, &ItemId::generate(), Set("".into())), Err(StoreError::NoSuchItem));
+    assert_eq!(p.change_card_link(board, &ItemId::generate(), &a, Remove), Err(StoreError::NoSuchItem));
+    assert_eq!(p.revision(), before);
+    p.change_card_link(board, &a, &b, Set("".into())).unwrap();
+    let added = p.next_undo();
+    p.change_card_link(board, &a, &b, Set("".into())).unwrap();
+    assert_eq!(p.next_undo(), added);
+    assert_eq!(p.item(&a).unwrap().card_boards[board].links.len(), 1);
+    p.change_card_link(board, &a, &b, Set("翌日".into())).unwrap();
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().card_link(board, &b).unwrap().label, "");
+    p.redo().unwrap().unwrap();
+    p.change_card_link(other, &a, &b, Set("姉妹".into())).unwrap();
+    p.change_card_link(board, &a, &b, Reverse).unwrap();
+    let rev = p.revision();
+    p.change_card_link(board, &a, &b, Reverse).unwrap();
+    assert_eq!(p.revision(), rev, "replaying the command never flips it back");
+    let q = reopen(&p);
+    assert_eq!(q.item(&a).unwrap().card_position(board), Some(pos));
+    assert_eq!(q.item(&b).unwrap().card_position(board), None);
+    assert!(q.item(&a).unwrap().card_link(board, &b).is_none());
+    assert_eq!(q.item(&b).unwrap().card_link(board, &a).unwrap().label, "翌日");
+    assert_eq!(q.item(&a).unwrap().card_link(other, &b).unwrap().label, "姉妹");
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&a).unwrap().card_link(board, &b).unwrap().label, "翌日");
+    assert!(!p.item(&b).unwrap().card_boards.contains_key(board));
+    p.redo().unwrap().unwrap();
+    p.change_card_link(board, &a, &b, Set("前日".into())).unwrap();
+    let rev = p.revision();
+    assert_eq!(p.change_card_link(board, &a, &b, Reverse), Err(StoreError::Changed));
+    assert_eq!(p.revision(), rev, "a reciprocal arrow must never be overwritten");
+    p.change_card_link(board, &b, &a, Remove).unwrap();
+    let removed = p.next_undo();
+    p.change_card_link(board, &b, &a, Remove).unwrap();
+    assert_eq!(p.next_undo(), removed);
+    assert!(reopen(&p).item(&b).unwrap().card_boards.is_empty());
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&b).unwrap().card_link(board, &a).unwrap().label, "翌日");
+}
+
+#[test]
+fn card_links_in_project_templates_remap_both_directions_and_omit_excluded_items() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = written(&mut p, "A", "");
+    let b = written(&mut p, "B", "");
+    let c = written(&mut p, "C", "");
+    let col = p.create_collection("Cast", None, CollectionKind::Rules {
+        match_mode: MatchMode::All,
+        rules: vec![Rule::Names { page: a.clone() }],
+    }).unwrap();
+    let collection = format!("collection:user:{col}");
+    for (board, from, to, label) in [
+        (ms.as_str(), &a, &b, "later"),
+        (ms.as_str(), &b, &a, "earlier"),
+        (&collection, &a, &b, "sisters"),
+        (ms.as_str(), &a, &c, "secret"),
+    ] {
+        p.change_card_link(board, from, to, CardLinkChange::Set(label.into())).unwrap();
+    }
+    let options = CaptureOptions { contents: HashSet::from([a.clone(), b.clone()]), ..Default::default() };
+    let template = p.capture_project("Cast", "", &options, &HashMap::new()).unwrap();
+    let raw = toml::to_string(&template).unwrap();
+    for private in [a.as_str(), b.as_str(), c.as_str(), ms.as_str(), "secret"] {
+        assert!(!raw.contains(private), "template leaked {private}");
+    }
+    let dir = tmp();
+    let folder = template.create(&dir, "New", WritingMode::Vertical, Lang::En).unwrap();
+    let copy = Project::open_unlocked(&folder, Lang::En).unwrap();
+    let a = copy.items().find(|it| it.title == "A").unwrap();
+    let b = copy.items().find(|it| it.title == "B").unwrap();
+    let board = copy.manifest().manuscript.as_str();
+    assert_eq!(a.card_link(board, &b.id).unwrap().label, "later");
+    assert_eq!(b.card_link(board, &a.id).unwrap().label, "earlier");
+    assert_eq!(a.card_link(&collection, &b.id).unwrap().label, "sisters");
+    let options = CaptureOptions { collections: false, ..options };
+    let no_collections = p.capture_project("Cast", "", &options, &HashMap::new()).unwrap();
+    assert!(!toml::to_string(&no_collections).unwrap().contains("sisters"));
 }
 
 #[test]
@@ -2923,13 +3062,13 @@ fn set_card_positions_persists_validates_and_undoes() {
         p.set_card_positions(ms.as_str(), &[(a.clone(), pos_a), (missing, pos_b)]),
         Err(StoreError::NoSuchItem)
     );
-    assert!(p.item(&a).unwrap().card_positions.is_empty());
+    assert!(p.item(&a).unwrap().card_boards.is_empty());
 
     let rev0 = p.revision();
     p.set_card_positions(ms.as_str(), &[(a.clone(), pos_a), (b.clone(), pos_b)]).unwrap();
     assert!(p.revision() > rev0);
-    assert_eq!(p.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
-    assert_eq!(p.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+    assert_eq!(p.item(&a).unwrap().card_position(ms.as_str()), Some(pos_a));
+    assert_eq!(p.item(&b).unwrap().card_position(ms.as_str()), Some(pos_b));
 
     let rev1 = p.revision();
     let undo_id = p.next_undo();
@@ -2938,15 +3077,15 @@ fn set_card_positions_persists_validates_and_undoes() {
     assert_eq!(p.next_undo(), undo_id);
 
     let q = reopen(&p);
-    assert_eq!(q.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
-    assert_eq!(q.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+    assert_eq!(q.item(&a).unwrap().card_position(ms.as_str()), Some(pos_a));
+    assert_eq!(q.item(&b).unwrap().card_position(ms.as_str()), Some(pos_b));
 
     p.undo().unwrap().unwrap();
-    assert!(p.item(&a).unwrap().card_positions.is_empty());
-    assert!(p.item(&b).unwrap().card_positions.is_empty());
+    assert!(p.item(&a).unwrap().card_boards.is_empty());
+    assert!(p.item(&b).unwrap().card_boards.is_empty());
     p.redo().unwrap().unwrap();
-    assert_eq!(p.item(&a).unwrap().card_positions.get(ms.as_str()), Some(&pos_a));
-    assert_eq!(p.item(&b).unwrap().card_positions.get(ms.as_str()), Some(&pos_b));
+    assert_eq!(p.item(&a).unwrap().card_position(ms.as_str()), Some(pos_a));
+    assert_eq!(p.item(&b).unwrap().card_position(ms.as_str()), Some(pos_b));
 }
 
 #[test]

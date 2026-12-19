@@ -107,7 +107,7 @@ impl CardsView {
                 .filter(|(id, _)| {
                     !moves.iter().any(|(m, _)| m == id)
                         && match &storage_key {
-                            Some(key) => p.item(id).is_some_and(|it| !it.card_positions.contains_key(key)),
+                            Some(key) => p.item(id).is_some_and(|it| it.card_position(key).is_none()),
                             None => !self.freeform.ephemeral.contains_key(id),
                         }
                 })
@@ -119,7 +119,7 @@ impl CardsView {
                 let unchanged = {
                     let p = self.project.read(cx).project();
                     moves.iter().all(|(id, pos)| {
-                        p.item(id).and_then(|it| it.card_positions.get(&storage_key).copied()) == Some(*pos)
+                        p.item(id).and_then(|it| it.card_position(&storage_key)) == Some(*pos)
                     })
                 };
                 if unchanged {

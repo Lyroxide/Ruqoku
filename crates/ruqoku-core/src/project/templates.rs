@@ -401,6 +401,30 @@ fn remap_rules(collections: &mut CollectionsFile, ids: &HashMap<ItemId, ItemId>)
     });
 }
 
+// Arrows may point at later siblings. Both capture and creation need the
+// complete ID map before copying a board, unlike the parent-first tree.
+fn remap_card_boards(item: &mut Item, ids: &HashMap<ItemId, ItemId>, collections: &CollectionsFile) {
+    item.card_boards = std::mem::take(&mut item.card_boards)
+        .into_iter()
+        .filter_map(|(key, mut board)| {
+            let key = if let Some(id) = key.strip_prefix("collection:user:") {
+                if !collections.collections.iter().any(|c| c.id == id) {
+                    return None;
+                }
+                key
+            } else {
+                ids.get(&ItemId::parse(&key)?)?.to_string()
+            };
+            board.links.retain_mut(|link| {
+                let Some(to) = ids.get(&link.to) else { return false };
+                link.to = to.clone();
+                true
+            });
+            (!board.is_empty()).then_some((key, board))
+        })
+        .collect();
+}
+
 impl Project {
     pub fn capture_project(
         &self,
@@ -414,7 +438,7 @@ impl Project {
         }
         let src = self.manifest();
         let mut ids: HashMap<ItemId, ItemId> = HashMap::new();
-        let mut entries = vec![];
+        let mut captured = vec![];
         let mut selected = HashSet::new();
         for id in &options.contents {
             selected.extend(self.subtree(id));
@@ -446,14 +470,7 @@ impl Project {
                 }
                 let (mut body, mut synopsis, mut notes) = Default::default();
                 if content {
-                    clean.card_positions = it
-                        .card_positions
-                        .iter()
-                        .filter_map(|(k, pos)| {
-                            let board = ids.get(&ItemId::parse(k)?)?;
-                            Some((board.to_string(), *pos))
-                        })
-                        .collect();
+                    clean.card_boards.clone_from(&it.card_boards);
                     if it.kind.has_text() {
                         let doc = match open.get(&id) {
                             Some(doc) => doc.clone(),
@@ -478,7 +495,7 @@ impl Project {
                         clean.custom.clone_from(&it.custom);
                     }
                 }
-                entries.push(Entry { id: clean.id.to_string(), item: clean.to_toml(), body, synopsis, notes });
+                captured.push((clean, body, synopsis, notes));
             }
         }
         let mut m = Manifest::new(
@@ -526,6 +543,10 @@ impl Project {
             vec![]
         });
         remap_rules(&mut cf, &ids);
+        let entries = captured.into_iter().map(|(mut item, body, synopsis, notes)| {
+            remap_card_boards(&mut item, &ids, &cf);
+            Entry { id: item.id.to_string(), item: item.to_toml(), body, synopsis, notes }
+        }).collect();
         Ok(ProjectBlueprint {
             version: 1,
             name: name.trim().into(),
@@ -625,14 +646,6 @@ impl ProjectBlueprint {
             }
             it.id = ItemId::generate();
             it.order = order;
-            it.card_positions = it
-                .card_positions
-                .into_iter()
-                .filter_map(|(k, pos)| {
-                    let board = ids.get(&ItemId::parse(&k)?)?;
-                    Some((board.to_string(), pos))
-                })
-                .collect();
             it.created = Some(Timestamp::now());
             if ids.insert(id, it.id.clone()).is_some() {
                 return Err(invalid().into());
@@ -648,6 +661,9 @@ impl ProjectBlueprint {
         m.title = title.into();
         m.default_mode = mode;
         remap_rules(&mut cf, &ids);
+        for item in &mut items {
+            remap_card_boards(item, &ids, &cf);
+        }
         let dir = parent.join(crate::util::sanitize_folder_name(title));
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
             return Err(CreateError::NotEmpty);

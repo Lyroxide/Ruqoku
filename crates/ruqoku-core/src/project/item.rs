@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use toml_edit::{DocumentMut, Item as TItem, Table, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item as TItem, Table, Value, value};
 
 use super::custom::{CustomField, CustomFieldKind, CustomScalar, CustomValue};
 
@@ -391,6 +391,32 @@ impl PartialEq for CardPos {
 
 impl Eq for CardPos {}
 
+/// A directional arrow on one Freeform board, stored on its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardLink {
+    pub to: ItemId,
+    pub label: String,
+}
+
+impl CardLink {
+    pub(super) fn new(to: ItemId, label: &str) -> Self {
+        Self { to, label: label.trim().replace(['\r', '\n'], " ") }
+    }
+}
+
+/// A card can have arrows before it has been moved to a pinned position.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CardBoard {
+    pub pos: Option<CardPos>,
+    pub links: Vec<CardLink>,
+}
+
+impl CardBoard {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pos.is_none() && self.links.is_empty()
+    }
+}
+
 /// One item of the tree. Only the project store changes items, so that
 /// every change is written and can be undone.
 #[derive(Clone, Debug)]
@@ -418,8 +444,8 @@ pub struct Item {
     pub defaults: super::DocumentDefaults,
     /// Custom field values keyed by field ID.
     pub custom: BTreeMap<String, CustomScalar>,
-    /// Freeform card positions keyed by container or collection key.
-    pub card_positions: BTreeMap<String, CardPos>,
+    /// Freeform layout and outgoing arrows by container or collection key.
+    pub card_boards: BTreeMap<String, CardBoard>,
     /// The documents below this root or folder are name pages, which the
     /// prose is checked for. Kept on any item; only a root's or folder's
     /// counts.
@@ -457,7 +483,7 @@ impl Item {
             target: None,
             defaults: Default::default(),
             custom: BTreeMap::new(),
-            card_positions: BTreeMap::new(),
+            card_boards: BTreeMap::new(),
             recognise_names: false,
             names: PageNames::default(),
             trash: None,
@@ -492,6 +518,31 @@ impl Item {
             CustomValue::Date(day) => Some(crate::timestamp::format_day(day)),
             CustomValue::Choice(id) => Some(field.option(&id)?.name.clone()),
             CustomValue::Checkbox(checked) => checked.then(|| field.name.clone()),
+        }
+    }
+
+    pub fn card_position(&self, board: &str) -> Option<CardPos> {
+        self.card_boards.get(board)?.pos
+    }
+
+    pub fn card_link(&self, board: &str, to: &ItemId) -> Option<&CardLink> {
+        self.card_boards.get(board)?.links.iter().find(|link| &link.to == to)
+    }
+
+    pub(super) fn set_card_link(&mut self, board: &str, to: &ItemId, label: Option<&str>) {
+        if let Some(label) = label {
+            let data = self.card_boards.entry(board.to_string()).or_default();
+            let next = CardLink::new(to.clone(), label);
+            if let Some(old) = data.links.iter_mut().find(|link| &link.to == to) {
+                *old = next;
+            } else {
+                data.links.push(next);
+            }
+        } else if let Some(data) = self.card_boards.get_mut(board) {
+            data.links.retain(|link| &link.to != to);
+            if data.is_empty() {
+                self.card_boards.remove(board);
+            }
         }
     }
 
@@ -564,7 +615,7 @@ impl Item {
         } else {
             d["custom"] = TItem::Table(tbl);
         }
-        write_card_positions(&mut d, &self.card_positions);
+        write_card_boards(&mut d, &self.id, &self.card_boards);
         if self.recognise_names {
             d["recognise_names"] = value(true);
         } else {
@@ -649,13 +700,14 @@ impl Item {
             ItemKind::Webpage => d.get("webpage").and_then(|t| t.as_table_like()).map(WebPageRef::from_toml),
             _ => None,
         };
-        let mut card_positions = BTreeMap::new();
+        let mut card_boards = BTreeMap::new();
         if let Some(card_tbl) = d.get("card").and_then(|t| t.as_table_like()) {
             for (k, v) in card_tbl.iter() {
-                if let Some(pos_tbl) = v.as_table_like()
-                    && let Some(pos) = parse_card_pos(pos_tbl)
-                {
-                    card_positions.insert(k.to_string(), pos);
+                if let Some(tbl) = v.as_table_like() {
+                    let board = parse_card_board(tbl, &id);
+                    if !board.is_empty() {
+                        card_boards.insert(k.to_string(), board);
+                    }
                 }
             }
         }
@@ -676,7 +728,7 @@ impl Item {
             target,
             defaults: super::DocumentDefaults::read(&d),
             custom,
-            card_positions,
+            card_boards,
             recognise_names: d.get("recognise_names").and_then(|v| v.as_bool()).unwrap_or(false),
             names: d.get("names").and_then(|t| t.as_table_like()).map(PageNames::from_toml).unwrap_or_default(),
             trash,
@@ -712,43 +764,54 @@ fn parse_card_pos(tbl: &dyn toml_edit::TableLike) -> Option<CardPos> {
     CardPos::new(x, y)
 }
 
-fn write_card_positions(d: &mut DocumentMut, positions: &BTreeMap<String, CardPos>) {
-    let Some(mut tbl) =
-        d.get("card").cloned().and_then(|t| t.into_table().ok()).or_else(|| (!positions.is_empty()).then(Table::new))
-    else {
-        return;
-    };
-    let mut to_remove = Vec::new();
-    let mut strip_xy = Vec::new();
-    for (k, v) in tbl.iter() {
-        if positions.contains_key(k) {
-            continue;
-        }
-        if let Some(sub) = v.as_table_like()
-            && parse_card_pos(sub).is_some()
-        {
-            let has_other = sub.iter().any(|(sk, _)| sk != "x" && sk != "y");
-            if has_other {
-                strip_xy.push(k.to_string());
-            } else {
-                to_remove.push(k.to_string());
+fn parse_card_board(tbl: &dyn toml_edit::TableLike, owner: &ItemId) -> CardBoard {
+    let mut seen = BTreeSet::new();
+    let mut links = Vec::new();
+    if let Some(array) = tbl.get("links").and_then(TItem::as_array) {
+        for entry in array.iter().filter_map(Value::as_inline_table) {
+            let Some(to) = entry.get("to").and_then(Value::as_str).and_then(ItemId::parse) else { continue };
+            if to != *owner && seen.insert(to.clone()) {
+                let label = entry.get("label").and_then(Value::as_str).unwrap_or_default();
+                links.push(CardLink::new(to, label));
             }
         }
     }
-    for k in to_remove {
-        tbl.remove(&k);
-    }
-    for k in strip_xy {
-        let mut sub = tbl.remove(&k).and_then(|t| t.into_table().ok()).unwrap_or_default();
-        sub.remove("x");
-        sub.remove("y");
-        tbl[k.as_str()] = TItem::Table(sub);
-    }
-    for (k, pos) in positions {
-        let mut sub = tbl.get(k.as_str()).cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
-        sub["x"] = value(pos.x());
-        sub["y"] = value(pos.y());
-        tbl[k.as_str()] = TItem::Table(sub);
+    CardBoard { pos: parse_card_pos(tbl), links }
+}
+
+fn write_card_boards(d: &mut DocumentMut, owner: &ItemId, boards: &BTreeMap<String, CardBoard>) {
+    let Some(mut tbl) =
+        d.get("card").cloned().and_then(|t| t.into_table().ok()).or_else(|| (!boards.is_empty()).then(Table::new))
+    else {
+        return;
+    };
+    let keys: BTreeSet<_> = tbl.iter().map(|(k, _)| k.to_owned()).chain(boards.keys().cloned()).collect();
+    let empty = CardBoard::default();
+    for k in keys {
+        let board = boards.get(&k).unwrap_or(&empty);
+        let previous = tbl.get(&k).and_then(TItem::as_table_like)
+            .map(|sub| parse_card_board(sub, owner)).unwrap_or_default();
+        if previous == *board {
+            continue;
+        }
+        let mut sub = tbl.get(&k).cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
+        if previous.pos != board.pos {
+            if let Some(pos) = board.pos {
+                sub["x"] = value(pos.x());
+                sub["y"] = value(pos.y());
+            } else {
+                sub.remove("x");
+                sub.remove("y");
+            }
+        }
+        if previous.links != board.links {
+            write_card_links(&mut sub, &board.links);
+        }
+        if sub.is_empty() {
+            tbl.remove(&k);
+        } else {
+            tbl[&k] = TItem::Table(sub);
+        }
     }
     if tbl.is_empty() {
         d.remove("card");
@@ -757,4 +820,33 @@ fn write_card_positions(d: &mut DocumentMut, positions: &BTreeMap<String, CardPo
         tbl.set_implicit(all_tables);
         d["card"] = TItem::Table(tbl);
     }
+}
+
+fn write_card_links(sub: &mut Table, links: &[CardLink]) {
+    let old = sub.remove("links");
+    if links.is_empty() {
+        return;
+    }
+    // Preserve unknown attributes on surviving arrows, just as we preserve
+    // unknown settings alongside x and y on the board.
+    let mut by_target = BTreeMap::new();
+    if let Some(array) = old.as_ref().and_then(TItem::as_array) {
+        for entry in array.iter().filter_map(Value::as_inline_table) {
+            if let Some(id) = entry.get("to").and_then(Value::as_str) {
+                by_target.entry(id).or_insert(entry);
+            }
+        }
+    }
+    let mut array = Array::new();
+    for link in links {
+        let mut entry = by_target.get(link.to.as_str()).copied().cloned().unwrap_or_else(InlineTable::new);
+        entry.insert("to", Value::from(link.to.as_str()));
+        if link.label.is_empty() {
+            entry.remove("label");
+        } else {
+            entry.insert("label", Value::from(link.label.as_str()));
+        }
+        array.push(entry);
+    }
+    sub["links"] = value(array);
 }

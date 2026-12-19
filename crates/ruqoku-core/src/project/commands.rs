@@ -87,6 +87,14 @@ impl StoreError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardLinkChange {
+    /// Add an arrow or replace its label. Empty labels are valid.
+    Set(String),
+    Remove,
+    Reverse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Before(ItemId),
     After(ItemId),
@@ -904,12 +912,47 @@ impl Project {
             }
             for (id, pos) in positions {
                 if let Some(it) = p.item_mut(id) {
-                    it.card_positions.insert(container.to_string(), *pos);
+                    it.card_boards.entry(container.to_string()).or_default().pos = Some(*pos);
                 }
             }
             Ok(())
         })?;
         self.record(positions.first().map(|(id, _)| id.clone()), changed);
+        Ok(())
+    }
+
+    /// Reversing edits both source items in a single undo step. Never
+    /// overwrite a separate arrow already going in the other direction.
+    pub fn change_card_link(
+        &mut self,
+        board: &str,
+        from: &ItemId,
+        to: &ItemId,
+        change: CardLinkChange,
+    ) -> Result<(), StoreError> {
+        if from == to || board.trim().is_empty() {
+            return Err(StoreError::BadPlace);
+        }
+        let ((), changed) = self.run(|p| {
+            let dest = p.item(to).ok_or(StoreError::NoSuchItem)?;
+            let opposite = dest.card_link(board, from).is_some();
+            let source = p.item_mut(from).ok_or(StoreError::NoSuchItem)?;
+            match change {
+                CardLinkChange::Set(label) => source.set_card_link(board, to, Some(&label)),
+                CardLinkChange::Remove => source.set_card_link(board, to, None),
+                CardLinkChange::Reverse => {
+                    let Some(link) = source.card_link(board, to) else { return Ok(()) };
+                    if opposite {
+                        return Err(StoreError::Changed);
+                    }
+                    let label = link.label.clone();
+                    source.set_card_link(board, to, None);
+                    p.item_mut(to).ok_or(StoreError::NoSuchItem)?.set_card_link(board, from, Some(&label));
+                }
+            }
+            Ok(())
+        })?;
+        self.record(Some(from.clone()), changed);
         Ok(())
     }
 

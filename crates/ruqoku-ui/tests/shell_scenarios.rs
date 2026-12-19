@@ -11862,7 +11862,7 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
     multi.update(cx, |v, cx| v.move_freeform_cards(&[(f.a.clone(), eph_a), (c.clone(), eph_c)], cx));
     assert_eq!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
     assert!(
-        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_positions.is_empty()),
+        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_boards.is_empty()),
         "ephemeral board does not persist positions to item.toml"
     );
     multi.update(cx, |v, cx| v.tidy_freeform(cx));
