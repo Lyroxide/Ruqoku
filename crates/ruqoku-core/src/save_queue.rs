@@ -29,6 +29,7 @@ use crate::fsx::{self, Committer};
 use crate::i18n::Lang;
 use crate::journal::{self, OpError, Operation};
 use crate::notation;
+use crate::timestamp::{Day, Timestamp};
 
 /// Timing of the queue.
 #[derive(Clone, Copy, Debug)]
@@ -183,6 +184,20 @@ pub enum SaveStatus {
     Failed(Failure),
     /// A file changed outside Ruqoku and the writer has to choose.
     Conflict(PathBuf),
+}
+
+/// Changes only when project content reaches disk, not when a window
+/// moves, a flush is requested or a save fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectRevision {
+    version: u64,
+    saved_at: Option<Timestamp>,
+}
+
+impl ProjectRevision {
+    pub fn saved_on(self, day: Day) -> bool {
+        self.saved_at.is_some_and(|at| at.local_date() == day)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,6 +412,7 @@ struct State {
     shutdown: bool,
     generation: u64,
     version: u64,
+    project_revision: ProjectRevision,
 }
 
 struct Write {
@@ -544,6 +560,9 @@ impl State {
         let e = match result {
             Ok(()) => {
                 self.failures.remove(&w.path);
+                if w.folder != Folder::Create {
+                    self.project_revision = ProjectRevision { version: self.version, saved_at: Some(Timestamp::now()) };
+                }
                 return;
             }
             Err(e) => e,
@@ -601,6 +620,7 @@ impl State {
         }
         match result {
             Ok(()) => {
+                self.project_revision = ProjectRevision { version: self.version, saved_at: Some(Timestamp::now()) };
                 for p in &paths {
                     self.failures.remove(p);
                 }
@@ -770,6 +790,12 @@ impl SaveQueue {
     /// A counter that changes whenever the status may have changed.
     pub fn version(&self) -> u64 {
         self.shared.state().version
+    }
+
+    /// The current revision, only while nothing is pending or held.
+    pub fn saved_revision(&self) -> Option<ProjectRevision> {
+        let state = self.shared.state();
+        (state.status() == SaveStatus::Saved).then_some(state.project_revision)
     }
 
     /// Whether `path` has a write waiting, under way or held: its content in

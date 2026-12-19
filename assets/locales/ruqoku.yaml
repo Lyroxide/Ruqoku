@@ -291,6 +291,8 @@ backup.title: {en: "Backups for this project", ja: "このプロジェクトの�
 backup.schedule: {en: "Automatic backups", ja: "自動バックアップ"}
 backup.off: {en: "Off", ja: "オフ"}
 backup.on_close: {en: "On close", ja: "閉じるとき"}
+backup.daily: {en: "Daily", ja: "毎日"}
+backup.daily_failed: {en: "Daily backup failed. Ruqoku will try again after the next save. {error}", ja: "毎日のバックアップに失敗しました。次の保存後にもう一度試します。{error}"}
 backup.folder: {en: "Backup folder", ja: "バックアップ先"}
 backup.choose: {en: "Choose folder…", ja: "フォルダを選択…"}
 backup.keep: {en: "Backups to keep", ja: "残すバックアップの数"}

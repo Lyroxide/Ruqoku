@@ -36,8 +36,11 @@ impl SettingsPage {
         let schedule = config.map_or(Schedule::Off, |b| b.schedule);
         let folder = config.map(|b| source.directory(&b.folder).display().to_string());
         let lang = cx.lang();
-        let options =
-            [(Schedule::Off, lang.t("backup.off"), true), (Schedule::OnClose, lang.t("backup.on_close"), true)];
+        let options = [
+            (Schedule::Off, lang.t("backup.off"), true),
+            (Schedule::OnClose, lang.t("backup.on_close"), true),
+            (Schedule::Daily, lang.t("backup.daily"), true),
+        ];
         let configured = config.is_some();
         let schedule_key = key.clone();
         let choose = move |page: &mut Self, next, window: &mut Window, cx: &mut Context<Self>| {
@@ -63,7 +66,7 @@ impl SettingsPage {
         });
         let mut entries = vec![
             Entry {
-                terms: terms_of(&["backup.schedule", "backup.on_close"]),
+                terms: terms_of(&["backup.schedule", "backup.on_close", "backup.daily"]),
                 element: Self::row("backup-schedule", lang.t("backup.schedule"), choices),
             },
             Entry {

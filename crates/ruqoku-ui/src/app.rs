@@ -157,6 +157,26 @@ impl RuqokuApp {
         ));
     }
 
+    fn watch_project(&mut self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen_subs.clear();
+        self.screen_subs.push(cx.subscribe_in(
+            ws,
+            window,
+            |this: &mut Self, ws, ev: &WorkspaceEvent, window, cx| match ev {
+                WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
+                WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
+                WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
+                WorkspaceEvent::BackupDue => {
+                    if this.closing.is_none() {
+                        let model = ws.read(cx).project().clone();
+                        model.update(cx, |p, cx| p.start_daily_backup(cx));
+                    }
+                }
+                WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
+            },
+        ));
+    }
+
     fn workspace(&self) -> Option<&Entity<Workspace>> {
         match &self.screen {
             Screen::Project(w) => Some(w),
@@ -214,17 +234,7 @@ impl RuqokuApp {
                     let _ = recent.save();
                 })
                 .detach();
-                self.screen_subs.clear();
-                self.screen_subs.push(cx.subscribe_in(
-                    &ws,
-                    window,
-                    |this: &mut Self, _, ev: &WorkspaceEvent, window, cx| match ev {
-                        WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
-                        WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
-                        WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
-                        WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
-                    },
-                ));
+                self.watch_project(&ws, window, cx);
                 self.screen = Screen::Project(ws);
                 self.guide = None;
                 self.settings = None;
@@ -353,15 +363,20 @@ impl RuqokuApp {
     }
 
     fn backup_then(&mut self, ws: &Entity<Workspace>, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        let source = &ws.read(cx).project().read(cx).backups;
+        let model = ws.read(cx).project().read(cx);
+        let source = &model.backups;
         let settings = &cx.global::<EditorConfig>().settings().backups;
-        let Some(config) = settings.get(source.key()).filter(|b| b.schedule == Schedule::OnClose) else {
+        let Some(config) = settings.get(source.key()).filter(|b| match b.schedule {
+            Schedule::Off => false,
+            Schedule::OnClose => true,
+            Schedule::Daily => model.daily_due(true, cx).is_some(),
+        }) else {
             return then(self, window, cx);
         };
         let (source, config) = (source.clone(), config.clone());
         let folder = source.directory(&config.folder);
         let queue = ws.read(cx).queue(cx);
-        let version = queue.version();
+        let revision = queue.saved_revision();
         self.closing = Some(Closing::BackingUp);
         self.focus.focus(window, cx);
         cx.notify();
@@ -401,7 +416,7 @@ impl RuqokuApp {
                 app.closing = None;
                 cx.notify();
                 match decision {
-                    Decision::Close if queue.version() == version => then(app, window, cx),
+                    Decision::Close if revision.is_some() && queue.saved_revision() == revision => then(app, window, cx),
                     Decision::Close | Decision::Retry => app.flush_then(then, window, cx),
                     Decision::Cancel => app.restore_focus(window, cx),
                 }
@@ -1169,16 +1184,18 @@ mod tests {
         assert!(language.bottom().as_f32() <= 0.0, "the page scrolled past the settings over About to {language:?}");
     }
 
-    #[gpui_kit::test]
-    fn failed_backup_can_cancel_then_retry_close_once(cx: &mut gpui_kit::TestAppContext) {
+    fn backup_window(
+        temp: &tempfile::TempDir,
+        schedule: Schedule,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (gpui_kit::WindowHandle<RuqokuApp>, PathBuf) {
         use ruqoku_core::project::backup::{BackupSettings, Source};
         use ruqoku_core::project::{Template, WritingMode};
-        let temp = tempfile::tempdir().unwrap();
         let root = Project::create(temp.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
         let project = Project::open_unlocked(&root, Lang::En).unwrap();
         let source = Source::new(&project);
         let folder = temp.path().canonicalize().unwrap().join("drive");
-        let config = BackupSettings { folder: folder.clone(), schedule: Schedule::OnClose, keep: 7 };
+        let config = BackupSettings { folder: folder.clone(), schedule, keep: 7 };
         cx.update(|cx| {
             gpui_kit::init(cx);
             install_interface_font(cx);
@@ -1189,9 +1206,19 @@ mod tests {
         });
         let window = cx.open_window(size(px(1000.), px(800.)), move |window, cx| {
             let mut app = RuqokuApp::new(None, window, cx);
-            app.screen = Screen::Project(cx.new(|cx| Workspace::new(project, window, cx)));
+            let ws = cx.new(|cx| Workspace::new(project, window, cx));
+            app.watch_project(&ws, window, cx);
+            app.screen = Screen::Project(ws);
             app
         });
+        cx.run_until_parked();
+        (window, source.directory(&folder))
+    }
+
+    #[gpui_kit::test]
+    fn failed_backup_can_cancel_then_retry_close_once(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, dir) = backup_window(&temp, Schedule::OnClose, cx);
         let close = |cx: &mut gpui_kit::TestAppContext| {
             window.update(cx, |app, w, cx| {
                 assert!(!app.should_close(w, cx));
@@ -1205,11 +1232,113 @@ mod tests {
         cx.run_until_parked();
         assert!(window.update(cx, |app, _, _| app.workspace().is_some()).unwrap());
         close(cx);
-        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
         cx.simulate_prompt_answer("Retry");
         cx.run_until_parked();
         assert!(window.update(cx, |_, _, _| ()).is_err());
-        assert_eq!(std::fs::read_dir(source.directory(&folder)).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn daily_backup_retries_an_unavailable_drive_on_the_next_content_save(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, dir) = backup_window(&temp, Schedule::Daily, cx);
+        let ws = window.update(cx, |app, _, _| app.workspace().unwrap().clone()).unwrap();
+        let project = ws.read_with(cx, |w, _| w.project().clone());
+        let save = |cx: &mut gpui_kit::TestAppContext, title: &str| {
+            project.update(cx, |p, cx| p.update_manifest(cx, |m| m.title = title.into()));
+            project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5))).unwrap();
+        };
+        let poll = |cx: &mut gpui_kit::TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+        };
+        ws.update(cx, |w, cx| w.save_state(cx));
+        project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5))).unwrap();
+        poll(cx);
+        let warnings = |cx: &mut gpui_kit::TestAppContext| {
+            ws.read_with(cx, |w, cx| {
+                w.notices().read(cx).list().iter().filter(|n| n.text.contains("Daily backup failed")).count()
+            })
+        };
+        assert_eq!(warnings(cx), 0);
+        save(cx, "first");
+        poll(cx);
+        assert_eq!(warnings(cx), 1);
+        save(cx, "still offline");
+        poll(cx);
+        assert_eq!(warnings(cx), 1, "do not stack the same warning on every save");
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        poll(cx);
+        assert!(!dir.exists(), "no automatic retry loop");
+        save(cx, "second");
+        poll(cx);
+        assert_eq!(warnings(cx), 0, "a successful retry clears the warning");
+        let first = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        save(cx, "third");
+        poll(cx);
+        window.update(cx, |app, w, cx| assert!(!app.should_close(w, cx))).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert!(first.exists());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn disabling_daily_backup_cancels_the_pending_copy(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, dir) = backup_window(&temp, Schedule::Daily, cx);
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        window.update(cx, |app, _, cx| {
+            let project = app.workspace().unwrap().read(cx).project().clone();
+            project.update(cx, |p, cx| {
+                p.update_manifest(cx, |m| m.title = "new".into());
+                p.queue().flush(Duration::from_secs(5)).unwrap();
+                p.start_daily_backup(cx);
+            });
+            cx.update_global::<EditorConfig, _>(|config, _| {
+                config.update_settings(|s| s.backups.values_mut().next().unwrap().schedule = Schedule::Off);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |app, w, cx| assert!(!app.should_close(w, cx))).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert!(!dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn closing_during_daily_backup_waits_for_one_zip(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, dir) = backup_window(&temp, Schedule::Daily, cx);
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        window.update(cx, |app, w, cx| {
+            let project = app.workspace().unwrap().read(cx).project().clone();
+            project.update(cx, |p, cx| {
+                p.update_manifest(cx, |m| m.title = "one".into());
+                p.queue().flush(Duration::from_secs(5)).unwrap();
+                p.start_daily_backup(cx);
+            });
+            assert!(!app.should_close(w, cx));
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn daily_backup_can_run_for_the_first_save_at_close(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, dir) = backup_window(&temp, Schedule::Daily, cx);
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        window.update(cx, |app, w, cx| {
+            let project = app.workspace().unwrap().read(cx).project().clone();
+            project.update(cx, |p, cx| p.update_manifest(cx, |m| m.title = "first".into()));
+            assert!(!app.should_close(w, cx));
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
     }
 
     /// The title bar's close button closes the window as the compositor's

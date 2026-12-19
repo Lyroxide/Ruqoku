@@ -1293,6 +1293,18 @@ fn snapshot_all_episodes_marks_only_the_chosen_branch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_right_after_snapshot_all_episodes_waits_for_closed_documents(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.project(cx).read_with(cx, |m, _| m.project().manifest().manuscript.clone());
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, vec![ms])));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    for id in [&f.a, &f.b] {
+        assert_eq!(p.snapshots(id).list().len(), 1);
+    }
+}
+
+#[gpui::test]
 fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let (ms, path) = win.project(cx).read_with(cx, |m, _| {
@@ -9226,6 +9238,8 @@ fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestA
     assert_eq!(initial.folder, config.path().canonicalize().unwrap());
     assert_eq!((initial.schedule, initial.keep), (Schedule::OnClose, 7));
     sw.click_on(cx, "backup-keep-minus");
+    sw.click_on(cx, "backup-schedule-2");
+    assert_eq!(read(cx).unwrap().schedule, Schedule::Daily);
     sw.click_on(cx, "backup-schedule-0");
     let changed = read(cx).unwrap();
     assert_eq!((changed.schedule, changed.keep), (Schedule::Off, 6));

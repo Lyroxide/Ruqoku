@@ -16,12 +16,13 @@ use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::{Document, Paragraph};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::names::NameIndex;
+use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
     Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
     Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
     display_title,
 };
-use ruqoku_core::save_queue::{SaveQueue, WriteError};
+use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
 use ruqoku_core::targets::{
     self, DocumentTarget, DualCount, DualUnsigned, ProjectTargets, SessionLedger, SessionTarget, Stats,
@@ -66,6 +67,7 @@ pub enum ProjectEvent {
     /// A history line could not be written; it is tried again later. Sent
     /// once until an append succeeds.
     HistoryFailed(WriteError),
+    BackupWarning(Option<String>),
     /// An image item's picture changed: relinked, undone, or its file changed
     /// outside Ruqoku. Viewers showing it read it again.
     PictureChanged(ItemId),
@@ -148,7 +150,8 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
-    pub(crate) backups: ruqoku_core::project::backup::Source,
+    pub(crate) backups: Source,
+    daily_backup: Option<DailyBackup>,
     names: Arc<NameIndex>,
     docs: HashMap<ItemId, Entity<DocModel>>,
     counts: CountCache,
@@ -167,7 +170,8 @@ pub struct ProjectModel {
     history_unsaved: BTreeMap<(String, Day), Segment>,
     /// Whether the writer was told an append failed, since the last that succeeded.
     history_failed: bool,
-    /// The latest history append; each awaits the one before, so lines land in order.
+    /// Appends run in order. A daily ZIP joins this same queue so it never
+    /// reads half a history line, and closing waits for it too.
     history_write: Task<()>,
     notice_tracker: TargetNoticeTracker,
     manuscript_seeded: bool,
@@ -221,6 +225,12 @@ struct Daily {
     done: HashSet<ItemId>,
 }
 
+enum DailyBackup {
+    Writing { config: BackupSettings, cancelled: Arc<AtomicBool> },
+    Saved { folder: PathBuf, day: Day },
+    Failed { folder: PathBuf, revision: ProjectRevision },
+}
+
 impl Daily {
     fn today() -> Daily {
         let (day, ends) = Timestamp::local_day();
@@ -237,6 +247,20 @@ impl ProjectModel {
                 this.project.set_template_language(cx.lang());
                 this.sync_docs(cx);
                 this.snapshot_settings(cx);
+                let setting = cx.global::<EditorConfig>().settings().backups.get(this.backups.key());
+                match &this.daily_backup {
+                    Some(DailyBackup::Writing { config, cancelled }) if setting != Some(config) => {
+                        cancelled.store(true, Ordering::Relaxed);
+                        cx.emit(ProjectEvent::BackupWarning(None));
+                    }
+                    Some(DailyBackup::Failed { folder, .. })
+                        if !setting.is_some_and(|b| b.schedule == Schedule::Daily && b.folder == *folder) =>
+                    {
+                        this.daily_backup = None;
+                        cx.emit(ProjectEvent::BackupWarning(None));
+                    }
+                    _ => {}
+                }
             }),
             cx.on_release(|this: &mut Self, _| this.cancel_captures()),
         ];
@@ -268,7 +292,8 @@ impl ProjectModel {
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
             names: Arc::new(NameIndex::build(&project)),
-            backups: ruqoku_core::project::backup::Source::new(&project),
+            backups: Source::new(&project),
+            daily_backup: None,
             project,
             docs: HashMap::new(),
             counts: CountCache::default(),
@@ -655,6 +680,82 @@ impl ProjectModel {
         cx.background_spawn(async move {
             let _ = done.recv().await;
         })
+    }
+
+    /// A failed attempt can be retried on the next save or on close, not
+    /// every time the workspace checks the queue.
+    pub(crate) fn daily_due<'a>(
+        &self,
+        closing: bool,
+        cx: &'a App,
+    ) -> Option<(&'a BackupSettings, Timestamp, ProjectRevision)> {
+        let config = cx.global::<EditorConfig>().settings().backups.get(self.backups.key())?;
+        if config.schedule != Schedule::Daily || matches!(self.daily_backup, Some(DailyBackup::Writing { .. })) {
+            return None;
+        }
+        let now = Timestamp::now();
+        let today = now.local_date();
+        if let Some(DailyBackup::Saved { folder, day }) = &self.daily_backup
+            && *day == today
+            && *folder == config.folder
+        {
+            return None;
+        }
+        let saved = self.queue().saved_revision().filter(|r| r.saved_on(today))?;
+        if !closing
+            && let Some(DailyBackup::Failed { folder, revision }) = &self.daily_backup
+            && *revision == saved
+            && *folder == config.folder
+        {
+            return None;
+        }
+        Some((config, now, saved))
+    }
+
+    pub(crate) fn start_daily_backup(&mut self, cx: &mut Context<Self>) {
+        let Some((config, now, revision)) = self.daily_due(false, cx) else { return };
+        let config = config.clone();
+        let source = self.backups.clone();
+        let queue = self.queue().clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.daily_backup = Some(DailyBackup::Writing { config: config.clone(), cancelled: cancelled.clone() });
+        self.record_history(cx);
+        let previous = std::mem::replace(&mut self.history_write, Task::ready(()));
+        self.history_write = cx.spawn(async move |this, cx| {
+            previous.await;
+            let folder = config.folder.clone();
+            let result = cx
+                .background_spawn(async move {
+                    if cancelled.load(Ordering::Relaxed) || queue.saved_revision() != Some(revision) {
+                        return Err(BackupError::Changed);
+                    }
+                    source.write_at(&config, now, || !cancelled.load(Ordering::Relaxed))
+                })
+                .await;
+            let _ = this.update(cx, |m, cx| {
+                if let Some(DailyBackup::Writing { cancelled, .. }) = &m.daily_backup
+                    && cancelled.load(Ordering::Relaxed)
+                {
+                    m.daily_backup = None;
+                    return;
+                }
+                let message = match result {
+                    Ok(saved) => {
+                        m.daily_backup = Some(DailyBackup::Saved { folder, day: now.local_date() });
+                        saved.cleanup_error.map(|e| format!("{} {e}", cx.t("backup.cleanup")))
+                    }
+                    Err(BackupError::Changed) => {
+                        m.daily_backup = None;
+                        return;
+                    }
+                    Err(e) => {
+                        m.daily_backup = Some(DailyBackup::Failed { folder, revision });
+                        Some(cx.lang().t_args("backup.daily_failed", &[("error", &e.message(cx.lang()))]))
+                    }
+                };
+                cx.emit(ProjectEvent::BackupWarning(message));
+            });
+        });
     }
 
     /// The writing history, read on the background executor, with

@@ -133,15 +133,18 @@ The repairs exist only in the window until you choose **Save repairs** in the no
 
 ## Backups
 
-Snapshots and recovered text live inside the project. To keep a copy outside it, turn on automatic ZIP backups. They start off for each project on each computer.
+Snapshots and recovered text live inside the project. To keep a copy outside it, turn on automatic ZIP backups. Backups are off by default. Each computer has its own settings for each project.
 
 1. Open the project. Go to **Settings > General > Backups for this project**.
-2. Set **Automatic backups** to **On close**. Choose a folder outside the project. Use another drive to protect against drive failure.
+2. Set **Automatic backups** to **On close** or **Daily**. Choose a folder outside the project. Use another drive to protect against drive failure.
 3. Set **Backups to keep**. Ruqoku keeps the latest 7 by default.
 
-Ruqoku saves the project before it makes a ZIP when you close it, switch projects or quit. It checks the new ZIP before deleting older backups of this project in the same folder. Turning backups off or choosing a different folder leaves existing copies in place. If you move the project, set up backups again.
+- **On close** saves the project and makes a ZIP when you close it, switch projects or quit.
+- **Daily** makes one ZIP after the first successful save of project content each local day. Notes and project settings count. Moving the window doesn't. You can keep writing. If the project changes during the copy, Ruqoku tries again once the changes are saved. Reopening the project doesn't make another copy that day. Choose **On close** instead to include your last edit of the day.
 
-If a backup fails, the saved project and earlier backups remain. Reconnect the drive and choose **Retry**, choose **Close without backup**, or choose **Cancel** to keep working.
+Ruqoku checks the new ZIP before deleting older backups of this project in the same folder. Turning backups off or choosing a different folder leaves existing copies in place. If you move the project, set up backups again. Nothing runs while Ruqoku is closed.
+
+If a backup fails, the saved project and earlier backups remain. **Daily** tries again on the next save or when you close the project. If a backup fails at close, reconnect the drive and choose **Retry**, choose **Close without backup**, or choose **Cancel** to keep working.
 
 The ZIP is not encrypted. It includes snapshots, Trash and pictures copied into the project. Copy linked pictures separately. See [The project folder](../project-files/) for details.
 

@@ -175,7 +175,9 @@ impl Workspace {
         let read = cx.background_spawn(async move {
             files.into_iter().map(|(id, f)| (id, f.read().map(|b| b.doc))).collect::<Vec<_>>()
         });
-        cx.spawn(async move |ws, cx| {
+        let previous = std::mem::replace(&mut self.snapshot_batch, Task::ready(()));
+        self.snapshot_batch = cx.spawn(async move |ws, cx| {
+            previous.await;
             let read = read.await;
             let _ = ws.update(cx, |ws: &mut Workspace, cx| {
                 let lang = cx.lang();
@@ -212,8 +214,7 @@ impl Workspace {
                     }
                 });
             });
-        })
-        .detach();
+        });
     }
 
     pub(super) fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {

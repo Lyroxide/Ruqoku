@@ -13,8 +13,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use super::{COLLECTIONS, MANIFEST, Project};
 use crate::fsx;
 use crate::i18n::Lang;
-use crate::save_queue::{SaveQueue, SaveStatus};
-use crate::timestamp::Timestamp;
+use crate::save_queue::SaveQueue;
+use crate::timestamp::{Day, Timestamp};
 use crate::util;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +22,7 @@ use crate::util;
 pub enum Schedule {
     Off,
     OnClose,
+    Daily,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,15 +118,29 @@ impl Source {
     }
 
     pub fn write(&self, settings: &BackupSettings) -> Result<Saved, BackupError> {
+        self.write_at(settings, Timestamp::now(), || true)
+    }
+
+    /// A daily job may wait for history writes. Use its original local day
+    /// and recheck permission before publishing or removing anything.
+    pub fn write_at(
+        &self,
+        settings: &BackupSettings,
+        now: Timestamp,
+        enabled: impl Fn() -> bool,
+    ) -> Result<Saved, BackupError> {
+        let revision = self.queue.saved_revision().ok_or(BackupError::Changed)?;
         let folder = self.check_folder(&settings.folder)?;
         if folder != settings.folder {
             return Err(BackupError::Unsafe(settings.folder.clone()));
         }
         let dir = self.directory(&folder);
         fsx::create_dir_durable(&dir)?;
-        let version = self.queue.version();
-        if !matches!(self.queue.status(), SaveStatus::Saved) {
-            return Err(BackupError::Changed);
+        let now = now.to_local();
+        if settings.schedule == Schedule::Daily
+            && let Some(archive) = archives(&dir, &self.key, Some(now.date()))?.pop()
+        {
+            return Ok(Saved { path: archive.path, cleanup_error: None });
         }
         let files = inventory(&self.root)?;
         let (manifest, _, _) =
@@ -137,10 +152,13 @@ impl Source {
             return Err(BackupError::Manifest);
         }
 
-        let now = Timestamp::now().to_local();
         let name = format!(
             "ruqoku-{}-{:02}{:02}{:02}-{}.zip",
-            now.date(), now.hour(), now.minute(), now.second(), util::new_ulid()
+            now.date(),
+            now.hour(),
+            now.minute(),
+            now.second(),
+            util::new_ulid()
         );
         let path = dir.join(&name);
         let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
@@ -148,13 +166,13 @@ impl Source {
         write_zip(temp.as_file_mut(), &self.root, &files, &marker)?;
         fsx::full_flush(temp.as_file())?;
         verify(temp.reopen()?, &files)?;
-        if files != inventory(&self.root)? || self.queue.version() != version {
+        if files != inventory(&self.root)? || !enabled() || self.queue.saved_revision() != Some(revision) {
             return Err(BackupError::Changed);
         }
 
         temp.persist_noclobber(&path).map_err(|e| e.error)?;
         fsx::flush_dir(&dir)?;
-        let cleanup_error = prune(&dir, &path, &self.key, settings.keep.saturating_sub(1) as usize).err();
+        let cleanup_error = prune(&dir, &path, &self.key, settings.keep.saturating_sub(1) as usize, enabled).err();
         Ok(Saved { path, cleanup_error })
     }
 }
@@ -258,27 +276,56 @@ fn verify(file: File, files: &[Entry]) -> Result<(), BackupError> {
     Ok(())
 }
 
-fn prune(dir: &Path, current: &Path, key: &str, keep_old: usize) -> io::Result<()> {
-    let mut old = Vec::new();
+struct Archive {
+    path: PathBuf,
+    // The random part of a ULID does not order two writes in the same millisecond.
+    order: (u64, SystemTime),
+}
+
+// An existing ZIP is also the daily receipt on reopening. Check its data
+// before skipping a day's backup. Pruning needs only the ownership marker.
+fn archives(dir: &Path, key: &str, day: Option<Day>) -> io::Result<Vec<Archive>> {
+    let mut found = Vec::new();
+    let prefix = day.map_or_else(|| "ruqoku-".to_string(), |d| format!("ruqoku-{d}-"));
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == current || !entry.file_type()?.is_file() || fsx::is_redirection(&path) {
+        if !entry.file_type()?.is_file() || fsx::is_redirection(&path) {
             continue;
         }
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(stem) = name.strip_prefix("ruqoku-").and_then(|s| s.strip_suffix(".zip")) else { continue };
-        let Some((_, id)) = stem.rsplit_once('-').filter(|(_, id)| util::is_ulid(id)) else { continue };
+        let Some(stem) = name.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".zip")) else { continue };
+        let Some(created) = stem.rsplit_once('-').and_then(|(_, id)| util::ulid_millis(id)) else { continue };
         let marker = format!("Ruqoku {key} {name}");
-        let archive = ZipArchive::new(BufReader::new(File::open(&path)?));
-        if archive.is_ok_and(|z| z.comment() == marker.as_bytes()) {
-            old.push((id.to_string(), path));
+        let Ok(mut zip) = ZipArchive::new(BufReader::new(File::open(&path)?)) else { continue };
+        if zip.comment() != marker.as_bytes() {
+            continue;
+        }
+        if day.is_some()
+            && (zip.by_name(MANIFEST).is_err()
+                || !(0..zip.len())
+                    .all(|i| zip.by_index(i).is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())))
+        {
+            continue;
+        }
+        found.push(Archive { path, order: (created, entry.metadata()?.modified()?) });
+        if day.is_some() {
+            break;
         }
     }
-    old.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    for (_, path) in old.into_iter().skip(keep_old) {
-        fsx::remove_durable(&path)?;
+    Ok(found)
+}
+
+fn prune(dir: &Path, current: &Path, key: &str, keep_old: usize, enabled: impl Fn() -> bool) -> io::Result<()> {
+    let mut old = archives(dir, key, None)?;
+    old.retain(|a| a.path != current);
+    old.sort_unstable_by_key(|a| std::cmp::Reverse(a.order));
+    for archive in old.into_iter().skip(keep_old) {
+        if !enabled() {
+            break;
+        }
+        fsx::remove_durable(&archive.path)?;
     }
     Ok(())
 }
@@ -358,16 +405,96 @@ mod tests {
     }
 
     #[test]
+    fn daily_backup_needs_a_successful_project_save_not_window_state() {
+        let (_temp, mut p, _) = sample();
+        let today = Timestamp::now().local_date();
+        let saved = |p: &Project| {
+            p.queue().flush(Duration::from_secs(5)).unwrap();
+            p.queue().saved_revision().filter(|r| r.saved_on(today))
+        };
+        p.save_workspace_state(&Default::default());
+        assert_eq!(saved(&p), None);
+        let id = p.create_item(ItemKind::Text, "海", Place::LastIn(p.manifest().manuscript.clone())).unwrap();
+        let first = saved(&p).unwrap();
+        p.save_workspace_state(&Default::default());
+        assert_eq!(saved(&p), Some(first));
+        p.save_plain(&id, TextKind::Notes, "次の章");
+        assert_eq!(p.queue().saved_revision(), None, "still saving");
+        let second = saved(&p).unwrap();
+        assert_ne!(first, second);
+        assert!(!second.saved_on(today.next_day().unwrap()));
+        p.take_snapshot(&id, &notation::read_document("海"), SnapshotKind::Manual, "before", None);
+        assert_ne!(saved(&p), Some(second));
+    }
+
+    #[test]
+    fn daily_backup_uses_the_archive_across_reopens_and_rolls_over_at_local_midnight() {
+        let (_temp, p, mut settings) = sample();
+        settings.schedule = Schedule::Daily;
+        let midnight = Timestamp::now().local_date().midnight().assume_offset(crate::timestamp::local_offset());
+        let before = Timestamp::from_unix(midnight.unix_timestamp() - 1).unwrap();
+        let after = Timestamp::from_unix(midnight.unix_timestamp()).unwrap();
+        let root = p.root().to_owned();
+        let first = Source::new(&p).write_at(&settings, before, || true).unwrap().path;
+        drop(p);
+        let reopened = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let source = Source::new(&reopened);
+        assert_eq!(source.write_at(&settings, before, || true).unwrap().path, first);
+        let second = source.write_at(&settings, after, || true).unwrap().path;
+        assert_ne!(first, second);
+        assert_eq!(source.write_at(&settings, after, || true).unwrap().path, second);
+        assert_eq!(fs::read_dir(second.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn daily_backup_discards_a_stale_or_cancelled_copy_before_pruning() {
+        let (_temp, mut p, mut settings) = sample();
+        let id = p.create_item(ItemKind::Text, "海", Place::LastIn(p.manifest().manuscript.clone())).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        let source = Source::new(&p);
+        settings.keep = 1;
+        settings.schedule = Schedule::Daily;
+        let midnight = Timestamp::now().local_date().midnight().assume_offset(crate::timestamp::local_offset());
+        let yesterday = Timestamp::from_unix(midnight.unix_timestamp() - 1).unwrap();
+        let now = Timestamp::now();
+        let old = source.write_at(&settings, yesterday, || true).unwrap().path;
+        let stale = source.write_at(&settings, now, || {
+            p.save_plain(&id, TextKind::Notes, "新しいメモ");
+            true
+        });
+        assert!(matches!(stale, Err(BackupError::Changed)));
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        assert!(matches!(source.write_at(&settings, now, || false), Err(BackupError::Changed)));
+        assert!(old.exists());
+        assert_eq!(fs::read_dir(old.parent().unwrap()).unwrap().count(), 1);
+
+        let current = source
+            .write_at(&settings, now, || {
+                p.save_workspace_state(&Default::default());
+                p.queue().flush(Duration::from_secs(5)).unwrap();
+                true
+            })
+            .unwrap();
+        assert!(current.cleanup_error.is_none() && !old.exists());
+        let mut zip = ZipArchive::new(File::open(current.path).unwrap()).unwrap();
+        let notes = zip.by_name(&format!("items/{}/notes.txt", id.as_str())).unwrap();
+        assert_eq!(io::read_to_string(notes).unwrap(), "新しいメモ");
+    }
+
+    #[test]
     fn backup_verification_rejects_damaged_file_contents() {
-        let (_temp, p, settings) = sample();
+        let (_temp, p, mut settings) = sample();
         fs::create_dir_all(p.root().join("memo-images")).unwrap();
         fs::write(p.root().join("memo-images/a.png"), b"unique-payload").unwrap();
+        settings.schedule = Schedule::Daily;
         let path = Source::new(&p).write(&settings).unwrap().path;
         let mut bytes = fs::read(&path).unwrap();
         let start = bytes.windows(14).position(|w| w == b"unique-payload").unwrap();
         bytes[start] ^= 1;
         fs::write(&path, bytes).unwrap();
-        assert!(verify(File::open(path).unwrap(), &inventory(p.root()).unwrap()).is_err());
+        assert!(verify(File::open(&path).unwrap(), &inventory(p.root()).unwrap()).is_err());
+        let retry = Source::new(&p).write(&settings).unwrap();
+        assert_ne!(retry.path, path, "a damaged ZIP doesn't count as today's backup");
     }
 
     #[test]

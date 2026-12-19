@@ -66,7 +66,7 @@ These settings apply to the open project on this computer. See [Saving and recov
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Automatic backups** | Choose **On close** to make a ZIP after saving when the project closes. | Off |
+| **Automatic backups** | **On close** makes a ZIP each time you close the project. **Daily** makes one after the first save of project content each day. | Off |
 | **Backup folder** | Choose a folder outside the project. Ruqoku shows the subfolder that holds this project's ZIPs. | None |
 | **Backups to keep** | Keep this many recent ZIPs, from 1 to 999. Appears after you choose a folder. | 7 |
 
