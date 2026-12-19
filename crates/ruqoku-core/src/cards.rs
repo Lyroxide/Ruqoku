@@ -547,7 +547,7 @@ pub struct CardsBoardState {
     pub lanes: LanesConfig,
 }
 
-/// Identifies which board a Freeform card position belongs to.
+/// Identifies the board that owns Freeform card positions and arrows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BoardKey {
     Container(ItemId),

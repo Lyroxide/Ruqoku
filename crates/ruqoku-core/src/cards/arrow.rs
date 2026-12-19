@@ -48,8 +48,7 @@ impl CardArrow {
     }
 
     pub fn toward(from: Rect, pointer: Point) -> Option<Self> {
-        let (x, y, w, h) = from;
-        if w <= 0.0 || h <= 0.0 || (pointer.0 >= x && pointer.0 <= x + w && pointer.1 >= y && pointer.1 <= y + h) {
+        if from.2 <= 0.0 || from.3 <= 0.0 || super::contains_point(from, pointer) {
             return None;
         }
         let start = edge(from, direction(center(from), pointer)?, (0.0, 0.0));

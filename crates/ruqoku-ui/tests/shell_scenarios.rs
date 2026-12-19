@@ -11639,6 +11639,151 @@ fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_core::project::CardPos;
+    use ruqoku_ui::actions::{CardsConnect, CardsReverseArrow};
+
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+            p.focus(w, cx);
+        });
+    });
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let positions = [
+        (f.a.clone(), CardPos::new(30.0, 80.0).unwrap()),
+        (f.b.clone(), CardPos::new(440.0, 80.0).unwrap()),
+    ];
+    cards.update(cx, |v, cx| v.move_freeform_cards(&positions, cx));
+    win.settle(cx);
+    let canvas = win.bounds_of(cx, "cards-freeform-canvas");
+    let connect = |cx: &mut TestAppContext| {
+        cards.update(cx, |v, cx| {
+            v.select_only(&f.a, cx);
+            v.toggle_selected(&f.b, cx);
+        });
+        win.with(cx, |w, cx| {
+            w.dispatch_action(Box::new(CardsConnect), cx);
+            frame(w, cx);
+        });
+    };
+    let arrow = |from: &ItemId, to: &ItemId, cx: &mut TestAppContext| {
+        project.read_with(cx, |m, _| m.project().item(from).unwrap().card_link(ms.as_str(), to).map(|l| l.label.clone()))
+    };
+    connect(cx);
+    assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some(""));
+    assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), positions);
+    assert!(cards.read_with(cx, |v, _| v.selection().is_empty()));
+
+    win.press(cx, "enter");
+    assert!(win.shown(cx, "arrow-editor"));
+    win.type_text(cx, "幼なじみ");
+    win.press(cx, "enter");
+    assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some("幼なじみ"));
+    assert!(win.shown(cx, "arrow-label"));
+    win.press(cx, "escape");
+    win.click_on(cx, "arrow-label");
+    win.press(cx, "enter");
+    win.type_text(cx, "discard");
+    win.press(cx, "escape");
+    assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some("幼なじみ"));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsReverseArrow), cx);
+        frame(w, cx);
+    });
+    assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"));
+    assert_eq!(arrow(&f.a, &f.b, cx), None);
+    win.press(cx, "escape");
+    let mid_y = canvas.top().as_f32() + 80.0 + cards.read_with(cx, |v, _| v.layout().card_size().1) * 0.5;
+    win.click_at(cx, canvas.left().as_f32() + 290.0, mid_y);
+    win.press(cx, "delete");
+    assert_eq!(arrow(&f.b, &f.a, cx), None);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"));
+    assert!(cards.read_with(cx, |v, _| v.selection().is_empty()));
+    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), [f.a.clone(), f.b.clone()]);
+    connect(cx);
+    assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some(""));
+    win.with(cx, |w, cx| {
+        w.dispatch_action(Box::new(CardsReverseArrow), cx);
+        frame(w, cx);
+    });
+    assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"), "reverse cannot replace a label");
+    win.press(cx, "delete");
+    assert_eq!(arrow(&f.a, &f.b, cx), None);
+    win.close(cx);
+    drop(project);
+    drop(cards);
+    drop(pane);
+    let win = open(cx, &f.root);
+    win.settle(cx);
+    assert!(win.shown(cx, "arrow-label"));
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.type_text(cx, "a");
+    win.settle(cx);
+    assert!(!win.shown(cx, "arrow-label"));
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(win.shown(cx, "arrow-label"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn freeform_arrow_connect_uses_selection_order_and_only_saved_boards(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+    use ruqoku_ui::actions::CardsConnect;
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let connect = |subject: Vec<ItemId>, arrangement, cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| {
+                p.open_cards(subject, w, cx);
+                p.set_cards_arrangement(arrangement, cx);
+                p.focus(w, cx);
+                p.cards().unwrap().update(cx, |v, cx| {
+                    v.select_only(&f.b, cx);
+                    v.toggle_selected(&f.a, cx);
+                });
+            });
+            frame(w, cx);
+            w.dispatch_action(Box::new(CardsConnect), cx);
+            frame(w, cx);
+        });
+        win.settle(cx);
+    };
+    let revision = project.read_with(cx, |m, _| m.project().revision());
+    connect(vec![f.a.clone(), f.b.clone()], CardArrangement::Freeform, cx);
+    connect(vec![ms.clone()], CardArrangement::Grid, cx);
+    assert_eq!(project.read_with(cx, |m, _| m.project().revision()), revision);
+    connect(vec![ms.clone()], CardArrangement::Freeform, cx);
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(p.item(&f.a).unwrap().card_boards.is_empty());
+        assert_eq!(p.item(&f.b).unwrap().card_position(ms.as_str()), None);
+        assert!(p.item(&f.b).unwrap().card_link(ms.as_str(), &f.a).is_some());
+    });
+    win.press(cx, "enter");
+    win.type_text(cx, "first");
+    win.press(cx, "enter");
+    assert!(win.shown(cx, "arrow-label"), "a selected arrow shows its label even between adjacent cards");
+    connect(vec![ms.clone()], CardArrangement::Freeform, cx);
+    project.read_with(cx, |m, _| {
+        let b = m.project().item(&f.b).unwrap();
+        assert_eq!(b.card_link(ms.as_str(), &f.a).unwrap().label, "first", "reconnecting keeps the label");
+        assert_eq!(b.card_boards[ms.as_str()].links.len(), 1);
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
 fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
     use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::CardPos;

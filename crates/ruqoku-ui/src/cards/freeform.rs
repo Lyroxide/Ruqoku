@@ -1,3 +1,6 @@
+use std::rc::Rc;
+
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
     AnyElement, App, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled, Window, canvas, div, point, px,
@@ -10,6 +13,7 @@ use ruqoku_editor::Translate;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
 
+use super::arrows::{DrawnArrow, arrow_menu};
 use super::{BOARD_PAD, CardDraw, CardsView, FreeformInteraction};
 
 impl CardsView {
@@ -240,7 +244,13 @@ impl CardsView {
         }
     }
 
-    fn freeform_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn freeform_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        arrows: &[DrawnArrow],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_edit(false, window, cx);
         self.focus.focus(window, cx);
         let local = self.freeform_local(ev.position);
@@ -249,7 +259,16 @@ impl CardsView {
         if cards::freeform_card_at_point(&positions, self.layout, board_pt).is_some() {
             return;
         }
-        self.start_rubber_band(ev, local, cx);
+        if let Some(arrow) = DrawnArrow::pick(arrows, local) {
+            self.select_arrow(arrow, cx);
+            if ev.button == MouseButton::Left && ev.click_count == 2 {
+                self.edit_arrow_label(window, cx);
+            }
+        } else if ev.button == MouseButton::Left {
+            self.start_rubber_band(ev, local, cx);
+        } else if self.freeform.arrow.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn freeform_middle_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,6 +318,7 @@ impl CardsView {
         let dragged = ev.drag(cx);
         let all_on_board = !dragged.items.is_empty() && dragged.items.iter().all(|id| self.cards.contains(id));
         if all_on_board {
+            self.freeform.arrow = None;
             self.freeform.external_drop_pos = None;
             let zoom = self.freeform.zoom.max(cards::FREEFORM_ZOOM.0);
             match &mut self.freeform.interaction {
@@ -424,20 +444,30 @@ impl CardsView {
         };
 
         let card_ids = self.cards.clone();
+        // One set of screen rectangles for the cards, arrows and labels,
+        // including the temporary positions under the pointer during a drag.
+        let rects: Vec<_> = card_ids
+            .iter()
+            .zip(positions)
+            .map(|(id, base_pos)| {
+                let pos = live_drag.iter().find(|(did, _)| did == id).map(|(_, p)| *p).unwrap_or(base_pos);
+                let sx = pos.x_f32() * zoom + pan_x;
+                let sy = pos.y_f32() * zoom + pan_y;
+                (sx, sy, card_w * zoom, card_h * zoom)
+            })
+            .collect();
+        let arrows = Rc::new(self.drawn_arrows(&rects, cx));
+        if self.freeform.arrow.as_ref().is_some_and(|a| !arrows.iter().any(|d| &d.arrow == a)) && self.editing.is_none()
+        {
+            self.freeform.arrow = None;
+        }
+        let (lines, label) = self.render_arrows(arrows.clone(), c, cx);
+        let editor = self.arrow_editor(&arrows, cx);
+        let right_arrows = arrows.clone();
+        let weak = cx.entity().downgrade();
         let mut rendered_cards = Vec::with_capacity(card_ids.len());
-        for (i, id) in card_ids.iter().enumerate() {
-            let Some(&base_pos) = positions.get(i) else { continue };
-            let pos = live_drag.iter().find(|(did, _)| did == id).map(|(_, p)| *p).unwrap_or(base_pos);
-            let sx = pos.x_f32() * zoom + pan_x;
-            let sy = pos.y_f32() * zoom + pan_y;
-            let sw = card_w * zoom;
-            let sh = card_h * zoom;
-            if let Some(el) = self.render_card_box(
-                id,
-                CardDraw { rect: (sx, sy, sw, sh), scale: zoom, drop_at: None, rtl },
-                c,
-                cx,
-            ) {
+        for (id, rect) in card_ids.iter().zip(rects) {
+            if let Some(el) = self.render_card_box(id, CardDraw { rect, scale: zoom, drop_at: None, rtl }, c, cx) {
                 rendered_cards.push(el);
             }
         }
@@ -457,15 +487,26 @@ impl CardsView {
 
         div()
             .id("cards-freeform-canvas")
+            .debug_selector(|| "cards-freeform-canvas".into())
             .relative()
             .size_full()
             .overflow_hidden()
             .child(freeform_probe)
             .children(empty_hint)
+            .children(lines)
             .children(rendered_cards)
+            .children(label)
             .children(rubber_band_overlay)
+            .children(editor)
             .on_scroll(cx.listener(Self::freeform_scroll))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::freeform_mouse_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev, w, cx| this.freeform_mouse_down(ev, &arrows, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev, w, cx| this.freeform_mouse_down(ev, &right_arrows, w, cx)),
+            )
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::freeform_middle_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.freeform_mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
@@ -482,6 +523,7 @@ impl CardsView {
                 cx.stop_propagation();
                 this.drop_in_freeform(d, cx);
             }))
+            .context_menu(move |menu, _, cx| arrow_menu(&weak, menu, cx))
             .into_any_element()
     }
 }

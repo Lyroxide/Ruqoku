@@ -1,4 +1,5 @@
 mod apply_order;
+mod arrows;
 mod freeform;
 mod lanes;
 
@@ -35,6 +36,7 @@ use crate::tree::DraggedItems;
 use crate::widgets::{self, act};
 
 use self::apply_order::OrderPreview;
+use self::arrows::Arrow;
 
 const BOARD_PAD: f32 = 20.0;
 const STANDIN_MAX_CHARS: usize = 240;
@@ -52,6 +54,11 @@ pub enum CardsEvent {
 }
 
 enum CardEdit {
+    Arrow {
+        arrow: Arrow,
+        input: Entity<InputState>,
+        _sub: Subscription,
+    },
     Title {
         item: ItemId,
         input: Entity<InputState>,
@@ -113,6 +120,7 @@ struct FreeformState {
     ephemeral: HashMap<ItemId, CardPos>,
     grab: Option<(ItemId, Point<Pixels>)>,
     interaction: FreeformInteraction,
+    arrow: Option<Arrow>,
     external_drop_pos: Option<(f32, f32)>,
     order_preview: Option<OrderPreview>,
 }
@@ -125,6 +133,7 @@ impl Default for FreeformState {
             ephemeral: HashMap::new(),
             grab: None,
             interaction: FreeformInteraction::Idle,
+            arrow: None,
             external_drop_pos: None,
             order_preview: None,
         }
@@ -273,6 +282,10 @@ impl CardsView {
                 self.rubber_band = None;
                 self.freeform.grab = None;
                 self.freeform.interaction = FreeformInteraction::Idle;
+                self.freeform.arrow = None;
+                if matches!(self.editing, Some(CardEdit::Arrow { .. })) {
+                    self.editing = None;
+                }
                 self.freeform.external_drop_pos = None;
                 self.freeform.order_preview = None;
             }
@@ -498,6 +511,14 @@ impl CardsView {
             Subject::Collection(_) => Vec::new(),
         };
         let card_set: HashSet<&ItemId> = self.cards.iter().collect();
+        if let Some(arrow) = &self.freeform.arrow
+            && (!card_set.contains(&arrow.from) || !card_set.contains(&arrow.to) || !self.has_arrow(arrow, cx))
+        {
+            self.freeform.arrow = None;
+            if matches!(self.editing, Some(CardEdit::Arrow { .. })) {
+                self.editing = None;
+            }
+        }
         let before = self.selection.len();
         self.selection.retain(|id| card_set.contains(id));
         if self.cursor.as_ref().is_some_and(|id| !card_set.contains(id)) {
@@ -661,6 +682,7 @@ impl CardsView {
         if !self.cards.contains(id) {
             return;
         }
+        self.freeform.arrow = None;
         let changed = self.selection.as_slice() != std::slice::from_ref(id);
         self.selection = vec![id.clone()];
         self.cursor = Some(id.clone());
@@ -675,6 +697,7 @@ impl CardsView {
         if !self.cards.contains(id) {
             return;
         }
+        self.freeform.arrow = None;
         match self.selection.iter().position(|s| s == id) {
             Some(i) => {
                 self.selection.remove(i);
@@ -688,6 +711,7 @@ impl CardsView {
     }
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.freeform.arrow = None;
         let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
         let (Some(a), Some(b)) =
             (self.cards.iter().position(|c| *c == anchor), self.cards.iter().position(|c| c == id))
@@ -709,6 +733,7 @@ impl CardsView {
         if self.cards.is_empty() {
             return;
         }
+        self.freeform.arrow = None;
         let changed = self.selection != self.cards;
         self.selection = self.cards.clone();
         if self.cursor.is_none() {
@@ -724,6 +749,9 @@ impl CardsView {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.freeform.arrow.take().is_some() {
+            cx.notify();
+        }
         if !self.selection.is_empty() {
             self.selection.clear();
             self.cursor = None;
@@ -736,6 +764,7 @@ impl CardsView {
     fn select_kept(&mut self, items: &[ItemId], cx: &mut Context<Self>) {
         let kept: Vec<ItemId> = self.cards.iter().filter(|id| items.contains(id)).cloned().collect();
         if !kept.is_empty() {
+            self.freeform.arrow = None;
             let changed = self.selection != kept;
             self.cursor = kept.first().cloned();
             self.anchor = self.cursor.clone();
@@ -749,6 +778,7 @@ impl CardsView {
     /// Starts a rubber band at `local`, adding to the selection when
     /// secondary or shift is held and in place of it otherwise.
     fn start_rubber_band(&mut self, ev: &MouseDownEvent, local: Point<Pixels>, cx: &mut Context<Self>) {
+        self.freeform.arrow = None;
         let additive = ev.modifiers.secondary(cx) || ev.modifiers.shift;
         if !additive {
             self.clear_selection(cx);
@@ -1000,6 +1030,9 @@ impl CardsView {
     pub fn commit_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.editing.take() else { return };
         match edit {
+            CardEdit::Arrow { arrow, input, .. } => {
+                self.commit_arrow_label(arrow, input.read(cx).value().trim(), cx);
+            }
             CardEdit::Title { item, input, .. } => {
                 let new = input.read(cx).value().trim().to_string();
                 let old = self.project.read(cx).project().item(&item).map(|i| i.title.clone()).unwrap_or_default();
@@ -1806,6 +1839,7 @@ impl CardsView {
 
         let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
             CardEdit::Title { item, .. } | CardEdit::Synopsis { item, .. } => item == id,
+            CardEdit::Arrow { .. } => false,
         });
 
         let mut card = div()
@@ -2068,6 +2102,18 @@ fn card_context_menu(
         )
         .separator();
 
+    if targets.len() == 2 && v.read(cx).can_connect(cx) {
+        menu = menu
+            .item(widgets::menu_item(lang.t("cmd.cards_connect"), "ruqoku::CardsConnect", cx).on_click(act(
+                view,
+                |v, window, cx| {
+                    v.focus.focus(window, cx);
+                    v.connect_selection(cx);
+                },
+            )))
+            .separator();
+    }
+
     if one && !p.is_fixed_root(id) {
         menu = menu
             .item(widgets::menu_item(lang.t("cmd.cards_rename"), "ruqoku::CardsRename", cx).on_click(act(
@@ -2203,14 +2249,31 @@ impl Render for CardsView {
             .on_action(cx.listener(|this, _: &CardsSelectRight, _, cx| this.step_selection(GridMove::Right, true, cx)))
             .on_action(cx.listener(|this, _: &CardsSelectUp, _, cx| this.step_selection(GridMove::Up, true, cx)))
             .on_action(cx.listener(|this, _: &CardsSelectDown, _, cx| this.step_selection(GridMove::Down, true, cx)))
-            .on_action(cx.listener(|this, _: &CardsNew, window, cx| this.new_card(window, cx)))
+            .on_action(cx.listener(|this, _: &CardsNew, window, cx| {
+                if this.freeform.arrow.is_some() {
+                    this.edit_arrow_label(window, cx);
+                } else {
+                    this.new_card(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CardsOpen, _, cx| this.open_selected(cx)))
             .on_action(cx.listener(|this, _: &CardsRename, window, cx| {
-                if let Some(id) = this.active_card() {
+                if this.freeform.arrow.is_some() {
+                    this.edit_arrow_label(window, cx);
+                } else if let Some(id) = this.active_card() {
                     this.start_rename(&id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CardsTrash, _, cx| this.trash_selected(cx)))
+            .on_action(cx.listener(|this, _: &CardsTrash, _, cx| {
+                if this.freeform.arrow.is_some() {
+                    this.remove_arrow(cx);
+                } else {
+                    this.trash_selected(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CardsConnect, _, cx| this.connect_selection(cx)))
+            .on_action(cx.listener(|this, _: &CardsReverseArrow, _, cx| this.reverse_arrow(cx)))
+            .on_action(cx.listener(|this, _: &CardsCancelArrow, _, cx| this.cancel_arrow(cx)))
             .on_action(cx.listener(|this, _: &CardsUndo, _, cx| this.undo(false, cx)))
             .on_action(cx.listener(|this, _: &CardsRedo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &CardsSelectAll, _, cx| this.select_all(cx)))

@@ -952,7 +952,9 @@ impl Project {
             }
             Ok(())
         })?;
-        self.record(Some(from.clone()), changed);
+        // An arrow operation should not select a document on undo. Delete
+        // must never switch from removing the arrow to trashing its source.
+        self.record(None, changed);
         Ok(())
     }
 

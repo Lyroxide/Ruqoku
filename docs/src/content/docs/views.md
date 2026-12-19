@@ -136,6 +136,16 @@ In **Freeform**, drag cards anywhere on the board. This doesn't change the manus
 
 **Tidy** snaps the cards to a grid and keeps them in the same reading order. Dragging items from the tree onto the board moves them into the folder at that spot.
 
+### Connect cards with arrows
+
+Use arrows in **Freeform** to map relationships or put events in time order. Select the first card, **Ctrl+click** the second, then right-click either and choose **Connect cards**.
+
+- Click an arrow or its label to select it. Press **Enter** to edit the label, then **Enter** to save or **Esc** to cancel. Leave space between cards to see the label.
+- Right-click an arrow and choose **Reverse arrow** to change its direction. To show both directions, draw a second arrow back instead. Each can have its own label.
+- Press **Delete** to remove the selected arrow without removing either card. **Ctrl+Z** undoes the change.
+
+Arrows belong to the folder or collection, not to a temporary selection of items. They appear when both cards are on the board and don't create links in **Related**.
+
 ### Apply the card order to the manuscript
 
 When the freeform layout tells the story in the order you want, make it the manuscript order.
