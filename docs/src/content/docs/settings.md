@@ -209,7 +209,7 @@ This tab shows the focus-mode presets as cards. Each card has a picture of the p
 
 Above the cards are **New preset**, **Duplicate**, **Make default** and, for a preset you made, **Delete**. **Preview** shows sample text in the selected preset's look, on its backdrop. Below it are the preset's settings, in the groups **Appearance**, **Paper** and **Text**. A preset sets the text and paper colours, the backdrop, the paper's width, opacity and margins, the font, size and line spacing, typewriter scrolling, and dimming.
 
-**Paper**, **Night**, **Terminal** and **Mist** are built in. They show every setting with its value, but the settings can't be changed. **Duplicate to edit** makes a copy that you can change. [Focus mode](../focus-mode/) explains each setting.
+**Paper** and **Night** are built in. Like presets marked **Collection**, they can be duplicated but not changed or deleted. Choose **Duplicate to edit** to customise the frame, ruled lines and other settings on a copy. See [Focus mode](../focus-mode/).
 
 ## Keyboard
 

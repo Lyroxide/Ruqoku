@@ -1459,8 +1459,6 @@ history.write_failed: {en: "Could not record the writing history: {error}", ja: 
 # Focus mode
 focus.paper: {en: "Paper", ja: "紙"}
 focus.night: {en: "Night", ja: "夜"}
-focus.terminal: {en: "Terminal", ja: "端末"}
-focus.mist: {en: "Mist", ja: "霞"}
 focus.appearance: {en: "Appearance", ja: "外観"}
 focus.exit: {en: "Leave focus mode", ja: "集中モードを終える"}
 focus.copy_of: {en: "{name} copy", ja: "{name} のコピー"}
@@ -1476,6 +1474,20 @@ focus.delete: {en: "Delete", ja: "削除"}
 focus.delete_confirm: {en: "Delete the preset “{name}”?", ja: "プリセット「{name}」を削除しますか？"}
 focus.built_in: {en: "Built in", ja: "組み込み"}
 focus.built_in_hint: {en: "Built-in presets can't be changed.", ja: "組み込みのプリセットは変更できません。"}
+focus.collection: {en: "Collection", ja: "コレクション"}
+focus.collection_hint: {en: "Collection presets are read-only.", ja: "コレクションのプリセットは読み取り専用です。"}
+focus.frame: {en: "Manuscript frame", ja: "原稿の飾り枠"}
+focus.frame_plain: {en: "None", ja: "なし"}
+focus.frame_celestial: {en: "Starlight", ja: "星明かり"}
+focus.frame_washi: {en: "Washi", ja: "和紙"}
+focus.frame_lattice: {en: "Bamboo lattice", ja: "竹格子"}
+focus.frame_signal: {en: "Signal", ja: "シグナル"}
+focus.frame_blossom: {en: "Blossom", ja: "花びら"}
+focus.frame_hairline: {en: "Fine line", ja: "細枠"}
+focus.frame_lantern: {en: "Lantern", ja: "灯籠"}
+focus.frame_veil: {en: "Veil", ja: "薄絹"}
+focus.trim: {en: "Frame and caret colour", ja: "飾り枠とカーソルの色"}
+focus.ruled: {en: "Ruled lines", ja: "罫線"}
 focus.name: {en: "Name", ja: "名前"}
 focus.text_colour: {en: "Text colour", ja: "文字の色"}
 focus.paper_colour: {en: "Paper colour", ja: "用紙の色"}
@@ -1487,6 +1499,8 @@ focus.fit: {en: "Fit", ja: "配置"}
 focus.fit_cover: {en: "Cover", ja: "全体を覆う"}
 focus.fit_contain: {en: "Contain", ja: "全体を収める"}
 focus.fit_tile: {en: "Tile", ja: "並べる"}
+focus.position_x: {en: "Horizontal position", ja: "左右の位置"}
+focus.position_y: {en: "Vertical position", ja: "上下の位置"}
 focus.image_dim: {en: "Darken", ja: "暗さ"}
 focus.blur: {en: "Blur", ja: "ぼかし"}
 focus.sheet: {en: "Paper", ja: "用紙"}

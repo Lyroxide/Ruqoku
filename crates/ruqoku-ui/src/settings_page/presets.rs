@@ -2,9 +2,12 @@
 //! opens with.
 
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{Hsla, KeyDownEvent, ObjectFit, Stateful, StyledImage, hsla, img};
 
-use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, Fit, FocusPreset, IMAGE_EXTENSIONS, PAPER, keep_image};
+use ruqoku_core::focus::{
+    BUILT_IN, Backdrop, Dimming, Fit, FocusPreset, FrameStyle, IMAGE_EXTENSIONS, PAPER, keep_image,
+};
 use ruqoku_editor::Look;
 
 use super::*;
@@ -18,6 +21,7 @@ pub(super) struct PresetEditor {
     name: Entity<InputState>,
     text: Entity<ColorPickerState>,
     paper: Entity<ColorPickerState>,
+    trim: Entity<ColorPickerState>,
     backdrop: Entity<ColorPickerState>,
     _subs: Vec<Subscription>,
 }
@@ -26,6 +30,7 @@ pub(super) struct PresetEditor {
 enum Colour {
     Text,
     Paper,
+    Trim,
     Backdrop,
 }
 
@@ -34,6 +39,7 @@ impl Colour {
         match self {
             Colour::Text => Some(p.text),
             Colour::Paper => Some(p.paper),
+            Colour::Trim => Some(p.trim),
             Colour::Backdrop => match p.backdrop {
                 Backdrop::Color(c) => Some(c),
                 Backdrop::Image { .. } => None,
@@ -45,6 +51,7 @@ impl Colour {
         match self {
             Colour::Text => p.text = v,
             Colour::Paper => p.paper = v,
+            Colour::Trim => p.trim = v,
             Colour::Backdrop => p.backdrop = Backdrop::Color(v),
         }
     }
@@ -130,13 +137,15 @@ impl PresetEditor {
         };
         let (text, paper, backdrop) =
             (picker(Colour::Text, cx), picker(Colour::Paper, cx), picker(Colour::Backdrop, cx));
-        PresetEditor { id: p.id.clone(), name, text, paper, backdrop, _subs: subs }
+        let trim = picker(Colour::Trim, cx);
+        PresetEditor { id: p.id.clone(), name, text, paper, trim, backdrop, _subs: subs }
     }
 
     fn picker(&self, colour: Colour) -> &Entity<ColorPickerState> {
         match colour {
             Colour::Text => &self.text,
             Colour::Paper => &self.paper,
+            Colour::Trim => &self.trim,
             Colour::Backdrop => &self.backdrop,
         }
     }
@@ -159,16 +168,10 @@ const PREVIEW_HORIZONTAL: f32 = 260.0;
 fn backdrop(layer: Div, p: &FocusPreset, dir: Option<&Path>) -> Div {
     match &p.backdrop {
         Backdrop::Color(col) => layer.bg(rgb(*col)),
-        Backdrop::Image { file, fit, dim, .. } => {
-            let fit = if *fit == Fit::Contain { ObjectFit::Contain } else { ObjectFit::Cover };
-            layer
-                .bg(rgb(p.paper))
-                .children(
-                    presets::backdrop_file(dir, file)
-                        .map(|path| img(path).absolute().inset_0().size_full().object_fit(fit)),
-                )
-                .when(*dim > 0.0, |d| d.child(div().absolute().inset_0().bg(hsla(0.0, 0.0, 0.0, *dim))))
-        }
+        Backdrop::Image { file, fit, position, dim, .. } => layer
+            .bg(rgb(p.paper))
+            .children(presets::preview_file(dir, file).map(|path| presets::preview(path, *fit, *position)))
+            .when(*dim > 0.0, |d| d.child(div().absolute().inset_0().bg(hsla(0.0, 0.0, 0.0, *dim)))),
     }
 }
 
@@ -206,7 +209,8 @@ fn thumbnail(c: &Chrome, p: &FocusPreset, dir: Option<&Path>, family: Option<Str
                 .bottom(px(14.0))
                 .left(px(22.0))
                 .right(px(22.0))
-                .bg(sheet)
+                .when(p.frame == FrameStyle::Plain, |d| d.bg(sheet))
+                .when(p.frame != FrameStyle::Plain, |d| d.child(presets::frame::surface(p)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -304,6 +308,9 @@ impl SettingsPage {
 
     pub fn select_preset(&mut self, id: &str, cx: &mut Context<Self>) {
         self.keep_typed_name(cx);
+        if let Some(i) = presets::presets(cx).all().position(|p| p.id == id) {
+            self.preset_scroll.scroll_to_item(i);
+        }
         self.preset = Some(id.to_string());
         self.preset_error = None;
         cx.notify();
@@ -431,10 +438,11 @@ impl SettingsPage {
                     Ok(file) => {
                         this.preset_error = None;
                         this.edit_preset(&id, cx, |p| {
-                            p.backdrop = match p.backdrop {
-                                Backdrop::Image { fit, dim, blur, .. } => Backdrop::Image { file, fit, dim, blur },
-                                Backdrop::Color(_) => Backdrop::Image { file, fit: Fit::Cover, dim: 0.0, blur: 0.0 },
-                            }
+                            let (fit, dim, blur) = match p.backdrop {
+                                Backdrop::Image { fit, dim, blur, .. } => (fit, dim, blur),
+                                Backdrop::Color(_) => (Fit::Cover, 0.0, 0.0),
+                            };
+                            p.backdrop = Backdrop::Image { file, fit, position: [50, 50], dim, blur };
                         });
                     }
                     Err(CopyError::NotAnImage) => {
@@ -464,7 +472,7 @@ impl SettingsPage {
             v.set_mode(mode, cx);
             v.set_look(Some(look), cx);
         });
-        if p.is_built_in() {
+        if !presets::presets(cx).is_editable(&p.id) {
             self.preset_editor = None;
             return;
         }
@@ -473,7 +481,7 @@ impl SettingsPage {
             return;
         }
         let Some(editor) = &self.preset_editor else { return };
-        for colour in [Colour::Text, Colour::Paper, Colour::Backdrop] {
+        for colour in [Colour::Text, Colour::Paper, Colour::Trim, Colour::Backdrop] {
             let state = editor.picker(colour);
             if let Some(v) = colour.of(&p)
                 && state.read(cx).value().map(rgb_of) != Some(v)
@@ -602,6 +610,37 @@ impl SettingsPage {
         Entry { terms: terms_of(&[key]), element }
     }
 
+    fn frame_choice(c: &Chrome, p: &FocusPreset, disabled: bool, cx: &mut Context<Self>) -> Entry {
+        let choices = [
+            (FrameStyle::Plain, "focus.frame_plain"),
+            (FrameStyle::Celestial, "focus.frame_celestial"),
+            (FrameStyle::Washi, "focus.frame_washi"),
+            (FrameStyle::Lattice, "focus.frame_lattice"),
+            (FrameStyle::Signal, "focus.frame_signal"),
+            (FrameStyle::Blossom, "focus.frame_blossom"),
+            (FrameStyle::Hairline, "focus.frame_hairline"),
+            (FrameStyle::Lantern, "focus.frame_lantern"),
+            (FrameStyle::Veil, "focus.frame_veil"),
+        ];
+        let mut terms = terms_of(&["focus.frame"]);
+        terms.extend(terms_of(&choices.map(|(_, key)| key)));
+        let name = cx.t("focus.frame");
+        let element = if disabled {
+            let key = choices.iter().find(|(v, _)| *v == p.frame).expect("frame in menu").1;
+            Self::row("pframe", name, read_only_field(c, "pframe", cx.t(key)))
+        } else {
+            let (id, reset) = (p.id.clone(), p.id.clone());
+            let options = choices.into_iter().map(|(v, k)| (v, cx.t(k))).collect();
+            let field = widgets::menu_choice("pframe", options, p.frame, cx, move |this, v, _, cx| {
+                this.edit_preset(&id, cx, |p| p.frame = v)
+            });
+            Self::row_with_reset(c, "pframe", name, field, p.frame != FrameStyle::Plain, cx, move |this, _, cx| {
+                this.edit_preset(&reset, cx, |p| p.frame = FrameStyle::Plain)
+            })
+        };
+        Entry { terms, element }
+    }
+
     /// The commands for presets over the presets, each a card with its
     /// picture, its name, and whether it is built in or the default.
     fn preset_grid(&mut self, c: &Chrome, selected: &FocusPreset, cx: &mut Context<Self>) -> Entry {
@@ -611,13 +650,16 @@ impl SettingsPage {
         let dir = presets::images_dir(cx);
         let editors = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).font.clone();
         let mut terms = terms_of(&["focus.presets", "focus.new_preset", "focus.duplicate", "focus.make_default"]);
-        terms.extend(terms_of(&["focus.delete", "focus.default", "focus.built_in"]));
+        terms.extend(terms_of(&["focus.delete", "focus.default", "focus.built_in", "focus.collection"]));
         let ids: Vec<String> = all.iter().map(|p| p.id.clone()).collect();
         let mut grid = div()
             .id("focus-presets")
             .role(Role::ListBox)
             .aria_label(lang.t("focus.presets"))
             .track_focus(&self.preset_list)
+            .max_h(px(380.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.preset_scroll)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                 let at = ids.iter().position(|id| *id == this.selected_preset_id(cx)).unwrap_or(0);
                 let (last, cols) = (ids.len() - 1, COLUMNS);
@@ -637,6 +679,7 @@ impl SettingsPage {
                 this.select_preset(&ids[to], cx);
             }))
             .p_1()
+            .when(all.len() > COLUMNS * 2, |d| d.pr_3())
             .rounded(px(12.0))
             .border_1()
             .border_color(c.card)
@@ -650,7 +693,16 @@ impl SettingsPage {
             let sel = p.id == selected.id;
             let family = fonts_ui::ensure_gpui_family(p.font.as_ref().unwrap_or(&editors), cx);
             let id = p.id.clone();
-            let built_in = p.is_built_in().then(|| lang.t("focus.built_in"));
+            if sel && self.preset_scroll.bounds().size.height == px(0.0) {
+                self.preset_scroll.scroll_to_item(i);
+            }
+            let origin = if p.is_built_in() {
+                Some(lang.t("focus.built_in"))
+            } else if !presets::presets(cx).is_editable(&p.id) {
+                Some(lang.t("focus.collection"))
+            } else {
+                None
+            };
             let ring = if sel { c.accent } else { hsla(0.0, 0.0, 0.0, 0.0) };
             grid = grid.child(
                 div()
@@ -681,7 +733,7 @@ impl SettingsPage {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().min_w_0().truncate().ui_body().text_color(c.muted).children(built_in))
+                            .child(div().min_w_0().truncate().ui_body().text_color(c.muted).children(origin))
                             .when(p.id == default, |d| d.child(badge(c, lang.t("focus.default")))),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -700,7 +752,7 @@ impl SettingsPage {
             .flex_col()
             .gap_3()
             .child(self.preset_toolbar(selected, &default, cx))
-            .child(grid)
+            .child(div().relative().child(grid).vertical_scrollbar(&self.preset_scroll))
             .into_any_element();
         Entry { terms, element }
     }
@@ -758,7 +810,7 @@ impl SettingsPage {
                         .icon_tip(IconName::Undo, lang.t("settings.reset")),
                 )
             })
-            .when(!selected.is_built_in(), |r| {
+            .when(presets::presets(cx).is_editable(&selected.id), |r| {
                 r.child(div().flex_1()).child(
                     widgets::button("focus-delete")
                         .debug_selector(|| "focus-delete".into())
@@ -777,8 +829,21 @@ impl SettingsPage {
         let vertical = self.writing_mode(cx) == WritingMode::Vertical;
         let height = if vertical { PREVIEW_VERTICAL } else { PREVIEW_HORIZONTAL };
         let layer = div().relative().w_full().h(px(height)).rounded(px(8.0)).border_1().border_color(c.card_edge);
+        let page = if p.frame == FrameStyle::Plain {
+            self.preset_preview.clone().into_any_element()
+        } else {
+            div()
+                .absolute()
+                .left(gpui_kit::relative(0.09))
+                .right(gpui_kit::relative(0.09))
+                .top(px(16.0))
+                .bottom(px(16.0))
+                .child(presets::frame::surface(p))
+                .child(div().absolute().inset(px(12.0)).child(self.preset_preview.clone()))
+                .into_any_element()
+        };
         let frame = backdrop(layer.overflow_hidden(), p, presets::images_dir(cx).as_deref())
-            .child(self.preset_preview.clone())
+            .child(page)
             .child(div().id("focus-preview-cover").absolute().inset_0().block_mouse_except_scroll())
             .id("focus-preview")
             .debug_selector(|| "focus-preview".into());
@@ -788,14 +853,14 @@ impl SettingsPage {
         }
     }
 
-    /// Over a built-in preset's rows: that they can't be changed, and the
-    /// way to a copy that can.
-    fn built_in_note(c: &Chrome, id: &str, cx: &mut Context<Self>) -> Entry {
+    /// A protected preset can be edited only by making a copy.
+    fn read_only_note(c: &Chrome, p: &FocusPreset, cx: &mut Context<Self>) -> Entry {
         let lang = cx.lang();
-        let id = id.to_string();
+        let id = p.id.clone();
+        let hint = if p.is_built_in() { "focus.built_in_hint" } else { "focus.collection_hint" };
         let element = Self::line()
             .py_3()
-            .child(div().flex_1().min_w_0().ui_page().text_color(c.muted).child(lang.t("focus.built_in_hint")))
+            .child(div().flex_1().min_w_0().ui_page().text_color(c.muted).child(lang.t(hint)))
             .child(
                 widgets::button("focus-duplicate-edit")
                     .debug_selector(|| "focus-duplicate-edit".into())
@@ -808,7 +873,7 @@ impl SettingsPage {
                     })),
             )
             .into_any_element();
-        Entry { terms: terms_of(&["focus.built_in_hint", "focus.duplicate_to_edit"]), element }
+        Entry { terms: terms_of(&[hint, "focus.duplicate_to_edit"]), element }
     }
 
     /// A built-in preset's font, in its own face.
@@ -854,7 +919,7 @@ impl SettingsPage {
         let def = paper();
         let mut out = Vec::new();
         if disabled {
-            out.push(Self::built_in_note(c, &pid, cx));
+            out.push(Self::read_only_note(c, &p, cx));
         }
         let name_control = match &name {
             Some(name) => {
@@ -868,6 +933,14 @@ impl SettingsPage {
         });
         out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, text.as_ref(), cx));
         out.push(Self::preset_colour(c, "focus.paper_colour", "ppaper", &p, Colour::Paper, sheet.as_ref(), cx));
+        out.push(Self::frame_choice(c, &p, disabled, cx));
+        if p.frame != FrameStyle::Plain {
+            let trim = fields.map(|e| e.trim.clone());
+            out.push(Self::preset_colour(c, "focus.trim", "ptrim", &p, Colour::Trim, trim.as_ref(), cx));
+            out.push(Self::preset_toggle(c, "focus.ruled", "pruled", &pid, p.ruled, false, disabled, cx, |p, v| {
+                p.ruled = v
+            }));
+        }
         out.extend(self.backdrop_entries(c, &p, disabled, cx));
         groups.push(Group::titled("focus.appearance", std::mem::take(&mut out)));
 
@@ -1008,7 +1081,7 @@ impl SettingsPage {
             }
             (Backdrop::Color(v), None) => colour_value(c, "pbackdrop", *v).into_any_element(),
             (Backdrop::Image { file, .. }, _) => {
-                let path = presets::backdrop_file(presets::images_dir(cx).as_deref(), file);
+                let path = presets::preview_file(presets::images_dir(cx).as_deref(), file);
                 let id = pid.clone();
                 div()
                     .flex()
@@ -1051,7 +1124,7 @@ impl SettingsPage {
             terms,
             element: div().flex().flex_col().child(row).children(error).into_any_element(),
         }];
-        let Backdrop::Image { fit, dim, blur, .. } = p.backdrop else { return out };
+        let Backdrop::Image { fit, position, dim, blur, .. } = p.backdrop else { return out };
         let fits = vec![
             (Fit::Cover, lang.t("focus.fit_cover")),
             (Fit::Contain, lang.t("focus.fit_contain")),
@@ -1062,6 +1135,30 @@ impl SettingsPage {
                 *fit = v;
             }
         }));
+        if fit == Fit::Cover {
+            for (axis, key, id) in [(0, "focus.position_x", "pimgx"), (1, "focus.position_y", "pimgy")] {
+                out.push(Self::preset_stepper(
+                    c,
+                    key,
+                    id,
+                    &pid,
+                    format!("{}%", position[axis]),
+                    position[axis] != 50,
+                    disabled,
+                    cx,
+                    move |p, d| {
+                        if let Backdrop::Image { position, .. } = &mut p.backdrop {
+                            position[axis] = (i32::from(position[axis]) + 5 * d).clamp(0, 100) as u8;
+                        }
+                    },
+                    move |p| {
+                        if let Backdrop::Image { position, .. } = &mut p.backdrop {
+                            position[axis] = 50;
+                        }
+                    },
+                ));
+            }
+        }
         out.push(Self::preset_stepper(
             c,
             "focus.image_dim",

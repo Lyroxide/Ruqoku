@@ -2,7 +2,7 @@
 
 use gpui_kit::{Hsla, rgb};
 
-use ruqoku_core::focus::{Backdrop, Dimming, FocusPreset};
+use ruqoku_core::focus::{Backdrop, Dimming, FocusPreset, FrameStyle};
 use ruqoku_core::font::FamilyId;
 
 /// How much of the ink is left on dimmed text.
@@ -27,6 +27,9 @@ pub struct Look {
     /// Whether the paper is a sheet on its backdrop. Paper over a backdrop
     /// of its own colour is the whole screen instead, with no edges to draw.
     pub sheet: bool,
+    /// A framed page's host paints the paper, including the toolbar area.
+    pub frame_trim: Option<u32>,
+    pub ruled: bool,
     /// Typewriter scrolling, in place of the setting.
     pub typewriter: bool,
     pub dimming: Dimming,
@@ -45,6 +48,8 @@ impl From<&FocusPreset> for Look {
             line_length: u32::from(p.paper_width),
             margin: p.margin,
             sheet: p.paper_opacity < 100 || p.backdrop != Backdrop::Color(p.paper),
+            frame_trim: (p.frame != FrameStyle::Plain).then_some(p.trim),
+            ruled: p.frame != FrameStyle::Plain && p.ruled,
             typewriter: p.typewriter,
             dimming: p.dimming,
         }

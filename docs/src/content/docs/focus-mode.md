@@ -23,7 +23,7 @@ The window returns to the size it had. Commands that bring back the tree or the 
 
 ## Use the bar
 
-Move the pointer to the bottom edge of the screen to bring up the bar. It stays while the pointer moves and fades two seconds after it stops.
+Move the pointer to the bottom edge of the screen to bring up the bar. With a manuscript frame, the bar sits inside the lower edge of the frame. You can also move the pointer there to reveal it. The text stays in place. The bar stays while the pointer moves and fades two seconds after it stops.
 
 To reach the bar from the keyboard, run **Focus mode: show the bar** from the command palette (**Ctrl+Shift+P**). Press **Tab** to move through its controls, and **Esc** to go back to the text.
 
@@ -48,18 +48,22 @@ Outside focus mode, choose **View > Toggle typewriter scrolling**, or turn on **
 
 ## Choose a preset
 
-Four presets come with Ruqoku. They can't be changed, but you can duplicate one and change the copy.
+Two presets come with Ruqoku. They can't be changed or deleted, but you can duplicate one and change the copy.
 
 | Preset | Page |
 |---|---|
 | **Paper** | Dark ink on cream, with the cream filling the whole screen. |
 | **Night** | Light grey ink on a dark page, on a darker backdrop. |
-| **Terminal** | Green text on black, set in BIZ UDGothic. |
-| **Mist** | Dark ink on a pale page that lets a blurred misty picture show through. |
 
-All four set 40 characters to a line, with margins of 3 characters, and dim nothing.
+Both set 40 characters to a line, with margins of 3 characters, and dim nothing. If a saved default is no longer available, focus mode opens with Paper.
 
 Your default preset is the one focus mode opens with. Set it from the bar's **Appearance** menu, or with **Make default** in **Settings > Focus mode**. Presets belong to the app, not to a project, so the same ones are there in every project.
+
+### Local collections
+
+Cards marked **Collection** are originals installed on this computer. Choose **Duplicate to edit** to make your own version. Deleting a copy leaves the original and its picture in place.
+
+To install a local collection, quit Ruqoku and put its `collection` folder inside `focus` in the [settings folder](../settings/). The folder holds `presets.toml`, the pictures it names and, optionally, a `previews` folder with smaller pictures of the same names. Keep these files together when moving the collection. Your own presets are stored separately in `focus/presets.toml`.
 
 ## Make your own preset
 
@@ -84,13 +88,19 @@ Each setting has a reset button that returns it to Paper's value.
 | **Name** | The name in the list and in the bar's menu. |
 | **Text colour** | The colour of the text. |
 | **Paper colour** | The colour of the page under the text. |
+| **Manuscript frame** | Choose a centred frame for the text and bar, or **None** for the original page and floating bar. |
+| **Frame and caret colour** | The accent for the frame, its controls and the text cursor. |
+| **Ruled lines** | Draw faint rules along the text. They follow the line spacing, zoom and writing direction. |
 | **Backdrop** | What surrounds the page: a **Colour**, or an **Image**. |
 
-For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copies it into its settings folder, so moving or deleting the original doesn't affect the preset. Three more settings then appear:
+The last two frame settings appear only when you choose a frame. For a visual novel look, choose an image, then lower the paper's **Opacity** until you can see the scene behind the writing. The frame fits the screen in both vertical and horizontal writing.
+
+For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copies it into its settings folder, so moving or deleting the original doesn't affect the preset. These settings then appear:
 
 | Setting | What it does |
 |---|---|
 | **Fit** | **Cover** fills the screen and crops the picture. **Contain** shows all of the picture. **Tile** repeats it. |
+| **Horizontal position**, **Vertical position** | With **Cover**, choose which part stays in view when the picture is cropped. 50% centres it. For a low horizon on a wide screen, raise **Vertical position** towards 100% to keep the bottom in view. |
 | **Darken** | Darkens the picture, from 0% to 100%. |
 | **Blur** | Blurs the picture, from 0 to 100 pixels. |
 
@@ -102,7 +112,7 @@ For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copi
 | **Opacity** | How much the page hides the backdrop, from 0% to 100%. |
 | **Margins** | The page beside the text on each side, from 0 to 10 characters. |
 
-When the opacity is 100% and the backdrop is the paper colour, the page fills the whole screen, as in Paper. Otherwise the page is a sheet on the backdrop.
+Without a frame, when the opacity is 100% and the backdrop is the paper colour, the page fills the whole screen, as in Paper. Otherwise the page is a sheet on the backdrop.
 
 ### Text
 

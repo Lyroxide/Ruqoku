@@ -1,6 +1,7 @@
 //! Focus-mode appearance presets.
 //!
-//! Four presets are built in. The user's own are kept in `focus/presets.toml`
+//! Alongside the built-ins, `focus/collection/presets.toml` can supply a
+//! read-only local collection. The user's own are kept in `focus/presets.toml`
 //! in the configuration folder, beside the backdrop images copied there:
 //!
 //! ```toml
@@ -15,6 +16,7 @@
 //! [preset.backdrop.image]
 //! file = "lamp.jpg"
 //! fit = "cover"
+//! position = [50, 80]
 //! blur = 12.0
 //! ```
 //!
@@ -57,6 +59,27 @@ pub enum Fit {
     Tile,
 }
 
+fn centred() -> [u8; 2] {
+    [50, 50]
+}
+
+/// The frame around the manuscript and its controls. Plain keeps the
+/// original edge-to-edge paper and floating toolbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameStyle {
+    #[default]
+    Plain,
+    Celestial,
+    Washi,
+    Lattice,
+    Signal,
+    Blossom,
+    Hairline,
+    Lantern,
+    Veil,
+}
+
 /// What surrounds the paper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +91,10 @@ pub enum Backdrop {
         file: String,
         #[serde(default)]
         fit: Fit,
+        /// Cover aligns this percentage of the picture with the same
+        /// percentage of the screen, horizontally then vertically.
+        #[serde(default = "centred")]
+        position: [u8; 2],
         #[serde(default)]
         dim: f32,
         #[serde(default)]
@@ -93,6 +120,10 @@ pub struct FocusPreset {
     pub text: u32,
     #[serde(with = "hex")]
     pub paper: u32,
+    pub frame: FrameStyle,
+    #[serde(with = "hex")]
+    pub trim: u32,
+    pub ruled: bool,
     pub backdrop: Backdrop,
     /// Characters per line.
     pub paper_width: u16,
@@ -127,7 +158,8 @@ impl FocusPreset {
         self.margin = finite_in(self.margin, MARGIN, 3.0);
         self.size = self.size.map(|s| finite_in(s, (10.0, 48.0), 18.0));
         self.line_spacing = self.line_spacing.map(|s| finite_in(s, (1.5, 3.0), 1.8));
-        if let Backdrop::Image { dim, blur, .. } = &mut self.backdrop {
+        if let Backdrop::Image { position, dim, blur, .. } = &mut self.backdrop {
+            *position = position.map(|v| v.min(100));
             *dim = finite_in(*dim, (0.0, 1.0), 0.0);
             *blur = finite_in(*blur, BLUR, 0.0);
         }
@@ -143,8 +175,6 @@ impl FocusPreset {
         let key = match self.id.as_str() {
             "paper" => "focus.paper",
             "night" => "focus.night",
-            "terminal" => "focus.terminal",
-            "mist" => "focus.mist",
             _ => return self.name.clone(),
         };
         lang.t(key)
@@ -157,6 +187,9 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
         name: String::new(),
         text,
         paper,
+        frame: FrameStyle::Plain,
+        trim: 0xB54A32,
+        ruled: false,
         backdrop,
         paper_width: 40,
         paper_opacity: 100,
@@ -169,26 +202,12 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
     }
 }
 
-/// The built-in presets: 紙 Paper, 夜 Night, 端末 Terminal and 霞 Mist,
-/// whose backdrop ships with the application.
-pub static BUILT_IN: LazyLock<[FocusPreset; 4]> = LazyLock::new(|| {
+/// The built-in presets: 紙 Paper and 夜 Night.
+pub static BUILT_IN: LazyLock<[FocusPreset; 2]> = LazyLock::new(|| {
     [
         // Paper is cream from edge to edge: the column floats on it unframed.
         built_in(PAPER, 0x2A2622, 0xF7F3E8, Backdrop::Color(0xF7F3E8)),
         built_in("night", 0xD4D0C8, 0x17181B, Backdrop::Color(0x0B0C0E)),
-        FocusPreset {
-            font: Some(FamilyId::Bundled("biz-udgothic".into())),
-            ..built_in("terminal", 0x4BE37A, 0x000000, Backdrop::Color(0x000000))
-        },
-        FocusPreset {
-            paper_opacity: 72,
-            ..built_in(
-                "mist",
-                0x23272E,
-                0xF5F7FA,
-                Backdrop::Image { file: "mist.jpg".into(), fit: Fit::Cover, dim: 0.0, blur: 24.0 },
-            )
-        },
     ]
 });
 
@@ -215,9 +234,10 @@ struct File<'a> {
     preset: &'a [FocusPreset],
 }
 
-/// The built-in presets, then the user's.
+/// Only the user's presets are ever written back, changed or removed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FocusPresets {
+    collection: Vec<FocusPreset>,
     user: Vec<FocusPreset>,
 }
 
@@ -230,6 +250,18 @@ impl FocusPresets {
             let _ = out.add(p);
         }
         out
+    }
+
+    /// A bad collection must not stop the writer saving their own presets.
+    /// An existing personal preset wins an id clash with an installed pack.
+    pub fn load_dir(dir: &Path) -> (Self, Option<PresetsError>) {
+        let (mut presets, error) = Self::load_from(&dir.join("presets.toml"));
+        let (collection, problem) = Self::load_from(&dir.join("collection/presets.toml"));
+        if let Some(problem) = problem {
+            tracing::warn!(error = %problem, "some local focus presets could not be loaded");
+        }
+        presets.collection = collection.user.into_iter().filter(|p| presets.get(&p.id).is_none()).collect();
+        (presets, error)
     }
 
     fn add(&mut self, p: FocusPreset) -> Result<(), String> {
@@ -287,7 +319,11 @@ impl FocusPresets {
     }
 
     pub fn all(&self) -> impl Iterator<Item = &FocusPreset> {
-        BUILT_IN.iter().chain(&self.user)
+        BUILT_IN.iter().chain(&self.collection).chain(&self.user)
+    }
+
+    pub fn is_editable(&self, id: &str) -> bool {
+        self.user.iter().any(|p| p.id == id)
     }
 
     pub fn get(&self, id: &str) -> Option<&FocusPreset> {
@@ -335,8 +371,7 @@ impl FocusPresets {
     }
 
     /// Changes the user's preset `id`, kept within range and under its id.
-    /// A built-in preset cannot be changed: false then, or when
-    /// there is no such preset.
+    /// False for a protected original or an unknown id.
     pub fn update(&mut self, id: &str, f: impl FnOnce(&mut FocusPreset)) -> bool {
         let Some(p) = self.user.iter_mut().find(|p| p.id == id) else { return false };
         f(p);
@@ -344,7 +379,7 @@ impl FocusPresets {
         true
     }
 
-    /// Removes the user's preset `id`; a built-in one stays.
+    /// Removes the user's preset `id`; protected originals stay.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.user.len();
         self.user.retain(|p| p.id != id);
@@ -477,19 +512,16 @@ mod tests {
     fn the_built_in_presets() {
         let ps = FocusPresets::default();
         let ids: Vec<&str> = ps.all().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["paper", "night", "terminal", "mist"]);
+        assert_eq!(ids, ["paper", "night"]);
         let names: Vec<String> = ps.all().map(|p| p.display_name(Lang::Ja)).collect();
-        assert_eq!(names, ["紙", "夜", "端末", "霞"]);
+        assert_eq!(names, ["紙", "夜"]);
         let lum = |c: u32| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF);
         let paper = ps.resolve("paper");
         assert!(lum(paper.text) < 150 && lum(paper.paper) > 650, "dark ink on cream");
         let night = ps.resolve("night");
         assert!(lum(night.text) > 550 && lum(night.paper) < 100, "soft white on near-black");
-        let terminal = ps.resolve("terminal");
-        assert_eq!(terminal.paper, 0);
-        assert!(terminal.text >> 8 & 0xFF > 2 * (terminal.text >> 16 & 0xFF), "green on black");
-        let mist = ps.resolve("mist");
-        assert!(matches!(&mist.backdrop, Backdrop::Image { blur, .. } if *blur > 0.0), "a blurred image");
+        assert_eq!(ps.resolve("terminal"), paper);
+        assert_eq!(ps.resolve("mist"), paper);
         for p in ps.all() {
             assert!(p.typewriter, "{}: typewriter scrolling is on by default", p.id);
             assert_eq!(p.clone().sanitized(), *p, "{} is within range", p.id);
@@ -510,7 +542,13 @@ mod tests {
             name: "夕方".into(),
             text: 0xE8E2D6,
             paper: 0x2B2622,
-            backdrop: Backdrop::Image { file: "lamp.jpg".into(), fit: Fit::Tile, dim: 0.25, blur: 12.0 },
+            backdrop: Backdrop::Image {
+                file: "lamp.jpg".into(),
+                fit: Fit::Tile,
+                position: [10, 90],
+                dim: 0.25,
+                blur: 12.0,
+            },
             paper_width: 36,
             paper_opacity: 80,
             margin: 3.0,
@@ -519,6 +557,9 @@ mod tests {
             line_spacing: Some(2.0),
             typewriter: false,
             dimming: Dimming::Sentence,
+            frame: FrameStyle::Lattice,
+            trim: 0xE4D9AA,
+            ruled: true,
         };
         let plain = FocusPreset { id: "plain".into(), name: "Plain".into(), ..FocusPreset::default() };
         let ps = FocusPresets::new(vec![mine.clone(), plain.clone()]);
@@ -632,6 +673,54 @@ mod tests {
     }
 
     #[test]
+    fn local_originals_are_read_only_and_copies_share_the_artwork() {
+        let d = tempfile::TempDir::new().unwrap();
+        let dir = d.path();
+        let pack = dir.join("collection");
+        std::fs::create_dir(&pack).unwrap();
+        let file = keep_image(&pack, b"photo", "jpg").unwrap();
+        let original =
+            FocusPreset { name: "Grove".into(), frame: FrameStyle::Lattice, ruled: true, ..with_image("grove", &file) };
+        let contents = FocusPresets::new(vec![original.clone()]).to_toml().unwrap();
+        std::fs::write(pack.join("presets.toml"), &contents).unwrap();
+        let (mut ps, err) = FocusPresets::load_dir(dir);
+        assert!(err.is_none());
+        assert_eq!(ps.get("grove"), Some(&original));
+        assert!(!ps.is_editable("grove"));
+        assert!(!ps.update("grove", |p| p.ruled = false));
+        assert!(!ps.remove("grove"));
+
+        let id = ps.duplicate("grove", Lang::En).unwrap();
+        assert!(ps.is_editable(&id));
+        assert!(ps.update(&id, |p| p.trim = 0xC0FFEE));
+        let path = dir.join("presets.toml");
+        std::fs::write(&path, ps.to_toml().unwrap()).unwrap();
+        let (mut back, err) = FocusPresets::load_dir(dir);
+        assert!(err.is_none());
+        assert_eq!(back, ps);
+        assert_eq!(back.user().len(), 1);
+        assert_eq!(back.resolve(&id).backdrop, original.backdrop);
+        assert!(back.remove(&id));
+        assert!(back.unused_images(&ps).is_empty());
+        assert_eq!(back.resolve("grove"), &original);
+        assert_eq!(std::fs::read_to_string(pack.join("presets.toml")).unwrap(), contents);
+    }
+
+    #[test]
+    fn a_broken_collection_cannot_block_or_replace_personal_presets() {
+        let d = tempfile::TempDir::new().unwrap();
+        let pack = d.path().join("collection");
+        std::fs::create_dir(&pack).unwrap();
+        std::fs::write(d.path().join("presets.toml"), "[[preset]]\nid='shared'\nname='Mine'").unwrap();
+        std::fs::write(pack.join("presets.toml"), "[[preset]]\nid='shared'\n[[preset]]\nid='bad'\nframe='?'").unwrap();
+        let (ps, err) = FocusPresets::load_dir(d.path());
+        assert!(err.is_none());
+        assert_eq!(ps.resolve("shared").name, "Mine");
+        assert!(ps.is_editable("shared"));
+        assert_eq!(ps.all().count(), BUILT_IN.len() + 1);
+    }
+
+    #[test]
     fn an_image_is_kept_once_under_a_name_from_its_content() {
         let d = tempfile::TempDir::new().unwrap();
         let dir = d.path().join("focus");
@@ -649,7 +738,7 @@ mod tests {
     }
 
     fn with_image(id: &str, file: &str) -> FocusPreset {
-        let backdrop = Backdrop::Image { file: file.into(), fit: Fit::Cover, dim: 0.0, blur: 0.0 };
+        let backdrop = Backdrop::Image { file: file.into(), fit: Fit::Cover, position: centred(), dim: 0.0, blur: 0.0 };
         FocusPreset { id: id.into(), backdrop, ..FocusPreset::default() }
     }
 

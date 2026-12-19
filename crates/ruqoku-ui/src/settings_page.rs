@@ -245,6 +245,7 @@ pub struct SettingsPage {
     preset_editor: Option<presets::PresetEditor>,
     preset_error: Option<String>,
     preset_list: FocusHandle,
+    preset_scroll: ScrollHandle,
     /// A sample of writing in the shown preset's look.
     preset_preview: Entity<EditorView>,
     /// The writing mode of the active pane, which a preset's "Same as
@@ -485,6 +486,7 @@ impl SettingsPage {
             preset_editor: None,
             preset_error: None,
             preset_list: cx.focus_handle().tab_stop(true),
+            preset_scroll: ScrollHandle::new(),
             preset_preview: fonts::sample_view(WritingMode::Vertical, window, cx),
             pane_mode: None,
             show_all_system_fonts: false,
@@ -1035,7 +1037,9 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        widgets::button(SharedString::from(format!("{id}-reset")))
+        let selector = format!("{id}-reset");
+        widgets::button(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
             .ghost()
             .large()
             .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))

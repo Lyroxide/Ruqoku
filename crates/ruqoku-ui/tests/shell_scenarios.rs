@@ -9119,23 +9119,106 @@ fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppC
     win.close(cx);
 }
 
+fn local_focus_pack(config: &Path, count: usize) {
+    let dir = config.join("focus/collection");
+    fs::create_dir_all(&dir).unwrap();
+    let mut text = String::new();
+    for i in 0..count {
+        text.push_str(&format!(
+            "[[preset]]\nid='scene-{i}'\nname='Scene {i}'\nframe='lattice'\nruled=true\n\
+             text='#23272E'\npaper='#F5F7FA'\npaper_opacity=72\n[preset.backdrop.image]\nfile='lake.jpg'\n"
+        ));
+    }
+    fs::write(dir.join("presets.toml"), text).unwrap();
+    fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/focus/mist.jpg"), dir.join("lake.jpg")).unwrap();
+}
+
 #[gpui::test]
-fn a_built_in_preset_shows_its_settings_but_cannot_change_them(cx: &mut TestAppContext) {
+fn a_framed_focus_page_keeps_both_directions_clear_of_the_bar(cx: &mut TestAppContext) {
+    use ruqoku_core::targets::{DocumentTarget, SessionTarget};
+    let (f, win) = start(cx);
+    win.project(cx).update(cx, |p, cx| {
+        p.update_targets(cx, |t| t.session = SessionTarget::fixed(100_000));
+        p.command(cx, |s| s.rename(&f.a, &"A long chapter title ".repeat(12))).unwrap();
+        let target = MetaChange::Target(DocumentTarget::new(1_000_000, None));
+        p.command(cx, |s| s.set_meta(std::slice::from_ref(&f.a), target)).unwrap();
+    });
+    let config = tempfile::TempDir::new().unwrap();
+    local_focus_pack(config.path(), 19);
+    let (page, sw) = focus_page(cx, &win, config.path());
+    sw.click_on(cx, "focus-preset-0");
+    sw.press(cx, "end");
+    assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), "scene-18");
+    sw.click_on(cx, "focus-make-default");
+    sw.with(cx, |w, _| w.remove_window());
+    win.with(cx, |w, _| w.activate_window());
+    win.open_item(cx, &f.a);
+    win.press(cx, "end ctrl-shift-enter");
+    let pane = win.pane(cx, 0);
+    let selection = win.selection(cx, 0);
+    let screens = [
+        (1280., 720.), (1366., 768.), (1920., 1080.), (3440., 1440.),
+        (3840., 2160.), (5120., 1440.), (900., 1440.), (800., 600.),
+    ];
+    for (w, h) in screens {
+        cx.simulate_window_resize(win.window, size(px(w), px(h)));
+        win.settle(cx);
+        let sheet = win.bounds_of(cx, "focus-frame");
+        let manuscript = win.bounds_of(cx, "focus-manuscript");
+        assert!((sheet.center().x.as_f32() - w * 0.5).abs() < 1.0);
+        assert!((sheet.center().y.as_f32() - h * 0.5).abs() < 1.0);
+        win.point_at(cx, w * 0.5, sheet.bottom().as_f32() - 12.0);
+        let bar = win.bounds_of(cx, "focus-bar");
+        assert!(bar.top() > manuscript.bottom() && bar.bottom() <= sheet.bottom());
+        assert!(bar.left() >= sheet.left() && bar.right() <= sheet.right());
+        let title = win.bounds_of(cx, "focus-title");
+        let count = win.bounds_of(cx, "focus-target");
+        let session = win.bounds_of(cx, "focus-session");
+        assert!(title.left() >= bar.left() && title.right() < count.left(), "{w}: title and count fit");
+        assert!(count.right() < session.left() && session.right() <= bar.right(), "{w}: both targets fit");
+        let first = win.bounds_of(cx, "focus-mode-v");
+        assert!(session.right() < first.left() || session.bottom() < first.top(), "{w}: controls clear the targets");
+        for button in ["focus-mode-v", "focus-mode-h", "focus-appearance", "focus-exit"] {
+            let b = win.bounds_of(cx, button);
+            assert!(b.left() >= bar.left() && b.right() <= bar.right(), "{w} {button} {b:?} in {bar:?}");
+            assert!(b.top() >= bar.top() && b.bottom() <= bar.bottom(), "{h} {button} {b:?} in {bar:?}");
+        }
+        for (button, want) in [("focus-mode-h", WritingMode::Horizontal), ("focus-mode-v", WritingMode::Vertical)] {
+            win.click_on(cx, button);
+            assert_eq!(mode(cx, &pane), Some(want));
+            assert_eq!(win.selection(cx, 0), selection);
+            assert_eq!(win.bounds_of(cx, "focus-manuscript"), manuscript);
+        }
+    }
+    win.click_on(cx, "focus-exit");
+    assert!(!win.in_focus_mode(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_protected_focus_preset_shows_its_settings_but_cannot_change_them(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::Backdrop;
     let (_f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
+    local_focus_pack(config.path(), 1);
     let (page, sw) = focus_page(cx, &win, config.path());
     gpui_kit::VisualTestContext::from_window(sw.window, cx).simulate_accessibility_activation();
-    page.update(cx, |p, _, cx| p.select_preset("mist", cx)).unwrap();
+    assert!(!sw.shown(cx, "focus-delete"), "built-ins are protected");
+    page.update(cx, |p, _, cx| p.select_preset("scene-0", cx)).unwrap();
     sw.with(cx, frame);
+    assert!(!sw.shown(cx, "focus-delete"), "collection originals are protected");
     assert!(page.read_with(cx, |p, _| p.preset_name_field().is_none()).unwrap(), "no field to type a name in");
-    let rows = ["pname", "ptext", "ppaper", "pbackdrop", "pfit", "pimgdim", "pblur", "pwidth", "popacity", "pmargin"];
-    for row in rows.into_iter().chain(["pfont", "psize", "plsp", "ptypewriter", "pdim"]) {
+    let rows = [
+        "pname", "ptext", "ppaper", "pbackdrop", "pfit", "pimgx", "pimgy", "pimgdim", "pblur", "pwidth", "popacity",
+        "pmargin",
+    ];
+    for row in rows.into_iter().chain(["pfont", "psize", "plsp", "ptypewriter", "pdim", "pframe", "ptrim", "pruled"]) {
         let selector: &'static str = Box::leak(format!("row-{row}").into_boxed_str());
         assert!(sw.shown(cx, selector), "{row} shows the preset's value");
     }
     let json = sw.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
     for value in ["#23272E", "#F5F7FA", "72%", "Same as editor"] {
-        assert!(json.contains(value), "Mist's {value} is shown");
+        assert!(json.contains(value), "the original's {value} is shown");
     }
     // A control's properties in the tree, which offer Click while it can be used.
     let clickable = |json: &str, label: &str| {
@@ -9149,19 +9232,34 @@ fn a_built_in_preset_shows_its_settings_but_cannot_change_them(cx: &mut TestAppC
     }
     assert!(clickable(&json, "Duplicate to edit"));
     sw.click_on(cx, "pwidth-plus");
-    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve("mist").paper_width), 40);
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve("scene-0").paper_width), 40);
     assert!(!sw.shown(cx, "pbackdrop-choose") && !sw.shown(cx, "pwidth-reset"));
-    let changed = cx.update(|cx| ruqoku_ui::focus::update_presets(cx, |p| p.update("mist", |p| p.paper_width = 60)));
+    let changed = cx.update(|cx| ruqoku_ui::focus::update_presets(cx, |p| p.update("scene-0", |p| p.paper_width = 60)));
     assert!(!changed);
     flush_app_files(cx);
     assert!(!config.path().join("focus").join("presets.toml").exists());
 
     sw.click_on(cx, "focus-duplicate-edit");
     let copy = page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
-    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).name.clone()), "Mist copy");
+    assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).name.clone()), "Scene 0 copy");
     assert!(page.read_with(cx, |p, _| p.preset_name_field().is_some()).unwrap());
     sw.click_on(cx, "pwidth-plus");
     assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).paper_width), 41, "a copy can be changed");
+    sw.click_on(cx, "pimgx-minus");
+    sw.click_on(cx, "pimgy-plus");
+    let photo = |cx: &mut TestAppContext, id: &str| {
+        cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(id).backdrop.clone())
+    };
+    assert!(matches!(photo(cx, &copy), Backdrop::Image { position: [45, 55], .. }));
+    assert!(matches!(photo(cx, "scene-0"), Backdrop::Image { position: [50, 50], .. }));
+    sw.click_on(cx, "pimgy-reset");
+    assert!(matches!(photo(cx, &copy), Backdrop::Image { position: [45, 50], .. }));
+    sw.click_on(cx, "focus-delete");
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    flush_app_files(cx);
+    assert!(cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).is_none()));
+    assert!(config.path().join("focus/collection/lake.jpg").is_file());
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
@@ -9184,7 +9282,7 @@ fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
     assert_eq!((p.name.as_str(), p.is_built_in()), ("New preset", false), "shown to edit");
     let field = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().expect("a name to type");
     assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "New preset");
-    assert!(sw.shown(cx, "focus-preset-4") && sw.shown(cx, "focus-delete"), "after the built-in ones");
+    assert!(sw.shown(cx, "focus-preset-2") && sw.shown(cx, "focus-delete"), "after the built-in ones");
     assert_eq!(preview(cx).ink, ruqoku_editor::Look::from(&p).ink, "the preview wears it");
     sw.click_on(cx, "pwidth-plus");
     assert_eq!(preset(cx, &new).paper_width, 41);
@@ -9217,7 +9315,7 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
     let (page, sw) = focus_page(cx, &win, config.path());
-    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("terminal", cx)).unwrap().unwrap();
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().unwrap();
     page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
 
     let photo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/focus/mist.jpg"));
@@ -9361,6 +9459,7 @@ fn a_typed_preset_name_is_kept_when_settings_closes(cx: &mut TestAppContext) {
 fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
+    local_focus_pack(config.path(), 2);
     let (page, sw) = focus_page(cx, &win, config.path());
     let selected = |cx: &mut TestAppContext| page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap();
     let default = |cx: &mut TestAppContext| cx.update(|cx| ruqoku_ui::focus::preset(cx).id.clone());
@@ -9368,19 +9467,19 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     let new = page.update(cx, |p, _, cx| p.new_preset(cx)).unwrap();
     sw.with(cx, frame);
     sw.click_on(cx, "focus-preset-0");
-    // Four presets to a row: the built-in ones, then the new one alone.
+    // The two built-ins and two local presets, then the new one alone.
     let keys = [
         ("right", "night"),
         ("end", new.as_str()),
         ("right", new.as_str()),
         ("up", "paper"),
         ("down", new.as_str()),
-        ("left", "mist"),
-        ("up", "mist"),
+        ("left", "scene-1"),
+        ("up", "scene-1"),
         ("home", "paper"),
         ("right", "night"),
         ("down", new.as_str()),
-        ("home right right", "terminal"),
+        ("home right right", "scene-0"),
     ];
     for (keys, want) in keys {
         sw.press(cx, keys);
@@ -9389,7 +9488,7 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     // Make default stands before the presets.
     sw.with(cx, |w, cx| w.focus_prev(cx));
     sw.press_focused_button(cx);
-    assert_eq!(default(cx), "terminal", "Make default, from the keyboard");
+    assert_eq!(default(cx), "scene-0", "Make default, from the keyboard");
     assert!(sw.shown(cx, "focus-default-reset"));
     sw.click_on(cx, "focus-default-reset");
     assert_eq!(default(cx), "paper", "reset to Paper");

@@ -70,19 +70,29 @@ impl EditorView {
         let s = cfg.settings();
         let ap = s.appearance(self.mode);
         let look = self.look.as_ref();
+        let framed = look.is_some_and(|l| l.frame_trim.is_some());
         // A look's text grows with a screen past 1000 × 1600 px, so a
         // large display holds a page rather than a column in a field of
         // backdrop.
         let screen = |l: &Look| {
             let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-            l.size.unwrap_or(ap.size) * (h / 1000.0).min(w / 1600.0).clamp(1.0, 1.6)
+            let scale = if framed {
+                // The host has already taken the frame and toolbar out of
+                // these bounds. Scale from the remaining writing surface.
+                (w / 1050.0).min(h / 720.0).clamp(0.75, 2.2)
+            } else {
+                (h / 1000.0).min(w / 1600.0).clamp(1.0, 1.6)
+            };
+            l.size.unwrap_or(ap.size) * scale
         };
         let size = (look.map_or(ap.size, screen) * self.zoom).round().max(4.0);
         let family = look.and_then(|l| l.family.as_ref()).unwrap_or(&ap.font);
         let chain = cfg.font_chain(family, 400);
-        let margin = (size * 2.0).max(24.0);
+        let margin = if framed { size } else { (size * 2.0).max(24.0) };
         let pad = look.map_or(0.0, |l| l.margin * size);
         let avail = match self.mode {
+            WritingMode::Horizontal if framed => bounds.size.width.as_f32() - 2.0 * pad,
+            WritingMode::Vertical if framed => bounds.size.height.as_f32() - 2.0 * pad,
             // Beside horizontal lines, margins in proportion to the pane, so
             // the text of a half-width pane still sits on a page rather than
             // running to its edges.
@@ -367,7 +377,7 @@ impl EditorView {
                 (Some(to_hsla(bg)), to_hsla(ink), to_hsla(secondary), to_hsla(ink), palette.is_dark())
             }
         };
-        let accent = settings.accent.rgb();
+        let accent = look.as_ref().and_then(|l| l.frame_trim).unwrap_or_else(|| settings.accent.rgb());
         let multi = self.sources.len() > 1;
         let show_title = if multi { settings.continuous_titles } else { settings.show_title };
         let boundary_line = multi && settings.continuous_boundary == BoundaryStyle::Line;
@@ -493,7 +503,7 @@ impl EditorView {
             }
         };
 
-        let paper = look.as_ref().map(|l| {
+        let paper = look.as_ref().filter(|l| l.frame_trim.is_none()).map(|l| {
             let (i0, i1) = (g.origin_inline - pad, g.origin_inline + g.style.line_length + pad);
             let r = match self.mode {
                 _ if !l.sheet => bounds,
@@ -572,6 +582,10 @@ impl EditorView {
         let scroll = self.scroll;
         let ctx = GlyphCtx { geom: &g, cull, fonts: &fonts, scroll };
         let pitch = g.style.pitch;
+        let vis = self.visible_rows(viewport);
+        if look.as_ref().is_some_and(|l| l.ruled) {
+            self.rule_page(&mut f, &g, vis.clone());
+        }
         if highlight_line
             && self.sel.is_empty()
             && self.focus.is_focused(window)
@@ -583,7 +597,6 @@ impl EditorView {
             band.a = if dark { 0.08 } else { 0.05 };
             f.quads.push((g.rect(-pad, g.style.line_length + pad, mid - half, mid + half, scroll), band));
         }
-        let vis = self.visible_rows(viewport);
         let mut vis_comments: Vec<(usize, Vec<usize>)> = Vec::new();
         for row in vis.clone() {
             let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
@@ -859,6 +872,36 @@ impl EditorView {
             f.caret = Some((r, to_hsla(accent)));
         }
         f
+    }
+
+    /// Align rules to the actual text, not the screen. A continuous
+    /// manuscript can restart the pitch after each differently sized title.
+    fn rule_page(&self, f: &mut Frame, g: &Geom, visible: Range<usize>) {
+        let pitch = g.style.pitch;
+        let top = self.scroll - g.lead;
+        let bottom = top + g.viewport;
+        let overhang = g.style.size * 0.35;
+        let color = Hsla { a: 0.16, ..f.ink };
+        let mut rule = |b: f32| {
+            let rect = g.rect(-overhang, g.style.line_length + overhang, b, b + 1.0, self.scroll);
+            f.quads.push((rect, color));
+        };
+        let mut at = -pitch;
+        while at > top {
+            rule(at);
+            at -= pitch;
+        }
+        for row in visible {
+            if let RowRef::Para(..) = self.rows.locate(row) {
+                let start = self.rows.start(row);
+                let end = if row + 1 == self.rows.len() { bottom } else { start + self.rows.extent(row) };
+                let first = ((top - start) / pitch).ceil().max(1.0);
+                let last = ((bottom.min(end) - start) / pitch).floor();
+                for n in first as usize..=last.max(0.0) as usize {
+                    rule(start + pitch * n as f32);
+                }
+            }
+        }
     }
 }
 
