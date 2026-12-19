@@ -122,6 +122,7 @@ pub enum MetaChange {
     IndentAssist(IndentAssist),
     /// Locks a document's or folder's text, or unlocks it.
     Locked(bool),
+    ModeLock(Option<super::WritingMode>),
     Target(Option<DocumentTarget>),
     Defaults(super::DocumentDefaults),
     /// Gives each item a target of this many characters, keeping its upper
@@ -810,7 +811,7 @@ impl Project {
                     return Err(StoreError::NotText);
                 }
             }
-            if matches!(change, MetaChange::Locked(_)) && !self.is_document(id) {
+            if matches!(change, MetaChange::Locked(_) | MetaChange::ModeLock(_)) && !self.is_document(id) {
                 return Err(StoreError::NotText);
             }
             let it = self.item_mut(id).ok_or(StoreError::NoSuchItem)?;
@@ -838,6 +839,7 @@ impl Project {
                 MetaChange::IncludeInExport(v) => it.include_in_export = v,
                 MetaChange::IndentAssist(v) => it.indent_assist = v,
                 MetaChange::Locked(v) => it.locked = v,
+                MetaChange::ModeLock(mode) => it.mode_lock = mode,
                 MetaChange::Target(t) => it.target = t,
                 MetaChange::TargetChars(n) => {
                     it.target = DocumentTarget::new(n, it.target.and_then(DocumentTarget::max_chars))

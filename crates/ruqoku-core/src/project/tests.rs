@@ -1140,6 +1140,19 @@ fn split_and_its_undo() {
 }
 
 #[test]
+fn writing_direction_lock_round_trips_without_locking_text() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一");
+    let ids = std::slice::from_ref(&a);
+    for lock in [Some(WritingMode::Horizontal), Some(WritingMode::Vertical), None] {
+        p.set_meta(ids, MetaChange::ModeLock(lock)).unwrap();
+        let q = reopen(&p);
+        assert_eq!(q.item(&a).unwrap().mode_lock, lock);
+        assert!(!q.is_locked(&a));
+    }
+}
+
+#[test]
 fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一\n二");

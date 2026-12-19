@@ -167,6 +167,7 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.duplicate", || Box::new(Duplicate)),
     cmd("cmd.convert_item", || Box::new(ConvertItem)),
     cmd("cmd.toggle_lock_document", || Box::new(ToggleLockDocument)),
+    cmd("cmd.toggle_mode_lock", || Box::new(ToggleModeLock)),
     cmd("cmd.tree_trash", || Box::new(TreeTrash)),
 ];
 

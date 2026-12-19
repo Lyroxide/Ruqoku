@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
@@ -1316,6 +1316,12 @@ impl Pane {
     }
 
     fn project_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let PaneContent::Editor { item, editor: Some(editor) } = &self.content {
+            let project = self.project.read(cx).project();
+            let lock = project.item(item).and_then(|it| it.mode_lock);
+            let fallback = self.mode.unwrap_or(project.manifest().default_mode);
+            editor.update(cx, |e, cx| e.set_mode_lock(lock, fallback, cx));
+        }
         {
             let p = self.project.read(cx).project();
             self.history.retain(|e| retain_existing(e, p));
@@ -1553,7 +1559,8 @@ impl Pane {
     }
 
     fn show_editor(&mut self, id: ItemId, model: Entity<DocModel>, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = self.build_editor(vec![model], self.carets.get(&id).copied(), window, cx);
+        let lock = self.project.read(cx).project().item(&id).and_then(|it| it.mode_lock);
+        let editor = self.build_editor(vec![model], lock, self.carets.get(&id).copied(), window, cx);
         self.content = PaneContent::Editor { item: id, editor: Some(editor) };
         self.after_editor_shown(cx);
     }
@@ -1565,7 +1572,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let first = models[0].read(cx).item().clone();
-        let editor = self.build_editor(models, None, window, cx);
+        let editor = self.build_editor(models, None, None, window, cx);
         if let PaneContent::Continuous { item, editor: slot, .. } = &mut self.content {
             *item = Some(first);
             *slot = Some(editor);
@@ -1576,6 +1583,7 @@ impl Pane {
     fn build_editor(
         &mut self,
         models: Vec<Entity<DocModel>>,
+        lock: Option<WritingMode>,
         caret: Option<CaretState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1586,6 +1594,7 @@ impl Pane {
         let names = self.project.read(cx).names().clone();
         let editor = cx.new(|cx| {
             let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom);
+            e.set_mode_lock(lock, mode, cx);
             e.set_look(look, cx);
             e.set_names(names, cx);
             if let Some(c) = caret {
@@ -1867,6 +1876,17 @@ impl Pane {
             e.update(cx, |e, cx| e.set_look(look, cx));
         }
         cx.notify();
+    }
+
+    pub fn toggle_mode_lock(&mut self, cx: &mut Context<Self>) {
+        let PaneContent::Editor { item, editor: Some(editor) } = &self.content else { return };
+        let editor = editor.read(cx);
+        let lock = (!editor.mode_locked()).then_some(editor.mode());
+        if let Err(e) = self.project.update(cx, |p, cx| {
+            p.command(cx, |s| s.set_meta(std::slice::from_ref(item), MetaChange::ModeLock(lock)))
+        }) {
+            self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
+        }
     }
 
     pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
@@ -2510,6 +2530,7 @@ impl Pane {
     fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let tip = lang.t("mode.toggle");
+        let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
         let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
         // Inked only in the active pane, so the accent marks which that is.
         let inked = !(self.can_close && !self.marked);
@@ -2520,6 +2541,7 @@ impl Pane {
             let chosen = m == mode;
             group = group.child(
                 widgets::segment_inked(widgets::button(id).small().px_2(), chosen, inked, cx)
+                    .disabled(locked && !chosen)
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .role(Role::RadioButton)
@@ -3448,7 +3470,19 @@ impl Pane {
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(!narrow, |d| d.child(self.mode_button(mode, cx)).child(header_rule(&chrome(cx), false)))
+                .when(!narrow, |d| d.child(self.mode_button(mode, cx)))
+                .when(!self.is_continuous(), |d| {
+                    d.child(
+                        widgets::bar_icon("mode-lock")
+                            .selected(editor.read(cx).mode_locked())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus(window, cx);
+                                this.toggle_mode_lock(cx);
+                            }))
+                            .icon_key_tip(AssetIcon::Lock, lang.t("cmd.toggle_mode_lock"), "ruqoku::ToggleModeLock", cx),
+                    )
+                })
+                .when(!narrow, |d| d.child(header_rule(&chrome(cx), false)))
                 .when(self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
                     d.child(
                         widgets::bar_icon("print-preview")

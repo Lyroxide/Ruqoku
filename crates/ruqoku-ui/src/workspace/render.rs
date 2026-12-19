@@ -637,6 +637,9 @@ impl Render for Workspace {
                 let items = ws.subject(false, w, cx);
                 ws.convert_items(items, cx);
             }))
+            .on_action(cx.listener(|ws, _: &ToggleModeLock, w, cx| {
+                ws.with_active(w, cx, |p, _, cx| p.toggle_mode_lock(cx))
+            }))
             .on_action(cx.listener(|ws, _: &ToggleLockDocument, w, cx| {
                 let items = ws.subject(false, w, cx);
                 ws.toggle_lock(&items, cx);

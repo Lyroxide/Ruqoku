@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::IconName;
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseMoveEvent, ObjectFit, ParentElement, RenderImage, Role, StatefulInteractiveElement, Styled,
@@ -422,6 +422,7 @@ impl Workspace {
             mode_pair = mode_pair.child(div().rounded_md().when(chosen, |d| d.bg(paper).shadow_sm()).child(
                 widgets::button(id)
                     .custom(if chosen { chosen_style } else { other_style })
+                    .disabled(!chosen && editor.as_ref().is_some_and(|e| e.read(cx).mode_locked()))
                     .label(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .role(Role::RadioButton)

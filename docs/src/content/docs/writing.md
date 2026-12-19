@@ -17,6 +17,8 @@ Switching keeps the caret on the same character. It changes how the text is show
 
 Each pane keeps its own direction, so you can draft horizontally in one pane and read vertically in another. A pane that you haven't switched uses the project's default writing mode. You choose it when you create the project, and you change it in **Settings > Project > Default writing mode**.
 
+To keep one document in a particular direction, open it on its own, choose **縦** or **横**, then click the lock beside those buttons or choose **Document > Lock or unlock writing direction**. The direction stays fixed in every pane, even after reopening the project. Click the lock again to use the pane’s direction. Continuous view still uses one direction for the whole group.
+
 In vertical writing:
 
 - Characters run from top to bottom, and lines run from right to left. The text starts at the right edge.

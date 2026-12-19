@@ -54,6 +54,7 @@ gpui_kit::actions!(
         Duplicate,
         ConvertItem,
         ToggleLockDocument,
+        ToggleModeLock,
         CopyForPosting,
         CopyKakuyomu,
         CopyNarou,

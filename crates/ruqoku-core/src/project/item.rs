@@ -406,6 +406,7 @@ pub struct Item {
     pub indent_assist: IndentAssist,
     /// The text can't change, by the writer's choice, until they unlock it.
     pub locked: bool,
+    pub mode_lock: Option<super::WritingMode>,
     /// A label of the manifest, by ID.
     pub label: Option<String>,
     /// A status of the manifest, by ID.
@@ -449,6 +450,7 @@ impl Item {
             include_in_export: true,
             indent_assist: IndentAssist::Default,
             locked: false,
+            mode_lock: None,
             label: None,
             status: None,
             keywords: Vec::new(),
@@ -506,6 +508,11 @@ impl Item {
         }
         if self.kind.has_text() {
             d["indent_assist"] = value(util::name_of(&self.indent_assist));
+        }
+        if let Some(mode) = self.mode_lock {
+            d["mode_lock"] = value(util::name_of(&mode));
+        } else {
+            d.remove("mode_lock");
         }
         if self.locked {
             d["locked"] = value(true);
@@ -650,6 +657,7 @@ impl Item {
             include_in_export: d.get("include_in_export").and_then(|v| v.as_bool()).unwrap_or(true),
             indent_assist: str_of("indent_assist").as_deref().and_then(util::from_name).unwrap_or_default(),
             locked: d.get("locked").and_then(|v| v.as_bool()).unwrap_or(false),
+            mode_lock: str_of("mode_lock").as_deref().and_then(util::from_name),
             label: str_of("label"),
             status: str_of("status"),
             keywords,

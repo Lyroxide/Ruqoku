@@ -290,6 +290,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::Duplicate", "cmd.duplicate", W, &[]),
     shown("ruqoku::ConvertItem", "cmd.convert_item", W, &[]),
     shown("ruqoku::ToggleLockDocument", "cmd.toggle_lock_document", W, &[]),
+    shown("ruqoku::ToggleModeLock", "cmd.toggle_mode_lock", W, &[]),
     shown("ruqoku::NextWarning", "cmd.next_warning", W, &[]),
     shown("ruqoku::DismissNotices", "cmd.dismiss_notices", W, &[]),
     shown("ruqoku::CopyForPosting", "cmd.copy_for_posting", W, &[(W, Any, "secondary-shift-c")]),

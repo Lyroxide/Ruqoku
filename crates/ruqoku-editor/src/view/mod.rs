@@ -125,6 +125,7 @@ pub struct EditorView {
     aff: Affinity,
     goal: Option<f32>,
     mode: WritingMode,
+    mode_locked: bool,
     zoom: f32,
     scroll: f32,
     autoscroll: Option<By>,
@@ -207,6 +208,7 @@ impl EditorView {
             aff: Affinity::Downstream,
             goal: None,
             mode,
+            mode_locked: false,
             zoom: 1.0,
             scroll: 0.0,
             autoscroll: Some(By::Host),
@@ -660,14 +662,31 @@ impl EditorView {
         }
     }
 
+    pub fn mode_locked(&self) -> bool {
+        self.mode_locked
+    }
+
+    pub fn set_mode_lock(&mut self, lock: Option<WritingMode>, fallback: WritingMode, cx: &mut Context<Self>) {
+        if self.mode_locked != lock.is_some() || lock.is_some_and(|mode| mode != self.mode) {
+            self.mode_locked = lock.is_some();
+            self.apply_mode(lock.unwrap_or(fallback), cx);
+        }
+    }
+
     pub fn set_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
+        if !self.mode_locked && self.mode != mode {
+            self.apply_mode(mode, cx);
+            cx.emit(EditorEvent::ModeChanged(mode));
+        }
+    }
+
+    fn apply_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
             self.goal = None;
             self.autoscroll = Some(By::Host);
-            cx.emit(EditorEvent::ModeChanged(mode));
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {

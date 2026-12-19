@@ -3175,6 +3175,29 @@ fn mode(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<WritingMode> {
 }
 
 #[gpui::test]
+fn writing_direction_lock_follows_only_its_document(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let toggle_lock = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleModeLock), cx));
+        cx.run_until_parked();
+    };
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-t");
+    toggle_lock(cx);
+    win.press(cx, "ctrl-shift-t");
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
+    win.open_item(cx, &f.b);
+    win.press(cx, "ctrl-shift-t");
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Horizontal));
+    win.open_item(cx, &f.a);
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Vertical));
+    toggle_lock(cx);
+    assert_eq!(mode(cx, &pane), Some(WritingMode::Horizontal));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
