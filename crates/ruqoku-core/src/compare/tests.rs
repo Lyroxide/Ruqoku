@@ -1,6 +1,8 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::buffer::Buffer;
+use crate::history::Sequence;
 use crate::{notation, text};
 
 fn compare(before: &str, after: &str) -> Comparison {
@@ -72,6 +74,55 @@ fn the_same_text_has_no_changes() {
     assert_eq!(rows(&c), ["= 吾輩は猫である。", "= ", "= 名前はまだ無い。"]);
     assert_eq!(c.changes(), 0);
     assert_eq!(show(c.inline()), ["吾輩は猫である。", "", "名前はまだ無い。"]);
+}
+
+#[test]
+fn restore_change_keeps_other_edits_and_takes_one_undo_step() {
+    let c = compare(
+        "｜朝《あさ》の光が部屋に差し込み、彼女は《《ゆっくり》》と目を開けた。",
+        "｜朝《あした》の光が部屋に差し込み、彼女は《《ゆっくり》》と瞼を開けた。",
+    );
+    assert_eq!(c.changes(), 2);
+    let mut draft = Buffer::new(c.new().doc.clone(), false, Sequence::new());
+    assert!(c.restore_change(0, &mut draft));
+    let partial = notation::read_document("｜朝《あさ》の光が部屋に差し込み、彼女は《《ゆっくり》》と瞼を開けた。");
+    assert_eq!(draft.doc(), &partial);
+    assert!(!c.restore_change(1, &mut draft), "the old comparison is stale, even for a span-only edit");
+    assert!(diff(&c.old().doc, &partial).restore_change(0, &mut draft));
+    assert_eq!(draft.doc(), &c.old().doc);
+    draft.undo().unwrap();
+    assert_eq!(draft.doc(), &partial);
+    draft.undo().unwrap();
+    assert_eq!(draft.doc(), &c.new().doc);
+    draft.redo().unwrap();
+    assert_eq!(draft.doc(), &partial);
+}
+
+#[test]
+fn restore_change_includes_just_the_right_paragraph_breaks_and_spans() {
+    for (a, b) in [
+        ("そこへ行なった時のことだ。", "そこへ行った時のことだ。"),
+        ("これは《《とても》》大事な話だ。", "これは《《とても大事》》な話だ。"),
+        ("《《朝》》の《《光》》", "《《朝の光》》"),
+        ("初め\n\n中\n最後", "中\n最後"),
+        ("初め\n中\n\n最後", "初め\n中"),
+        ("初め\n\n最後", "初め\n最後"),
+        ("初め\n\n", "初め"),
+        ("初め\n終わり", "初め\n別\n新"),
+        ("｜朝《あさ》\n\n夜", "昼\n夕"),
+        ("", "｜朝《あさ》"),
+    ] {
+        for (before, after) in [(a, b), (b, a)] {
+            let c = compare(before, after);
+            assert_eq!(c.changes(), 1, "{before} to {after}");
+            let mut draft = Buffer::new(c.new().doc.clone(), false, Sequence::new());
+            assert!(!c.restore_change(1, &mut draft));
+            assert!(c.restore_change(0, &mut draft));
+            assert_eq!(draft.doc(), &c.old().doc, "{before} from {after}");
+            draft.undo().unwrap();
+            assert_eq!(draft.doc(), &c.new().doc);
+        }
+    }
 }
 
 #[test]
@@ -455,6 +506,27 @@ fn counted(rows: &[Row]) -> usize {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    #[test]
+    fn restore_change_matches_the_marked_passage((old, new) in revision()) {
+        let c = diff(&old, &new);
+        let mut draft = Buffer::new(new.clone(), false, Sequence::new());
+        for k in 0..c.changes() {
+            let mut expected = c.inline().clone();
+            for m in &mut expected.marks {
+                if m.change == k {
+                    m.kind = match m.kind {
+                        MarkKind::Inserted => MarkKind::Deleted,
+                        MarkKind::Deleted => MarkKind::Inserted,
+                    };
+                }
+            }
+            prop_assert!(c.restore_change(k, &mut draft));
+            prop_assert_eq!(draft.doc(), &without(&expected, MarkKind::Deleted));
+            prop_assert!(draft.undo().is_some());
+            prop_assert_eq!(draft.doc(), &new);
+        }
+    }
 
     #[test]
     fn the_inline_text_holds_both_versions((old, new) in revision()) {

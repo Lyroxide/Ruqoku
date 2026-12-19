@@ -1,5 +1,5 @@
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Disableable, IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Role, Styled, Subscription, Task, Window, div, prelude::*,
@@ -10,16 +10,16 @@ use std::sync::Arc;
 use ruqoku_core::compare::{self, Comparison};
 use ruqoku_core::count;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::{ItemId, ReadError, SnapshotId, SnapshotInfo, WritingMode, display_title};
+use ruqoku_core::project::{Body, ItemId, ReadError, SnapshotId, SnapshotInfo, WritingMode, display_title};
 use ruqoku_core::save_queue::Timing;
 use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::keymap::context::COMPARE;
 use ruqoku_editor::{EditorEvent, EditorView, Translate};
 
-use crate::actions::{NextChange, OtherVersion, PreviousChange, ToggleSideBySide};
+use crate::actions::{NextChange, OtherVersion, PreviousChange, RestoreChange, ToggleSideBySide};
 use crate::diff_view::{DiffView, Labels, Side};
 use crate::inspector::snapshot_title;
-use crate::project::{ProjectEvent, ProjectModel};
+use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
@@ -91,11 +91,22 @@ enum Shown {
 struct Compared {
     comparison: Arc<Comparison>,
     newer_chars: usize,
+    restore: Restore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restore {
+    ReadOnly,
+    Available,
+    Opening(usize),
+    Stale,
+    Applied,
 }
 
 struct Ready {
     diff: Entity<DiffView>,
     net: i64,
+    restore: Restore,
     _sub: Subscription,
 }
 
@@ -123,12 +134,7 @@ impl CompareView {
     ) -> Self {
         let mut subs = Vec::new();
         if versions.newer == Newer::CurrentText {
-            subs.push(cx.subscribe_in(project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
-                if matches!(ev, ProjectEvent::TextChanged(id) if *id == this.item) {
-                    let as_long_as_saving_waits = Timing::default().idle;
-                    this.compare_after(cx.background_executor().timer(as_long_as_saving_waits), window, cx);
-                }
-            }));
+            subs.push(cx.subscribe_in(project, window, Self::draft_event));
         }
         let mut view = CompareView {
             project: project.clone(),
@@ -151,7 +157,41 @@ impl CompareView {
         self
     }
 
+    fn draft_event(
+        &mut self,
+        _: &Entity<ProjectModel>,
+        ev: &ProjectEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(ev, ProjectEvent::TextChanged(id) if *id == self.item) {
+            self.compare_after(cx.background_executor().timer(Timing::default().idle), window, cx);
+            return;
+        }
+        let Shown::Ready(r) = &mut self.shown else { return };
+        let Restore::Opening(k) = r.restore else { return };
+        let error = match ev {
+            ProjectEvent::Loaded(id, error) if *id == self.item => error,
+            ProjectEvent::BatchLoaded(items) => {
+                let Some((_, error)) = items.iter().find(|(id, _)| *id == self.item) else { return };
+                error
+            }
+            _ => return,
+        };
+        r.restore = Restore::Available;
+        if error.is_some() {
+            self.compare_after(Task::ready(()), window, cx);
+        } else if r.diff.read(cx).current_change() == Some(k) {
+            self.restore_change(window, cx);
+        }
+        cx.notify();
+    }
+
     fn compare_after(&mut self, wait: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Shown::Ready(r) = &mut self.shown && r.restore != Restore::Applied {
+            r.restore = Restore::Stale;
+            cx.notify();
+        }
         self._compare = cx.spawn_in(window, async move |this, cx| {
             wait.await;
             let Ok(work) = this.update(cx, |this: &mut Self, cx| this.compare_in_background(cx)) else { return };
@@ -176,7 +216,10 @@ impl CompareView {
     fn compare_in_background(&self, cx: &App) -> Task<Result<Compared, ReadError>> {
         let m = self.project.read(cx);
         let p = m.project();
-        let open = m.open_doc(&self.item).map(|d| d.read(cx).doc().clone());
+        let open = m.open_doc(&self.item).map(|d| {
+            let buffer = d.read(cx).buffer();
+            Body { doc: buffer.doc().clone(), invalid_utf8: buffer.is_read_only() }
+        });
         let (file, snaps) = (p.body_file(&self.item), p.snapshots(&self.item));
         let last = self.diff().map(|d| d.read(cx).comparison().clone());
         let older = self.versions.older.id.clone();
@@ -186,23 +229,24 @@ impl CompareView {
                 Some(last) => last.old().doc.clone(),
                 None => snaps.read(&older)?,
             };
-            let (newer, chars) = match newer {
-                Newer::Snapshot(s) => (snaps.read(&s.id)?, s.chars),
+            let (newer, chars, restore) = match newer {
+                Newer::Snapshot(s) => (snaps.read(&s.id)?, s.chars, Restore::ReadOnly),
                 Newer::CurrentText => {
                     let current = match open {
                         Some(d) => d,
-                        None => file.read()?.doc,
+                        None => file.read()?,
                     };
-                    let chars = count::count_document(&current).no_whitespace;
-                    (current, chars)
+                    let chars = count::count_document(&current.doc).no_whitespace;
+                    let restore = if current.invalid_utf8 { Restore::ReadOnly } else { Restore::Available };
+                    (current.doc, chars, restore)
                 }
             };
-            Ok(Compared { comparison: Arc::new(compare::diff(&older, &newer)), newer_chars: chars })
+            Ok(Compared { comparison: Arc::new(compare::diff(&older, &newer)), newer_chars: chars, restore })
         })
     }
 
     fn show(&mut self, compared: Compared, window: &mut Window, cx: &mut Context<Self>) {
-        let Compared { comparison, newer_chars } = compared;
+        let Compared { comparison, newer_chars, restore } = compared;
         let versions = self.versions.clone();
         let labels = move |lang: Lang| Labels {
             older: named(&versions.older, lang),
@@ -214,7 +258,7 @@ impl CompareView {
         let diff = cx.new(|cx| DiffView::new(comparison, &title, labels, presentation, mode, zoom, window, cx));
         let sub = cx.subscribe(&diff, |this, _, ev: &EditorEvent, cx| this.editor_event(ev, cx));
         let focused = self.focus.is_focused(window);
-        self.shown = Shown::Ready(Ready { diff, net: self.net_against_older(newer_chars), _sub: sub });
+        self.shown = Shown::Ready(Ready { diff, net: self.net_against_older(newer_chars), restore, _sub: sub });
         if focused {
             self.focus_handle(cx).focus(window, cx);
         }
@@ -226,11 +270,13 @@ impl CompareView {
     }
 
     fn replace_keeping_place(&mut self, compared: Compared, cx: &mut Context<Self>) {
-        let Compared { comparison, newer_chars } = compared;
+        let Compared { comparison, newer_chars, restore } = compared;
         let net = self.net_against_older(newer_chars);
         let Shown::Ready(r) = &mut self.shown else { return };
         r.net = net;
-        r.diff.update(cx, |d, cx| d.replace(comparison, cx));
+        let reveal = r.restore == Restore::Applied;
+        r.restore = restore;
+        r.diff.update(cx, |d, cx| d.replace(comparison, reveal, cx));
         cx.notify();
     }
 
@@ -314,6 +360,40 @@ impl CompareView {
         }
     }
 
+    fn restorable_change(&self, cx: &App) -> Option<usize> {
+        let ready = self.ready()?;
+        let k = ready.diff.read(cx).current_change()?;
+        let m = self.project.read(cx);
+        let p = m.project();
+        (ready.restore == Restore::Available
+            && p.is_document(&self.item)
+            && !p.is_locked(&self.item)
+            && !p.queue().conflicts().contains(&p.text_path(&self.item))
+            && m.open_doc(&self.item).is_none_or(|doc| doc.read(cx).buffer().is_editable()))
+            .then_some(k)
+    }
+
+    fn restore_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(k) = self.restorable_change(cx) else { return };
+        let Shown::Ready(r) = &mut self.shown else { return };
+        match self.project.update(cx, |m, cx| m.load_doc(&self.item, cx)) {
+            DocState::Loading => r.restore = Restore::Opening(k),
+            DocState::Ready(doc) => {
+                let comparison = r.diff.read(cx).comparison().clone();
+                let restored = doc.update(cx, |d, cx| {
+                    d.item() == &self.item && d.edit(cx, |buffer| comparison.restore_change(k, buffer)).0
+                });
+                if restored {
+                    // The ordinary edit event schedules the next comparison.
+                    r.restore = Restore::Applied;
+                } else {
+                    self.compare_after(Task::ready(()), window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Restores the snapshot shown as `side`; nothing when that is
     /// the current text.
     pub fn restore(&mut self, side: Side, cx: &mut Context<Self>) {
@@ -328,8 +408,12 @@ impl CompareView {
 }
 
 fn named(s: &SnapshotInfo, lang: Lang) -> String {
-    let when = s.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
-    lang.t_args("compare.snapshot", &[("snapshot", &snapshot_title(s, lang)), ("when", &when)])
+    let title = snapshot_title(s, lang);
+    let Some(when) = s.taken.map(|t| lang.format_timestamp(t)) else { return title };
+    if title.contains(&when) {
+        return title;
+    }
+    lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &when)])
 }
 
 impl Render for CompareView {
@@ -354,6 +438,7 @@ impl Render for CompareView {
             .aria_label(what.clone())
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_3()
@@ -368,6 +453,9 @@ impl Render for CompareView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.step(false, cx)))
+            .when(newer.is_none(), |d| {
+                d.on_action(cx.listener(|this, _: &RestoreChange, window, cx| this.restore_change(window, cx)))
+            })
             .on_action(cx.listener(|this, _: &OtherVersion, window, cx| this.focus_other_version(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSideBySide, window, cx| {
                 let next = match this.presentation {
@@ -400,7 +488,11 @@ impl Render for CompareView {
             }
             Shown::Ready(r) => r,
         };
-        let (n, status) = (r.diff.read(cx).changes(), r.diff.read(cx).status(lang));
+        let n = r.diff.read(cx).changes();
+        let status = match r.restore {
+            Restore::Applied => lang.t("compare.comparing"),
+            _ => r.diff.read(cx).status(lang),
+        };
         let net = match r.net {
             0 => lang.t("compare.same_length"),
             d if d > 0 => format!("+{}", lang.format_chars(d as usize)),
@@ -418,6 +510,17 @@ impl Render for CompareView {
         ];
         let switch = widgets::choices("compare-presentation", presentations, self.presentation, cx, |this, p, w, cx| {
             this.present(p, w, cx)
+        });
+        let restore_change = newer.is_none().then(|| {
+            widgets::button("compare-restore-change")
+                .debug_selector(|| "compare-restore-change".into())
+                .ghost()
+                .small()
+                .icon(Icon::new(gpui_kit::assets::IconName::RotateCcw))
+                .label(lang.t("cmd.restore_change"))
+                .disabled(self.restorable_change(cx).is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.restore_change(window, cx)))
+                .key_tip(lang.t("compare.restore_change_detail"), "ruqoku::RestoreChange", cx)
         });
         let restores = match &newer {
             None => vec![("compare-restore", lang.t("compare.restore"), lang.t("compare.restore_detail"), Side::Older)],
@@ -453,6 +556,7 @@ impl Render for CompareView {
             )
             .child(nav("compare-prev", IconName::ArrowUp, "cmd.previous_change", "ruqoku::PreviousChange", false, cx))
             .child(nav("compare-next", IconName::ArrowDown, "cmd.next_change", "ruqoku::NextChange", true, cx))
+            .children(restore_change)
             .children(restores)
             .child(close);
         let body = div().flex_1().min_h_0().child(r.diff.clone());

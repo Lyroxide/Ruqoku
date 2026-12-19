@@ -100,6 +100,7 @@ gpui_kit::actions!(
         SnapshotAllEpisodes,
         NextChange,
         PreviousChange,
+        RestoreChange,
         OtherVersion,
         ToggleSideBySide,
         QuickOpen,

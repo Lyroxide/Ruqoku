@@ -337,6 +337,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::SnapshotAllEpisodes", "cmd.snapshot_all_episodes", T, &[]),
     shown("ruqoku::NextChange", "cmd.next_change", Scope::Compare, &[(Scope::Compare, Any, "f7")]),
     shown("ruqoku::PreviousChange", "cmd.previous_change", Scope::Compare, &[(Scope::Compare, Any, "shift-f7")]),
+    shown("ruqoku::RestoreChange", "cmd.restore_change", Scope::Compare, &[]),
     shown("ruqoku::OtherVersion", "cmd.other_version", Scope::Compare, &[(Scope::Compare, Any, "f6")]),
     shown("ruqoku::ToggleSideBySide", "cmd.toggle_side_by_side", Scope::Compare, &[]),
     shown("ruqoku::QuickOpen", "cmd.quick_open", W, &[(W, Any, "secondary-p")]),

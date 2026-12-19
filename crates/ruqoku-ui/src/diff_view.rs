@@ -212,7 +212,7 @@ impl DiffView {
 
     /// Shows `comparison` in place of the one shown, at the change nearest
     /// the current one, each text where it was scrolled to.
-    pub fn replace(&mut self, comparison: Arc<Comparison>, cx: &mut Context<Self>) {
+    pub fn replace(&mut self, comparison: Arc<Comparison>, reveal: bool, cx: &mut Context<Self>) {
         let current = match self.current {
             Some(k) => nearest_change(&comparison.old().anchors, self.comparison.old().anchors[k]),
             None => (comparison.changes() > 0).then_some(0),
@@ -221,6 +221,9 @@ impl DiffView {
         for (editor, text) in self.texts() {
             replace_text_keeping_scroll(editor, text, cx);
             editor.update(cx, |e, cx| e.set_current_change(current, cx));
+        }
+        if reveal && let Some(k) = current {
+            self.go_to(k, cx);
         }
         cx.notify();
     }

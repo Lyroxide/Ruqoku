@@ -17,7 +17,10 @@ mod tests;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::buffer::Buffer;
 use crate::doc::{Document, Paragraph, Pos, Span};
+use crate::edit::InsertMode;
+use crate::history::{Selection, StepKind};
 
 /// A paragraph of either document beside the paragraph it is in the other.
 /// The numbers are paragraph indices. Rows are in reading order: each
@@ -83,6 +86,26 @@ pub struct Marked {
     pub anchors: Vec<Pos>,
 }
 
+impl Marked {
+    fn change_range(&self, k: usize) -> Range<Pos> {
+        let start = self.anchors[k];
+        let end = self.marks.partition_point(|mark| mark.change <= k);
+        let Some(last) = self.marks[..end].last().filter(|m| m.change == k) else {
+            return start..start;
+        };
+        match &last.extent {
+            Extent::Range(bytes) => start..Pos::new(last.para, bytes.end),
+            Extent::Paragraph if last.para + 1 < self.doc.len() => start..Pos::new(last.para + 1, 0),
+            // At the end of the document the break belongs before the run.
+            Extent::Paragraph if start.para > 0 => {
+                let prev = start.para - 1;
+                Pos::new(prev, self.doc.para(prev).len())..self.doc.end()
+            }
+            Extent::Paragraph => start..self.doc.end(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Comparison {
     rows: Vec<Row>,
@@ -102,6 +125,18 @@ impl Comparison {
     /// removed and added paragraphs with no other row between them.
     pub fn changes(&self) -> usize {
         self.inline.anchors.len()
+    }
+
+    /// Restores one numbered change as one undo step, only in the draft
+    /// this comparison was made against. A changed reading counts too.
+    pub fn restore_change(&self, k: usize, draft: &mut Buffer) -> bool {
+        if k >= self.changes() || !draft.is_editable() || draft.doc() != &self.new.doc {
+            return false;
+        }
+        let range = self.new.change_range(k);
+        let before = Selection::caret(range.start);
+        let original = self.old.doc.fragment(self.old.change_range(k));
+        draft.replace(StepKind::Command, range, &original, InsertMode::Exact, before).is_some()
     }
 
     /// The older document, with what the newer one lacks marked deleted.

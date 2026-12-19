@@ -19,6 +19,8 @@ pub enum InsertMode {
     /// Pasted structured content. Pasted into a ruby, it joins the base as
     /// plain text; anywhere else it keeps its own spans.
     Paste,
+    /// Keep exactly the fragment's spans, even inside existing emphasis.
+    Exact,
 }
 
 /// A replacement of a contiguous run of paragraphs. Applying it forward turns
@@ -227,7 +229,7 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     let ins_nonempty = ins_len > 0;
     let multi = frag.len() > 1;
 
-    let host: Option<Span> = if same {
+    let host: Option<Span> = if same && mode != InsertMode::Exact {
         pa.spans
             .iter()
             .find(|s| {
@@ -276,7 +278,7 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         match (mode, &host_kind) {
             (InsertMode::Typed, _) => Vec::new(),
             (InsertMode::Paste, Some(SpanKind::Ruby(_))) => Vec::new(),
-            (InsertMode::Paste, _) => p.spans.clone(),
+            (InsertMode::Paste | InsertMode::Exact, _) => p.spans.clone(),
         }
     };
     let host_cover = |p: &Paragraph, own: &[Span]| -> Vec<Range<usize>> {

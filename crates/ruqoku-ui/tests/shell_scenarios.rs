@@ -4738,6 +4738,109 @@ fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn compare_restore_change_leaves_the_others_and_the_undo_history(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    let (f, win) = start_comparing(cx);
+    win.press(cx, "ctrl-end");
+    win.type_text(cx, "終");
+    let doc = win.doc(cx, 0);
+    doc.update(cx, |m, cx| {
+        m.add_comment(Pos::new(0, 6)..Pos::new(0, 9), Kind::REVISION, "丁".into(), cx);
+    });
+    let view = compare_with(cx, &win, &f.a, OLDER);
+    win.press(cx, "f7");
+    win.click_on(cx, "compare-restore-change");
+    win.click_on(cx, "compare-restore-change");
+    let partial = "甲丙丁\n戊己庚\n辛壬癸丑寅終";
+    assert_eq!(text(cx, &doc), partial, "only the middle change, even on a double click");
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), current_change(v, cx))), (Some(2), Some(1)));
+    toggle_side_by_side(cx, &win);
+    assert_eq!(version_text(cx, &view, Side::Newer), partial);
+    assert_eq!(carets(cx, &view), [(2, "辛壬癸".len()); 2]);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::RestoreChange), cx));
+    wait(cx, &win, still());
+    assert_eq!(text(cx, &doc), "甲丙丁\n戊己庚\n辛壬癸");
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    assert_eq!(view.read_with(cx, |v, cx| (changes(v, cx), current_change(v, cx))), (Some(0), None));
+    assert_eq!(text(cx, &doc), OLDER);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments()[0].start), Pos::new(0, 9));
+    close_compare(cx, &win, &view);
+    win.press(cx, "ctrl-z ctrl-z");
+    assert_eq!(text(cx, &doc), partial);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments()[0].start), Pos::new(0, 6));
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), format!("{NEWER}終"));
+    win.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), NEWER, "undo still reaches the edit before comparing");
+    assert!(!auto_snapshots(cx, &win, &f.a).iter().any(|s| s.0 == Some(Reason::Restore)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_opens_the_closed_draft_not_the_inline_text(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
+    cx.run_until_parked();
+    let view = compare_with(cx, &win, &f.a, "一二");
+    assert!(win.project(cx).read_with(cx, |m, _| m.open_doc(&f.a).is_none()));
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "一二\n");
+    close_compare(cx, &win, &view);
+    win.press(cx, "ctrl-z");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_cannot_replace_invalid_utf8(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a);
+    fs::write(&path, [0xff, b'a']).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()));
+    let view = compare_with(cx, &win, &f.a, "一二");
+    win.click_on(cx, "compare-restore-change");
+    wait(cx, &win, still());
+    flush(cx, &win);
+    assert_eq!(view.read_with(cx, |v, cx| changes(v, cx)), Some(1));
+    assert_eq!(fs::read(path).unwrap(), [0xff, b'a']);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn compare_restore_change_refuses_stale_locked_and_conflicting_drafts(cx: &mut TestAppContext) {
+    let (f, win, _view) = comparing_beside(cx, OLDER, NEWER);
+    let doc = win.doc(cx, 1);
+    win.focus_pane(cx, 1);
+    win.press(cx, "ctrl-home");
+    win.type_text(cx, "続");
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    wait(cx, &win, still());
+    doc.update(cx, |d, cx| d.set_locked(true, cx));
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    doc.update(cx, |d, cx| d.set_locked(false, cx));
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "外の版\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    flush(cx, &win);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path]);
+    win.click_on(cx, "compare-restore-change");
+    assert_eq!(text(cx, &doc), format!("続{NEWER}"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let snap = win.project(cx).read_with(cx, |m, _| {
@@ -5221,6 +5324,7 @@ fn either_snapshot_compared_is_restored_from_the_header(cx: &mut TestAppContext)
     win.click_on(cx, "snap-row-2");
     win.ctrl_click_on(cx, "snap-row-1");
     compare_selected(cx, &win);
+    assert!(!win.shown(cx, "compare-restore-change"), "neither side is the draft");
     win.click_on(cx, "compare-restore-older");
     assert!(shown_compare(cx, &win).is_none(), "the pane shows the document again");
     let doc = win.doc(cx, 0);
