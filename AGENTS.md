@@ -40,7 +40,7 @@ In Claude Code, `.claude/hooks/cargo-guard.py` enforces rules 4 and 5. Other age
 
 Tests can't show layout, vertical text or how an interaction feels. Finish any change a user can see by trying it in the app: launch it, use the path you changed, and read a screenshot of the result. If you couldn't, say why in your report. "The tests pass" doesn't mean the change works.
 
-`scripts/app` runs `target/debug/ruqoku` with its settings and state in a scratch folder. It opens the window silently at 1520 by 990 on Hyprland's hidden `special:ruqoku-test` workspace. Leave that workspace hidden and use the PID-targeted keys and window-only screenshots below. `scripts/bench-app.py` uses the same launch and capture path. Both refuse to launch on a visible workspace, including when overriding `RUQOKU_TRY_WORKSPACE`. The app driver refuses a binary older than the sources, so run `cargo test --workspace` first.
+`scripts/app` runs `target/debug/ruqoku` with its settings and state in a scratch folder. It opens the window silently at 1520 by 990 on Hyprland's hidden `special:ruqoku-test` workspace. Both drivers pin the window to the widest monitor after rotation and scaling, regardless of focus. Never switch monitor focus or shrink the window to work around a clipped capture. Leave that workspace hidden and use the PID-targeted keys and window-only screenshots below. `scripts/bench-app.py` uses the same launch and capture path. Both refuse to launch on a visible workspace, including when overriding `RUQOKU_TRY_WORKSPACE`. The app driver refuses a binary older than the sources, so run `cargo test --workspace` first.
 
 ```sh
 scripts/app start                # the sample project: an episode with ruby and emphasis, and a 100,000-character 長編

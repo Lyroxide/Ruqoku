@@ -33,7 +33,8 @@ usage: scripts/app <command>
                              sample project
 
 The app opens silently on Hyprland's hidden special:ruqoku-test workspace
-(RUQOKU_TRY_WORKSPACE) and floats at ${SIZE/x/ by } (RUQOKU_TRY_SIZE). start
+(RUQOKU_TRY_WORKSPACE) on the widest monitor, regardless of focus.
+It floats at ${SIZE/x/ by } (RUQOKU_TRY_SIZE). start
 refuses a binary older than the sources unless given --stale: run
 cargo test --workspace first, which links it.
 EOF

@@ -33,7 +33,7 @@ def shot(pid: int, path: Path) -> None:
     subprocess.run([*capture, path], check=True)
 
 
-def check_workspace(workspace: str) -> None:
+def launch_monitor(workspace: str) -> dict:
     if not re.fullmatch(r"[1-9][0-9]*|(?:special|name):[\w.-]+", workspace):
         sys.exit(f"Expected a workspace number, name:NAME or special:NAME, got {workspace!r}")
     monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"]))
@@ -41,13 +41,23 @@ def check_workspace(workspace: str) -> None:
         for ws in (monitor["activeWorkspace"], monitor["specialWorkspace"]):
             if workspace in (ws["address"], str(ws.get("id"))) or workspace.removeprefix("name:") == ws["name"]:
                 sys.exit(f"Refusing to launch on visible workspace {workspace}")
+    if not monitors:
+        sys.exit("No active Hyprland monitor")
+
+    def logical_size(monitor: dict) -> tuple[float, float]:
+        width, height = monitor["width"], monitor["height"]
+        if monitor["transform"] % 2:
+            width, height = height, width
+        return width / monitor["scale"], height / monitor["scale"]
+
+    return max(monitors, key=logical_size)
 
 
 def launch(
     run_dir: Path, binary: Path, project: Path | None, workspace: str,
     *, size: str | None = None, documents: Path | None = None,
 ) -> int:
-    check_workspace(workspace)
+    monitor = launch_monitor(workspace)
     run_dir = run_dir.resolve()
     # Hyprland runs this command in its own environment. Pass only the
     # scratch app settings, and exec in place so its PID-based rules apply.
@@ -62,6 +72,7 @@ def launch(
     if project:
         args.append(str(project.resolve()))
     rules = f'workspace = "{workspace} silent", no_initial_focus = true, suppress_event = "activate activatefocus"'
+    rules += f', monitor = {json.dumps(monitor["name"])}'
     if size:
         width, height = map(int, size.split("x"))
         rules += f", float = true, size = {{ {width}, {height} }}"
@@ -76,6 +87,8 @@ def launch(
                 actual = window["workspace"]
                 if workspace not in (actual["address"], str(actual.get("id"))):
                     sys.exit(f"Expected workspace {workspace}, got {actual['address']}")
+                if window["monitor"] != monitor["id"]:
+                    sys.exit(f"Expected monitor {monitor['name']} ({monitor['id']}), got {window['monitor']}")
                 return pid
             time.sleep(0.05)
         sys.exit("No Ruqoku window appeared within 30 seconds")
