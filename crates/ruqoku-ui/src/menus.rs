@@ -80,6 +80,7 @@ const FILE_ITEMS: &[Entry] = &[
     cmd("cmd.import_text_files", || Box::new(ImportTextFiles)),
     cmd("cmd.import_image", || Box::new(ImportImage)),
     cmd("cmd.link_image", || Box::new(LinkImage)),
+    cmd("cmd.import_pdf", || Box::new(ImportPdf)),
     cmd("cmd.add_web_page", || Box::new(AddWebPage)),
     cmd("cmd.print_preview", || Box::new(PrintPreview)),
     cmd("cmd.export", || Box::new(Export)),

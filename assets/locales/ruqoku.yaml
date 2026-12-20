@@ -379,7 +379,7 @@ tree.trashed: {en: "Moved to the trash", ja: "ごみ箱に移動しました"}
 tree.error.no_item: {en: "The item no longer exists", ja: "項目が見つかりません"}
 tree.error.root: {en: "Top-level folders cannot be moved or deleted", ja: "最上位のフォルダは移動も削除もできません"}
 tree.error.fixed_root: {en: "Manuscript, Research and Trash cannot be renamed", ja: "原稿・資料・ごみ箱の名前は変更できません"}
-tree.error.cannot_hold: {en: "Images and web pages cannot hold other items", ja: "画像やウェブページの中には項目を置けません"}
+tree.error.cannot_hold: {en: "Images, PDFs and web pages cannot hold other items", ja: "画像、PDF、ウェブページの中には項目を置けません"}
 tree.error.into_itself: {en: "An item cannot be moved into itself", ja: "項目をそれ自身の中には移動できません"}
 tree.error.manuscript_kind: {en: "Only documents and folders can go in the Manuscript", ja: "原稿に置けるのは文書とフォルダだけです"}
 tree.error.in_trash: {en: "Items in the trash must be restored first", ja: "ごみ箱の中の項目は、先に元に戻してください"}
@@ -390,7 +390,7 @@ tree.error.not_siblings: {en: "Only documents at the same level can be merged", 
 tree.error.nothing_to_merge: {en: "There is no next document to merge with", ja: "結合する次の文書がありません"}
 tree.error.not_text: {en: "This item has no text", ja: "この項目には本文がありません"}
 tree.error.text_unavailable: {en: "A document's text could not be read", ja: "文書の本文を読めませんでした"}
-tree.error.not_duplicable: {en: "Images and web pages cannot be duplicated", ja: "画像やウェブページは複製できません"}
+tree.error.not_duplicable: {en: "Images, PDFs and web pages cannot be duplicated", ja: "画像、PDF、ウェブページは複製できません"}
 tree.error.not_in_trash: {en: "Only items in the trash can be deleted permanently", ja: "完全に削除できるのはごみ箱の中の項目だけです"}
 tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してください"}
 tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
@@ -415,6 +415,20 @@ image.locate_failed: {en: "Could not use {file}: {error}", ja: "{file}を使え�
 image.link_pick: {en: "Link", ja: "リンク"}
 image.not_added: {en: "Could not add {file}: {error}", ja: "{file}を追加できませんでした：{error}"}
 image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
+
+# Research PDFs
+pdf.viewer: {en: "PDF viewer", ja: "PDFビューア"}
+pdf.page: {en: "Page number", ja: "ページ番号"}
+pdf.fit_width: {en: "Fit width", ja: "幅に合わせる"}
+pdf.no_text: {en: "No searchable text", ja: "検索できる文字なし"}
+pdf.missing: {en: "The PDF is missing or cannot be read", ja: "PDFが見つからないか、読み込めません"}
+pdf.redirected: {en: "The PDF is a link, which is not followed", ja: "PDFがリンクのため、たどりません"}
+pdf.too_large: {en: "The PDF is larger than 100 MB", ja: "PDFが 100 MB を超えています"}
+pdf.too_many_pages: {en: "The PDF has more than 5,000 pages", ja: "PDFが5,000ページを超えています"}
+pdf.password: {en: "Ruqoku cannot open a password-protected PDF", ja: "パスワードで保護されたPDFは開けません"}
+pdf.damaged: {en: "Not a readable PDF", ja: "読み込めるPDFではありません"}
+pdf.text_limit: {en: "This PDF contains too much text to search", ja: "このPDFは文字数が多すぎるため検索できません"}
+pdf.page_error: {en: "This page cannot be displayed", ja: "このページは表示できません"}
 
 # Web pages
 webpage.error.network: {en: "The page could not be reached. Check the address and the connection", ja: "ページに接続できませんでした。アドレスと接続を確認してください"}
@@ -822,6 +836,7 @@ book.pictures.one: {en: "{n} illustration", ja: "挿絵{n}点"}
 cmd.import_text_files: {en: "Import text files…", ja: "テキストファイルを読み込む…"}
 cmd.import_image: {en: "Import image…", ja: "画像を読み込む…"}
 cmd.link_image: {en: "Link image instead of copying…", ja: "画像をコピーせずにリンク…"}
+cmd.import_pdf: {en: "Import PDF…", ja: "PDFを読み込む…"}
 cmd.add_web_page: {en: "Add web page…", ja: "ウェブページを追加…"}
 cmd.rotate_image_left: {en: "Rotate image left", ja: "画像を左に回転"}
 cmd.rotate_image_right: {en: "Rotate image right", ja: "画像を右に回転"}
@@ -1028,7 +1043,7 @@ menu.project: {en: "Project", ja: "プロジェクト"}
 menu.window: {en: "Window", ja: "ウィンドウ"}
 menu.help: {en: "Help", ja: "ヘルプ"}
 tree.import_txt_only: {en: "Only .txt files can be imported", ja: "読み込めるのは .txt ファイルだけです"}
-tree.import_files_only: {en: "Only text files and pictures can be added", ja: "追加できるのはテキストファイルと画像だけです"}
+tree.import_files_only: {en: "Only text files, pictures and PDFs can be added", ja: "追加できるのはテキストファイル、画像、PDFだけです"}
 tree.import_failed: {en: "Could not read {file}: {error}", ja: "{file}を読めませんでした：{error}"}
 tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く"}
 tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
@@ -1650,6 +1665,7 @@ collection.field.names: {en: "Names in text", ja: "本文の名前"}
 collection.kind.text: {en: "Document", ja: "文書"}
 collection.kind.folder: {en: "Folder", ja: "フォルダ"}
 collection.kind.image: {en: "Image", ja: "画像"}
+collection.kind.pdf: {en: "PDF", ja: "PDF"}
 collection.kind.webpage: {en: "Web page", ja: "ウェブページ"}
 collection.op.contains: {en: "contains", ja: "含む"}
 collection.op.not_contains: {en: "does not contain", ja: "含まない"}

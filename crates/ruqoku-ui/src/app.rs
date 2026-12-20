@@ -854,6 +854,8 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Bookmark,
         Files,
+        FileStack,
+        UnfoldHorizontal,
         Columns3,
         Grid2x2,
         LayoutFreeform,

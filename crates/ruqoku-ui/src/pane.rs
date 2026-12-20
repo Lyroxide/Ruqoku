@@ -45,8 +45,10 @@ use crate::scale::{self, TypeScale};
 use crate::web_view::WebView;
 use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
+use crate::pdf_view::PdfView;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::{chrome, parse_hex};
+use crate::viewer_find::FindBeyond;
 use crate::widgets::{self, HoverPill, IconButton};
 use gpui_kit::assets::IconName as AssetIcon;
 
@@ -136,8 +138,7 @@ enum PaneContent {
         item: ItemId,
         view: Entity<CompareView>,
     },
-    /// An image or web-page item in its viewer, which stands
-    /// in for the Editor.
+    /// A reference item in its viewer, which stands in for the Editor.
     Viewer {
         item: ItemId,
         view: Viewer,
@@ -149,6 +150,7 @@ enum PaneContent {
 pub enum Viewer {
     Image(Entity<ImageView>),
     Page(Entity<WebView>),
+    Pdf(Entity<PdfView>),
 }
 
 impl Viewer {
@@ -156,6 +158,7 @@ impl Viewer {
         match self {
             Viewer::Image(v) => v.read(cx).focus_handle(cx),
             Viewer::Page(v) => v.read(cx).focus_handle(cx),
+            Viewer::Pdf(v) => v.read(cx).focus_handle(cx),
         }
     }
 
@@ -164,6 +167,7 @@ impl Viewer {
         match self {
             Viewer::Image(v) => v.read(cx).summary(),
             Viewer::Page(v) => v.read(cx).summary(cx),
+            Viewer::Pdf(v) => v.read(cx).summary(),
         }
     }
 
@@ -171,6 +175,7 @@ impl Viewer {
         match self {
             Viewer::Image(v) => v.into_any_element(),
             Viewer::Page(v) => v.into_any_element(),
+            Viewer::Pdf(v) => v.into_any_element(),
         }
     }
 }
@@ -418,6 +423,13 @@ impl Pane {
     pub fn web_view(&self) -> Option<&Entity<WebView>> {
         match &self.content {
             PaneContent::Viewer { view: Viewer::Page(view), .. } => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn pdf_view(&self) -> Option<&Entity<PdfView>> {
+        match &self.content {
+            PaneContent::Viewer { view: Viewer::Pdf(view), .. } => Some(view),
             _ => None,
         }
     }
@@ -776,7 +788,16 @@ impl Pane {
     fn load(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         match self.project.read(cx).project().item(id).map(|it| it.kind) {
             Some(ItemKind::Image) => return self.show_image(id.clone(), cx),
-            Some(ItemKind::Webpage) => return self.show_web_page(id.clone(), window, cx),
+            Some(ItemKind::Webpage) => {
+                let view =
+                    cx.new(|cx| WebView::new(self.project.clone(), self.notices.clone(), id.clone(), window, cx));
+                return self.show_reader(id.clone(), view, Viewer::Page, cx);
+            }
+            Some(ItemKind::Pdf) => {
+                let view =
+                    cx.new(|cx| PdfView::new(self.project.clone(), self.notices.clone(), id.clone(), window, cx));
+                return self.show_reader(id.clone(), view, Viewer::Pdf, cx);
+            }
             _ => {}
         }
         match self.project.update(cx, |p, cx| p.load_doc(id, cx)) {
@@ -802,18 +823,21 @@ impl Pane {
         cx.notify();
     }
 
-    /// Shows a web page in its viewer, in place of the Editor.
-    fn show_web_page(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_reader<V: EventEmitter<FindBeyond> + 'static>(
+        &mut self,
+        id: ItemId,
+        view: Entity<V>,
+        reader: fn(Entity<V>) -> Viewer,
+        cx: &mut Context<Self>,
+    ) {
         self.find = None;
-        let (project, notices) = (self.project.clone(), self.notices.clone());
-        let view = cx.new(|cx| WebView::new(project, notices, id.clone(), window, cx));
         self.content_subs = vec![
             cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe(&view, |_, _, ev: &crate::web_view::FindBeyond, cx| {
+            cx.subscribe(&view, |_, _, ev: &FindBeyond, cx| {
                 cx.emit(PaneEvent::FindBeyond { forward: ev.forward });
             }),
         ];
-        self.content = PaneContent::Viewer { item: id, view: Viewer::Page(view) };
+        self.content = PaneContent::Viewer { item: id, view: reader(view) };
         cx.emit(PaneEvent::Changed);
         cx.notify();
     }
@@ -2356,6 +2380,7 @@ impl Pane {
                 ItemKind::Text => AssetIcon::FileText,
                 ItemKind::Root | ItemKind::Folder => AssetIcon::Folder,
                 ItemKind::Image => AssetIcon::Image,
+                ItemKind::Pdf => AssetIcon::FileStack,
                 ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()),
             };
             Some(path_icon(name).text_color(widgets::item_icon_color(p, it, &c).unwrap_or(c.muted)))
@@ -3365,6 +3390,7 @@ impl Pane {
             PaneContent::Compare { view, .. } => Some(view.entity_id()),
             PaneContent::Viewer { view: Viewer::Image(view), .. } => Some(view.entity_id()),
             PaneContent::Viewer { view: Viewer::Page(view), .. } => Some(view.entity_id()),
+            PaneContent::Viewer { view: Viewer::Pdf(view), .. } => Some(view.entity_id()),
         };
         let remaining = motion::change("pane-view", view, motion::PAGE, window, cx);
         let body = || motion::rise(div().flex_1().min_h_0(), remaining);
@@ -3572,9 +3598,12 @@ impl Pane {
             let title = self.render_title(false, false, window, cx);
             let controls = match &view {
                 Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
+                Viewer::Pdf(v) => v.update(cx, |v, cx| v.header_controls(window, cx)),
                 Viewer::Page(_) => None,
             };
-            let (inline, below) = if narrow { (None, controls.map(tool_row)) } else { (controls, None) };
+            let below_title =
+                narrow || (matches!(view, Viewer::Pdf(_)) && self.bounds().size.width < px(VIEW_NAME_WIDTH));
+            let (inline, below) = if below_title { (None, controls.map(tool_row)) } else { (controls, None) };
             let header = header
                 .child(title)
                 .child(div().flex_none().flex().items_center().gap_2().children(inline).child(menu));

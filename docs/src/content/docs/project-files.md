@@ -41,7 +41,7 @@ To open a project, choose its folder or its `project.ruqoku` file with **File > 
 
 ## Each item's folder
 
-Every item in the tree has a folder in `items/`: documents, folders, pictures, web pages, and **Manuscript**, **Research** and **Trash** themselves. The folder's name is the item's ID, 26 letters and digits that never change. Renaming or moving an item in the tree changes its `item.toml` and nothing else. To find an item's folder, right-click the item in the tree and choose **Show in file manager**.
+Every item in the tree has a folder in `items/`: documents, folders, pictures, PDFs, web pages, and **Manuscript**, **Research** and **Trash** themselves. The folder's name is the item's ID, 26 letters and digits that never change. Renaming or moving an item in the tree changes its `item.toml` and nothing else. To find an item's folder, right-click the item in the tree and choose **Show in file manager**.
 
 | File | What it holds |
 |---|---|
@@ -52,6 +52,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, w
 | `comments.toml` | The document's [notes and illustrations](../writing/): revision notes, foreshadowing, links and picture placements, each with its position, quote, text and timestamp. |
 | `snapshots/` | Snapshots. For each one, `<ID>.txt` holds the text and `<ID>.toml` its title, time, kind and character count. |
 | `asset.png`, `asset.jpg` or another picture file | A picture copied into the project with **File > Import image…**. |
+| `asset.pdf` | The original bytes of a PDF copied into the project with **File > Import PDF…**. |
 | `page.html` and `assets/` | A web page saved for reading offline, and its pictures. |
 
 An empty synopsis or empty notes have no file. A linked picture isn't copied. Its `item.toml` records the full path of the picture on your computer.
@@ -75,7 +76,7 @@ indent_assist = "default"
 chars = 300
 ```
 
-`kind` is `root`, `folder`, `text`, `image` or `webpage`. `parent` and `order` place the item in the tree. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
+`kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item in the tree. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
 
 A folder marked to recognise names has `recognise_names = true`. A name page keeps its names in a `[names]` table:
 

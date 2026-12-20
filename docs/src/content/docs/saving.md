@@ -111,7 +111,7 @@ The repairs exist only in the window until you choose **Save repairs** in the no
 
 | Repair | What happened |
 |---|---|
-| **Unreadable item information; the item was kept in Recovered** | An item's `item.toml` can't be read. The item appears in **Recovered** as a document titled with its folder name, holding its text and the items that were in it. A picture or saved web page comes back as an empty document, and its file stays in the item's folder. |
+| **Unreadable item information; the item was kept in Recovered** | An item's `item.toml` can't be read. The item appears in **Recovered** as a document titled with its folder name, holding its text and the items that were in it. A picture, PDF or saved web page comes back as an empty document, and its file stays in the item's folder. |
 | **collections.toml could not be read, so no collections are shown. Making a collection replaces the file.** | The project's `collections.toml` can't be read. To get the collections back, fix the file and open the project again. |
 | **An item whose folder was missing was moved to Recovered** | The folder the item was in no longer exists. |
 | **An item in a place it cannot be was moved to Recovered** | For example, a picture inside **Manuscript**. |

@@ -3,7 +3,7 @@ title: The project tree
 description: Create, open, move, split, merge and delete the documents and folders of a project in the tree.
 ---
 
-The tree on the left of the window holds every item in your project: documents, folders, pictures and web pages. Its order is the order of your story. This page covers how to create, open, select, move, split, merge, lock and delete items. Press **Ctrl+Shift+L** or choose **View > Show or hide the tree** to show or hide it.
+The tree on the left of the window holds every item in your project: documents, folders, pictures, PDFs and web pages. Its order is the order of your story. This page covers how to create, open, select, move, split, merge, lock and delete items. Press **Ctrl+Shift+L** or choose **View > Show or hide the tree** to show or hide it.
 
 ## Top-level folders hold everything else
 
@@ -12,7 +12,7 @@ Every project has these three folders. Built-in templates use their Japanese nam
 | Folder | What it holds |
 |---|---|
 | **原稿** (Manuscript) | The story itself. Export and **Copy for posting…** read the documents in it, in tree order. Only documents and folders can go here. |
-| **資料** (Research) | Notes, pictures and web pages that are not part of the story. |
+| **資料** (Research) | Notes, pictures, PDFs and web pages that are not part of the story. |
 | **ごみ箱** (Trash) | Items you have deleted. They stay here until you empty the trash. |
 
 A **Web novel** project also has **登場人物** (Characters), **世界観** (World) and **プロット** (Plot) between **原稿** and **資料**. You can rename those three. You can't rename **原稿**, **資料** or **ごみ箱**, and you can't move or delete any top-level folder.
@@ -21,7 +21,7 @@ The small number beside each top-level folder counts its immediate children. A r
 
 A small card at the end of a folder's row means the folder recognises names: the documents under it are name pages, and their names are underlined in your text. See [Names](../names/).
 
-Inside the top-level folders, a folder groups items and a document holds text. A folder can have text of its own, and a document can have documents under it. Pictures and web pages can't hold other items. For pictures and web pages, see [Research](../research/).
+Inside the top-level folders, a folder groups items and a document holds text. A folder can have text of its own, and a document can have documents under it. Pictures, PDFs and web pages can't hold other items. For pictures, PDFs and web pages, see [Research](../research/).
 
 If Ruqoku finds items it can't place when it opens a damaged project, it puts them in a **Recovered** folder inside **Research**. See [Saving and recovery](../saving/).
 
@@ -54,7 +54,7 @@ What you see depends on the item:
 - A document opens in the editor.
 - A document with documents under it opens in the view you last used for it, the editor at first.
 - A folder or top-level folder opens in the view you last used for it, the Continuous view at first.
-- A picture or web page opens in its viewer.
+- A picture, PDF or web page opens in its viewer.
 
 The title of whatever the active pane shows is bold in the tree. If a Continuous view already shows the document you click, the view scrolls to it instead. Turn this off with **Clicking a document in the tree scrolls to it in the continuous view** in [Settings](../settings/).
 
@@ -88,7 +88,7 @@ Drag a row to a new place. A line or a frame shows where it lands.
 
 - Drop on the upper or lower edge of a row to place the item before or after it.
 - Drop on the middle of a folder or document to put the item inside it, at the end.
-- A picture or web page row only takes items before or after it. A top-level folder only takes items inside it.
+- A picture, PDF or web page row only takes items before or after it. A top-level folder only takes items inside it.
 
 If you drag a selected row, every selected item moves with it. Hold the pointer over a closed folder and it opens after a moment. Drag near the top or bottom of the tree to scroll. Drop on **Trash** to delete. To open an item beside your draft instead, drag it onto a pane, as [Panes](../panes/) describes.
 
@@ -114,13 +114,13 @@ Other tree keys:
 
 ### Where items can't go
 
-Ruqoku refuses a move it can't make and tells you why. Only documents and folders can go in **Manuscript**. Pictures and web pages can't hold other items. An item can't go inside itself, and items in the trash can't take new items until you restore them.
+Ruqoku refuses a move it can't make and tells you why. Only documents and folders can go in **Manuscript**. Pictures, PDFs and web pages can't hold other items. An item can't go inside itself, and items in the trash can't take new items until you restore them.
 
 ## Add files from outside
 
-Drop files from your file manager onto a row. Text files become documents in that place, and picture files become pictures. Pictures can't go in **Manuscript**.
+Drop files from your file manager onto a row. Text files become documents in that place. Pictures and PDFs become separate items outside **Manuscript**. A drop directly into **Manuscript** adds only the text files.
 
-Press **Ctrl+V** in the tree to paste what you copied: a picture, files, or web addresses, one per line. Each address becomes a web page. To import text with more control, see [Importing text](../import/). For pictures and web pages, see [Research](../research/).
+Press **Ctrl+V** in the tree to paste what you copied: a picture, files, or web addresses, one per line. Each address becomes a web page. To import text with more control, see [Importing text](../import/). For pictures, PDFs and web pages, see [Research](../research/).
 
 ## The context menu
 
@@ -129,7 +129,7 @@ Right-click a row to see what you can do with it. The menu shows only what appli
 | Item | What it does |
 |---|---|
 | **New document**, **New folder** | Creates an item after this one |
-| **Import image…**, **Link image instead of copying…**, **Add web page…** | Adds a picture or web page, as [Research](../research/) describes |
+| **Import image…**, **Link image instead of copying…**, **Import PDF…**, **Add web page…** | Adds a picture, PDF or web page, as [Research](../research/) describes |
 | **Rename** | Edits the title in place |
 | **Duplicate** | Copies the items, as described below |
 | **Convert to folder**, **Convert to document** | Changes the kind of item |
@@ -153,7 +153,7 @@ Labels, statuses and collections are covered in [Planning](../planning/).
 
 Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "Tomorrow's ticket (copy)". Everything under the item is copied too, with the same titles.
 
-The copies keep the label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures and web pages can't be duplicated.
+The copies keep the label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
 
 ## Change a folder into a document
 

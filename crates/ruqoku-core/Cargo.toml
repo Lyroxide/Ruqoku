@@ -32,6 +32,7 @@ tracing.workspace = true
 libc.workspace = true
 time.workspace = true
 image.workspace = true
+hayro.workspace = true
 zip = { workspace = true, features = ["deflate-flate2"] }
 tempfile.workspace = true
 resvg.workspace = true
@@ -44,6 +45,7 @@ chardetng.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+pdf-writer.workspace = true
 roxmltree.workspace = true
 proptest.workspace = true
 

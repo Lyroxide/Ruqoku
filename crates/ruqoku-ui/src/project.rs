@@ -18,9 +18,9 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
-    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
-    Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
-    display_title,
+    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PdfSource, PlainFile, Project,
+    ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind,
+    WebPageRef, display_title,
 };
 use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -71,8 +71,7 @@ pub enum ProjectEvent {
     /// An image item's picture changed: relinked, undone, or its file changed
     /// outside Ruqoku. Viewers showing it read it again.
     PictureChanged(ItemId),
-    /// A web page's saved copy or address changed: captured, or its files
-    /// changed outside Ruqoku. Viewers showing it read it again.
+    /// A saved web page or PDF changed. Viewers showing it read it again.
     PageChanged(ItemId),
     /// A capture of a web page started.
     Capturing(ItemId),
@@ -194,9 +193,9 @@ pub struct ProjectModel {
     thumbs: HashMap<ItemId, (u64, Thumb)>,
     /// Each image item's picture reference as last seen, to tell when it changes.
     pictures: HashMap<ItemId, Option<ImageRef>>,
-    /// Each web page's `[webpage]` as last seen, to tell when it changes.
+    /// Saved pages as last seen. A PDF always uses the same file name.
     pages: HashMap<ItemId, Option<WebPageRef>>,
-    /// Image and web-page items whose files changed outside Ruqoku, told
+    /// Reference items whose files changed outside Ruqoku, told
     /// once the scan is applied.
     touched: HashSet<ItemId>,
     /// The captures asked for and not ended, each with the flag that
@@ -1033,7 +1032,7 @@ impl ProjectModel {
         Some((self.project.scanner(), batch))
     }
 
-    /// Notes the image and web-page items whose files `batch` says
+    /// Notes the reference items whose files `batch` says
     /// changed: a file in the item's folder other than its texts and
     /// `item.toml`, or a web page's picture in `assets/`, not written by
     /// Ruqoku since the last batch. A linked file outside the project is
@@ -1057,8 +1056,14 @@ impl ProjectModel {
             if seen.noted_since(path, since) {
                 continue;
             }
-            let ours = |id: &ItemId| self.pages.contains_key(id) || (!page_asset && self.pictures.contains_key(id));
-            if let Some(id) = ItemId::parse(folder).filter(ours) {
+            let Some(id) = ItemId::parse(folder) else { continue };
+            let changed = match self.project.item(&id).map(|it| it.kind) {
+                Some(ItemKind::Pdf) => matches!(parts.as_slice(), [_, PdfSource::FILE_NAME]),
+                Some(ItemKind::Webpage) => true,
+                Some(ItemKind::Image) => !page_asset,
+                _ => false,
+            };
+            if changed {
                 self.touched.insert(id);
             }
         }
@@ -2149,7 +2154,11 @@ fn picture_refs(project: &Project) -> HashMap<ItemId, Option<ImageRef>> {
 }
 
 fn page_refs(project: &Project) -> HashMap<ItemId, Option<WebPageRef>> {
-    project.items().filter(|it| it.kind == ItemKind::Webpage).map(|it| (it.id.clone(), it.webpage.clone())).collect()
+    project
+        .items()
+        .filter(|it| matches!(it.kind, ItemKind::Webpage | ItemKind::Pdf))
+        .map(|it| (it.id.clone(), it.webpage.clone()))
+        .collect()
 }
 
 /// The items of `now` that `before` had otherwise.

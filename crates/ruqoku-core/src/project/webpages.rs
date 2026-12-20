@@ -2,10 +2,10 @@
 //! bookmark, taking what a capture made, and reading the saved copy back
 //! with nothing outside the item's own folder loaded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use super::Project;
 use super::commands::{Outcome, Place, StoreError};
@@ -35,7 +35,7 @@ impl WebPageSource {
         Ok(sanitized(&self.page_bytes()?))
     }
 
-    fn page_bytes(&self) -> Result<Vec<u8>, PageError> {
+    pub(super) fn page_bytes(&self) -> Result<Vec<u8>, PageError> {
         let path = self.dir.join(PAGE);
         match self.pending(&path) {
             Some(bytes) => bytes.ok_or(PageError::Missing),
@@ -69,39 +69,8 @@ impl WebPageSource {
     }
 }
 
-fn sanitized(bytes: &[u8]) -> String {
+pub(super) fn sanitized(bytes: &[u8]) -> String {
     web::sanitize_saved_page(&web::decode(bytes, None, None))
-}
-
-/// Reuse the viewer's plain text between keystrokes, never the HTML. Each
-/// lookup still checks the file and pending writes, even for a cache hit.
-pub struct PageTextCache {
-    render: fn(&str) -> Option<String>,
-    texts: Mutex<HashMap<blake3::Hash, Arc<String>>>,
-}
-
-impl PageTextCache {
-    pub fn new(render: fn(&str) -> Option<String>) -> Self {
-        Self { render, texts: Mutex::default() }
-    }
-
-    pub(crate) fn read(&self, page: &WebPageSource) -> Option<Arc<String>> {
-        let bytes = page.page_bytes().ok()?;
-        let key = blake3::hash(&bytes);
-        if let Some(text) = self.texts.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return Some(text.clone());
-        }
-        let markdown = web::markdown(&sanitized(&bytes));
-        let text = Arc::new((self.render)(&markdown.markdown)?);
-        // A sequential scan can cycle through more pages than fit. Keep
-        // the first ones rather than evicting all of them on every query.
-        const MAX_BYTES: usize = 4 * 1024 * 1024;
-        let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
-        if texts.len() < 128 && texts.values().map(|s| s.capacity()).sum::<usize>() + text.capacity() <= MAX_BYTES {
-            texts.insert(key, text.clone());
-        }
-        Some(text)
-    }
 }
 
 /// The pictures an earlier copy left in `assets` that `keep` does not

@@ -12,6 +12,7 @@ mod custom;
 mod images;
 mod item;
 mod manifest;
+mod references;
 mod rescan;
 mod sample;
 mod snapshots;
@@ -42,9 +43,11 @@ pub use item::{
     display_title,
 };
 pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
+pub use references::{NewPdf, NewReference, PageTextCache, PdfSource};
+pub(crate) use references::PageSource;
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
-pub use webpages::{PageTextCache, WebPageSource};
+pub use webpages::WebPageSource;
 pub use crate::targets::{DocumentTarget, ProjectTargets};
 
 use crate::collections::{
@@ -1320,13 +1323,9 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.locked)
     }
 
-    /// Whether a pane can show an item: one with text or children, or an
-    /// image or web page in its viewer, not the trash.
+    /// Every item can open in a pane except the trash root.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
-        *id != self.manifest.trash
-            && self.items.get(id).is_some_and(|it| {
-                it.kind.can_have_children() || matches!(it.kind, ItemKind::Image | ItemKind::Webpage)
-            })
+        *id != self.manifest.trash && self.items.contains_key(id)
     }
 
     /// The indentation assist for a document: on under Manuscript by default.

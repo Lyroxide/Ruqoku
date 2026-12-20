@@ -104,7 +104,9 @@ fn classify(root: &Path, git: Option<&Path>, path: &Path) -> Seen {
         _ => {}
     }
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-    if name.starts_with('.') && name.ends_with(".tmp") {
+    // Atomic writes and journaled operations both stage beside the
+    // target. Only the final path represents a change to an item.
+    if name.starts_with('.') && (name.ends_with(".tmp") || name.ends_with(".next")) {
         return Seen::Ignored;
     }
     Seen::Change
@@ -305,6 +307,9 @@ mod debounce_tests {
         assert_eq!(classify(root, git, Path::new("/p/novel/items/A")), Seen::Change);
         assert_eq!(classify(root, git, Path::new("/p/novel/.ruqoku/lock")), Seen::Ignored);
         assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.text.txt.12.0000abcd.tmp")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.item.toml.rename.next")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.asset.pdf.import.next")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/asset.pdf")), Seen::Change);
         assert_eq!(classify(root, git, Path::new("/p/.git/index.lock")), Seen::Activity);
         assert_eq!(classify(root, None, Path::new("/p/novel/.git/index")), Seen::Activity);
         assert_eq!(classify(root, None, Path::new("/elsewhere")), Seen::Ignored);

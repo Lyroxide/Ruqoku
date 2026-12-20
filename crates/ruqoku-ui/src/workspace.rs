@@ -626,7 +626,7 @@ impl Workspace {
                 self.activated(window, cx);
                 self.save_state(cx);
             }
-            PaneEvent::DroppedFiles(paths) => self.drop_pictures(pane, paths.clone(), window, cx),
+            PaneEvent::DroppedFiles(paths) => self.drop_references(pane, paths.clone(), window, cx),
             PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
             PaneEvent::OpenAlone(id) => {
                 pane.update(cx, |p, cx| {
@@ -869,7 +869,7 @@ impl Workspace {
             Some(ItemKind::Text) if !is_container(p, id) => ViewKind::Editor,
             Some(ItemKind::Text) => self.state.views.get(id).copied().unwrap_or(ViewKind::Editor),
             Some(ItemKind::Folder | ItemKind::Root) => self.state.views.get(id).copied().unwrap_or(ViewKind::Continuous),
-            Some(ItemKind::Image | ItemKind::Webpage) => ViewKind::Editor,
+            Some(kind) if kind.is_reference() => ViewKind::Editor,
             _ => ViewKind::Continuous,
         }
     }

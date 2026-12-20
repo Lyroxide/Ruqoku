@@ -17,7 +17,7 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 - **Planning.** A synopsis and notes for each scene, labels, statuses, keywords and fields of your own, and collections that gather scenes without moving them.
 - **Revision.** Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
 - **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode. You can share manuscript progress on Discord.
-- **Research.** Text notes, images, and web pages saved for offline reading.
+- **Research.** Text notes, images, PDFs and web pages saved for offline reading. Search or copy text while you write in the next pane.
 - **Posting.** Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説, or export plain text.
 - **Private and offline.** No account, no telemetry and no automatic updates. Saving web pages, checking for updates and sharing progress are optional.
 - English and Japanese interface, eight bundled Japanese fonts, and your system's or your own fonts.

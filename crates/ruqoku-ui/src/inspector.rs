@@ -1510,7 +1510,7 @@ impl Inspector {
             })
             // A folder with no text of its own shows only what it holds, so
             // a zero never sits beside the count the status bar shows.
-            .when(!(nested && own == Some(0)), |d| {
+            .when(items.iter().any(|it| it.kind.has_text()) && !(nested && own == Some(0)), |d| {
                 d.child(info("row-chars-own", lang.t("inspector.chars_own"), count(own)))
             })
             .when(nested, |d| d.child(info("row-chars-all", lang.t("inspector.chars_all"), count(all))));
@@ -1807,6 +1807,7 @@ impl Render for Inspector {
         let icon = match self.one().and_then(|id| p.item(id)).map(|it| it.kind) {
             Some(ItemKind::Text) => Icon::new(IconName::FileText),
             Some(ItemKind::Image) => Icon::new(gpui_kit::assets::IconName::Image),
+            Some(ItemKind::Pdf) => Icon::new(gpui_kit::assets::IconName::FileStack),
             Some(ItemKind::Webpage) => Icon::new(gpui_kit::assets::IconName::Globe),
             None => Icon::new(gpui_kit::assets::IconName::Files),
             _ => Icon::new(IconName::Folder),

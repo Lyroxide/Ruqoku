@@ -13,6 +13,7 @@ use super::{InspectSource, PendingReplace, Workspace};
 use crate::finder::FinderKind;
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
+use crate::viewer_find::FindTarget;
 
 #[derive(Default)]
 struct ReplacementPreview {
@@ -27,6 +28,8 @@ impl Workspace {
             pane.update(cx, |p, cx| p.open_find(replace, window, cx));
         } else if let Some(page) = pane.read(cx).web_view().cloned() {
             page.update(cx, |v, cx| v.open_find(window, cx));
+        } else if let Some(pdf) = pane.read(cx).pdf_view().cloned() {
+            pdf.update(cx, |v, cx| v.open_find(window, cx));
         } else if !replace && (pane.read(cx).is_cards() || pane.read(cx).is_outline()) {
             pane.update(cx, |p, cx| p.open_board_filter(window, cx));
         }
@@ -38,6 +41,8 @@ impl Workspace {
             pane.update(cx, |p, cx| p.find_step(forward, window, cx));
         } else if let Some(page) = pane.read(cx).web_view().cloned() {
             page.update(cx, |v, cx| v.find_step(forward, cx));
+        } else if let Some(pdf) = pane.read(cx).pdf_view().cloned() {
+            pdf.update(cx, |v, cx| v.find_step(forward, cx));
         }
     }
 
@@ -133,18 +138,23 @@ impl Workspace {
     ) {
         self.open_in(i, item, false, window, cx);
         let Some(pane) = self.pane_at(i) else { return };
-        if let Some(page) = pane.read(cx).web_view().cloned()
-            && pane.read(cx).shows(item)
-            && hit.field == Field::Text
-        {
-            page.update(cx, |v, cx| v.show_match(query, hit, window, cx));
-        } else if pane.read(cx).shows(item) && pane.read(cx).web_view().is_none() {
-            pane.update(cx, |p, cx| {
-                p.find_linked(query, window, cx);
-                if let Some(r) = text_range(hit) {
-                    p.select_in(item, r, cx);
+        if pane.read(cx).shows(item) {
+            if let Some(page) = pane.read(cx).web_view().cloned() {
+                if hit.field == Field::Text {
+                    page.update(cx, |v, cx| v.show_match(query, hit, window, cx));
                 }
-            });
+            } else if let Some(pdf) = pane.read(cx).pdf_view().cloned() {
+                if hit.field == Field::Text {
+                    pdf.update(cx, |v, cx| v.show_match(query, hit, window, cx));
+                }
+            } else {
+                pane.update(cx, |p, cx| {
+                    p.find_linked(query, window, cx);
+                    if let Some(r) = text_range(hit) {
+                        p.select_in(item, r, cx);
+                    }
+                });
+            }
         }
         let kind = match hit.field {
             Field::Synopsis => Some(TextKind::Synopsis),

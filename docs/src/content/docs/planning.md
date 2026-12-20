@@ -162,7 +162,7 @@ Ruqoku says **Complete every rule before saving** if a rule has no value, and **
 | **Status** | **is**, **is not**, **is empty** | A status |
 | **Keywords** | **includes**, **does not include**, **is empty** | A keyword |
 | **Names in text** | **includes** | A [name page](../names/) |
-| **Kind** | **is**, **is not** | **Document**, **Folder**, **Image** or **Web page** |
+| **Kind** | **is**, **is not** | **Document**, **Folder**, **Image**, **PDF** or **Web page** |
 | **Characters** | **greater than**, **less than** | A number |
 | **Target** | **is set**, **is met**, **is not met** | None |
 | **Created**, **Modified** | **before**, **after**, **within last** | A date, or a number of **days** |

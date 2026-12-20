@@ -317,10 +317,15 @@ impl SearchPanel {
                 }
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| match ev {
-                ProjectEvent::TextChanged(id)
-                | ProjectEvent::PageChanged(id)
-                | ProjectEvent::PlainChanged(id, ..)
-                | ProjectEvent::PlainSaved(id) => this.item_changed(id.clone(), cx),
+                ProjectEvent::PageChanged(id) => {
+                    if let Some(source) = this.project.read(cx).project().pdf_source(id) {
+                        this.pages.invalidate_pdf(&source);
+                    }
+                    this.item_changed(id.clone(), cx);
+                }
+                ProjectEvent::TextChanged(id) | ProjectEvent::PlainChanged(id, ..) | ProjectEvent::PlainSaved(id) => {
+                    this.item_changed(id.clone(), cx)
+                }
                 _ => {}
             }),
             cx.observe(&project, |this: &mut Self, project, cx| {
@@ -434,7 +439,6 @@ impl SearchPanel {
         self.rows = Rows::default();
         self.items.clear();
         self.order.clear();
-        self.pages = Arc::new(PageTextCache::new(rendered_page_text));
         self.searched = None;
         self.pending = None;
         self.current = None;

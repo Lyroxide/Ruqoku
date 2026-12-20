@@ -15,7 +15,7 @@ What the snapshot covers depends on where you are working:
 - In Cards or Outline, it takes a snapshot of each selected card or row.
 - Anywhere else, it takes a snapshot of the document in the active pane.
 
-Folders have text of their own, so they can have snapshots too. Images, web pages and top-level folders can't.
+Folders have text of their own, so they can have snapshots too. Images, PDFs, web pages and top-level folders can't.
 
 ### Take a snapshot of every episode
 
@@ -67,7 +67,7 @@ The list shows the newest snapshot first. Each row has:
 
 Each row has three buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**.
 
-For images, web pages, top-level folders and multiple selections, the inspector shows only **Details**.
+For images, PDFs, web pages, top-level folders and multiple selections, the inspector shows only **Details**.
 
 ## Compare versions
 

@@ -11,8 +11,7 @@ use super::item::{AssetName, ImageRef, ItemId, ItemKind};
 use super::Project;
 use crate::fsx;
 use crate::images::{self, ImageError, ImageFormat, MAX_FILE_BYTES};
-use crate::journal::Operation;
-use crate::save_queue::{Content, Folder, SaveQueue};
+use crate::save_queue::{Folder, SaveQueue};
 
 /// How much of a linked file is read at first to tell its format.
 const HEAD: usize = 64 * 1024;
@@ -20,7 +19,7 @@ const HEAD: usize = 64 * 1024;
 /// A picture to add, checked when made: bytes to copy into the
 /// project, or a file to link.
 pub struct NewImage {
-    title: String,
+    pub(super) title: String,
     source: Source,
 }
 
@@ -63,10 +62,17 @@ impl NewImage {
         Ok(NewImage { title, source: Source::Link(path) })
     }
 
-    fn reference(&self) -> ImageRef {
+    pub(super) fn reference(&self) -> ImageRef {
         match &self.source {
             Source::Copy { format, .. } => ImageRef::File(AssetName::copied(*format)),
             Source::Link(path) => ImageRef::Link(path.clone()),
+        }
+    }
+
+    pub(super) fn into_asset(self) -> Option<(AssetName, Vec<u8>)> {
+        match self.source {
+            Source::Copy { bytes, format } => Some((AssetName::copied(format), bytes)),
+            Source::Link(_) => None,
         }
     }
 }
@@ -255,33 +261,7 @@ impl Project {
     /// them; its subject is the first. Pictures do not belong in the
     /// Manuscript.
     pub fn add_images(&mut self, images: Vec<NewImage>, place: Place) -> Result<Outcome, StoreError> {
-        let (ids, changed) = self.transact(|p| {
-            let mut ids: Vec<ItemId> = Vec::new();
-            for image in &images {
-                let at = match ids.last() {
-                    Some(prev) => Place::After(prev.clone()),
-                    None => place.clone(),
-                };
-                let id = p.create_in(ItemKind::Image, &image.title, &at)?;
-                p.item_mut(&id).ok_or(StoreError::NoSuchItem)?.image = Some(image.reference());
-                ids.push(id);
-            }
-            Ok(ids)
-        })?;
-        let mut op = Operation::journaled(&self.root, "add_images");
-        for (id, _) in &changed.items {
-            self.item_steps(&mut op, id);
-        }
-        for (id, image) in ids.iter().zip(images) {
-            if let Source::Copy { bytes, format } = image.source {
-                let path = self.item_dir(id).join(AssetName::copied(format).as_str());
-                op.write(path, Folder::Item { create: false }, Content::Bytes(Arc::new(bytes)));
-            }
-        }
-        self.queue.run_op(op);
-        let subject = ids.first().cloned();
-        self.record(subject.clone(), changed);
-        Ok(Outcome { subject, items: ids, texts: Vec::new() })
+        self.add_references(images.into_iter().map(super::NewReference::Image).collect(), place)
     }
 
     /// Points an image item at a file outside the project ("Locate…" for a

@@ -116,6 +116,11 @@ def files_of(p):
     if p.get("license_file"):
         named.append(folder / p["license_file"])
     named += sorted(f for f in folder.iterdir() if f.is_file() and FILE_NAMES.match(f.name))
+    # Hayro embeds the standard fonts and CMaps under their own notices.
+    if p["name"] == "hayro-font":
+        named.extend([folder / "assets/README.md", folder / "assets/LICENSE_FOXIT"])
+    if p["name"] == "hayro-cmap":
+        named.append(folder / "assets/LICENSE.txt")
     out, seen = [], set()
     for f in named:
         if f.resolve() in seen or not f.is_file():
@@ -131,6 +136,9 @@ def write(path, packages):
     missing = []
     for p in packages:
         files = files_of(p)
+        # This subcrate's tarball omits the licence at the repository root.
+        if not files and p["name"] == "alloc-stdlib":
+            files = files_of(next(q for q in packages if q["name"] == "alloc-no-stdlib"))
         if not files:
             missing.append(p)
             continue
@@ -143,9 +151,9 @@ def write(path, packages):
         "",
         "Ruqoku is free software under the GNU General Public License, version 3",
         "or later (LICENSE). It is built from the following open-source crates,",
-        "whose licences are reproduced below. The bundled fonts are under the SIL",
-        "Open Font License 1.1; each font's licence is in its folder under",
-        "assets/fonts.",
+        "whose licences are reproduced below, along with notices for the PDF",
+        "reader's fonts and character maps. The fonts in assets/fonts are under",
+        "the SIL Open Font License 1.1; each font's licence is in its folder.",
         "",
         "Crates and their licences:",
         "",

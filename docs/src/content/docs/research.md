@@ -1,6 +1,6 @@
 ---
 title: Research
-description: Keep notes, pictures and saved web pages in Research, apart from the manuscript.
+description: Keep notes, pictures, PDFs and saved web pages in Research, apart from the manuscript.
 ---
 
 Research is the place for material that is not part of the story: notes on a period, maps, photographs, articles from the web. Every project has a **Research** folder at the top of the tree. What you keep there stays in the project but never goes into the text you export.
@@ -11,16 +11,16 @@ Ruqoku treats everything outside the **Manuscript** as material, not story.
 
 - Export writes only items in the Manuscript. A picture in Research appears in a PDF, EPUB or DOCX only where you [insert it as an illustration](../writing/). See [Copying and exporting](../export/).
 - Writing outside the Manuscript counts as **Outside manuscript** in the statistics, not toward the manuscript's total. See [Targets and statistics](../targets/).
-- Images and web pages can't go in **原稿** (Manuscript). Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in **資料** (Research), or in another top-level folder outside the Manuscript, such as **登場人物** (Characters) in a **Web novel** project.
+- Images, PDFs and web pages can't go in **原稿** (Manuscript). Ruqoku says **Only documents and folders can go in the Manuscript** if you try. Put them in **資料** (Research), or in another top-level folder outside the Manuscript, such as **登場人物** (Characters) in a **Web novel** project.
 - New paragraphs in documents outside the Manuscript are not indented. **Settings > Writing** sets this with **Indent new paragraphs (elsewhere)**. See [Settings](../settings/).
 
-Project search looks in Research too, including the text of saved web pages. The saved copy is read-only. To leave Research out, turn off its button in the search panel. See [Find and search](../search/).
+Project search looks in Research too, including text in PDFs and saved web pages. These copies are read-only. To leave Research out, turn off its button in the search panel. See [Find and search](../search/).
 
 ## Write notes
 
 A note is an ordinary document. Select **Research** in the tree and press **Ctrl+N** for a new document, or **Ctrl+Shift+N** for a folder. Notes have everything a manuscript document has: ruby, emphasis, snapshots and the views. See [The project tree](../project-tree/).
 
-Every item, a picture or a web page included, also has a synopsis and notes in the inspector. See [Planning](../planning/).
+Every item, including a picture, PDF or web page, also has a synopsis and notes in the inspector. See [Planning](../planning/).
 
 Keep a page for each character or place in a folder and mark the folder, and their names are underlined wherever they appear in your text. See [Names](../names/).
 
@@ -84,6 +84,23 @@ A picture that can't be shown says why:
 | **Not a picture Ruqoku can show** | The file is not PNG, JPEG, WebP, GIF, BMP or SVG. |
 | **The picture is damaged and cannot be shown** | The file is damaged. |
 
+## Read a PDF beside your draft
+
+Choose **File > Import PDF…** or **Import PDF…** in the tree's right-click menu. Select one or more files on your computer. Ruqoku copies each file into the project, names the item after the file and opens the first PDF. The copy travels with the project and its backups. It doesn't follow changes to the original.
+
+You can also drop PDF files on the tree or a pane, or copy files in your file manager and press **Ctrl+V** in the tree. PDFs go in the same places as pictures. Each file can be up to 100 MB and 5,000 pages. Ruqoku can't open a PDF that needs a password.
+
+Open the PDF in a [second pane](../panes/) to keep your draft in view. Pages fit the width of the pane and scroll from top to bottom.
+
+- Click the arrows or press **Page Up** or **Page Down** to change pages. To jump, type a page number in the header and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
+- Use **Ctrl++** and **Ctrl+-** to zoom. **Fit width** or **Ctrl+0** resets the zoom. Each pane has its own page and zoom while it's open.
+- Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F** to find a passage, **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
+- Record a page number and a quotation in an inspector memo. **Open in system viewer** opens the project copy in your usual PDF app.
+
+Find and copy use the text stored in the PDF. If **取材** ends one line or vertical column and **旅行** starts the next, search for **取材旅行**. Ruqoku joins wrapped lines on the same page, keeping a space between English words. On complex pages the order and spacing can differ from the printed page.
+
+Scans without text still display, but Ruqoku doesn't recognize text in pictures. You can still search the title, synopsis and memos.
+
 ## Save web pages
 
 Ruqoku can save a web page into the project so that you can read it offline. The saved copy holds the article's text and pictures, not the whole site.
@@ -125,7 +142,7 @@ If the capture fails, the notice gives one of these reasons:
 | **The page could not be reached. Check the address and the connection** | No connection could be made. |
 | **The site answered with error** | The site sent an error code, which the message gives. |
 | **The page redirects too many times, or to an address Ruqoku does not open** | The page sent Ruqoku on to other addresses more than five times, or to an address that is not `http` or `https`. |
-| **The address is not a web page** | The address leads to something other than a page, such as a PDF. |
+| **The address is not a web page** | For a PDF, download the file in your browser, then choose **File > Import PDF…**. |
 | **The page took longer than 30 seconds** | The site was too slow. |
 
 ### Read a saved page

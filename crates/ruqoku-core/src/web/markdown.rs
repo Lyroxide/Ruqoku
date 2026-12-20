@@ -5,6 +5,7 @@
 //! blocks on its own, which keeps a long page quick to scroll.
 
 use super::{local_asset, tree};
+use crate::text::is_wide;
 
 /// A saved page, ready for the viewer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -461,15 +462,6 @@ impl Inline {
         let done = std::mem::replace(self, Inline::new(self.mode));
         out.extend(done.finish());
     }
-}
-
-/// Whether a line break next to `c` is dropped rather than shown as a
-/// space: CJK characters and kana, which are written without spaces.
-fn is_wide(c: char) -> bool {
-    matches!(c as u32,
-        0x1100..=0x11FF | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF
-        | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
-        | 0x20000..=0x3FFFD)
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::base::{RangeHighlight, RenderedText, TextView, TextViewState};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
@@ -23,7 +23,6 @@ use gpui_kit::{
 use ruqoku_core::i18n;
 use ruqoku_core::images;
 use ruqoku_core::project::{ItemId, TextKind, WebPageRef, WebPageSource, display_title};
-use ruqoku_core::search::{Hit, Matcher, Query};
 use ruqoku_core::web::{self, PageError, PageMarkdown, WebUrl};
 use ruqoku_editor::Translate;
 use ruqoku_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
@@ -35,6 +34,7 @@ use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
+use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
 use crate::widgets::{self, IconButton};
 
 /// The reading size at 100 %, in logical pixels.
@@ -184,20 +184,6 @@ enum Body {
     Failed(PageError),
 }
 
-/// In-page find.
-struct FindBar {
-    input: Entity<InputState>,
-    /// The query the matches are for.
-    query: String,
-    linked: Option<Query>,
-    pending_hit: Option<(usize, Range<usize>)>,
-    matches: Vec<Range<usize>>,
-    current: Option<usize>,
-    /// The rendered text the matches index.
-    searched: Option<RenderedText>,
-    _subs: Vec<Subscription>,
-}
-
 pub struct WebView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
@@ -221,10 +207,6 @@ impl Focusable for WebView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-pub(crate) struct FindBeyond {
-    pub forward: bool,
 }
 
 impl EventEmitter<FindBeyond> for WebView {}
@@ -499,167 +481,12 @@ impl WebView {
     /// the selected text as the query.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.text().map(|t| t.read(cx).selected_text()).unwrap_or_default();
-        let selected = selected.trim();
-        let phrase = crate::search::selection_query([selected]);
-        let input = self.ensure_find(window, cx);
-        input.update(cx, |s, cx| {
-            if let Some(p) = phrase {
-                s.set_value(p, window, cx);
-            }
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.search(cx);
-        cx.notify();
-    }
-
-    pub fn show_match(&mut self, query: &Query, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.ensure_find(window, cx);
-        input.update(cx, |s, cx| s.set_value(query.text.clone(), window, cx));
-        if let Some(bar) = &mut self.find {
-            bar.linked = Some(query.clone());
-            bar.pending_hit = Some((hit.para, hit.range.clone()));
-            bar.current = None;
-            bar.searched = None;
-        }
-        self.search(cx);
-        cx.notify();
-    }
-
-    fn ensure_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        match &self.find {
-            Some(bar) => bar.input.clone(),
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx));
-                let subs = vec![
-                    widgets::placeholder(&input, "find.placeholder", window, cx),
-                    crate::search::track_history(&self.project, &input, false, cx),
-                    cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
-                        InputEvent::Change => this.search(cx),
-                        InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, cx),
-                        _ => {}
-                    }),
-                ];
-                self.find = Some(FindBar {
-                    input: input.clone(),
-                    query: String::new(),
-                    linked: None,
-                    pending_hit: None,
-                    matches: Vec::new(),
-                    current: None,
-                    searched: None,
-                    _subs: subs,
-                });
-                input
-            }
-        }
-    }
-
-    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bar) = self.find.take() {
-            crate::search::remember(&self.project, &bar.input, false, cx);
-            if let Some(text) = self.text() {
-                text.update(cx, |t, cx| t.clear_range_highlights(cx));
-            }
-        }
-        self.focus.focus(window, cx);
-        cx.notify();
+        self.open_find_with(crate::search::selection_query([selected.trim()]), window, cx);
     }
 
     /// The matches of the query in the shown text, and the current one.
     pub fn matches(&self) -> Option<(&[Range<usize>], Option<usize>)> {
         self.find.as_ref().map(|b| (b.matches.as_slice(), b.current))
-    }
-
-    /// Finds the query in the text as it is shown now.
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let Some(bar) = &mut self.find else { return };
-        let query = bar.input.read(cx).value().to_string();
-        let rendered = match &self.body {
-            Body::Page { text, .. } => Some(text.read(cx).rendered_text()),
-            _ => None,
-        };
-        if query == bar.query && rendered == bar.searched {
-            return;
-        }
-        if bar.linked.as_ref().is_some_and(|q| q.text != query) {
-            bar.linked = None;
-            bar.pending_hit = None;
-        }
-        let local = Query::new(&query);
-        let request = bar.linked.as_ref().unwrap_or(&local);
-        let found = |r: &RenderedText| match Matcher::new(request) {
-            Ok(m) => m.find_in_lines(r.as_str()),
-            Err(_) => Vec::new(),
-        };
-        let matches = rendered.as_ref().map(found).unwrap_or_default();
-        // Wait for the parse, then reveal only the requested location, not
-        // a different occurrence if the saved copy changed in the meantime.
-        bar.current = if let Some((line, range)) = &bar.pending_hit {
-            rendered.as_ref().and_then(|text| {
-                let offset: usize = text.as_str().split('\n').take(*line).map(|s| s.len() + 1).sum();
-                let target = offset + range.start..offset + range.end;
-                matches.iter().position(|r| *r == target)
-            })
-        } else {
-            let index = bar.current.filter(|_| query == bar.query).unwrap_or_default();
-            (!matches.is_empty()).then(|| index.min(matches.len() - 1))
-        };
-        if rendered.as_ref().is_some_and(|text| !text.is_empty()) {
-            bar.pending_hit = None;
-        }
-        bar.query = query;
-        bar.matches = matches;
-        bar.searched = rendered;
-        self.paint_matches(true, cx);
-        cx.notify();
-    }
-
-    /// F3 / Shift+F3, Enter / Shift+Enter in the find bar.
-    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(bar) = &mut self.find else { return };
-        if bar.pending_hit.is_some() {
-            return;
-        }
-        crate::search::remember(&self.project, &bar.input, false, cx);
-        let n = bar.matches.len();
-        if bar.linked.is_some() && bar.current.is_none_or(|i| if forward { i + 1 == n } else { i == 0 }) {
-            cx.emit(FindBeyond { forward });
-            return;
-        }
-        if n == 0 {
-            return;
-        }
-        bar.current = Some(match bar.current {
-            Some(i) if forward => (i + 1) % n,
-            Some(i) => (i + n - 1) % n,
-            None => 0,
-        });
-        self.paint_matches(true, cx);
-        cx.notify();
-    }
-
-    fn paint_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let (Some(bar), Some(text)) = (&self.find, self.text()) else { return };
-        let c = chrome(cx);
-        let (mut all, mut current) = (c.warning, c.warning);
-        all.a = 0.3;
-        current.a = 0.75;
-        let highlights: Vec<RangeHighlight> = bar
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(i, r)| RangeHighlight::new(r.clone(), if Some(i) == bar.current { current } else { all }))
-            .collect();
-        let at = bar.current.and_then(|i| bar.matches.get(i)).cloned();
-        text.update(cx, |t, cx| {
-            if let Err(e) = t.set_range_highlights(highlights, cx) {
-                tracing::warn!(error = ?e, "find matches could not be shown");
-            }
-            if reveal && let Some(at) = at {
-                let _ = t.reveal_range(at, cx);
-            }
-        });
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -743,90 +570,6 @@ impl WebView {
                         ),
                     ),
             )
-    }
-
-    fn render_find(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let bar = self.find.as_ref()?;
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let empty = bar.query.is_empty();
-        let n = bar.matches.len();
-        let status = match bar.current {
-            _ if empty => None,
-            _ if n == 0 => Some((lang.t("find.none"), c.danger)),
-            Some(i) => Some((
-                lang.t_args("find.count", &[("n", &i18n::format_int(i + 1)), ("total", &i18n::format_int(n))]),
-                c.muted,
-            )),
-            None => Some((lang.t_args("find.total", &[("total", &i18n::format_int(n))]), c.muted)),
-        };
-        let nav = |id: &'static str,
-                   icon: gpui_kit::assets::IconName,
-                   tip: &str,
-                   cmd: &str,
-                   forward: bool,
-                   cx: &mut Context<Self>| {
-            widgets::bar_icon(id)
-                .debug_selector(move || id.into())
-                .disabled(n == 0)
-                .on_click(cx.listener(move |this, _, _, cx| this.find_step(forward, cx)))
-                .icon_key_tip(icon, cx.t(tip), cmd, cx)
-        };
-        Some(
-            div()
-                .id("web-find")
-                .debug_selector(|| "web-find".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .border_b_1()
-                .border_color(c.border)
-                .bg(c.bg)
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
-                // The field reports Enter and passes it on; taken here, so
-                // that it is not typed over a selected query.
-                .on_action(|_: &Enter, _, _| {})
-                .child(div().flex_1().min_w_0().max_w(px(360.0)).child(crate::search::history_input(
-                    &self.project,
-                    &bar.input,
-                    crate::search::HistoryField::Query { regex: false },
-                    Input::new(&bar.input),
-                    cx,
-                )))
-                .child(div().flex_none().min_w(px(64.0)).ui_small().when_some(status, |d, (s, color)| {
-                    d.text_color(color).child(widgets::readout("web-find-status", s, n == 0))
-                }))
-                .child(nav(
-                    "web-find-prev",
-                    gpui_kit::assets::IconName::ArrowUp,
-                    "find.previous",
-                    "ruqoku::FindPrevious",
-                    false,
-                    cx,
-                ))
-                .child(nav(
-                    "web-find-next",
-                    gpui_kit::assets::IconName::ArrowDown,
-                    "find.next",
-                    "ruqoku::FindNext",
-                    true,
-                    cx,
-                ))
-                .child(div().flex_1())
-                .child(
-                    crate::widgets::bar_icon("web-find-close")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
-                        .icon_key_tip(
-                            gpui_kit::component::IconName::Close,
-                            cx.t("find.close"),
-                            "ruqoku::CloseFind",
-                            cx,
-                        ),
-                ),
-        )
     }
 
     /// The capture under way, over a copy that stays until it is replaced.
@@ -1027,13 +770,63 @@ fn percent(zoom: f32) -> String {
     format!("{}%", (zoom * 100.0).round() as i32)
 }
 
+impl FindTarget for WebView {
+    fn project(&self) -> &Entity<ProjectModel> {
+        &self.project
+    }
+
+    fn find_mut(&mut self) -> &mut Option<FindBar> {
+        &mut self.find
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.find else { return };
+        let query = bar.request(cx);
+        if let Body::Page { text, .. } = &self.body {
+            let rendered = text.read(cx).rendered_text();
+            bar.set_matches(rendered.as_str(), FindBar::find(&query, rendered.as_str()));
+        } else {
+            bar.set_matches("", Vec::new());
+        }
+        self.paint_matches(cx);
+        cx.notify();
+    }
+
+    fn paint_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.text() else { return };
+        let Some(bar) = &self.find else {
+            text.update(cx, |t, cx| t.clear_range_highlights(cx));
+            return;
+        };
+        let c = chrome(cx);
+        let (mut all, mut current) = (c.warning, c.warning);
+        all.a = 0.3;
+        current.a = 0.75;
+        let highlights: Vec<RangeHighlight> = bar
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(i, r)| RangeHighlight::new(r.clone(), if Some(i) == bar.current { current } else { all }))
+            .collect();
+        let at = bar.current.and_then(|i| bar.matches.get(i)).cloned();
+        text.update(cx, |t, cx| {
+            if let Err(e) = t.set_range_highlights(highlights, cx) {
+                tracing::warn!(error = ?e, "find matches could not be shown");
+            }
+            if let Some(at) = at {
+                let _ = t.reveal_range(at, cx);
+            }
+        });
+    }
+}
+
 impl Render for WebView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
         let capturing = self.project.read(cx).is_capturing(&self.item);
         let header = self.render_header(cx);
-        let find = self.render_find(cx);
+        let find = self.find.as_ref().map(|bar| bar.render(&self.project, None, cx));
         let (banner, body) = match &self.body {
             Body::Page { text, pictures, .. } => {
                 let text = text.clone();

@@ -680,6 +680,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ImportTextFiles, window, cx| ws.import_text_files(window, cx)))
             .on_action(cx.listener(|ws, _: &ImportImage, window, cx| ws.import_images(false, window, cx)))
             .on_action(cx.listener(|ws, _: &LinkImage, window, cx| ws.import_images(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &ImportPdf, window, cx| ws.import_pdfs(window, cx)))
             .on_action(cx.listener(|ws, _: &AddWebPage, window, cx| ws.ask_web_page(window, cx)))
             .on_action(cx.listener(|ws, _: &RotateImageLeft, _, cx| ws.rotate_image(false, cx)))
             .on_action(cx.listener(|ws, _: &RotateImageRight, _, cx| ws.rotate_image(true, cx)))

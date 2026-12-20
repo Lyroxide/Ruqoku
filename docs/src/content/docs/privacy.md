@@ -30,6 +30,8 @@ As with any visit, the site sees your network address and the time of the reques
 
 Reading a saved page makes no request. Its pictures come only from the copy in the project folder.
 
+Reading and searching an imported PDF also work offline. **Open in system viewer** passes the project copy to your computer's PDF app.
+
 ### Check for updates
 
 Ruqoku checks for a new version only when you choose **Check for updates** in **Settings > General**, under **About**. It then makes one request to GitHub, for `https://api.github.com/repos/Lyroxide/Ruqoku/releases/latest`. GitHub answers with the number of the latest release and the address of its page.

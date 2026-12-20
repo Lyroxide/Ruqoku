@@ -18,7 +18,9 @@ use regex::{Regex, RegexBuilder};
 use crate::doc::{Document, Paragraph, Pos, SpanKind};
 use crate::edit::{self, Change};
 use crate::notation;
-use crate::project::{BodyData, BodyFile, ItemId, ItemKind, PageTextCache, PlainFile, Project, ReadError, TextKind};
+use crate::project::{
+    BodyData, BodyFile, ItemId, ItemKind, PageSource, PageTextCache, PlainFile, Project, ReadError, TextKind,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryOptions {
@@ -1115,7 +1117,7 @@ impl Body {
 /// as they are now, the rest to be read from their files, or from what the
 /// save queue is about to write there, on a background thread.
 pub struct TextSource {
-    page: Option<crate::project::WebPageSource>,
+    page: Option<PageSource>,
     id: ItemId,
     title: String,
     keywords: Vec<String>,
@@ -1174,10 +1176,12 @@ impl TextSource {
             false => Vec::new(),
         };
         Some(TextSource {
-            page: if wants(Field::Text) && it.webpage.as_ref().is_some_and(|w| !w.bookmark_only) {
-                p.web_page_source(id)
-            } else {
-                None
+            page: match it.kind {
+                ItemKind::Pdf if wants(Field::Text) => p.pdf_source(id).map(PageSource::Pdf),
+                ItemKind::Webpage if wants(Field::Text) && it.webpage.as_ref().is_some_and(|w| !w.bookmark_only) => {
+                    p.web_page_source(id).map(PageSource::Web)
+                }
+                _ => None,
             },
             id: id.clone(),
             title: it.title.clone(),
@@ -1222,7 +1226,7 @@ impl TextSource {
     }
 
     /// Only searches read page bodies. Replace planning never gets an editable
-    /// document for a web snapshot.
+    /// document for a PDF or web snapshot.
     pub fn search_limited(
         mut self,
         m: &Matcher,

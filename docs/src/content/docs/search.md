@@ -27,7 +27,7 @@ To move between matches, use these keys or the **Previous match** and **Next mat
 
 On macOS, **Command+G** and **Command+Shift+G** also find the next and previous match. **F3** opens the find bar when it is closed.
 
-On a saved web page, **Ctrl+F** finds text in the page. See [Research](../research/). Cards, Outline and pictures have no find bar.
+In a PDF or saved web page, **Ctrl+F** finds text in the open copy. See [Research](../research/). Cards, Outline and pictures have no find bar.
 
 ## Choose the find options
 
@@ -95,7 +95,7 @@ You can also type in the search field in the title bar, which shows **Search** a
 
 Ruqoku searches as you type. The panel has the same option buttons as the find bar, except **Within selection**. Under them are two rows of buttons that set where to look.
 
-- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** includes documents, folders and the body of each saved web page. Page bodies are read-only. Bookmarks have no saved text.
+- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** includes documents, folders, text in PDFs and the body of each saved web page. PDFs and saved web pages are read-only. Bookmarks and scans without embedded text have no body to search.
 - The second row has a button for each top-level folder, such as **Manuscript**, **Research** and **Trash**. All are on at first except **Trash**.
 
 The line under the buttons sums up the search, for example **24 results in 5 items**. It adds **Searching…** while the search runs. If there are more than 10,000 matches, it says **Too many results; showing the first ones**. If a file could not be read, it says how many.
@@ -113,7 +113,7 @@ Click a match to open the item with the match selected. Click an item's row to g
 
 Press **Enter** in the search field for the next result and **Shift+Enter** for the previous one. Going past the last result goes round to the first.
 
-After you open a result, the pane's find bar holds the same search. **F3**, **Enter** in the find field and the next arrow move through the document or saved page, then on to the next item with results. **Shift+F3** goes back the same way.
+After you open a result, the pane's find bar holds the same search. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. **Shift+F3** goes back the same way.
 
 When a match is in a synopsis or notes, the inspector opens on the **Details** tab and shows the match. The results stay up to date as you edit.
 
@@ -145,7 +145,7 @@ The collection is named after the search text and opens in the **Collections** t
 
 A rule-based collection matches with the default options, whatever options the search had. For **Keywords**, it lists the keywords that matched when you saved it. If several fields were on and some top-level folders were off, the folder choice can't be kept. Ruqoku then says **Saved without folder scope because multiple search fields were selected**.
 
-Rule-based collections don't search saved web page bodies. To keep pages that matched only in the body, save the results as a manual collection.
+Rule-based collections don't search the text inside PDFs or saved web pages. To keep items that matched only in the body, save the results as a manual collection.
 
 Clear the search field to see **Rule collections**, including any searches you saved as rules. Click a name to open it in **Collections**.
 

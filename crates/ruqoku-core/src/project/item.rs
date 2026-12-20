@@ -88,6 +88,7 @@ pub enum ItemKind {
     Text,
     Image,
     Webpage,
+    Pdf,
 }
 
 impl ItemKind {
@@ -96,6 +97,9 @@ impl ItemKind {
     }
     pub fn can_have_children(self) -> bool {
         matches!(self, ItemKind::Root | ItemKind::Folder | ItemKind::Text)
+    }
+    pub fn is_reference(self) -> bool {
+        matches!(self, ItemKind::Image | ItemKind::Webpage | ItemKind::Pdf)
     }
 }
 

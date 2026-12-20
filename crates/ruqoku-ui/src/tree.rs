@@ -23,8 +23,8 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
-    DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, Nudge, Outcome, Place, Project, StoreError, TemplateDefault,
-    display_title,
+    DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, NewPdf, NewReference, Nudge, Outcome, Place, Project,
+    StoreError, TemplateDefault, display_title,
 };
 use ruqoku_core::settings::{TreeBadge, TreeLabel};
 use ruqoku_core::targets::TargetStatus;
@@ -73,34 +73,53 @@ pub enum TreeEvent {
 
 pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
 
-/// Pictures to add as image items.
-pub enum Pictures {
-    /// Picture files, copied into the project or linked.
-    Files { paths: Vec<PathBuf>, link: bool },
-    /// A picture's bytes, such as one pasted, copied into the project.
+pub(crate) enum References {
+    Images {
+        paths: Vec<PathBuf>,
+        link: bool,
+    },
+    Pdfs(Vec<PathBuf>),
+    /// Files from a drop or paste, which can mix pictures and PDFs.
+    Files(Vec<PathBuf>),
     Bytes { title: String, bytes: Vec<u8> },
 }
 
 /// Text files read for import, each with its name.
 type ReadTexts = Vec<(String, Result<Vec<import::Imported>, String>)>;
-/// Pictures checked for adding, each with the name a refusal gives it.
-type MadePictures = Vec<(String, Result<NewImage, ImageError>)>;
+type ReadReferences = Vec<(String, Result<NewReference, String>)>;
 
-/// Checks each picture, reading what is copied. Run off the UI thread.
-fn make_pictures(pictures: Pictures) -> MadePictures {
-    match pictures {
-        Pictures::Files { paths, link } => paths
-            .iter()
-            .map(|path| {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (name, NewImage::from_file(path, link))
-            })
-            .collect(),
-        Pictures::Bytes { title, bytes } => {
-            let made = NewImage::copy(&title, bytes);
-            vec![(title, made)]
+/// Verify files off the UI thread. An extension only chooses the reader;
+/// a PDF still has to open successfully before it becomes an item.
+fn read_references(input: References, lang: i18n::Lang) -> ReadReferences {
+    let mixed = matches!(input, References::Files(_));
+    let link = matches!(input, References::Images { link: true, .. });
+    let pdfs = matches!(input, References::Pdfs(_));
+    let paths = match input {
+        References::Images { paths, .. } | References::Pdfs(paths) | References::Files(paths) => paths,
+        References::Bytes { title, bytes } => {
+            let made = NewImage::copy(&title, bytes).map(NewReference::Image).map_err(|e| e.message(lang));
+            return vec![(title, made)];
         }
-    }
+    };
+    paths
+        .iter()
+        .map(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let pdf = pdfs || (mixed && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")));
+            let made = if pdf {
+                NewPdf::from_file(path).map(NewReference::Pdf).map_err(|e| e.message(lang))
+            } else {
+                NewImage::from_file(path, link).map(NewReference::Image).map_err(|e| {
+                    if mixed && e == ImageError::Unsupported {
+                        lang.t("tree.import_files_only")
+                    } else {
+                        e.message(lang)
+                    }
+                })
+            };
+            (name, made)
+        })
+        .collect()
 }
 
 /// Reads text files for import. Run off the UI thread.
@@ -621,7 +640,7 @@ impl TreeView {
         }
     }
 
-    /// Where pictures and web pages added by command or paste go: after the
+    /// Where references added by command or paste go: after the
     /// selected item, or last in a selected root, when an
     /// item of `kind` can go there; otherwise last in Research.
     pub fn reference_place(&self, kind: ItemKind, cx: &App) -> Place {
@@ -857,9 +876,7 @@ impl TreeView {
         }
     }
 
-    /// Files dropped on a row: text files become documents and anything
-    /// else is tried as a picture, both at the drop place. Pictures
-    /// are refused where they cannot go, such as the Manuscript.
+    /// Files dropped on a row: only documents can go in the Manuscript.
     pub fn import_files(&mut self, target: &ItemId, at: DropAt, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.drop = None;
         self.hover = None;
@@ -871,53 +888,50 @@ impl TreeView {
         let Some(place) = p.drop_place(target, at, self.open_rows.contains(target)) else {
             return self.refused(StoreError::CannotHold, cx);
         };
-        let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
-        let refusal = if pictures.is_empty() { None } else { p.check_place(ItemKind::Image, &place).err() };
-        self.bring_in(txt, pictures, place.clone(), refusal.is_none().then_some(place), cx);
+        let (txt, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
+        let refusal = if files.is_empty() { None } else { p.check_place(ItemKind::Image, &place).err() };
+        self.bring_in(txt, files, place.clone(), refusal.is_none().then_some(place), cx);
         if let Some(e) = refusal {
             self.refused(e, cx);
         }
     }
 
     /// Files pasted in the tree: text files go where a new document would,
-    /// and pictures where the picture commands put them.
+    /// and pictures and PDFs where the reference commands put them.
     fn paste_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let (txt, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
-        let (text_place, picture_place) = (self.new_item_place(None, cx), self.reference_place(ItemKind::Image, cx));
-        self.bring_in(txt, pictures, text_place, Some(picture_place), cx);
+        let (txt, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
+        let (text_place, place) = (self.new_item_place(None, cx), self.reference_place(ItemKind::Image, cx));
+        self.bring_in(txt, files, text_place, Some(place), cx);
     }
 
-    /// Imports text files at `text_place` and adds pictures at
-    /// `picture_place`, or after the texts when both go to one place; all
-    /// that was added ends up selected. Without a picture place the
-    /// pictures are left out.
+    /// At a shared destination, references follow the imported documents.
     fn bring_in(
         &mut self,
         txt: Vec<PathBuf>,
-        pictures: Vec<PathBuf>,
+        files: Vec<PathBuf>,
         text_place: Place,
-        picture_place: Option<Place>,
+        reference_place: Option<Place>,
         cx: &mut Context<Self>,
     ) {
-        let pictures = if picture_place.is_some() { pictures } else { Vec::new() };
-        if txt.is_empty() && pictures.is_empty() {
+        let files = if reference_place.is_some() { files } else { Vec::new() };
+        if txt.is_empty() && files.is_empty() {
             return;
         }
         let numbered_title = cx.t("import.numbered_title");
+        let lang = cx.lang();
         let work = cx.background_spawn(async move {
-            (read_texts(txt, numbered_title), make_pictures(Pictures::Files { paths: pictures, link: false }))
+            (read_texts(txt, numbered_title), read_references(References::Files(files), lang))
         });
-        let only = cx.t("tree.import_files_only");
         cx.spawn(async move |this, cx| {
             let (read, made) = work.await;
             let _ = this.update(cx, |t: &mut TreeView, cx| {
                 let mut ids = t.import_read(read, text_place.clone(), cx);
-                if let Some(place) = picture_place {
+                if let Some(place) = reference_place {
                     let place = match ids.last() {
                         Some(last) if place == text_place => Place::After(last.clone()),
                         _ => place,
                     };
-                    ids.extend(t.finish_pictures(made, place, Some(&only), cx));
+                    ids.extend(t.finish_references(made, place, cx));
                 }
                 t.added(&ids, cx);
             });
@@ -925,15 +939,21 @@ impl TreeView {
         .detach();
     }
 
-    /// Adds pictures as image items at `place`: each is checked off
+    /// Adds the references at `place`: each is checked off
     /// the UI thread, a refused one gets a notice naming it, and the rest are
     /// added as one undoable step and selected. The task gives the new items.
-    pub fn add_pictures(&mut self, pictures: Pictures, place: Place, cx: &mut Context<Self>) -> Task<Vec<ItemId>> {
-        let made = cx.background_spawn(async move { make_pictures(pictures) });
+    pub(crate) fn add_references(
+        &mut self,
+        files: References,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<ItemId>> {
+        let lang = cx.lang();
+        let made = cx.background_spawn(async move { read_references(files, lang) });
         cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |t: &mut TreeView, cx| {
-                let ids = t.finish_pictures(made, place, None, cx);
+                let ids = t.finish_references(made, place, cx);
                 t.added(&ids, cx);
                 ids
             })
@@ -941,34 +961,22 @@ impl TreeView {
         })
     }
 
-    /// Adds the pictures that were made. `unsupported` stands in for the
-    /// reason a file that is no picture was refused.
-    fn finish_pictures(
-        &mut self,
-        made: MadePictures,
-        place: Place,
-        unsupported: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Vec<ItemId> {
+    fn finish_references(&mut self, made: ReadReferences, place: Place, cx: &mut Context<Self>) -> Vec<ItemId> {
         let lang = cx.lang();
-        let mut images = Vec::new();
+        let mut files = Vec::new();
         for (file, made) in made {
             match made {
-                Ok(image) => images.push(image),
-                Err(e) => {
-                    let error = match unsupported {
-                        Some(text) if e == ImageError::Unsupported => text.to_string(),
-                        _ => e.message(lang),
-                    };
+                Ok(item) => files.push(item),
+                Err(error) => {
                     let msg = lang.t_args("image.not_added", &[("file", &file), ("error", &error)]);
                     self.notices.update(cx, |n, cx| n.error(msg, cx));
                 }
             }
         }
-        if images.is_empty() {
+        if files.is_empty() {
             return Vec::new();
         }
-        match self.command(cx, |p| p.add_images(images, place)) {
+        match self.command(cx, |p| p.add_references(files, place)) {
             Ok(o) => o.items,
             Err(e) => {
                 self.refused(e, cx);
@@ -1013,9 +1021,9 @@ impl TreeView {
         for entry in clip.entries() {
             match entry {
                 ClipboardEntry::Image(image) => {
-                    let pictures = Pictures::Bytes { title: cx.t("image.pasted_title"), bytes: image.bytes.clone() };
+                    let pictures = References::Bytes { title: cx.t("image.pasted_title"), bytes: image.bytes.clone() };
                     let place = self.reference_place(ItemKind::Image, cx);
-                    self.add_pictures(pictures, place, cx).detach();
+                    self.add_references(pictures, place, cx).detach();
                     return;
                 }
                 ClipboardEntry::ExternalPaths(paths) => return self.paste_files(paths.paths().to_vec(), cx),
@@ -1365,6 +1373,7 @@ impl TreeView {
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
                 ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
                 ItemKind::Root => root_icon(&self.roots, &id).into(),
                 _ if expanded => IconName::FolderOpen.into(),
@@ -1641,10 +1650,10 @@ fn context_menu(
     let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
     let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
     let opens = targets.iter().any(|t| p.opens_in_pane(t));
-    // Pictures and web pages have no text to read in a view or send off.
+    // References have no manuscript text to read in a view or send off.
     let viewed: Vec<ItemId> = targets
         .iter()
-        .filter(|t| p.item(t).is_some_and(|i| !matches!(i.kind, ItemKind::Image | ItemKind::Webpage)))
+        .filter(|t| p.item(t).is_some_and(|i| !i.kind.is_reference()))
         .cloned()
         .collect();
     let subtree = with_descendants(p, &targets);
@@ -1691,6 +1700,7 @@ fn context_menu(
                 .on_click(dispatch(tree, ImportImage)),
         )
         .item(widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx).on_click(dispatch(tree, LinkImage)))
+        .item(widgets::menu_item(lang.t("cmd.import_pdf"), "ruqoku::ImportPdf", cx).on_click(dispatch(tree, ImportPdf)))
         .item(
             widgets::menu_item(lang.t("cmd.add_web_page"), "ruqoku::AddWebPage", cx)
                 .on_click(dispatch(tree, AddWebPage)),

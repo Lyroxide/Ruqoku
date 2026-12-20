@@ -2457,6 +2457,7 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
             "New folder",
             "Import image…",
             "Link image instead of copying…",
+            "Import PDF…",
             "Add web page…",
             "Rename",
             "Duplicate",
@@ -2965,6 +2966,7 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
             "New folder",
             "Import image…",
             "Link image instead of copying…",
+            "Import PDF…",
             "Add web page…",
             "Rename",
             "Duplicate",
@@ -13289,6 +13291,333 @@ fn image_items_open_in_the_viewer_and_come_back(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+fn reference_pdf(scan_only: bool) -> Vec<u8> {
+    use ruqoku_core::font::FamilyId;
+    use ruqoku_text::proof::{Glyph, Page, Picture, Proof};
+
+    let fonts = Arc::new(ruqoku_text::FontRegistry::bundled().unwrap());
+    let face = fonts.load(&FamilyId::Bundled("noto-serif-jp".into()), 400).unwrap();
+    let text = |s: &str| Page {
+        glyphs: s
+            .chars()
+            .enumerate()
+            .map(|(i, c)| Glyph {
+                id: fonts.face(face).glyph_for(c).unwrap(),
+                face,
+                size: 12.0,
+                // The second occurrence of 海辺 straddles a column break.
+                x: 80.0 - 18.0 * (i / 3) as f32,
+                y: 40.0 + 12.0 * (i % 3) as f32,
+                text: Some(c.to_string()),
+                sideways: false,
+            })
+            .collect(),
+        ..Page::default()
+    };
+    let picture = Picture { png: Arc::new(png(4, 6)), x: 20.0, y: 15.0, width: 120.0, height: 180.0 };
+    let scan = Page { picture: Some(picture), ..Page::default() };
+    let pages = if scan_only { vec![scan] } else { vec![text("取材"), scan, text("海辺海辺")] };
+    ruqoku_text::pdf::encode(&Proof {
+        pages,
+        fonts,
+        width: 160.0,
+        height: 220.0,
+        title: "資料".into(),
+        author: String::new(),
+    })
+    .unwrap()
+}
+
+impl Win {
+    fn import_pdf(&self, cx: &mut TestAppContext, scan_only: bool) -> ItemId {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("旅程.PDF");
+        fs::write(&path, reference_pdf(scan_only)).unwrap();
+        let task = self.ws(cx, |ws, w, cx| ws.import_pdfs_from(vec![path], w, cx));
+        let mut ids = cx.foreground_executor().block_test(task);
+        self.settle(cx);
+        ids.remove(0)
+    }
+
+    fn pdf(&self, cx: &mut TestAppContext, i: usize) -> Entity<ruqoku_ui::pdf_view::PdfView> {
+        self.pane(cx, i).read_with(cx, |p, _| p.pdf_view().cloned().expect("a PDF reader"))
+    }
+
+    fn rescan_files(&self, cx: &mut TestAppContext, paths: impl IntoIterator<Item = PathBuf>) {
+        let project = self.project(cx);
+        let (scanner, batch) = project.update(cx, |m, _| {
+            for path in paths {
+                m.look_again(path);
+            }
+            m.take_batch().unwrap()
+        });
+        self.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+        self.settle(cx);
+    }
+}
+
+#[gpui::test]
+fn dropped_pdfs_respect_the_manuscript_and_a_locked_pane(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let pdf = dir.path().join("地図.PdF");
+    let bad = dir.path().join("invalid.pdf");
+    let image = dir.path().join("現地.png");
+    fs::write(&pdf, reference_pdf(true)).unwrap();
+    fs::write(&bad, b"not a PDF").unwrap();
+    fs::write(&image, png(4, 3)).unwrap();
+    let research = win.research(cx);
+    win.tree(cx).update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![pdf.clone()], cx));
+    win.settle(cx);
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
+    assert!(win.children(cx, &research).is_empty(), "an explicit drop isn't redirected");
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    win.pane(cx, 0).update(cx, |_, cx| cx.emit(PaneEvent::DroppedFiles(vec![bad, pdf, image])));
+    win.settle(cx);
+    assert_eq!(win.children(cx, &research), [("地図".into(), ItemKind::Pdf), ("現地".into(), ItemKind::Image)]);
+    assert!(win.notice_texts(cx).iter().any(|s| s.contains("invalid.pdf") && s.contains(&Lang::En.t("pdf.damaged"))));
+    assert_eq!(win.items(cx)[0], Some(f.a.clone()));
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.pdf_view().is_some()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pdf_import_reopens_without_the_source_and_each_pane_has_its_own_page_and_zoom(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let id = win.import_pdf(cx, false);
+    let research = win.research(cx);
+    assert_eq!(win.children(cx, &research), [("旅程".into(), ItemKind::Pdf)]);
+    assert_eq!(win.items(cx), [Some(id.clone())]);
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.settle(cx);
+    let view = win.pdf(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.summary()), ["PDF", "1 / 3", "100%"]);
+    assert!(win.shown(cx, "pdf-page-0"));
+    assert!(!win.shown(cx, "pdf-page-2"));
+    win.click_on(cx, "pdf-next");
+    win.settle(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.page()), 2);
+    assert!(win.shown(cx, "pdf-page-1"));
+    let center = win.bounds_of(cx, "pdf-viewport").center();
+    let top = win.bounds_of(cx, "pdf-page-1").top();
+    wheel(cx, &win, (center.x.as_f32(), center.y.as_f32()));
+    assert!(win.bounds_of(cx, "pdf-page-1").top() < top, "the wheel scrolls the sheet rather than zooming");
+    win.click_on(cx, "pdf-page-input");
+    win.press(cx, "ctrl-a");
+    win.type_text(cx, "3");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "pdf-page-2"));
+    win.press(cx, "ctrl-=");
+    win.settle(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.summary()), ["PDF", "3 / 3", "125%"]);
+    win.press(cx, "ctrl-\\");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(id.clone()), Some(id.clone())]);
+    let right = win.pdf(cx, 1);
+    assert_eq!(right.read_with(cx, |v, _| v.summary()), ["PDF", "1 / 3", "100%"]);
+    win.focus_pane(cx, 1);
+    win.press(cx, "pagedown ctrl-= ctrl-0");
+    win.settle(cx);
+    assert_eq!(right.read_with(cx, |v, _| v.summary()), ["PDF", "2 / 3", "100%"]);
+    assert_eq!(view.read_with(cx, |v, _| v.summary()), ["PDF", "3 / 3", "125%"]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pdf_reader_keeps_its_place_and_selection_across_its_own_saves(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let id = win.import_pdf(cx, false);
+    let view = win.pdf(cx, 0);
+    let project = win.project(cx);
+    let dir = project.read_with(cx, |m, _| m.project().item_dir(&id));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-a");
+    win.settle(cx);
+    let center = win.bounds_of(cx, "pdf-viewport").center();
+    wheel(cx, &win, (center.x.as_f32(), center.y.as_f32()));
+    let top = win.bounds_of(cx, "pdf-page-0").top();
+    assert!(top < win.bounds_of(cx, "pdf-viewport").top());
+    let saved = |cx: &mut TestAppContext, files: &[&str]| {
+        win.flush(cx);
+        win.rescan_files(cx, files.iter().map(|name| dir.join(name)));
+        assert_eq!(win.bounds_of(cx, "pdf-page-0").top(), top);
+        assert!(view.read_with(cx, |v, _| v.selected_text().is_some()));
+    };
+    saved(cx, &[".asset.pdf.import.next", "asset.pdf", ".item.toml.import.next", "item.toml"]);
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&id, "旅程表")).unwrap());
+    saved(cx, &[".item.toml.rename.next", "item.toml"]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pdf_memos_survive_trash_and_stay_out_of_the_manuscript(cx: &mut TestAppContext) {
+    use ruqoku_ui::export_dialog::{Format, Output};
+    let (f, win) = start(cx);
+    let id = win.import_pdf(cx, false);
+    assert_eq!(win.inspected(cx), [id.clone()]);
+    win.click_on(cx, "add-memo");
+    win.type_text(cx, "第3頁の引用");
+    win.settle(cx);
+    win.focus_tree(cx);
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&id), cx));
+    win.settle(cx);
+    tree.update(cx, |t, cx| t.restore(std::slice::from_ref(&id), cx));
+    win.open_item(cx, &id);
+    win.settle(cx);
+    assert!(win.shown(cx, "pdf-page-0"));
+    let notes = win.project(cx).read_with(cx, |m, _| m.project().plain_file(&id, TextKind::Notes).read().unwrap());
+    assert_eq!(notes, "第3頁の引用");
+    win.press(cx, "ctrl-\\");
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "続き");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(id)]);
+    assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(7));
+    win.press(cx, "ctrl-shift-e");
+    win.settle(cx);
+    let export = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    export.update(cx, |d, cx| d.set_format(Format::Pdf, cx));
+    win.settle(cx);
+    let Output::Pdf(_, proof) = export.read_with(cx, |d, cx| d.pending(cx).unwrap().output) else { panic!() };
+    let text: String = proof.pages.iter().flat_map(|p| &p.glyphs).filter_map(|g| g.text.as_deref()).collect();
+    assert!(text.contains("続き") && text.contains("四五"));
+    assert!(!text.contains("海辺") && !text.contains("引用") && !text.contains("旅程"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pdf_selection_copy_and_find_follow_the_vertical_glyphs_after_zoom(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    win.import_pdf(cx, false);
+    let view = win.pdf(cx, 0);
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-=");
+    win.settle(cx);
+    let page = win.bounds_of(cx, "pdf-page-0");
+    let glyph =
+        |y: f32| point(page.left() + page.size.width * (86.0 / 160.0), page.top() + page.size.height * (y / 220.0));
+    win.with(cx, |w, cx| {
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::default();
+        let down = MouseDownEvent { button, position: glyph(36.0), modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+        let moved = MouseMoveEvent { position: glyph(48.0), pressed_button: Some(button), modifiers };
+        w.dispatch_event(moved.to_platform_input(), cx);
+        frame(w, cx);
+        let up = MouseUpEvent { button, position: glyph(48.0), modifiers, click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.selected_text().map(str::to_owned)).as_deref(), Some("取材"));
+    win.press(cx, "ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("取材"));
+    win.press(cx, "ctrl-f");
+    win.settle(cx);
+    let at = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.matches().map(|(m, i)| (m.len(), i, v.page())));
+    assert_eq!(at(cx), Some((1, Some(0), 1)), "Find takes the selection");
+    win.type_text(cx, "海辺");
+    win.settle(cx);
+    assert_eq!(at(cx), Some((2, Some(0), 3)));
+    win.press(cx, "enter");
+    assert_eq!(at(cx), Some((2, Some(1), 3)));
+    win.press(cx, "f3");
+    assert_eq!(at(cx), Some((2, Some(0), 3)));
+    win.press(cx, "escape ctrl-a ctrl-c");
+    assert!(!view.read_with(cx, |v, _| v.find_open()));
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("取材\n\n海辺海辺"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn project_search_opens_the_second_pdf_match_on_a_later_page_and_continues(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "海辺", "別");
+    let win = open(cx, &f.root);
+    let id = win.import_pdf(cx, false);
+    win.open_item(cx, &f.b);
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "海辺");
+    win.settle(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    search.read_with(cx, |s, _| {
+        assert_eq!(s.results().len(), 2);
+        assert_eq!(s.results()[1].id, id);
+        assert_eq!(s.results()[1].hits.len(), 2);
+    });
+    win.press(cx, "enter enter enter");
+    win.settle(cx);
+    let view = win.pdf(cx, 0);
+    assert_eq!(view.read_with(cx, |v, _| v.matches().unwrap().1), Some(1));
+    assert_eq!(view.read_with(cx, |v, _| v.page()), 3);
+    assert!(win.shown(cx, "pdf-page-2"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "f3");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pdf_search_forgets_an_edited_file_even_if_its_size_and_time_did_not_change(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let id = win.import_pdf(cx, false);
+    win.flush(cx);
+    let path = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&id).join("asset.pdf"));
+    win.rescan_files(cx, [path.clone()]); // The import itself.
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("取材", w, cx)));
+    win.settle(cx);
+    let found = |cx: &mut TestAppContext| search.read_with(cx, |s, _| s.results().iter().any(|r| r.id == id));
+    assert!(found(cx));
+    let original = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let replace = |cx: &mut TestAppContext, bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        win.rescan_files(cx, [path.clone()]);
+    };
+    replace(cx, &vec![0; original.len()]);
+    assert!(!found(cx));
+    replace(cx, &original);
+    assert!(found(cx));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_scan_is_viewable_and_a_missing_pdf_can_be_repaired_in_place(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let id = win.import_pdf(cx, true);
+    let view = win.pdf(cx, 0);
+    assert!(win.shown(cx, "pdf-page-0"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-f");
+    win.settle(cx);
+    assert!(win.shown(cx, "viewer-find-status"), "a scan reports no searchable text even before typing");
+    win.type_text(cx, "取材");
+    win.settle(cx);
+    assert!(view.read_with(cx, |v, _| v.matches().unwrap().0.is_empty()));
+    win.flush(cx);
+    let project = win.project(cx);
+    let path = project.read_with(cx, |m, _| m.project().item_dir(&id).join("asset.pdf"));
+    let rescan = |cx: &mut TestAppContext| win.rescan_files(cx, [path.clone()]);
+    rescan(cx); // The project's own write.
+    fs::remove_file(&path).unwrap();
+    rescan(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.failure()), Some(ruqoku_core::pdf::PdfError::Missing));
+    fs::write(&path, reference_pdf(false)).unwrap();
+    rescan(cx);
+    assert!(win.shown(cx, "pdf-page-0"));
+    assert_eq!(view.read_with(cx, |v, _| v.matches().unwrap().1), Some(0));
+    win.close(cx);
+}
+
 fn preview_pages(cx: &mut TestAppContext, win: &Win) -> usize {
     win.press(cx, "f8");
     win.settle(cx);
@@ -14127,7 +14456,7 @@ fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppConte
     win.press(cx, "shift-f3");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(page)]);
-    win.click_on(cx, "web-find-next");
+    win.click_on(cx, "viewer-find-next");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
     win.focus_pane(cx, 0);
@@ -14150,7 +14479,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     let view = win.web_view(cx, 0);
     win.press(cx, "ctrl-f");
     assert!(view.read_with(cx, |v, _| v.find_open()), "Mod+F opens the find bar");
-    assert!(win.shown(cx, "web-find"));
+    assert!(win.shown(cx, "viewer-find"));
     win.type_text(cx, "下人");
     win.settle(cx);
     let text = win.page_text(cx, 0);

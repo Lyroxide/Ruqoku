@@ -44,7 +44,7 @@ pub enum StoreError {
     NotText,
     #[error("a text could not be read")]
     TextUnavailable,
-    #[error("images and web pages cannot be duplicated")]
+    #[error("images, PDFs and web pages cannot be duplicated")]
     NotDuplicable,
     #[error("the item is not in the trash")]
     NotInTrash,
@@ -1810,8 +1810,8 @@ impl Project {
     /// The items a duplicate of `ids` copies, in tree order: each item with
     /// its descendants, an item inside another given one once. The
     /// caller reads their texts for [`Self::duplicate`]. Roots, items in the
-    /// trash, and images and web pages, whose files are not copied yet, are
-    /// refused.
+    /// trash and reference items are refused. Duplication copies texts,
+    /// not the files of reference items.
     pub fn duplicate_plan(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
         let mut plan = Vec::new();
         for top in self.top_level(ids)? {

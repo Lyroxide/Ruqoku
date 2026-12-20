@@ -18,7 +18,7 @@ use crate::pane::Pane;
 use crate::posting::{self, Chooser, ChooserEvent, Converted};
 use crate::project::CaptureOutcome;
 use crate::search::SidebarTab;
-use crate::tree::Pictures;
+use crate::tree::References;
 use crate::web_prompt::{WebPrompt, WebPromptEvent};
 use crate::widgets;
 
@@ -91,11 +91,49 @@ impl Workspace {
     ) -> Task<Vec<ItemId>> {
         let task = self.tree.update(cx, |t, cx| {
             let place = t.reference_place(ItemKind::Image, cx);
-            t.add_pictures(Pictures::Files { paths, link }, place, cx)
+            t.add_references(References::Images { paths, link }, place, cx)
         });
         self.show_sidebar(SidebarTab::Tree, window, cx);
         self.tree.read(cx).focus_handle(cx).focus(window, cx);
         task
+    }
+
+    pub(super) fn import_pdfs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = Some(cx.t("import.pick").into());
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
+        cx.spawn_in(window, async move |ws, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = ws.update_in(cx, |ws, window, cx| ws.import_pdfs_from(paths, window, cx).detach());
+            }
+        })
+        .detach();
+    }
+
+    /// Select the whole import, but open only the first PDF in an unlocked pane.
+    pub fn import_pdfs_from(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<ItemId>> {
+        let added = self.tree.update(cx, |t, cx| {
+            let place = t.reference_place(ItemKind::Pdf, cx);
+            t.add_references(References::Pdfs(paths), place, cx)
+        });
+        self.show_sidebar(SidebarTab::Tree, window, cx);
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        cx.spawn_in(window, async move |ws, cx| {
+            let ids = added.await;
+            if let Some(first) = ids.first() {
+                let _ = ws.update_in(cx, |ws, window, cx| {
+                    if let Some(i) = ws.unlocked_pane(window, cx) {
+                        ws.open_item(i, first, false, true, window, cx);
+                        ws.activate_pane(i, window, cx);
+                    }
+                });
+            }
+            ids
+        })
     }
 
     /// "Add web page…": asks for the address.
@@ -151,10 +189,10 @@ impl Workspace {
         });
     }
 
-    /// Files dropped on a pane are added as pictures: last in the
+    /// Files dropped on a pane are added as references: last in the
     /// container the pane's Cards or Outline shows, which stays in view, or
     /// else last in Research, the first opening in the pane.
-    pub(super) fn drop_pictures(
+    pub(super) fn drop_references(
         &mut self,
         pane: &Entity<Pane>,
         paths: Vec<PathBuf>,
@@ -172,13 +210,19 @@ impl Workspace {
         };
         let stays = container.is_some();
         let place = container.unwrap_or_else(|| Place::LastIn(p.manifest().research.clone()));
-        let added = self.tree.update(cx, |t, cx| t.add_pictures(Pictures::Files { paths, link: false }, place, cx));
+        let added = self.tree.update(cx, |t, cx| t.add_references(References::Files(paths), place, cx));
         let pane = pane.clone();
         cx.spawn_in(window, async move |ws, cx| {
             let added = added.await;
             let Some(first) = added.first().filter(|_| !stays) else { return };
             let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
                 let Some(i) = ws.layout.panes().iter().position(|s| s.pane == pane) else { return };
+                let i = if ws.is_locked(i, cx) {
+                    let Some(other) = ws.unlocked_pane(window, cx) else { return };
+                    other
+                } else {
+                    i
+                };
                 ws.open_in(i, first, true, window, cx);
                 ws.activate_pane(i, window, cx);
             });

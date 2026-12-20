@@ -3360,6 +3360,134 @@ fn added_pictures_are_copied_into_their_items() {
 }
 
 #[test]
+fn pdf_and_picture_travel_with_the_project_and_undo_together() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let source = outside.join("時刻表.PDF");
+    let bytes = crate::pdf::tests::sample();
+    fs::write(&source, &bytes).unwrap();
+    let image = NewReference::Image(NewImage::copy("map", png_bytes(5, 4)).unwrap());
+    let pdf = NewReference::Pdf(NewPdf::from_file(&source).unwrap());
+    fs::remove_file(&source).unwrap();
+    let research = p.manifest().research.clone();
+    let items = p.add_references(vec![pdf, image], Place::LastIn(research.clone())).unwrap().items;
+    let id = &items[0];
+    assert_eq!(titles(&p, &research), ["時刻表", "map"]);
+    assert_eq!(p.pdf_source(id).unwrap().open().unwrap().sizes().len(), 2);
+    assert!(p.pdf_source(&items[1]).is_none());
+    assert!(p.opens_in_pane(id) && !p.is_document(id));
+    assert_eq!(p.duplicate_plan(&items[..1]), Err(StoreError::NotDuplicable));
+    let manuscript = Place::LastIn(p.manifest().manuscript.clone());
+    assert_eq!(p.move_items(&items[..1], manuscript), Err(StoreError::NotForManuscript));
+    assert_eq!(p.check_place(ItemKind::Text, &Place::LastIn(id.clone())), Err(StoreError::CannotHold));
+    p.save_plain(id, TextKind::Notes, "p. 2");
+    p.undo().unwrap().unwrap();
+    assert!(items.iter().all(|id| p.in_trash(id)));
+    p.redo().unwrap().unwrap();
+    p.rename(id, "trains").unwrap();
+    let q = reopen(&p);
+    assert_eq!(q.item(id).unwrap().kind, ItemKind::Pdf);
+    assert_eq!(q.plain_file(id, TextKind::Notes).read().unwrap(), "p. 2");
+    assert_eq!(fs::read(q.pdf_source(id).unwrap().saved_path().unwrap()).unwrap(), bytes);
+    assert!(q.image_source(&items[1]).unwrap().read().is_ok());
+    assert!(!q.text_path(id).exists());
+    let settings =
+        backup::BackupSettings { folder: outside.path.clone(), schedule: backup::Schedule::OnClose, keep: 1 };
+    let archive = backup::Source::new(&p).write(&settings).unwrap().path;
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let stored = zip.by_name(&format!("items/{id}/asset.pdf")).unwrap();
+    assert_eq!(stored.size(), bytes.len() as u64);
+}
+
+#[test]
+fn overlapping_pdf_searches_share_one_extraction_until_the_file_changes() {
+    use std::sync::{Arc, Barrier};
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let input = outside.join("sea.pdf");
+    fs::write(&input, crate::pdf::tests::sample()).unwrap();
+    let place = Place::LastIn(p.manifest().research.clone());
+    let pdf = NewReference::Pdf(NewPdf::from_file(&input).unwrap());
+    let id = p.add_references(vec![pdf], place).unwrap().subject.unwrap();
+    flush(&p);
+    let page = PageSource::Pdf(p.pdf_source(&id).unwrap());
+    let cache = PageTextCache::new(|_| unreachable!());
+    let ready = Barrier::new(5);
+    let text = std::thread::scope(|scope| {
+        let searches: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    ready.wait();
+                    cache.read(&page).unwrap()
+                })
+            })
+            .collect();
+        ready.wait();
+        let first = cache.read(&page).unwrap();
+        for search in searches {
+            assert!(Arc::ptr_eq(&first, &search.join().unwrap()));
+        }
+        first
+    });
+    assert!(Arc::ptr_eq(&text, &cache.read(&page).unwrap()));
+    let path = p.item_dir(&id).join("asset.pdf");
+    let mut bytes = fs::read(&path).unwrap();
+    let i = bytes.windows(3).position(|s| s == b"sea").unwrap();
+    bytes[i..i + 3].copy_from_slice(b"bay");
+    let old = fs::metadata(&path).unwrap().modified().unwrap() - Duration::from_secs(10);
+    fs::write(&path, bytes).unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+    assert!(cache.read(&page).unwrap().starts_with("bay"));
+}
+
+#[test]
+fn pdf_search_hits_are_read_only_and_a_broken_asset_preserves_notes() {
+    use crate::pdf::PdfError;
+    use crate::search::{Field, Matcher, Query, TextSource};
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let source = outside.join("map.pdf");
+    fs::write(&source, "bad").unwrap();
+    assert_eq!(NewPdf::from_file(&source).err(), Some(PdfError::Damaged));
+    fs::File::create(&source).unwrap().set_len(crate::pdf::MAX_FILE_BYTES + 1).unwrap();
+    assert_eq!(NewPdf::from_file(&source).err(), Some(PdfError::TooLarge));
+    fs::write(&source, crate::pdf::tests::sample()).unwrap();
+    let place = Place::LastIn(p.manifest().research.clone());
+    let pdf = NewReference::Pdf(NewPdf::from_file(&source).unwrap());
+    let id = p.add_references(vec![pdf], place).unwrap().subject.unwrap();
+    p.save_plain(&id, TextKind::Notes, "sea");
+    let fields = [Field::Text, Field::Notes];
+    let texts = || TextSource::new(&p, &id, &fields, || unreachable!()).unwrap();
+    let m = Matcher::new(&Query::new("sea")).unwrap();
+    let cache = PageTextCache::new(|_| unreachable!());
+    let search = || texts().search_limited(&m, &fields, &cache, 50);
+    let (results, failed) = search();
+    assert!(!failed);
+    assert_eq!(results.hits.len(), 5);
+    assert_eq!((results.hits[3].para, results.hits[3].range.clone()), (1, 4..7));
+    let read = texts().read().0;
+    assert!(read.body.is_none());
+    let edits = crate::search::preview_replace(&m, &read.texts(), &fields, "land");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].field, Field::Notes);
+    flush(&p);
+    let asset = p.item_dir(&id).join("asset.pdf");
+    fs::remove_file(&asset).unwrap();
+    let (results, failed) = search();
+    assert!(failed);
+    assert_eq!(results.hits.len(), 1);
+    assert_eq!(results.hits[0].field, Field::Notes);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, &asset).unwrap();
+        let src = p.pdf_source(&id).unwrap();
+        assert_eq!(src.open().err(), Some(PdfError::Redirected));
+        assert_eq!(src.saved_path(), Err(PdfError::Redirected));
+        assert!(search().1);
+    }
+}
+
+#[test]
 fn a_copied_file_is_kept_by_its_content_not_its_name() {
     let (_dir, mut p) = new_project(Template::Blank);
     let outside = tmp();

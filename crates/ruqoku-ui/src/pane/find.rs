@@ -109,6 +109,9 @@ impl Pane {
 
     /// A selection within one document, encoded for a single-line field.
     pub fn selected_phrase(&self, cx: &App) -> Option<String> {
+        if let Some(pdf) = self.pdf_view() {
+            return selection_query([pdf.read(cx).selected_text()?.trim()]);
+        }
         let e = self.editor()?.read(cx);
         let (src, sel) = e.selection().in_one()?;
         let (a, b) = (sel.start(), sel.end());

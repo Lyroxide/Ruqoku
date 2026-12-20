@@ -363,6 +363,54 @@ mod tests {
         assert!(doc.contains("/Subtype /CIDFontType0C"));
         assert!(doc.contains("/FontFile2 "));
         assert_eq!(doc.matches("/ToUnicode ").count(), 2, "each subset is shared across the two text pages");
+
+        let pdf = ruqoku_core::pdf::Document::open(bytes.into()).unwrap();
+        assert_eq!(pdf.text().unwrap().text, "頁字\n\n頁字");
+        let column = pdf.layer(0).unwrap();
+        assert_eq!(column.glyphs.len(), 2);
+        assert!(column.glyphs[0].bottom <= column.glyphs[1].top + 0.001);
+        assert!(pdf.layer(1).unwrap().glyphs.is_empty());
+        for page in 0..3 {
+            let bitmap = pdf.render(page, 450).unwrap();
+            assert!(bitmap.rgba.contains(&0), "page {page} has ink");
+        }
+    }
+
+    #[test]
+    fn reading_a_pdf_with_an_unembedded_japanese_font() {
+        let mut pdf = Pdf::new();
+        let name = Name(b"HeiseiMin-W3");
+        let font = Ref::new(4);
+        let cid = Ref::new(5);
+        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+        pdf.pages(Ref::new(2)).kids([Ref::new(3)]).count(1);
+        pdf.type0_font(font).base_font(name).encoding_predefined(Name(b"UniJIS-UTF16-V")).descendant_font(cid);
+        let info = SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Japan1"), supplement: 5 };
+        pdf.cid_font(cid).base_font(name).system_info(info).subtype(CidFontType::Type0);
+        let mut page = pdf.page(Ref::new(3));
+        page.parent(Ref::new(2)).contents(Ref::new(6)).media_box(Rect::new(0., 0., 100., 100.));
+        page.resources().fonts().pair(Name(b"F"), font);
+        page.finish();
+        let mut ops = Content::new();
+        let column: Vec<_> = "海辺".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        ops.begin_text().set_font(Name(b"F"), 20.).next_line(50., 90.).show(Str(&column)).end_text();
+        pdf.stream(Ref::new(6), &ops.finish());
+
+        let doc = ruqoku_core::pdf::Document::open(pdf.finish().into()).unwrap();
+        assert_eq!(doc.text().unwrap().text, "海辺");
+        let fonts = FontRegistry::bundled().unwrap();
+        let doc = doc.with_japanese_fallback(move || {
+            let face = fonts.load(&FamilyId::default(), 400).ok()?;
+            Some(fonts.face(face).data.clone())
+        });
+        let bitmap = doc.render(0, 500).unwrap();
+        for glyph in doc.layer(0).unwrap().glyphs {
+            let ink = ((glyph.top * 500.) as usize..(glyph.bottom * 500.) as usize)
+                .flat_map(|y| ((glyph.left * 500.) as usize..(glyph.right * 500.) as usize).map(move |x| y * 500 + x))
+                .filter(|&i| bitmap.rgba[4 * i] < 128)
+                .count();
+            assert!(ink > 500, "{glyph:?} has only {ink} pixels of ink");
+        }
     }
 
     #[test]

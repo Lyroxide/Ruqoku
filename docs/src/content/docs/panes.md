@@ -114,7 +114,7 @@ Choose **View > Reveal in Tree** to select the active pane's item in the tree. I
 2. Type part of a title or a line of dialogue in **Search titles and text…**. Titles come first. In a title, the letters you type have to appear in order, but not next to each other. Hiragana and katakana match each other, as do full-width and half-width letters. Title matches show the folder path. Matching lines of text show the document title. Choose a line to jump to the phrase. This opens the text even if you last viewed the item as Cards or Outline.
 3. Use **Up** and **Down** to choose, then press **Enter** to open the result in the active pane.
 
-Press **Alt+Enter**, or **Alt+click** a result, to open it in the next pane instead. Press **Esc** to close the list. Quick open lists documents, folders with text, pictures and web pages, but nothing in the trash. If there are no title matches, **Searching…** appears while the text is being checked. **No matches** appears only after that search finishes. To see all occurrences, see [Find and search](../search/).
+Press **Alt+Enter**, or **Alt+click** a result, to open it in the next pane instead. Press **Esc** to close the list. Quick open lists documents, folders with text, pictures, PDFs and web pages, but nothing in the trash. If there are no title matches, **Searching…** appears while the text is being checked. **No matches** appears only after that search finishes. To see all occurrences, see [Find and search](../search/).
 
 ## What Ruqoku remembers
 

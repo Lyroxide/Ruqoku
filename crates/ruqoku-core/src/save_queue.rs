@@ -476,6 +476,18 @@ impl State {
         self.ops.iter().any(|o| o.op.touches(p))
     }
 
+    /// An immediate flush can make a new item's notes due before the
+    /// operation that creates its folder. Wait without treating the notes
+    /// as part of that operation: their contents still have to be written.
+    fn waits_for_item_folder(&self, path: &Path) -> bool {
+        self.ops.iter().flat_map(|o| o.op.steps()).any(|step| {
+            matches!(step,
+                journal::OpStep::Write { path: creator, folder: Folder::Item { create: true }, .. }
+                    if path.starts_with(fsx::parent_dir(creator))
+            )
+        })
+    }
+
     fn take_op(&mut self, now: Instant) -> Option<Operation> {
         if self.op_running {
             return None;
@@ -527,7 +539,7 @@ impl State {
             }
         }
         for (path, j) in &self.jobs {
-            if self.held_by_op(path) {
+            if self.held_by_op(path) || self.waits_for_item_folder(path) {
                 continue;
             }
             let at = due_at(j, timing);
@@ -1194,6 +1206,30 @@ mod timing_tests {
         assert!(st.jobs.is_empty() && st.failures.is_empty());
         let op = st.take_op(t0 + 3 * MS).unwrap();
         assert!(matches!(op.steps(), [journal::OpStep::Write { folder: Folder::Item { create: true }, .. }]));
+    }
+
+    #[test]
+    fn a_flush_waits_for_the_import_before_writing_its_memo() {
+        let (now, t) = (Instant::now(), timing());
+        let mut st = State::default();
+        let mut op = Operation::ordered("add_references");
+        op.write(path("items/A/item.toml"), Folder::Item { create: true }, text("item"));
+        st.submit_op(op);
+        let notes = path("items/A/notes.txt");
+        let other = path("items/B/notes.txt");
+        for p in [&notes, &other] {
+            st.submit(p, Folder::Item { create: false }, text("page 3"), false, now);
+        }
+        st.kick();
+        let NextWork::Writes(due) = take_next_work(&mut st, now, &t) else { panic!() };
+        assert_eq!(written(&due), [(other, "page 3\n".into())]);
+        for w in due {
+            st.finish(w, Ok(()), now, &t);
+        }
+        let NextWork::Op(op) = take_next_work(&mut st, now, &t) else { panic!() };
+        st.finish_op(op, Ok(()), now, &t);
+        let NextWork::Writes(due) = take_next_work(&mut st, now, &t) else { panic!() };
+        assert_eq!(written(&due), [(notes, "page 3\n".into())]);
     }
 
     #[test]

@@ -1054,6 +1054,7 @@ impl CollectionsPanel {
             let icon: Icon = match it.kind {
                 ItemKind::Text => IconName::FileText.into(),
                 ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
+                ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
                 ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
                 _ => IconName::Folder.into(),
             };
@@ -1391,6 +1392,7 @@ fn kind_label(kind: ItemKind, lang: Lang) -> String {
         ItemKind::Text => "collection.kind.text",
         ItemKind::Folder | ItemKind::Root => "collection.kind.folder",
         ItemKind::Image => "collection.kind.image",
+        ItemKind::Pdf => "collection.kind.pdf",
         ItemKind::Webpage => "collection.kind.webpage",
     })
 }
@@ -1870,7 +1872,7 @@ fn render_rule_row(
         }
         ValueKindControl::Kind => {
             let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                [ItemKind::Text, ItemKind::Folder, ItemKind::Image, ItemKind::Webpage]
+                [ItemKind::Text, ItemKind::Folder, ItemKind::Image, ItemKind::Pdf, ItemKind::Webpage]
                     .into_iter()
                     .map(|k| (util::name_of(&k), kind_label(k, lang), None))
                     .collect();
