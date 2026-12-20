@@ -421,17 +421,18 @@ impl CardsView {
     pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         let total = self.project.update(cx, |m, cx| {
+            let basis = m.project().manifest().primary_count;
             let mut seen = HashSet::new();
             let mut sum = 0;
             for card in &self.all_cards {
                 if is_collection {
                     if m.project().is_document(card) && seen.insert(card.clone()) {
-                        sum += m.counts(card, cx).unwrap_or_default().no_whitespace;
+                        sum += m.counts(card, cx).unwrap_or_default().primary(basis);
                     }
                 } else {
                     for id in m.project().subtree(card) {
                         if m.project().is_document(&id) && seen.insert(id.clone()) {
-                            sum += m.counts(&id, cx).unwrap_or_default().no_whitespace;
+                            sum += m.counts(&id, cx).unwrap_or_default().primary(basis);
                         }
                     }
                 }
@@ -1365,10 +1366,11 @@ impl CardsView {
         let is_text = it.kind == ItemKind::Text;
         let is_collection = matches!(self.subject, Subject::Collection(_));
         let target = it.target;
+        let basis = p.manifest().primary_count;
         let count = if !p.is_document(id) && is_collection {
             Some(0)
         } else if is_text || is_collection {
-            self.project.update(cx, |m, cx| m.counts(id, cx)).map(|cnt| cnt.no_whitespace)
+            self.project.update(cx, |m, cx| m.counts(id, cx)).map(|cnt| cnt.primary(basis))
         } else {
             let docs: Vec<ItemId> =
                 p.subtree(id).into_iter().filter(|d| p.is_document(d)).collect();
@@ -1378,7 +1380,7 @@ impl CardsView {
                 self.project.update(cx, |m, cx| {
                     let mut sum = 0;
                     for d in &docs {
-                        sum += m.counts(d, cx)?.no_whitespace;
+                        sum += m.counts(d, cx)?.primary(basis);
                     }
                     Some(sum)
                 })
@@ -1436,12 +1438,13 @@ impl CardsView {
         let lang = cx.lang();
         let width = cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
         let tops = cards::run_tops(&self.run_sizes(), cols, card_h, gap, BOARD_PAD);
+        let basis = self.project.read(cx).project().manifest().primary_count;
         let mut start = 0;
         let mut out = Vec::with_capacity(self.runs.len());
         for ((parent, n), top) in self.runs.clone().into_iter().zip(tops) {
             let chars: usize = self.cards[start..start + n]
                 .iter()
-                .map(|id| self.project.update(cx, |m, cx| m.counts(id, cx)).unwrap_or_default().no_whitespace)
+                .map(|id| self.project.update(cx, |m, cx| m.counts(id, cx)).unwrap_or_default().primary(basis))
                 .sum();
             start += n;
             let p = self.project.read(cx).project();

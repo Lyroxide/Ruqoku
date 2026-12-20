@@ -65,6 +65,7 @@ impl CommentExport {
 /// Project options that affect conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportOptions {
+    pub primary_count: count::CountBasis,
     pub keep_explicit_marks: bool,
     pub narou_emphasis: char,
     pub separator_blank_lines: usize,
@@ -77,6 +78,7 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> Self {
         ExportOptions {
+            primary_count: Default::default(),
             keep_explicit_marks: false,
             narou_emphasis: '・',
             separator_blank_lines: 1,
@@ -155,11 +157,14 @@ pub fn convert_documents(docs: &[&Document], profile: Profile, opts: &ExportOpti
         lines.extend(d.paragraphs().iter().map(|p| convert_paragraph(p, profile, opts)));
         problems.extend(check_document(i, d, profile, opts));
     }
-    let chars = docs.iter().map(|d| count::count_document(d).no_whitespace).sum();
-    if let Some(kind) = length_problem(profile, chars, &lines) {
+    let mut counts = count::Counts::default();
+    for d in docs {
+        counts.add(&count::count_document(d));
+    }
+    if let Some(kind) = length_problem(profile, counts.no_whitespace, &lines) {
         problems.push(Problem { doc: 0, para: 0, off: 0, kind });
     }
-    (finish(&lines, opts), problems, chars)
+    (finish(&lines, opts), problems, counts.primary(opts.primary_count))
 }
 
 fn push_separator(lines: &mut Vec<String>, opts: &ExportOptions) {
@@ -423,7 +428,7 @@ pub fn export_files_in(
         if titles == Titles::File {
             lines.extend([title_line(&file_heading), String::new()]);
         }
-        let (mut problems, mut chars, mut first) = (Vec::new(), 0, None);
+        let (mut problems, mut counts, mut first) = (Vec::new(), count::Counts::default(), None);
         let pages = titles.pixiv_pages();
         // A folder can have no text of its own. Defer its heading until the
         // first included page, so empty chapters never enter the contents.
@@ -456,13 +461,14 @@ pub fn export_files_in(
             }
             append_document_lines(&mut lines, d, members[i].comments, profile, opts, lang);
             problems.extend(check_document(i, d, profile, opts));
-            chars += count::count_document(d).no_whitespace;
+            counts.add(&count::count_document(d));
         }
-        if let Some(kind) = length_problem(profile, chars, &lines) {
+        if let Some(kind) = length_problem(profile, counts.no_whitespace, &lines) {
             problems.push(Problem { doc: first.expect("a kept group holds text"), para: 0, off: 0, kind });
         }
         let n = format!("{:0width$}", k + 1);
         let name = unique_name(file_name(&files.template, &n, head.title, head.parent, &file_heading), &mut taken);
+        let chars = counts.primary(opts.primary_count);
         out.push(OutFile { name, text: finish(&lines, opts), chars, problems });
     }
     out
@@ -767,6 +773,15 @@ mod tests {
         assert!(over(&"A".repeat(61), "字"));
         assert!(over("A", &"あ".repeat(21)));
         assert!(ruby_advisory("語", &"よ".repeat(51)).contains(&Profile::NovelUp));
+    }
+
+    #[test]
+    fn counting_spaces_does_not_change_posting_minimums() {
+        let opts = ExportOptions { primary_count: count::CountBasis::All, ..Default::default() };
+        let d = read_document(&format!("　{}", "あ".repeat(999)));
+        let (_, problems, chars) = convert_documents(&[&d], Profile::Hameln, &opts);
+        assert_eq!(chars, 1000);
+        assert_eq!(problems[0].kind, ProblemKind::TooShort { len: 999, min: 1000 });
     }
 
     #[test]

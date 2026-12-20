@@ -1014,6 +1014,7 @@ impl CollectionsPanel {
         let recent = self.selected == CollectionRef::RecentlyEdited;
         let updated = Timestamp::now().to_local();
         let badges = self.project.update(cx, |m, cx| {
+            let basis = m.project().manifest().primary_count;
             let mut out = Vec::with_capacity(slice.len());
             let mut unknown = Vec::new();
             for id in slice {
@@ -1033,7 +1034,7 @@ impl CollectionsPanel {
                     continue;
                 }
                 match m.counts(id, cx) {
-                    Some(cnt) => out.push(Some(i18n::format_int(cnt.no_whitespace))),
+                    Some(cnt) => out.push(Some(i18n::format_int(cnt.primary(basis)))),
                     None => {
                         unknown.push(id.clone());
                         out.push(None);

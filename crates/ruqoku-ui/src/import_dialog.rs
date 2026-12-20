@@ -12,7 +12,7 @@ use gpui_kit::{
     px, uniform_list,
 };
 
-use ruqoku_core::count;
+use ruqoku_core::count::{self, CountBasis};
 use ruqoku_core::i18n;
 use ruqoku_core::import::{self, Choice, Encoding, Imported, Source, Split, TextFile};
 use ruqoku_editor::Translate;
@@ -54,6 +54,7 @@ pub struct ImportDialog {
     skipped: Vec<String>,
     choice: Choice,
     pattern: Entity<InputState>,
+    basis: CountBasis,
     generation: u64,
     preview: Option<Preview>,
     reading: Task<()>,
@@ -72,7 +73,7 @@ impl Focusable for ImportDialog {
 impl ImportDialog {
     /// A dialog for `paths`, set to `choice`. Files that are not `.txt` are
     /// listed as left out.
-    pub fn new(paths: Vec<PathBuf>, choice: Choice, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(paths: Vec<PathBuf>, choice: Choice, basis: CountBasis, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
         let skipped = other.iter().map(|p| import::file_name(p)).collect();
         let pattern = cx.new(|cx| InputState::new(window, cx).default_value(choice.pattern.clone()));
@@ -105,6 +106,7 @@ impl ImportDialog {
             skipped,
             choice,
             pattern,
+            basis,
             generation: 0,
             preview: None,
             reading,
@@ -159,8 +161,8 @@ impl ImportDialog {
         let Some(files) = self.files.clone() else { return };
         let numbered_title = cx.t("import.numbered_title");
         let Ok(options) = self.choice.options().map(|o| import::Options { numbered_title, ..o }) else { return };
-        let generation = self.generation;
-        let read = cx.background_spawn(async move { read_all(&files, &options) });
+        let (generation, basis) = (self.generation, self.basis);
+        let read = cx.background_spawn(async move { read_all(&files, &options, basis) });
         self.reading = cx.spawn(async move |this, cx| {
             let outcomes = read.await;
             let _ = this.update(cx, |d: &mut Self, cx| {
@@ -258,7 +260,7 @@ impl Preview {
     }
 }
 
-fn read_all(files: &[TextFile], options: &import::Options) -> Vec<Outcome> {
+fn read_all(files: &[TextFile], options: &import::Options, basis: CountBasis) -> Vec<Outcome> {
     files
         .iter()
         .map(|f| {
@@ -266,7 +268,7 @@ fn read_all(files: &[TextFile], options: &import::Options) -> Vec<Outcome> {
             Ok(import::read(text, &f.title, options)
                 .into_iter()
                 .map(|d| {
-                    let n = count::count_document(&d.doc).no_whitespace;
+                    let n = count::count_document(&d.doc).primary(basis);
                     (d, n)
                 })
                 .collect())

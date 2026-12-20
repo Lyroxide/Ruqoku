@@ -12,7 +12,7 @@ Every character you see counts once, even one made of several code points, such 
 - Line breaks between paragraphs never count.
 - Ruby counts its base text only. In `｜潮待《しおまち》` the count is 2, for 潮待. The reading and the notation marks don't count.
 - Emphasis doesn't change the count. 明日 with emphasis dots is 2 characters.
-- Spaces, full-width spaces and tabs never count. Neither does the full-width space that indents a paragraph.
+- By default, spaces, full-width spaces and tabs don’t count. Turn on **Settings > Project > Include spaces in character count** to count each as one character, including paragraph indents.
 
 ### What the manuscript count includes
 
@@ -104,7 +104,7 @@ The table has a column for the **Manuscript**, for the **Document** the active p
 
 | Row | What it shows |
 |---|---|
-| **Characters** | Characters, spaces left out. |
+| **Characters** | Characters counted using the project setting. |
 | **Paragraphs** | Paragraphs that are not empty. |
 | **400-character pages** | An estimate in sheets of Japanese manuscript paper, 20 lines of 20 characters. Each paragraph starts a new line, and an empty paragraph takes one line. For the actual PDF page count, use [Export](../export/). |
 | **Documents** | Documents and folders with text. |
@@ -119,7 +119,7 @@ The buttons at the bottom open the **Writing history** and **Configure targets�
 
 ## Look back at the writing history
 
-Choose **Project > Writing history** to see every day you wrote in this project. Its figures leave out spaces, like every count in Ruqoku.
+Choose **Project > Writing history** to see every day you wrote in this project. The current space setting applies to past days too.
 
 - **Current streak** and **Longest streak** count writing days in a row. A day counts when you added at least one character. A day that is not one of your writing days doesn't break a streak, and today doesn't break it before you start.
 - **Average per writing day** and **Average active time** are taken over the days you wrote.

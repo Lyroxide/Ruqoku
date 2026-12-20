@@ -187,7 +187,7 @@ impl CollectionsPanel {
             details = details.child(div().ui_small().truncate().text_color(c.muted).child(author));
         }
         if let Some(stats) = stats {
-            let n = stats.counts.no_whitespace;
+            let n = stats.counts.primary(self.project.read(cx).project().manifest().primary_count);
             let summary = if let Some(target) = target {
                 let progress = TargetStatus::progress(n, target.get(), None);
                 details = details.child(widgets::target_bar(progress, None, 4., c));

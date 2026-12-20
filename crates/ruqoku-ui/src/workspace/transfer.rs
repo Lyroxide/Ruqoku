@@ -41,7 +41,8 @@ impl Workspace {
             return;
         }
         let choice = self.state.last_import.clone().unwrap_or_default();
-        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, window, cx));
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
             ImportEvent::Import { files, choice } => {
                 let Some(pending) = ws.import.take() else { return };

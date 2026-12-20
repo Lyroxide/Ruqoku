@@ -272,6 +272,7 @@ These settings belong to the open project and are saved in its `project.ruqoku`.
 | **Title** | The project's name. It appears in the search field at the top of the window and in the list of recent projects. It can't be empty. | The title you gave the project |
 | **Author** | Your name, stored in the project and in the metadata of exported books. The A4 layouts omit it. | Empty |
 | **Default writing mode** | The writing mode documents open in. **Ctrl+Shift+T** switches a pane to the other one. | The mode you chose when you created the project |
+| **Include spaces in character count** | Counts each space, full-width space and tab as one character, including in [targets and writing history](../targets/). | Off |
 
 ### Names
 

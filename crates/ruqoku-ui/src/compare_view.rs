@@ -221,6 +221,7 @@ impl CompareView {
             Body { doc: buffer.doc().clone(), invalid_utf8: buffer.is_read_only() }
         });
         let (file, snaps) = (p.body_file(&self.item), p.snapshots(&self.item));
+        let basis = p.manifest().primary_count;
         let last = self.diff().map(|d| d.read(cx).comparison().clone());
         let older = self.versions.older.id.clone();
         let newer = self.versions.newer.clone();
@@ -236,7 +237,7 @@ impl CompareView {
                         Some(d) => d,
                         None => file.read()?,
                     };
-                    let chars = count::count_document(&current.doc).no_whitespace;
+                    let chars = count::count_document(&current.doc).primary(basis);
                     let restore = if current.invalid_utf8 { Restore::ReadOnly } else { Restore::Available };
                     (current.doc, chars, restore)
                 }

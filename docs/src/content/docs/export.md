@@ -152,7 +152,7 @@ Ruqoku checks the text against the rules of the site the profile is for. A probl
 
 The ruby box names sites where the base or reading exceeds these limits as you type. See [Writing Japanese](../writing/).
 
-Minimums and the 小説家になろう maximum use the [manuscript count without spaces](../targets/). Other maximums estimate the input length including notation, titles, spaces and line breaks. The count shown for the manuscript doesn't change.
+Minimums and the 小説家になろう maximum use the [manuscript count without spaces](../targets/). Other maximums estimate the input length including notation, titles, spaces and line breaks. The displayed character count follows the project’s space setting, which doesn’t affect these limits.
 
 Ruqoku also flags possible conflicts, such as `&`, `"`, `<` or `>` in 小説家になろう ruby, a bar before emphasis on カクヨム or エブリスタ, literal pixiv tags like `[newpage]`, and parentheses like `東京(とうきょう)` on TALES. Check the site's preview, especially for アルファポリス emphasis and ノベルアップ＋ ruby dots. The plain-text profiles have no checks.
 

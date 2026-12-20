@@ -1530,7 +1530,7 @@ impl Project {
         title: &str,
         reason: Option<Reason>,
     ) -> SnapshotInfo {
-        let chars = count::count_document(doc).no_whitespace;
+        let chars = count::count_document(doc).primary(self.manifest.primary_count);
         let info = SnapshotInfo::new(SnapshotId::next(&self.snapshot_ids), kind, title, reason, chars);
         let s = self.snapshots(id);
         let folder = Folder::Item { create: true };

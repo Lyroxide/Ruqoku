@@ -1278,6 +1278,7 @@ impl TreeView {
                 rows.iter().map(|(id, _)| name(id)).collect()
             }
             TreeBadge::Chars => self.project.update(cx, |m, cx| {
+                let basis = m.project().manifest().primary_count;
                 let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
                 for (id, _) in rows {
                     let docs: Vec<ItemId> =
@@ -1285,7 +1286,7 @@ impl TreeView {
                     let (mut sum, mut known) = (0, true);
                     for d in &docs {
                         match m.counts(d, cx) {
-                            Some(c) => sum += c.no_whitespace,
+                            Some(c) => sum += c.primary(basis),
                             None => {
                                 known = false;
                                 unknown.push(d.clone());
@@ -1300,6 +1301,7 @@ impl TreeView {
                 out
             }),
             TreeBadge::Target => self.project.update(cx, |m, cx| {
+                let basis = m.project().manifest().primary_count;
                 let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
                 for (id, _) in rows {
                     let target = m.project().item(id).filter(|it| it.kind.has_text()).and_then(|it| it.target);
@@ -1309,7 +1311,7 @@ impl TreeView {
                     };
                     match m.counts(id, cx) {
                         Some(c) => {
-                            let status = TargetStatus::progress(c.no_whitespace, t.chars(), t.max_chars());
+                            let status = TargetStatus::progress(c.primary(basis), t.chars(), t.max_chars());
                             out.push(Some(RowBadge::Target { status, label: format!("{}%", status.percent()) }));
                         }
                         None => {

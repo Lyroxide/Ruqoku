@@ -1221,17 +1221,18 @@ impl Inspector {
         let nested = members.len() > ids.len();
         let created = self.one().and_then(|_| items[0].created);
         let modified = self.modified.as_ref().filter(|(id, _)| Some(id) == self.one()).and_then(|(_, t)| *t);
+        let basis = p.manifest().primary_count;
         let mut own = Some(0);
         let mut all = Some(0);
         self.project.update(cx, |model, cx| {
             for id in &ids {
                 if model.project().is_document(id) {
-                    own = own.zip(model.counts(id, cx)).map(|(a, c)| a + c.no_whitespace);
+                    own = own.zip(model.counts(id, cx)).map(|(a, c)| a + c.primary(basis));
                 }
             }
             for id in &members {
                 if model.project().is_document(id) {
-                    all = all.zip(model.counts(id, cx)).map(|(a, c)| a + c.no_whitespace);
+                    all = all.zip(model.counts(id, cx)).map(|(a, c)| a + c.primary(basis));
                 }
             }
         });
@@ -1525,7 +1526,8 @@ impl Inspector {
                 if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.no_snapshots_here") };
             return note(msg, &c);
         };
-        let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.no_whitespace);
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.primary(basis));
         let mut list = div()
             .id("snap-list")
             .role(Role::List)

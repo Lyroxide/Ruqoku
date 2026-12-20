@@ -680,6 +680,7 @@ settings.tab_tab: {en: "Tab", ja: "タブ"}
 settings.tab_nothing: {en: "Nothing", ja: "なし"}
 settings.project_title: {en: "Title", ja: "タイトル"}
 settings.author: {en: "Author", ja: "著者"}
+settings.count_spaces: {en: "Include spaces in character count", ja: "文字数に空白を含める"}
 settings.default_mode: {en: "Default writing mode", ja: "標準の書字方向"}
 settings.keep_marks: {en: "Keep explicit marks when posting", ja: "投稿時に傍点の種類を保つ"}
 settings.narou_emphasis: {en: "Emphasis character for ruby dots", ja: "ルビで表す傍点の文字"}

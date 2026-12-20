@@ -688,6 +688,7 @@ impl OutlineView {
         let projection = match resolved_collection {
             Some(items) => {
                 let (counts, missing_docs) = self.project.update(cx, |m, cx| {
+                    let basis = m.project().manifest().primary_count;
                     let mut counts = HashMap::new();
                     let mut missing = Vec::new();
                     let mut seen = HashSet::new();
@@ -698,7 +699,7 @@ impl OutlineView {
                         if m.project().is_document(id) {
                             match m.counts(id, cx) {
                                 Some(c) => {
-                                    counts.insert(id.clone(), c.no_whitespace);
+                                    counts.insert(id.clone(), c.primary(basis));
                                 }
                                 None => missing.push(id.clone()),
                             }
@@ -731,6 +732,7 @@ impl OutlineView {
             None => {
                 let Subject::Items(subject_items) = &self.subject else { unreachable!() };
                 let (counts, missing_docs) = self.project.update(cx, |m, cx| {
+                    let basis = m.project().manifest().primary_count;
                     let mut counts = HashMap::new();
                     let mut missing = Vec::new();
                     let mut stack = subject_items.clone();
@@ -743,7 +745,7 @@ impl OutlineView {
                         if m.project().is_document(&id) {
                             match m.counts(&id, cx) {
                                 Some(c) => {
-                                    counts.insert(id.clone(), c.no_whitespace);
+                                    counts.insert(id.clone(), c.primary(basis));
                                 }
                                 None => missing.push(id.clone()),
                             }

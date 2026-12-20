@@ -5,10 +5,9 @@ use crate::text;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Grapheme clusters excluding whitespace: the character count.
+    /// Grapheme clusters excluding whitespace (the default primary count).
     pub no_whitespace: usize,
-    /// Grapheme clusters including whitespace, which the writing history
-    /// records beside `no_whitespace`.
+    /// Grapheme clusters including whitespace.
     pub all: usize,
     /// Non-empty paragraphs.
     pub paragraphs: usize,
@@ -27,6 +26,22 @@ impl Counts {
     pub fn paper_pages(&self) -> usize {
         self.paper_lines.div_ceil(20)
     }
+    pub fn primary(&self, basis: CountBasis) -> usize {
+        match basis {
+            CountBasis::NoWhitespace => self.no_whitespace,
+            CountBasis::All => self.all,
+        }
+    }
+}
+
+/// The project's primary count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CountBasis {
+    #[default]
+    #[serde(rename = "no_whitespace")]
+    NoWhitespace,
+    #[serde(rename = "all")]
+    All,
 }
 
 fn count_str(s: &str) -> (usize, usize) {

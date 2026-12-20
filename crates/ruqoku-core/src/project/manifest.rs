@@ -174,6 +174,7 @@ pub struct Manifest {
     pub cover: Option<AssetName>,
     /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
+    pub primary_count: crate::count::CountBasis,
     pub default_mode: WritingMode,
     pub editor: EditorAppearance,
     pub keep_explicit_marks: bool,
@@ -220,6 +221,7 @@ impl Manifest {
             author: String::new(),
             cover: None,
             created: Some(Timestamp::now()),
+            primary_count: Default::default(),
             default_mode: mode,
             editor: EditorAppearance::default(),
             keep_explicit_marks: false,
@@ -256,6 +258,7 @@ impl Manifest {
 
     pub fn export_options(&self) -> ExportOptions {
         ExportOptions {
+            primary_count: self.primary_count,
             keep_explicit_marks: self.keep_explicit_marks,
             narou_emphasis: self.narou_emphasis,
             separator_blank_lines: self.separator_blank_lines,
@@ -371,13 +374,10 @@ impl Manifest {
         };
         tbl(&mut d, "writing");
         tbl(&mut d, "posting");
-        // Every count leaves out whitespace and every posting site is
-        // checked, so the keys older files chose them with are dropped.
-        for (t, k) in [("writing", "primary_count"), ("posting", "sites")] {
-            if let Some(t) = d[t].as_table_like_mut() {
-                t.remove(k);
-            }
+        if let Some(t) = d["posting"].as_table_like_mut() {
+            t.remove("sites");
         }
+        d["writing"]["primary_count"] = value(util::name_of(&self.primary_count));
         d["writing"]["default_mode"] = value(util::name_of(&self.default_mode));
         self.editor.write(&mut d);
         d["posting"]["keep_explicit_marks"] = value(self.keep_explicit_marks);
@@ -431,6 +431,7 @@ impl Manifest {
             author: s_of(d.get("author")).unwrap_or_default(),
             cover: d.get("cover").and_then(TItem::as_str).and_then(AssetName::parse),
             created: Timestamp::from_toml(d.get("created")),
+            primary_count: named(get("writing", "primary_count")).unwrap_or_default(),
             default_mode: named(get("writing", "default_mode")).unwrap_or_default(),
             editor: d.get("editor").and_then(TItem::as_table_like).map(EditorAppearance::read).unwrap_or_default(),
             keep_explicit_marks: get("posting", "keep_explicit_marks").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -905,17 +906,20 @@ mod tests {
     }
 
     #[test]
-    fn an_old_file_reads_and_saving_drops_the_count_basis_and_site_choices() {
+    fn count_basis_round_trips_and_saving_drops_old_site_choices() {
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let new = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja).to_toml();
+        assert!(new.contains("primary_count = \"no_whitespace\""));
+        let missing = new.replace("primary_count = \"no_whitespace\"", "");
+        assert_eq!(Manifest::from_toml(&missing, Lang::Ja).unwrap().primary_count, crate::count::CountBasis::NoWhitespace);
+        let new = new.replace("no_whitespace", "all");
         let old = new
-            .replace("default_mode = \"vertical\"", "default_mode = \"vertical\"\nprimary_count = \"all\"")
             .replace("keep_explicit_marks = false", "sites = [\"kakuyomu\"]\nkeep_explicit_marks = true\nfuture = 1");
         assert!(old.contains("primary_count") && old.contains("sites"), "{old}");
         let m = Manifest::from_toml(&old, Lang::Ja).unwrap();
         assert!(m.keep_explicit_marks, "the rest of [posting] still reads");
         let kept = new.replace("keep_explicit_marks = false", "keep_explicit_marks = true\nfuture = 1");
-        assert_eq!(m.to_toml(), kept, "the two keys go and everything else stays");
+        assert_eq!(m.to_toml(), kept, "the site choices go and everything else stays");
     }
 
     #[test]

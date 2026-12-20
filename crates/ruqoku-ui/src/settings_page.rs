@@ -2246,6 +2246,23 @@ impl SettingsPage {
                 }),
             ),
         });
+        use ruqoku_core::count::CountBasis;
+        let name = lang.t("settings.count_spaces");
+        let enabled = m.primary_count == CountBasis::All;
+        out.push(Entry {
+            terms: terms_of(&["settings.count_spaces"]),
+            element: Self::row_with_reset(
+                c,
+                "count-spaces",
+                name.clone(),
+                Self::toggle("count-spaces", &name, enabled, cx, |this, v, cx| {
+                    this.update_project(cx, |m| m.primary_count = if v { CountBasis::All } else { CountBasis::NoWhitespace })
+                }),
+                enabled,
+                cx,
+                |this, _, cx| this.update_project(cx, |m| m.primary_count = CountBasis::NoWhitespace),
+            ),
+        });
         groups.push(Group::titled("settings.details", std::mem::take(&mut out)));
         let rules = vec![
             (RubyRule::First, lang.t("settings.name_ruby.first")),
