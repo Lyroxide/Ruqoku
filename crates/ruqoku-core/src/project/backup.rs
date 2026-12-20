@@ -341,7 +341,7 @@ mod tests {
 
     fn sample() -> (tempfile::TempDir, Project, BackupSettings) {
         let temp = tempfile::tempdir().unwrap();
-        let root = Project::create(temp.path(), "潮待駅", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+        let root = Project::create(temp.path(), "鷺坂の白地図", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
         let project = Project::open_unlocked(&root, Lang::Ja).unwrap();
         let folder = temp.path().canonicalize().unwrap();
         let settings = BackupSettings { folder, schedule: Schedule::OnClose, keep: 2 };

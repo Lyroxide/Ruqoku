@@ -917,7 +917,6 @@ struct AppAssets;
 pub(crate) const SEAL: &str = "ruqoku/logo.svg";
 pub(crate) const APP_ICON: &str = "ruqoku/icon.png";
 pub(crate) const ENSO: &str = "ruqoku/enso.svgz";
-pub(crate) const SHIOMACHI: &str = "ruqoku/shiomachi.webp";
 pub(crate) const SEAL_SPRAY: &str = "ruqoku/seal-spray.svg";
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
@@ -940,7 +939,6 @@ impl AssetSource for AppAssets {
             SEAL => Some(include_bytes!("../../../docs/src/assets/logo.svg")),
             APP_ICON => Some(include_bytes!("../../../packaging/icons/ruqoku.png")),
             ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
-            SHIOMACHI => Some(include_bytes!("../../../assets/shiomachi.webp")),
             SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
             PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
@@ -1197,7 +1195,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
-        for path in [SEAL, APP_ICON, ENSO, SEAL_SPRAY, SHIOMACHI, COMMENT] {
+        for path in [SEAL, APP_ICON, ENSO, SEAL_SPRAY, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }

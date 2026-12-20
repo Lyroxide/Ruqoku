@@ -1,0 +1,79 @@
+format = 1
+id = "01MA9PC4VGBEBM6XW4FN2M7Z8N"
+title = "鷺坂の白地図"
+author = ""
+created = 2026-12-20T12:21:10Z
+app_version = "0.1.0"
+
+[writing]
+primary_count = "no_whitespace"
+default_mode = "vertical"
+
+[posting]
+keep_explicit_marks = false
+narou_emphasis = "・"
+
+[export]
+separator_blank_lines = 1
+separator_line = ""
+
+[assists]
+use_app_defaults = true
+
+[names]
+ruby = "first"
+
+[fields]
+label_title = "ラベル"
+status_title = "ステータス"
+
+[[labels]]
+id = "lbl-01"
+name = "赤"
+color = "#B8464E"
+
+[[labels]]
+id = "lbl-02"
+name = "橙"
+color = "#D9813F"
+
+[[labels]]
+id = "lbl-03"
+name = "黄"
+color = "#C3A537"
+
+[[labels]]
+id = "lbl-04"
+name = "緑"
+color = "#589367"
+
+[[labels]]
+id = "lbl-05"
+name = "青"
+color = "#577FB7"
+
+[[labels]]
+id = "lbl-06"
+name = "紫"
+color = "#8F73B0"
+
+[[statuses]]
+id = "st-01"
+name = "未着手"
+
+[[statuses]]
+id = "st-02"
+name = "下書き"
+
+[[statuses]]
+id = "st-03"
+name = "推敲中"
+
+[[statuses]]
+id = "st-04"
+name = "完成"
+
+[roots]
+manuscript = "manuscript"
+research = "research"
+trash = "trash"

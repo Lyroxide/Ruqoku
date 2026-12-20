@@ -189,6 +189,7 @@ impl FocusPreset {
         let key = match self.id.as_str() {
             "paper" => "focus.paper",
             "night" => "focus.night",
+            "mishima-pond" => "focus.mishima_pond",
             _ => return self.name.clone(),
         };
         lang.t(key)
@@ -216,12 +217,27 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
     }
 }
 
-/// The built-in presets: 紙 Paper and 夜 Night.
-pub static BUILT_IN: LazyLock<[FocusPreset; 2]> = LazyLock::new(|| {
+/// Paper comes first because it is also the fallback.
+pub static BUILT_IN: LazyLock<[FocusPreset; 3]> = LazyLock::new(|| {
     [
         // Paper is cream from edge to edge: the column floats on it unframed.
         built_in(PAPER, 0x2A2622, 0xF7F3E8, Backdrop::Color(0xF7F3E8)),
         built_in("night", 0xD4D0C8, 0x17181B, Backdrop::Color(0x0B0C0E)),
+        FocusPreset {
+            paper_opacity: 85,
+            ..built_in(
+                "mishima-pond",
+                0x23272E,
+                0xF5F7FA,
+                Backdrop::Image {
+                    file: "mishima-pond.jpg".into(),
+                    fit: Fit::Cover,
+                    position: centred(),
+                    dim: 0.0,
+                    blur: 0.0,
+                },
+            )
+        },
     ]
 });
 
@@ -526,9 +542,9 @@ mod tests {
     fn the_built_in_presets() {
         let ps = FocusPresets::default();
         let ids: Vec<&str> = ps.all().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["paper", "night"]);
+        assert_eq!(ids, ["paper", "night", "mishima-pond"]);
         let names: Vec<String> = ps.all().map(|p| p.display_name(Lang::Ja)).collect();
-        assert_eq!(names, ["紙", "夜"]);
+        assert_eq!(names, ["紙", "夜", "三島池"]);
         let lum = |c: u32| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF);
         let paper = ps.resolve("paper");
         assert!(lum(paper.text) < 150 && lum(paper.paper) > 650, "dark ink on cream");

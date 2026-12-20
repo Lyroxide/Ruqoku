@@ -42,7 +42,7 @@ The buttons beside the find field change how text matches. A button is lit while
 | `《》` | **Include ruby text** | Readings are searched too. | Off |
 | `[ ]` | **Within selection** | Only matches inside the selection count. | Off |
 
-Find looks at the base text of each document, so a word matches even where part of it carries ruby. For example, `潮待駅` finds 潮待駅 although 潮待 has the reading しおまち. With **Include ruby text** on, `しおまち` finds 潮待 too.
+Find looks at the base text of each document, so a word matches even where part of it carries ruby. For example, `鷺坂の石段` finds 鷺坂の石段 although 鷺坂 has the reading さぎさか. With **Include ruby text** on, `さぎさか` finds 鷺坂 too.
 
 To find a passage across paragraphs, select it before opening Find or Project Search, paste it in the search field, or type `\n` for each break. For example, `「待って」\n「何？」` finds two consecutive lines of dialogue. In a literal search or a replacement, type `\n` for a break or `\\` for a backslash. Pasting a path such as `C:\new` preserves its backslashes. A match on a break highlights a short space at the end of the paragraph. Matches stay inside one document or memo.
 

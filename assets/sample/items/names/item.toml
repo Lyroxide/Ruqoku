@@ -1,0 +1,7 @@
+id = "names"
+kind = "root"
+title = "登場人物と舞台"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+recognise_names = true

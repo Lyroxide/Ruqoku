@@ -1,0 +1,13 @@
+id = "scene-3-light"
+kind = "text"
+title = "四番地の灯"
+parent = "chapter-1"
+order = "k"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+label = "lbl-05"
+status = "st-02"
+indent_assist = "default"
+
+[target]
+chars = 600

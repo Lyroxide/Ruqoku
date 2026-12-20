@@ -7,10 +7,10 @@ A Ruqoku project is a folder of ordinary files. The text is UTF-8 and opens in a
 
 ## What a project folder holds
 
-This is the folder of the sample project, *Shiomachi Station*, with one item shown:
+This is the folder of the sample project, **鷺坂の白地図**, with one item shown:
 
 ```
-潮待駅/
+鷺坂の白地図/
 ├── project.ruqoku
 ├── collections.toml
 ├── .gitignore
@@ -64,7 +64,7 @@ An `item.toml` for one of the sample's scenes looks like this:
 ```toml
 id = "01JCG8M3E7A4QX2T9K5W6B8RZD"
 kind = "text"
-title = "明日の切符"
+title = "赤鉛筆の印"
 parent = "01JCG8M1P2RRRRRRRRRRRRRRRR"
 order = "V"
 created = 2026-12-01T09:30:15Z
@@ -73,7 +73,7 @@ status = "st-01"
 indent_assist = "default"
 
 [target]
-chars = 300
+chars = 600
 ```
 
 `kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item under its parent. After you reorder the top-level folders, their `root_position` values give their order. The Web novel template's extra folders keep their roles in `root_role`, independently of their names and positions. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
@@ -130,14 +130,14 @@ A file written before notes had kinds reads as revision notes. A note of a kind 
 
 | In the editor | In `text.txt` |
 |---|---|
-| 潮待 with the reading しおまち | `｜潮待《しおまち》` |
-| The standard emphasis dots on 明日 | `《《明日》》` |
-| Another emphasis mark on 明日, such as filled circles | `｜明日《●》` |
+| 鷺坂 with the reading さぎさか | `｜鷺坂《さぎさか》` |
+| The standard emphasis dots on 余白 | `《《余白》》` |
+| Another emphasis mark on 余白, such as filled circles | `｜余白《●》` |
 | A 《 that is part of the text | `｜《` |
 
 The other emphasis marks are written with one of these characters between the brackets: `﹅` `﹆` `•` `◦` `●` `○` `◉` `◎` `▲` `△`.
 
-When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby without a bar after a run of kanji, as in `潮待《しおまち》`. The next time it saves that document, it writes the full-width `｜` before every ruby. A paragraph that holds nothing but the indent that the typing assists added is saved as an empty line.
+When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby without a bar after a run of kanji, as in `鷺坂《さぎさか》`. The next time it saves that document, it writes the full-width `｜` before every ruby. A paragraph that holds nothing but the indent that the typing assists added is saved as an empty line.
 
 ## Line endings and encoding
 

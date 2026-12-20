@@ -77,7 +77,7 @@ Open a project to preview what others would see before you share it. These choic
 | Setting | What it does | Default |
 |---|---|---|
 | **Show writing progress on Discord** | Shows the Ruqoku logo and the manuscript character count on your Discord profile. A [manuscript target](../targets/) adds the goal and a progress bar. | Off |
-| **Include the project title** | Replaces **Writing a story** with the name of the project, such as **Writing “Shiomachi Station”**. Changes only the preview while sharing is off. | Off |
+| **Include the project title** | Replaces **Writing a story** with the name of the project, such as **Writing “鷺坂の白地図”**. Changes only the preview while sharing is off. | Off |
 
 Start the Discord desktop app and sign in. **Waiting for Discord** changes to **Shared with Discord** when Discord accepts the activity. If others can't see it, check your activity privacy settings in Discord. The browser version alone doesn't work.
 

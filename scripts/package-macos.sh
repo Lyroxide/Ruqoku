@@ -43,7 +43,8 @@ for dir in assets/fonts/*/; do
     mkdir -p "$assets/fonts/$family"
     find "$dir" -maxdepth 1 \( -name '*.otf' -o -name '*.ttf' -o -name 'OFL.txt' \) -exec cp {} "$assets/fonts/$family/" \;
 done
-cp -R assets/focus "$assets/"
+mkdir -p "$assets/focus"
+cp assets/focus/*.jpg "$assets/focus/"
 cp LICENSE README.md CHANGELOG.md "$contents/Resources/"
 python3 -I scripts/licenses.py --check --target aarch64-apple-darwin --target x86_64-apple-darwin \
     --output "$contents/Resources/THIRD-PARTY-NOTICES.txt"

@@ -125,33 +125,6 @@ template.episode1: {en: "Episode 1", ja: "第一話"}
 template.characters: {en: "Characters", ja: "登場人物"}
 template.world: {en: "World", ja: "世界観"}
 template.plot: {en: "Plot", ja: "プロット"}
-sample.title: {en: "Shiomachi Station", ja: "潮待駅"}
-sample.chapter: {en: "The last train", ja: "終列車"}
-sample.ticket: {en: "Tomorrow’s ticket", ja: "明日の切符"}
-sample.ticket_synopsis: {en: "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished.", ja: "駅の窓口に明日の日付の切符が落ちている。駅長の祖父の姿が見えない。"}
-sample.ticket_notes: {en: "The wavering pencil line should give away the writer before the envelope appears. Keep the fan turning in the empty office.", ja: "封筒が出てくる前に、鉛筆の線の癖で書き手を示す。誰もいない駅長室で扇風機だけが回っている。"}
-sample.platform: {en: "At low tide", ja: "引き潮のホーム"}
-sample.platform_synopsis: {en: "A train arrives on the seabed. A boy hands Mio an envelope addressed to the stationmaster.", ja: "海底に現れた線路を列車が走ってくる。少年から駅長宛ての封筒を渡される澪。"}
-sample.platform_notes: {en: "Let the handwriting speak for itself. What happens to the ticket after the boy punches it?", ja: "少年の正体は筆跡で伝える。鋏を入れた切符の行方は？"}
-sample.reply: {en: "The reply", ja: "返事"}
-sample.reply_synopsis: {en: "An old photograph turns up in the envelope. Mio and her grandfather plan a return trip.", ja: "封筒の中には古い写真が一枚。澪と祖父は二人で返事を届けることにする。"}
-sample.reply_notes: {en: "Plant the missing sandal in the previous scene. Leave the departure time to the reader.", ja: "前の場面でサンダルを片方なくす描写を入れる。出発時刻は読者の想像に任せる。"}
-sample.timetable: {en: "Station timetable", ja: "潮待駅の時刻表"}
-sample.names: {en: "Characters and places", ja: "登場人物と舞台"}
-sample.mio_synopsis: {en: "Spends the summer holidays helping her grandfather at the station. After the last train she chains the gate.", ja: "夏休みのあいだ、駅長の祖父を手伝っている。最終列車が出たあと、改札に鎖を渡すのが仕事。"}
-sample.stationmaster_synopsis: {en: "Mio’s grandfather, who runs Shiomachi Station. The lower stroke of his 二 always wavers.", ja: "澪の祖父で、潮待駅の駅長。二の字の下の棒が、いつも少しだけ波を打つ。"}
-sample.shiomachi_synopsis: {en: "A small station by the sea. At low tide a second track appears for seven minutes.", ja: "海沿いの小さな駅。干潮のときだけ、七分間、二本目の線路が現れる。"}
-sample.timetable_text:
-  en: |-
-    Summer timetable
-    17:54  Last train to the city. Mio locks the gate.
-    18:12  Low tide. The second track appears for seven minutes.
-    18:19  The rails disappear under water.
-  ja: |-
-    夏季ダイヤ
-    17時54分　上り最終列車が発車。澪が改札に鎖を渡す。
-    18時12分　干潮。七分間だけ二本目の線路が現れる。
-    18時19分　線路が水没する。
 collection.unfinished: {en: "Unfinished", ja: "未完成"}
 item.untitled: {en: "Untitled", ja: "無題"}
 item.new_document: {en: "New document", ja: "新規文書"}
@@ -1572,6 +1545,7 @@ history.write_failed: {en: "Could not record the writing history: {error}", ja: 
 # Focus mode
 focus.paper: {en: "Paper", ja: "紙"}
 focus.night: {en: "Night", ja: "夜"}
+focus.mishima_pond: {en: "Mishima Pond", ja: "三島池"}
 focus.appearance: {en: "Appearance", ja: "外観"}
 focus.exit: {en: "Leave focus mode", ja: "集中モードを終える"}
 focus.copy_of: {en: "{name} copy", ja: "{name} のコピー"}

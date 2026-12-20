@@ -9964,6 +9964,12 @@ fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppC
     win.close(cx);
 }
 
+fn focus_photo(dir: &Path) -> PathBuf {
+    let path = dir.join("lake.jpg");
+    image::RgbImage::new(16, 9).save(&path).unwrap();
+    path
+}
+
 fn local_focus_pack(config: &Path, count: usize) {
     let dir = config.join("focus/collection");
     fs::create_dir_all(&dir).unwrap();
@@ -9975,7 +9981,7 @@ fn local_focus_pack(config: &Path, count: usize) {
         ));
     }
     fs::write(dir.join("presets.toml"), text).unwrap();
-    fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/focus/mist.jpg"), dir.join("lake.jpg")).unwrap();
+    focus_photo(&dir);
 }
 
 #[gpui::test]
@@ -10127,7 +10133,7 @@ fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
     assert_eq!((p.name.as_str(), p.is_built_in()), ("New preset", false), "shown to edit");
     let field = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().expect("a name to type");
     assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "New preset");
-    assert!(sw.shown(cx, "focus-preset-2") && sw.shown(cx, "focus-delete"), "after the built-in ones");
+    assert!(sw.shown(cx, "focus-preset-3") && sw.shown(cx, "focus-delete"), "after the built-in ones");
     assert_eq!(preview(cx).ink, ruqoku_editor::Look::from(&p).ink, "the preview wears it");
     sw.click_on(cx, "pwidth-plus");
     assert_eq!(preset(cx, &new).paper_width, 41);
@@ -10163,7 +10169,7 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().unwrap();
     page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
 
-    let photo = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/focus/mist.jpg"));
+    let photo = focus_photo(config.path());
     let kept = image_name(&fs::read(&photo).unwrap(), "jpg");
     page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), photo.clone(), cx)).unwrap();
     cx.run_until_parked();
@@ -10312,19 +10318,20 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
     let new = page.update(cx, |p, _, cx| p.new_preset(cx)).unwrap();
     sw.with(cx, frame);
     sw.click_on(cx, "focus-preset-0");
-    // The two built-ins and two local presets, then the new one alone.
+    // Four columns: the second row holds scene-1 and the new preset.
     let keys = [
         ("right", "night"),
+        ("right", "mishima-pond"),
         ("end", new.as_str()),
         ("right", new.as_str()),
-        ("up", "paper"),
+        ("up", "night"),
         ("down", new.as_str()),
         ("left", "scene-1"),
-        ("up", "scene-1"),
+        ("up", "paper"),
         ("home", "paper"),
         ("right", "night"),
         ("down", new.as_str()),
-        ("home right right", "scene-0"),
+        ("home right right right", "scene-0"),
     ];
     for (keys, want) in keys {
         sw.press(cx, keys);
@@ -15110,14 +15117,14 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     let model = win.project(cx).read_with(cx, |p, _| p.open_doc(&f.a).cloned().unwrap());
     win.with(cx, |_, cx| {
         model.update(cx, |m, cx| {
-            m.reset(notation::read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」"), cx);
+            m.reset(notation::read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」"), cx);
         });
     });
     win.settle(cx);
 
-    // Select "潮待駅" and press Ctrl+Alt+M to open the inline revision-note popover.
+    // Select "鷺坂町" and press Ctrl+Alt+M to open the inline revision-note popover.
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
-    let phrase_end = "潮待駅".len();
+    let phrase_end = "鷺坂町".len();
     win.with(cx, |w, cx| {
         editor.update(cx, |e, cx| {
             e.select_range(0, Pos::new(0, 0)..Pos::new(0, phrase_end), cx);
@@ -15141,10 +15148,10 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
         "focus returns to the editor right after adding a revision note"
     );
     let prose = model.read_with(cx, |m, _| m.doc().plain_text());
-    assert_eq!(prose, "潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」", "prose is unpolluted");
+    assert_eq!(prose, "鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」", "prose is unpolluted");
     let comments = model.read_with(cx, |m, _| m.comments().to_vec());
     assert_eq!(comments.len(), 1);
-    assert_eq!(comments[0].quote, "潮待駅");
+    assert_eq!(comments[0].quote, "鷺坂町");
     assert_eq!(comments[0].body, "ここで伏線を張る");
     assert_eq!(comments[0].done(), Some(false));
 

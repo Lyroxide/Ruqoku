@@ -29,8 +29,12 @@ fn check_assets() -> Result<(), String> {
     use ruqoku_text::FontRegistry;
     let fonts = FontRegistry::bundled().ok_or("missing assets/fonts")?;
     let assets = ruqoku_text::fonts::assets_dir().ok_or("missing assets")?;
-    if !assets.join("focus/mist.jpg").is_file() {
-        return Err("missing focus backdrop".into());
+    for preset in ruqoku_core::focus::BUILT_IN.iter() {
+        if let ruqoku_core::focus::Backdrop::Image { file, .. } = &preset.backdrop {
+            if !assets.join("focus").join(file).is_file() {
+                return Err(format!("missing focus backdrop: {file}"));
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     {

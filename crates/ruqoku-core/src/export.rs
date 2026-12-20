@@ -711,16 +711,16 @@ mod tests {
     #[test]
     fn posting_profiles_use_the_same_notation_for_copy_and_files() {
         let opts = ExportOptions::default();
-        let d = read_document("｜潮待《しおまち》の《《明、日》》");
+        let d = read_document("｜鷺坂《さぎさか》の《《余、白》》");
         let member = Member { title: "話", parent: "", depth: 1, doc: Some(&d), comments: &[] };
         for (profile, expected) in [
-            (Profile::AlphaPolis, "#潮待__しおまち__#の《《明、日》》"),
-            (Profile::Hameln, "｜潮待《しおまち》の《《明、日》》"),
-            (Profile::Pixiv, "[[rb:潮待 > しおまち]]の[[emphasismark:明、日>﹅]]"),
-            (Profile::NovelUp, "｜潮待《しおまち》の｜明《・》、｜日《・》"),
-            (Profile::Tales, "｜潮待《しおまち》の《《明、日》》"),
-            (Profile::Note, "｜潮待《しおまち》の｜明《・》、｜日《・》"),
-            (Profile::Everystar, "｜潮待《しおまち》の《《明、日》》"),
+            (Profile::AlphaPolis, "#鷺坂__さぎさか__#の《《余、白》》"),
+            (Profile::Hameln, "｜鷺坂《さぎさか》の《《余、白》》"),
+            (Profile::Pixiv, "[[rb:鷺坂 > さぎさか]]の[[emphasismark:余、白>﹅]]"),
+            (Profile::NovelUp, "｜鷺坂《さぎさか》の｜余《・》、｜白《・》"),
+            (Profile::Tales, "｜鷺坂《さぎさか》の《《余、白》》"),
+            (Profile::Note, "｜鷺坂《さぎさか》の｜余《・》、｜白《・》"),
+            (Profile::Everystar, "｜鷺坂《さぎさか》の《《余、白》》"),
         ] {
             let (copy, problems, _) = convert_documents(&[&d], profile, &opts);
             let f = export_files(&[member], profile, &opts, &files(Split::One, "{n}", Titles::Omit));
@@ -1047,11 +1047,11 @@ mod tests {
     #[test]
     fn self_proofreading_export_includes_revision_notes() {
         use crate::doc::Pos;
-        let doc = read_document("｜潮待駅《しおまちえき》に降りた。\n「まだ間に合う」");
+        let doc = read_document("｜鷺坂町《さぎさかちょう》に着いた。\n「まだ間に合う」");
         let ts = Timestamp::parse("2026-12-15T00:00:00Z").unwrap();
         let c1 = Comment::with_timestamp(
             &doc,
-            Pos::new(0, 0)..Pos::new(0, "潮待駅".len()),
+            Pos::new(0, 0)..Pos::new(0, "鷺坂町".len()),
             Kind::REVISION,
             "ここで伏線を張る".into(),
             ts,
@@ -1070,7 +1070,7 @@ mod tests {
 
         // Omit leaves prose completely clean.
         let omitted = export_files_in(&members, Profile::PlainText, &ExportOptions::default(), &f_cfg, Lang::Ja);
-        assert_eq!(omitted[0].text, "潮待駅に降りた。\n「まだ間に合う」");
+        assert_eq!(omitted[0].text, "鷺坂町に着いた。\n「まだ間に合う」");
 
         // InlineOpen includes only unresolved comments right after their paragraph.
         let inline_open = export_files_in(
@@ -1080,7 +1080,7 @@ mod tests {
             &f_cfg,
             Lang::Ja,
         );
-        assert!(inline_open[0].text.contains("【推敲メモ】「潮待駅」— ここで伏線を張る"));
+        assert!(inline_open[0].text.contains("【推敲メモ】「鷺坂町」— ここで伏線を張る"));
         assert!(!inline_open[0].text.contains("口調を直す"));
 
         // InlineAll includes resolved comments too.
@@ -1101,9 +1101,9 @@ mod tests {
             &f_cfg,
             Lang::Ja,
         );
-        assert!(endnotes[0].text.starts_with("｜潮待駅《しおまちえき》[※1]に降りた。"));
+        assert!(endnotes[0].text.starts_with("｜鷺坂町《さぎさかちょう》[※1]に着いた。"));
         assert!(endnotes[0].text.contains("--- 推敲メモ ---"));
-        assert!(endnotes[0].text.contains("[※1] P1「潮待駅」— ここで伏線を張る"));
+        assert!(endnotes[0].text.contains("[※1] P1「鷺坂町」— ここで伏線を張る"));
         assert!(endnotes[0].text.contains("[※2] [解決済] P2「「まだ間に合う」」— 口調を直す"));
         assert_eq!(endnotes[0].chars, count::count_document(&doc).no_whitespace);
     }
@@ -1113,7 +1113,7 @@ mod tests {
         use crate::comments::Target;
         use crate::doc::Pos;
         use crate::project::ItemId;
-        let doc = read_document("潮待駅に降りた。\n「まだ間に合う」");
+        let doc = read_document("鷺坂町に着いた。\n「まだ間に合う」");
         let ts = Timestamp::parse("2026-12-15T00:00:00Z").unwrap();
         let note = |p: usize, len: usize, kind: Kind, body: &str| {
             Comment::with_timestamp(&doc, Pos::new(p, 0)..Pos::new(p, len), kind, body.into(), ts)
@@ -1122,8 +1122,8 @@ mod tests {
         let mut paid = note(1, "「まだ".len(), Kind::FORESHADOWING, "回収済みの伏線");
         paid.set_done(true);
         let comments = [
-            note(0, "潮待駅".len(), Kind::REVISION, "描写を足す"),
-            note(0, "潮待".len(), Kind::FORESHADOWING, "駅名の伏線"),
+            note(0, "鷺坂町".len(), Kind::REVISION, "描写を足す"),
+            note(0, "鷺坂".len(), Kind::FORESHADOWING, "地名の伏線"),
             paid,
             note(1, "「まだ間に合う」".len(), Kind::Link(target), "設定資料へ"),
             note(1, 0, Kind::Illustration(ItemId::parse("station").unwrap()), "駅の挿絵"),

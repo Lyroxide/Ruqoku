@@ -27,7 +27,8 @@ for dir in assets/fonts/*/; do
     mkdir -p "$stage/assets/fonts/$family"
     find "$dir" -maxdepth 1 \( -name '*.otf' -o -name '*.ttf' -o -name 'OFL.txt' \) -exec cp {} "$stage/assets/fonts/$family/" \;
 done
-cp -r assets/focus "$stage/assets/"
+mkdir -p "$stage/assets/focus"
+cp assets/focus/*.jpg "$stage/assets/focus/"
 # Notepad shows LF files fine since Windows 10 1809.
 cp LICENSE "$stage/LICENSE.txt"
 cp README.md CHANGELOG.md "$stage/"

@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
-use ruqoku_core::project::{CreateError, DocumentTarget, Project, ProjectBlueprint, Template, WritingMode};
+use ruqoku_core::project::{CreateError, DocumentTarget, Project, ProjectBlueprint, Template, WritingMode, sample};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::settings::paths;
 use ruqoku_core::timestamp::Timestamp;
@@ -78,7 +78,7 @@ impl StartScreen {
     }
 
     fn show_form(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
-        let initial = if template == Template::Sample { cx.t("sample.title") } else { String::new() };
+        let initial = if template == Template::Sample { sample::title().to_string() } else { String::new() };
         let title = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let subs = vec![
             widgets::placeholder(&title, "new.title_placeholder", window, cx),
@@ -112,17 +112,9 @@ impl StartScreen {
         cx.notify();
     }
 
-    fn language(&mut self, lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
+    fn language(&mut self, lang: Lang, _window: &mut Window, cx: &mut Context<Self>) {
         if lang == cx.lang() {
             return;
-        }
-        // Only translate the supplied sample name, never a writer's draft.
-        if let Some(f) = &self.form
-            && f.template == Template::Sample
-            && f.personal.is_none()
-            && f.title.read(cx).value().as_ref() == cx.t("sample.title")
-        {
-            f.title.update(cx, |s, cx| s.set_value(lang.t("sample.title"), window, cx));
         }
         app::set_language(lang, cx);
     }
@@ -460,27 +452,18 @@ impl StartScreen {
         let projects = if first {
             div()
                 .flex()
-                .items_center()
-                .gap_5()
-                .child(img(app::SHIOMACHI).flex_none().w(px(94.)).h(px(141.)).rounded(px(3.)).shadow_md())
+                .flex_col()
+                .gap_2()
+                .child(widgets::strong(div().ui_heading()).child(sample::title()))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(widgets::strong(div().ui_heading()).child(lang.t("sample.title")))
-                        .child(
-                            div()
-                                .w_full()
-                                .ui_title()
-                                .line_height(relative(1.45))
-                                .text_color(c.muted)
-                                .child(lang.t("sample.ticket_synopsis")),
-                        )
-                        .child(div().flex().child(sample)),
+                        .w_full()
+                        .ui_title()
+                        .line_height(relative(1.45))
+                        .text_color(c.muted)
+                        .child(sample::synopsis()),
                 )
+                .child(div().flex().pt_1().child(sample))
         } else {
             div()
                 .flex()
@@ -829,9 +812,9 @@ fn language_on_the_start_screen_and_during_creation(cx: &mut gpui_kit::TestAppCo
             s.form.as_ref().unwrap().title.clone()
         })
         .unwrap();
-    assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), Lang::Ja.t("sample.title"));
+    assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), sample::title());
     choose(cx, Lang::En);
-    assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), Lang::En.t("sample.title"));
+    assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), sample::title());
     window.update(cx, |_, w, cx| title.update(cx, |s, cx| s.set_value("Draft", w, cx))).unwrap();
     choose(cx, Lang::Ja);
     assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), "Draft");

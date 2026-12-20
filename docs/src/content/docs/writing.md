@@ -83,9 +83,9 @@ Ruqoku finds the words in Japanese text, so a word step stops at a likely word a
 
 ## Add ruby to a word
 
-Ruby is the small reading beside a word, such as しおまち beside 潮待.
+Ruby is the small reading beside a word, such as さぎさか beside 鷺坂.
 
-1. Select the base text, for example 潮待.
+1. Select the base text, for example 鷺坂.
 2. Press **Ctrl+R**, or choose **Edit > Ruby**. The **Ruby** box opens beside the selection. As you type, it shows the base with the reading over it.
 3. Type the reading, for example しおまち, with your input method.
 4. Press **Enter**. The reading appears beside the base, and the caret moves to after it.
@@ -151,17 +151,17 @@ Ruqoku saves the text in the notation that カクヨム and 小説家になろ�
 
 | In the editor | In the file |
 |---|---|
-| 潮待 with the reading しおまち | `｜潮待《しおまち》` |
-| 明日 with the standard mark | `《《明日》》` |
-| 明日 with filled circles | `｜明日《●》` |
+| 鷺坂 with the reading さぎさか | `｜鷺坂《さぎさか》` |
+| 余白 with the standard mark | `《《余白》》` |
+| 余白 with filled circles | `｜余白《●》` |
 | The character 《 | `｜《` |
 
 Ruqoku reads these forms when it opens a file, when you paste text from another program, and when you type notation:
 
-- A bar, the base, and the reading in `《》`, as in `｜潮待《しおまち》`. The bar can be full-width `｜` or half-width `|`.
-- Kanji followed by a reading with no bar, as in `潮待《しおまち》`. The reading covers the run of kanji just before `《`.
-- Text in doubled brackets, as in `《《明日》》`, is emphasis with the standard mark.
-- A reading that is exactly one of the ten mark characters, as in `｜明日《●》`, is emphasis with that mark, not ruby.
+- A bar, the base, and the reading in `《》`, as in `｜鷺坂《さぎさか》`. The bar can be full-width `｜` or half-width `|`.
+- Kanji followed by a reading with no bar, as in `鷺坂《さぎさか》`. The reading covers the run of kanji just before `《`.
+- Text in doubled brackets, as in `《《余白》》`, is emphasis with the standard mark.
+- A reading that is exactly one of the ten mark characters, as in `｜余白《●》`, is emphasis with that mark, not ruby.
 - A bar just before `《`, as in `｜《`, is the character `《` itself.
 - Anything else stays as it is written, such as a bar that starts no ruby.
 
@@ -205,7 +205,7 @@ To fix the indentation of a whole document, choose **Edit > Format paragraph ind
 
 ### Typed notation
 
-With **Convert typed notation to ruby and emphasis** on, typing the closing `》` of `｜潮待《しおまち》`, `潮待《しおまち》` or `《《明日》》` turns the notation into ruby or emphasis. With it off, the characters stay as you typed them, and Ruqoku saves each `《` as `｜《` so that it stays a bracket.
+With **Convert typed notation to ruby and emphasis** on, typing the closing `》` of `｜鷺坂《さぎさか》`, `鷺坂《さぎさか》` or `《《余白》》` turns the notation into ruby or emphasis. With it off, the characters stay as you typed them, and Ruqoku saves each `《` as `｜《` so that it stays a bracket.
 
 If `《》` is in **Bracket pairs**, moving past the `》` that pairing added converts nothing. You can use `《》` as ordinary brackets that way.
 
@@ -230,7 +230,7 @@ For example, type `「` in an empty paragraph of the manuscript. Bracket pairing
 
 ## Copy text
 
-- **Ctrl+C** and **Ctrl+X** copy the text with its ruby and emphasis. Pasted in Ruqoku, they come back as ruby and emphasis. Pasted in another program, they appear as notation, such as `｜潮待《しおまち》`.
+- **Ctrl+C** and **Ctrl+X** copy the text with its ruby and emphasis. Pasted in Ruqoku, they come back as ruby and emphasis. Pasted in another program, they appear as notation, such as `｜鷺坂《さぎさか》`.
 - **Edit > Copy selection as plain text** copies the base text only, with no readings and no notation.
 
 To copy a whole scene for a posting site, see [Copying and exporting](../export/).

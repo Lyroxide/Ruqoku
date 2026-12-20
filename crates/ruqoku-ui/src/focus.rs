@@ -79,8 +79,7 @@ pub fn images_dir(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Presets>().map(|p| p.dir.clone())
 }
 
-/// Personal pictures take precedence over the collection and any legacy
-/// backdrop shipped with Ruqoku.
+/// Personal pictures take precedence over the collection and bundled backdrops.
 pub fn backdrop_file(dir: Option<&Path>, file: &str) -> Option<PathBuf> {
     let find = |d: &Path| image_path(d, file).filter(|p| p.is_file());
     dir.and_then(|d| find(d).or_else(|| find(&d.join("collection"))))

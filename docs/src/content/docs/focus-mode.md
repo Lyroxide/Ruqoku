@@ -48,14 +48,15 @@ Outside focus mode, choose **View > Toggle typewriter scrolling**, or turn on **
 
 ## Choose a preset
 
-Two presets come with Ruqoku. They can't be changed or deleted, but you can duplicate one and change the copy.
+Three presets come with Ruqoku. They can't be changed or deleted, but you can duplicate one and change the copy.
 
 | Preset | Page |
 |---|---|
 | **Paper** | Dark ink on cream, with the cream filling the whole screen. |
 | **Night** | Light grey ink on a dark page, on a darker backdrop. |
+| **Mishima Pond** | Dark ink on a translucent page with a pond scene behind it. |
 
-Both set 40 characters to a line, with margins of 3 characters, and dim nothing. If a saved default is no longer available, focus mode opens with Paper.
+All three set 40 characters to a line, with margins of 3 characters, and dim nothing. Paper is the default and is also used if a saved preset is no longer available.
 
 Your default preset is the one focus mode opens with. Set it from the bar's **Appearance** menu, or with **Make default** in **Settings > Focus mode**. Presets belong to the app, not to a project, so the same ones are there in every project.
 

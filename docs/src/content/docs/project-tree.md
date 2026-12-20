@@ -161,7 +161,7 @@ Labels, statuses and collections are covered in [Planning](../planning/).
 
 ## Duplicate an item
 
-Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "Tomorrow's ticket (copy)". Everything under the item is copied too, with the same titles.
+Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "赤鉛筆の印 (copy)". Everything under the item is copied too, with the same titles.
 
 The copies keep the icon, label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
 

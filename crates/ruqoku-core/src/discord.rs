@@ -124,8 +124,8 @@ mod tests {
         let a = Activity::writing(Lang::En, None, 1, None);
         assert_eq!(a.details, "Writing a story");
         assert_eq!(a.state, "1 char");
-        let a = Activity::writing(Lang::Ja, Some("潮待駅"), 12_345, None);
-        assert_eq!(a.details, "『潮待駅』を執筆中");
+        let a = Activity::writing(Lang::Ja, Some("鷺坂の白地図"), 12_345, None);
+        assert_eq!(a.details, "『鷺坂の白地図』を執筆中");
         assert_eq!(a.state, "12,345字");
     }
 

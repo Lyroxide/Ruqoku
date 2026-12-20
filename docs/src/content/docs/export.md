@@ -96,17 +96,17 @@ A profile is the notation the text is written in.
 
 | Profile | Ruby | Emphasis |
 |---|---|---|
-| **カクヨム** | `｜潮待《しおまち》` | `《《明日》》` |
-| **小説家になろう** | `｜潮待《しおまち》` | `｜明《・》｜日《・》`, a mark on each character |
-| **アルファポリス** | `#潮待__しおまち__#` | `《《明日》》` |
-| **ハーメルン** | `｜潮待《しおまち》` | `《《明日》》` |
-| **pixiv小説** | `[[rb:潮待 > しおまち]]` | `[[emphasismark:明日>﹅]]` |
-| **ノベルアップ＋** | `｜潮待《しおまち》` | `｜明《・》｜日《・》` |
-| **TALES** | `｜潮待《しおまち》` | `《《明日》》` |
-| **note** | `｜潮待《しおまち》` | `｜明《・》｜日《・》` |
-| **エブリスタ** | `｜潮待《しおまち》` | `《《明日》》` |
-| **Plain text, readings in parentheses** | `潮待（しおまち）` | Left out. |
-| **Plain text, no readings** | `潮待` | Left out. |
+| **カクヨム** | `｜鷺坂《さぎさか》` | `《《余白》》` |
+| **小説家になろう** | `｜鷺坂《さぎさか》` | `｜余《・》｜白《・》`, a mark on each character |
+| **アルファポリス** | `#鷺坂__さぎさか__#` | `《《余白》》` |
+| **ハーメルン** | `｜鷺坂《さぎさか》` | `《《余白》》` |
+| **pixiv小説** | `[[rb:鷺坂 > さぎさか]]` | `[[emphasismark:余白>﹅]]` |
+| **ノベルアップ＋** | `｜鷺坂《さぎさか》` | `｜余《・》｜白《・》` |
+| **TALES** | `｜鷺坂《さぎさか》` | `《《余白》》` |
+| **note** | `｜鷺坂《さぎさか》` | `｜余《・》｜白《・》` |
+| **エブリスタ** | `｜鷺坂《さぎさか》` | `《《余白》》` |
+| **Plain text, readings in parentheses** | `鷺坂（さぎさか）` | Left out. |
+| **Plain text, no readings** | `鷺坂` | Left out. |
 
 カクヨム, 小説家になろう, ノベルアップ＋ and エブリスタ write a literal `《` as `｜《`. 小説家になろう also protects parentheses after kanji containing up to 10 kana, as in `東京（とうきょう）`. ハーメルン writes a literal `《《` as `《！《` and splits emphasis longer than 100 characters into adjacent runs.
 

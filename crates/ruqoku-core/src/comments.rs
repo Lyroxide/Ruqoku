@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(from_toml("").unwrap(), Vec::<Comment>::new());
         assert_eq!(from_toml("   \n").unwrap(), Vec::<Comment>::new());
 
-        let doc = read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」");
+        let doc = read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
         let t = Timestamp::parse("2026-12-15T15:00:00Z").unwrap();
         let mut c1 = Comment::with_timestamp(
             &doc,
@@ -688,7 +688,7 @@ mod tests {
         c1.set_done(true);
         let c0 = Comment::with_timestamp(
             &doc,
-            Pos::new(0, 0)..Pos::new(0, "潮待駅".len()),
+            Pos::new(0, 0)..Pos::new(0, "鷺坂町".len()),
             Kind::REVISION,
             "ここで伏線を張る".into(),
             t,
@@ -764,18 +764,18 @@ mod tests {
 
     #[test]
     fn reanchor_finds_moved_phrase_after_reload() {
-        let doc1 = read_document("一行目。\n潮待駅の改札を抜けた。");
-        let off = "潮待駅の".len();
+        let doc1 = read_document("一行目。\n鷺坂町の石段を上った。");
+        let off = "鷺坂町の".len();
         let mut comments = vec![Comment::new(
             &doc1,
-            Pos::new(1, off)..Pos::new(1, off + "改札".len()),
+            Pos::new(1, off)..Pos::new(1, off + "石段".len()),
             Kind::REVISION,
             "描写を足す".into(),
         )];
-        let doc2 = read_document("新しい序文。\n一行目。\n潮待駅の改札を抜けた。");
+        let doc2 = read_document("新しい序文。\n一行目。\n鷺坂町の石段を上った。");
         assert!(reanchor_comments(&mut comments, &doc2));
         assert_eq!(comments[0].start, Pos::new(2, off));
-        assert_eq!(comments[0].end, Pos::new(2, off + "改札".len()));
+        assert_eq!(comments[0].end, Pos::new(2, off + "石段".len()));
     }
 
     #[test]
@@ -803,7 +803,7 @@ start_para = 0
 start_off = 0
 end_para = 0
 end_off = 9
-quote = "潮待駅"
+quote = "鷺坂町"
 body = "ここで伏線を張る"
 created = "2026-12-15T15:00:00Z"
 
@@ -831,7 +831,7 @@ resolved = true
         let t = Timestamp::parse("2026-12-15T15:00:00Z").unwrap();
         let at = |p: usize, a: &str, b: &str| Pos::new(p, a.len())..Pos::new(p, a.len() + b.len());
         let a = ItemId::parse("01JFDOCA").unwrap();
-        let mut setup = Comment::with_timestamp(doc, at(0, "", "潮待駅"), Kind::FORESHADOWING, "後で回収".into(), t);
+        let mut setup = Comment::with_timestamp(doc, at(0, "", "鷺坂町"), Kind::FORESHADOWING, "後で回収".into(), t);
         setup.set_done(true);
         let to_doc = Kind::Link(Target::Document(a.clone()));
         let to_note = Kind::Link(Target::Note { doc: a, note: "01JFNOTE".into() });
@@ -844,7 +844,7 @@ resolved = true
 
     #[test]
     fn every_kind_is_written_and_read_back() {
-        let doc = read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」");
+        let doc = read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
         let notes = noted(&doc);
         let written = to_toml(&notes);
         assert_eq!(from_toml(&written).unwrap(), notes);
@@ -873,7 +873,7 @@ resolved = true
         struct BeforeFile {
             comments: Vec<Before>,
         }
-        let doc = read_document("潮待駅のホームに立つと、潮の匂いがした。\n「まだ間に合う」");
+        let doc = read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
         let read: BeforeFile = toml::from_str(&to_toml(&noted(&doc))).unwrap();
         assert_eq!(read.comments.len(), 3);
         assert!(read.comments[0].resolved, "a paid-off foreshadowing note reads as a resolved revision note");
@@ -998,18 +998,18 @@ resolved = true
 
     #[test]
     fn a_link_follows_an_edit_of_its_phrase() {
-        let mut buf = Buffer::new(read_document("潮待駅に降りた。"), false, Sequence::new());
+        let mut buf = Buffer::new(read_document("鷺坂町に降りた。"), false, Sequence::new());
         let mut history = CommentHistory::default();
         let target = Kind::Link(Target::Note { doc: ItemId::parse("01JFDOCA").unwrap(), note: "01JFNOTE".into() });
-        let phrase = Pos::new(0, 0)..Pos::new(0, "潮待駅".len());
+        let phrase = Pos::new(0, 0)..Pos::new(0, "鷺坂町".len());
         let mut notes = vec![Comment::new(buf.doc(), phrase, target.clone(), String::new())];
         let at = Selection::caret(Pos::new(0, 0));
         buf.replace(StepKind::Paste, at.range(), &[Paragraph::new("夜、")], InsertMode::Typed, at);
         assert!(history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
-        let mid = Selection::caret(Pos::new(0, "夜、潮待".len()));
+        let mid = Selection::caret(Pos::new(0, "夜、鷺坂".len()));
         buf.replace(StepKind::Paste, mid.range(), &[Paragraph::new("の")], InsertMode::Typed, mid);
         assert!(history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
-        assert_eq!(extract_quote(buf.doc(), notes[0].range()), "潮待の駅");
-        assert_eq!((notes[0].quote.as_str(), &notes[0].kind), ("潮待の駅", &target));
+        assert_eq!(extract_quote(buf.doc(), notes[0].range()), "鷺坂の町");
+        assert_eq!((notes[0].quote.as_str(), &notes[0].kind), ("鷺坂の町", &target));
     }
 }

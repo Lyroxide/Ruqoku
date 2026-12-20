@@ -27,8 +27,8 @@ The dialog keeps your choices in the project for the next import.
 
 | Text from | Ruby it reads | Emphasis it reads |
 |---|---|---|
-| **Ruqoku or カクヨム** | `｜潮待《しおまち》`, also with a half-width `|`, and `潮待《しおまち》` when the base is kanji | `《《明日》》` |
-| **小説家になろう** | `｜潮待《しおまち》`, `｜潮待(しおまち)` and `｜潮待（しおまち）`, and the same without the bar when the base is kanji and the reading is all kana | Readings of middle dots, as below |
+| **Ruqoku or カクヨム** | `｜鷺坂《さぎさか》`, also with a half-width `|`, and `鷺坂《さぎさか》` when the base is kanji | `《《余白》》` |
+| **小説家になろう** | `｜鷺坂《さぎさか》`, `｜鷺坂(さぎさか)` and `｜鷺坂（さぎさか）`, and the same without the bar when the base is kanji and the reading is all kana | Readings of middle dots, as below |
 
 Both read a bar before `《` as a literal `《`. In 小説家になろう text, a bar before a parenthesis makes a literal parenthesis too.
 
@@ -52,7 +52,7 @@ Web novels often mark emphasis with a middle dot as the reading of each characte
 Ruqoku names the documents like this:
 
 - The first document takes the file name without `.txt`.
-- A dividing line with letters or digits, such as `第一話　潮待駅`, becomes the title of the document after it. It doesn't appear in the text.
+- A dividing line with letters or digits, such as `第一話　赤鉛筆の印`, becomes the title of the document after it. It doesn't appear in the text.
 - A dividing line of symbols only, such as `＊＊＊`, gives the next document a number after the file name, such as "長編 2". The number format follows the interface language.
 
 Blank lines next to a dividing line are dropped, and so is an empty part before the first one.

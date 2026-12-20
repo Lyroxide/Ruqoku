@@ -1,0 +1,12 @@
+id = "name-miyake"
+kind = "text"
+title = "三宅"
+parent = "names"
+order = "C"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[names]
+reading = "みやけ"
+aliases = [{ text = "調査員", reading = "ちょうさいん" }]

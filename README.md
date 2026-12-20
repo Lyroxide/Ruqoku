@@ -42,7 +42,7 @@ Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
 ## Getting started
 
-Choose **Try the sample** on the start screen to get your own copy of a short story, *Shiomachi Station*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also online in [English](https://lyroxide.github.io/Ruqoku/getting-started/) and [Japanese](https://lyroxide.github.io/Ruqoku/ja/getting-started/).
+Choose **Try the sample** on the start screen to get your own copy of a Japanese short story, *鷺坂の白地図*, with ruby, emphasis, synopses and notes to try things on. Press **F1** at any time for the user guide, which is also online in [English](https://lyroxide.github.io/Ruqoku/getting-started/) and [Japanese](https://lyroxide.github.io/Ruqoku/ja/getting-started/).
 
 Changes save automatically into the project folder. For automatic ZIP backups, open the project and go to **Settings > General > Backups for this project**. To move a project, close it and copy the whole folder.
 

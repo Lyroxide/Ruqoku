@@ -1,0 +1,13 @@
+id = "scene-1-mark"
+kind = "text"
+title = "赤鉛筆の印"
+parent = "chapter-1"
+order = "F"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+label = "lbl-05"
+status = "st-04"
+indent_assist = "default"
+
+[target]
+chars = 600

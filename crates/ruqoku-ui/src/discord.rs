@@ -139,11 +139,11 @@ mod tests {
     #[gpui_kit::test]
     fn discord_samples_the_open_manuscript_and_honours_privacy_changes_immediately(cx: &mut gpui_kit::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "潮待駅", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+        let root = Project::create(dir.path(), "鷺坂の白地図", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
         let mut project = Project::open_unlocked(&root, Lang::En).unwrap();
         let ms = project.manifest().manuscript.clone();
         let episode = project.create_item(ItemKind::Text, "Private chapter", Place::LastIn(ms)).unwrap();
-        project.save_text(&episode, notation::read_document("｜潮待《しおまち》 駅"), Vec::new());
+        project.save_text(&episode, notation::read_document("｜鷺坂《さぎさか》 町"), Vec::new());
         project.queue().flush(Duration::from_secs(5)).unwrap();
         let project = cx.update(|cx| {
             let settings = AppSettings { language: Some(Lang::En), ..Default::default() };
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(first.details, "Writing a story");
         assert_eq!(first.state, "3 chars");
         share(&mut discord, cx, true, true);
-        assert_eq!(requests.try_recv().unwrap().unwrap().details, "Writing “潮待駅”");
+        assert_eq!(requests.try_recv().unwrap().unwrap().details, "Writing “鷺坂の白地図”");
         share(&mut discord, cx, true, false);
         assert_eq!(requests.try_recv().unwrap().unwrap().details, "Writing a story");
 

@@ -1,0 +1,8 @@
+id = "research-survey-notes"
+kind = "text"
+title = "鷺坂の調査メモ"
+parent = "research"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"

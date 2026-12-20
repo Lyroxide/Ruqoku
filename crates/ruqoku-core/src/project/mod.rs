@@ -14,7 +14,7 @@ mod item;
 mod manifest;
 mod references;
 mod rescan;
-mod sample;
+pub mod sample;
 mod snapshots;
 mod templates;
 mod webpages;
@@ -471,6 +471,10 @@ impl Project {
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
             return Err(CreateError::NotEmpty);
         }
+        if template == Template::Sample {
+            sample::create(&dir, title, mode)?;
+            return Ok(dir);
+        }
         fsx::create_dir_durable(&dir.join("items"))?;
         let mut items: Vec<Item> = Vec::new();
         let keys = order::spread(8);
@@ -506,9 +510,6 @@ impl Project {
             items.push(ep);
         }
         let manifest = Manifest::new(title, mode, [manuscript, research, trash], lang);
-        if template == Template::Sample {
-            sample::write(&dir, &manifest, lang)?;
-        }
         if template != Template::Blank {
             let unfinished = Collection {
                 id: "col-01".to_string(),

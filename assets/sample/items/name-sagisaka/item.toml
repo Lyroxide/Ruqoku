@@ -1,0 +1,12 @@
+id = "name-sagisaka"
+kind = "text"
+title = "鷺坂"
+parent = "names"
+order = "n"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[names]
+reading = "さぎさか"
+ruby = true

@@ -11,7 +11,7 @@ This guide writes shortcuts for Windows and Linux. On macOS, read **Ctrl** as **
 
 ## Choose your language
 
-On first launch, Ruqoku opens in Japanese if Japanese is anywhere in your system's preferred languages. Otherwise it opens in English. Look to the right of the brush circle for **New project** and **Open project**. On your first visit, the cover of *Shiomachi Station* and **Try the sample** appear below these buttons. Later, **Try the sample** sits beside **Recent projects**.
+On first launch, Ruqoku opens in Japanese if Japanese is anywhere in your system's preferred languages. Otherwise it opens in English. Look to the right of the brush circle for **New project** and **Open project**. On your first visit, **鷺坂の白地図** and **Try the sample** appear below these buttons. Later, **Try the sample** sits beside **Recent projects**.
 
 1. Look at the bottom right of the start screen. Next to a globe are **English** and **日本語**.
 2. Choose the language you want for the menus, buttons and messages. The start screen changes at once.
@@ -20,13 +20,13 @@ Change the language in **Settings > General > Interface language**, or click the
 
 ## Make a copy of the sample
 
-The sample is a short story, *Shiomachi Station*, with ruby, emphasis dots, synopses and notes to try things on.
+The sample is a Japanese short story, **鷺坂の白地図**, with ruby, emphasis dots, synopses and notes to try things on.
 
-1. Choose **Try the sample**. A form opens. **Title** reads *Shiomachi Station*, and **Location** is your Documents folder.
+1. Choose **Try the sample**. A form opens. **Title** reads **鷺坂の白地図**, and **Location** is your Documents folder.
 2. To keep the project somewhere else, choose **Choose…** next to **Location** and pick a folder.
-3. Choose **Create**. Ruqoku makes a folder named after the title in that location, opens the project, and shows the scene **明日の切符** (Tomorrow’s ticket) in vertical writing.
+3. Choose **Create**. Ruqoku makes a folder named after the title in that location, opens the project, and shows the scene **赤鉛筆の印** in vertical writing.
 
-The copy is yours to change. The story and its chapter and scene titles are in Japanese. Synopses and notes use the interface language at creation. Ruqoku creates a project only in a folder that is new or empty. To make a second copy, give it another title or location.
+The copy is yours to change. Because Ruqoku is for writing Japanese stories, the sample project itself—prose, titles, synopses and notes—is in Japanese regardless of the interface language. Ruqoku creates a project only in a folder that is new or empty. To make a second copy, give it another title or location.
 
 ## Tour the window
 
@@ -36,7 +36,7 @@ The project window has five parts: the title bar at the top, the project tree on
 
 On Windows and Linux, the seal of Ruqoku is at the left of the title bar, followed by the menus: **File**, **Edit**, **View**, **Document**, **Project**, **Window** and **Help**. On macOS, the same menus are in the menu bar at the top of the screen. On Windows and Linux, when the window is too narrow for the menus to clear the middle of the bar, they fold into one menu button beside the seal.
 
-In the middle is a search field that reads **Search Shiomachi Station**. Type a word there to search the whole project. Type `>` to run a command instead. [Find and search](../search/) explains the search.
+In the middle is a search field that reads **Search 鷺坂の白地図**. Type a word there to search the whole project. Type `>` to run a command instead. [Find and search](../search/) explains the search.
 
 At the right are four buttons: show or hide the tree, show or hide the inspector, **Settings**, and **Close project**. On Windows and Linux, the window's minimize, maximize and close buttons follow them at the far right.
 
@@ -46,18 +46,18 @@ The sample's tree has four top-level folders:
 
 - **原稿** (Manuscript) holds the story in reading order.
 - **登場人物と舞台** (Characters and places) holds the sample's name pages.
-- **資料** (Research) holds material that stays out of the story, such as **潮待駅の時刻表** (Station timetable).
+- **資料** (Research) holds material that stays out of the story, such as **鷺坂の調査メモ** (Sagisaka survey notes).
 - **ごみ箱** (Trash) holds what you delete until you empty it.
 
-1. Find **終列車** (The last train) under **原稿**. Expand it to see **明日の切符**, **引き潮のホーム** (At low tide) and **返事** (The reply).
-2. Click **引き潮のホーム**. It opens in the editor.
-3. Click **明日の切符** to go back.
+1. Find **十一月の測量** (November survey) under **原稿**. Expand it to see **赤鉛筆の印**, **蔦の奥** (Behind the ivy) and **四番地の灯** (The light at No. 4).
+2. Click **蔦の奥**. It opens in the editor.
+3. Click **赤鉛筆の印** to go back.
 
 Above the tree are three tabs: **Tree**, **Collections** and **Search**. **Ctrl+Shift+L** shows or hides the whole panel. [The project tree](../project-tree/) tells you how to add, move and delete items.
 
 ### The editor
 
-The editor shows the open document. In the first line of **明日の切符**, a small reading, しおまち, stands beside 潮待, and dots stand beside 明日.
+The editor shows the open document. In the first line of **赤鉛筆の印**, a small reading, さぎさか, stands beside 鷺坂, and dots stand beside 余白.
 
 Above the text, the pane header shows where the document sits in the tree. At its right are the **縦** and **横** toggle for the writing direction, the view switch, and the pane menu.
 
@@ -71,7 +71,7 @@ Above the text, the pane header shows where the document sits in the tree. At it
 
 The inspector on the right shows details of the selected item.
 
-- **Details** holds the synopsis, memos, label, status and other metadata. For **明日の切符**, the synopsis reads "Mio finds a ticket dated tomorrow at her grandfather’s station. He has vanished."
+- **Details** holds the synopsis, memos, label, status and other metadata. For **赤鉛筆の印**, the synopsis reads "鷺坂の石段の踊り場で、三宅は実体のない「三丁目四番地」を地図から消そうとするが、上の家から止められる。"
 - **Snapshots** holds saved versions of a document's text.
 - **Related** lists the name pages a document names. For a character's page, it lists every document the character appears in.
 
@@ -91,7 +91,7 @@ The status bar shows the state of your work. From left to right:
 | Zoom | The text zoom, when it is not 100% | Reset the zoom |
 | Language | **English** or **日本語** | Switch the interface language |
 
-Each scene of the sample has a target of 300 characters, so the status bar shows a bar for **明日の切符**. [Targets and statistics](../targets/) explains the counts. If a change can't be saved, buttons appear beside the save state. [Saving and recovery](../saving/) tells you what to do.
+Each scene of the sample has a target of 600 characters, so the status bar shows a bar for **赤鉛筆の印**. [Targets and statistics](../targets/) explains the counts. If a change can't be saved, buttons appear beside the save state. [Saving and recovery](../saving/) tells you what to do.
 
 Short messages, such as the result of a command, appear at the bottom right above the status bar and fade after a few seconds.
 
@@ -130,7 +130,7 @@ The help shows the pages of this guide in the interface language. It needs no in
 |---|---|
 | **Web novel** | **原稿 > 第一章 > 第一話** (Manuscript > Chapter 1 > Episode 1), **登場人物** (Characters), **世界観** (World), **プロット** (Plot), **資料**, **ごみ箱** and an **Unfinished** collection |
 | **Blank** | **原稿**, **資料** and **ごみ箱** |
-| **Sample story** | A copy of *Shiomachi Station* |
+| **Sample story** | A copy of **鷺坂の白地図** |
 
 To leave the form, choose **Cancel** or press **Esc**. In the project, **Ctrl+N** adds a document and **Ctrl+Shift+N** adds a folder.
 
@@ -159,7 +159,7 @@ To open any other project, choose **Open project** or press **Ctrl+O**. Pick the
 ## Close the project
 
 1. Choose **File > Close project**, or **Close project** in the title bar. Ruqoku finishes saving and returns to the start screen.
-2. Look at **Recent projects**. *Shiomachi Station* is at the top of the list.
+2. Look at **Recent projects**. **鷺坂の白地図** is at the top of the list.
 
 To quit, press **Ctrl+Q** or choose **File > Quit**.
 

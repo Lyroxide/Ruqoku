@@ -1,0 +1,11 @@
+id = "name-kasai"
+kind = "text"
+title = "笠井"
+parent = "names"
+order = "b"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[names]
+reading = "かさい"

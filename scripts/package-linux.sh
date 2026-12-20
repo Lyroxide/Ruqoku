@@ -42,7 +42,7 @@ for dir in assets/fonts/*/; do
     install -Dm644 -t "$share/ruqoku/assets/fonts/$(basename "$dir")" "$dir"*.otf "$dir"*.ttf "$dir"OFL.txt
 done
 shopt -u nullglob
-cp -r assets/focus "$share/ruqoku/assets/"
+install -Dm644 -t "$share/ruqoku/assets/focus" assets/focus/*.jpg
 install -Dm644 packaging/linux/ruqoku.desktop "$share/applications/ruqoku.desktop"
 install -Dm644 packaging/linux/ruqoku.xml "$share/mime/packages/ruqoku.xml"
 install -Dm644 assets/icons/ruqoku.svg "$share/icons/hicolor/scalable/apps/ruqoku.svg"
