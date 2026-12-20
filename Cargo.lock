@@ -6475,7 +6475,7 @@ dependencies = [
 
 [[package]]
 name = "ruqoku"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ruqoku-core",
  "ruqoku-text",
@@ -6486,7 +6486,7 @@ dependencies = [
 
 [[package]]
 name = "ruqoku-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ammonia",
  "blake3",
@@ -6526,7 +6526,7 @@ dependencies = [
 
 [[package]]
 name = "ruqoku-editor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gpui",
  "gpui-kit",
@@ -6541,7 +6541,7 @@ dependencies = [
 
 [[package]]
 name = "ruqoku-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "fontconfig-parser",
@@ -6565,7 +6565,7 @@ dependencies = [
 
 [[package]]
 name = "ruqoku-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ashpd 0.13.13",
  "async-channel",

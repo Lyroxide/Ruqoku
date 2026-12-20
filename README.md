@@ -6,7 +6,7 @@
 
 Ruqoku is a desktop editor for novels written in Japanese. It sets your text vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, shows ruby and emphasis dots as you write them, and keeps a long manuscript in order: chapters and scenes in a tree, cards, an outline, targets and snapshots.
 
-A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays on your computer and remains readable without Ruqoku.
+Chapter folders and UTF-8 text files mirror the project tree on disk. Your story stays on your computer in the same notation as カクヨム and 小説家になろう, so you can read it without Ruqoku.
 
 ![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/src/assets/screenshot.png)
 
@@ -25,6 +25,8 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 ## Install
 
 Download the file for your system from the [releases page](https://github.com/Lyroxide/Ruqoku/releases).
+
+**Upgrading from 0.1.0?** Close the project everywhere and copy the whole folder first. On first open, 0.1.1 backs up the files it will change and [converts the project in place](https://lyroxide.github.io/Ruqoku/project-files/). Version 0.1.0 cannot open the converted folder.
 
 | System | File |
 |---|---|

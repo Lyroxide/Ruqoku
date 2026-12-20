@@ -5,7 +5,7 @@ next_item = 1
 title = "鷺坂の白地図"
 author = ""
 created = 2026-12-20T12:21:10Z
-app_version = "0.1.0"
+app_version = "0.1.1"
 
 [writing]
 primary_count = "no_whitespace"

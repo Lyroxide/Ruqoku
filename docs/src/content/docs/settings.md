@@ -85,7 +85,7 @@ The bar moves as you write or delete text, not as time passes. Hover over the lo
 
 ### About
 
-The group starts with Ruqoku's seal, its name and its version, such as **Version 0.1.0**. The rows below it are these:
+The group starts with Ruqoku's seal, its name and its version, such as **Version 0.1.1**. The rows below it are these:
 
 | Row | What it does |
 |---|---|
