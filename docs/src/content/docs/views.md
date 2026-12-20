@@ -62,7 +62,7 @@ An untouched built-in [document template](../project-tree/) leaves the card's te
 
 By default, each card shows the item's title, synopsis, label, keywords, character count and status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture.
 
-Choose **Layout > Card fields** to hide the label, keywords, status or **Characters**, or to show custom fields such as *Location*. Hiding the label also hides its colour. Hiding the count hides the target bar. These choices apply to every Cards pane in this project.
+Open the menu labelled **Grid**, **Lanes** or **Freeform** and choose **Card fields** to hide the label, keywords, status or **Characters**, or to show custom fields such as *Location*. Hiding the label also hides its colour. Hiding the count hides the target bar. These choices apply to every Cards pane in this project.
 
 Custom values share one line in project settings order. Rest the pointer on it to read the whole line. Empty fields and unchecked boxes stay off the card. To change a value, use the [inspector](../planning/) or Outline.
 
@@ -96,7 +96,7 @@ Right-click a card for **Open card**, **Open in other pane**, **Rename card**, *
 
 ### Arrange cards in a grid, in lanes or freely
 
-Choose the arrangement from the **Layout** button in the pane's header, or from the command palette with **Cards: Grid**, **Cards: Lanes** or **Cards: Freeform**.
+Click the current arrangement in the toolbar to choose another, or use **Cards: Grid**, **Cards: Lanes** or **Cards: Freeform** in the command palette.
 
 | Arrangement | What it does |
 |---|---|
@@ -114,7 +114,7 @@ Drag a card between two others to move it there. Drop it on the middle of a fold
 
 ### Group cards in lanes
 
-1. Choose **Lanes** from **Layout**.
+1. Open the arrangement menu and choose **Lanes**.
 2. Choose the field from the **By** button: **Label**, **Status**, **Keywords**, or a choice field of your own.
 3. For keywords, choose which keywords get a lane from **Keyword lanes**.
 
@@ -129,9 +129,9 @@ Drag a card to another lane to change its value. Moving it to **Unassigned** cle
 | To | Do this |
 |---|---|
 | Pan | Hold **Space** and drag, even over a card. You can also scroll or drag with the middle button. **Shift** with the wheel pans sideways. |
-| Zoom | **Ctrl** with the wheel, or the **Zoom out** and **Zoom in** buttons |
-| Reset the zoom | Click the percentage |
-| See every card | **Fit** |
+| Zoom | Click **−** or **+** on either side of the percentage, or hold **Ctrl** and scroll |
+| Reset the zoom to 100% | Click the percentage |
+| See every card | Click **Fit**, the four corners beside **+** |
 | Line up the cards | **Tidy**, or **Tidy cards** in the command palette |
 
 **Tidy** snaps the cards to a grid and keeps them in the same reading order. Dragging items from the tree onto the board moves them into the folder at that spot.
@@ -196,7 +196,7 @@ If you select several items in the tree and open Outline, you see those items an
 
 Fields you add in project settings appear as columns too. At first, Outline shows **Title**, **Label**, **Status**, **Chars**, **Target** and **Progress**.
 
-- Choose columns from the **Columns** button. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
+- Click **Columns** (the three-column icon) to choose which columns to show. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
 - Drag a column's header to move the column. Drag the edge of a header to resize it, and double-click the edge to reset its width.
 - Click a header to sort by that column. Click again to reverse the order, and a third time to return to manuscript order.
 

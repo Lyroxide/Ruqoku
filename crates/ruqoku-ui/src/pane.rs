@@ -1,4 +1,5 @@
 mod board_filter;
+mod board_tools;
 mod find;
 
 use std::cell::Cell;
@@ -2544,9 +2545,13 @@ impl Pane {
             _ => None,
         }
         .map(|label| (label, self.open_in_other));
-        // As tall as the view switch beside it, so their hovers match.
         let tip = lang.t("pane.menu");
-        let button = widgets::bar_icon("pane-menu").icon(IconName::Ellipsis).accessibility_label(tip.clone());
+        let button = if self.is_cards() || self.is_outline() {
+            board_tools::icon("pane-menu", cx)
+        } else {
+            widgets::bar_icon("pane-menu")
+        };
+        let button = button.icon(IconName::Ellipsis).accessibility_label(tip.clone());
         widgets::tip(
             "pane-menu",
             button.dropdown_menu(
@@ -2675,23 +2680,21 @@ impl Pane {
         }));
         let weak = cx.entity().downgrade();
         let c = chrome(cx);
-        // The pane's main switch, so it sits on the segmented control's
-        // track in the text's colour, as weighty as 縦 / 横 beside it rather
-        // than one more quiet text button, and as tall and as round. Under
-        // the pointer the track lightens as an unchosen segment does: a
-        // ghost's hover would take the track away and leave the band.
-        let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
-        let lit = crate::theme::over(widgets::segment_hover(&c), fill);
-        let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
-        let trigger = widgets::button("pane-view")
-            .custom(look)
-            .small()
-            .h(scale::CONTROL)
-            .px_2()
-            .rounded(px(widgets::CONTROL_RADIUS))
-            .bg(fill)
+        let show_name = self.bounds().size.width >= px(VIEW_NAME_WIDTH);
+        let trigger = if self.is_cards() || self.is_outline() {
+            // Without a label the kit gives the icon and caret a single icon's square.
+            board_tools::accent(board_tools::tool("pane-view", cx), cx)
+                .when(!show_name, |b| b.w(px(46.0)).px_1p5())
+        } else {
+            // Match the writing direction's track, including on hover.
+            let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
+            let lit = crate::theme::over(widgets::segment_hover(&c), fill);
+            let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
+            widgets::tool("pane-view").custom(look).rounded(px(widgets::CONTROL_RADIUS)).bg(fill)
+        };
+        let trigger = trigger
             .icon(icon)
-            .when(self.bounds().size.width >= px(VIEW_NAME_WIDTH), |b| b.child(names))
+            .when(show_name, |b| b.child(names))
             .accessibility_label(name)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -2758,10 +2761,9 @@ impl Pane {
         let show_syn_label = lang.t("outline.show_synopsis");
         let reset_label = lang.t("outline.reset_columns");
 
-        // Its caret keeps a little room of its own, so less padding after it
-        // leaves it as far from the rule as the other views' last tools.
-        let columns_menu = widgets::tool("outline-columns").label(lang.t("outline.columns"))
-            .pr_1()
+        let columns_menu = board_tools::tool("outline-columns", cx)
+            .icon(AssetIcon::Columns3)
+            .label(lang.t("outline.columns"))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for (col, label, visible) in &builtin_cols {
@@ -2814,29 +2816,25 @@ impl Pane {
         let filtering = view.read(cx).filter_counts().is_some();
         let view_exp = view.clone();
         let view_col = view;
-        let expand_all = widgets::tool("outline-expand-all").icon(AssetIcon::ListChevronsUpDown);
-        let expand_all = expand_all.label(lang.t("outline.expand_all"))
+        let expand_all = board_tools::tool("outline-expand-all", cx)
+            .icon(AssetIcon::ListChevronsUpDown)
+            .label(lang.t("outline.expand_all"))
             .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
                 this.focus(window, cx);
             }));
-        let collapse_all = widgets::tool("outline-collapse-all").icon(AssetIcon::ListChevronsDownUp);
-        let collapse_all = collapse_all.label(lang.t("outline.collapse_all"))
+        let collapse_all = board_tools::tool("outline-collapse-all", cx)
+            .icon(AssetIcon::ListChevronsDownUp)
+            .label(lang.t("outline.collapse_all"))
             .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
                 this.focus(window, cx);
             }));
 
-        let flat = self.collection().is_some();
-        // The cards' tools' spacing, so every view's tools stand as far apart.
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .when(!flat, |d| d.child(expand_all).child(collapse_all))
+        board_tools::row()
+            .when(self.collection().is_none(), |d| d.child(board_tools::pair(expand_all, collapse_all, &chrome(cx))))
             .child(columns_menu)
     }
 
@@ -2845,7 +2843,6 @@ impl Pane {
     /// its own tools and the card width, beside the view switch they go with.
     fn cards_controls(&self, view: Entity<CardsView>, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
-        let view_for_new = view.clone();
         let layout = self.cards_layout.clamped();
         let (min_w, max_w) = CARD_WIDTH;
         let frac = ((layout.width - min_w) / (max_w - min_w)).clamp(0.0, 1.0);
@@ -2940,25 +2937,23 @@ impl Pane {
         let spacing_labels: Vec<(CardSpacing, String)> =
             CardSpacing::ALL.into_iter().map(|s| (s, lang.t(s.key()))).collect();
 
-        // Named by what it picks, as the slider is, so the arrangement's
-        // value doesn't read as one more view beside the view switch. The
-        // name sits inside the button, so the pair is one control under the
-        // pointer and lines up with the tools beside it.
+        let arrangement_icon = match current_arr {
+            CardArrangement::Grid => AssetIcon::Grid2x2,
+            CardArrangement::Lanes => AssetIcon::Columns3,
+            CardArrangement::Freeform => AssetIcon::LayoutFreeform,
+        };
+        let arrangement = lang.t(current_arr.key());
+        let layout_name = lang.t_args(
+            "cards.field_value",
+            &[("field", &lang.t("cards.arrangement_short")), ("value", &arrangement)],
+        );
         let options = widgets::tip(
             "cards-options",
-            widgets::tool("cards-options")
-                .child(
-                    div()
-                        .debug_selector(|| "cards-options".into())
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .ui_body()
-                        .child(div().text_color(c.muted).child(lang.t("cards.arrangement_short")))
-                        .child(lang.t(current_arr.key())),
-                )
+            board_tools::tool("cards-options", cx)
+                .icon(arrangement_icon)
+                .accessibility_label(layout_name)
+                .label(arrangement)
                 .dropdown_caret(true)
-                .accessibility_label(lang.t("cards.options"))
                 .dropdown_menu(move |mut menu, window, cx| {
                     for (arr, label) in &arr_labels {
                         let arr = *arr;
@@ -3025,7 +3020,17 @@ impl Pane {
             lang.t("cards.options"),
         );
 
-        let mut left = div().flex().items_center().gap_2().child(options);
+        let new_card = view.read(cx).is_single_container().then(|| {
+            let view = view.clone();
+            board_tools::accent(board_tools::tool("cards-new", cx), cx)
+                .icon(IconName::Plus)
+                .label(lang.t("cards.new_card"))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |v, cx| v.new_card(window, cx));
+                })
+        });
+        let mut tools = board_tools::row().children(new_card).child(options);
+        let mut sizing = board_tools::row();
 
         match current_arr {
             CardArrangement::Grid => {}
@@ -3054,11 +3059,13 @@ impl Pane {
                 let active_field = sanitized.field.clone();
                 let weak_field = cx.entity().downgrade();
 
-                // Named as the arrangement beside it is, its name muted
-                // inside the button.
+                let field_name = lang.t_args(
+                    "cards.field_value",
+                    &[("field", &lang.t("cards.lane_field")), ("value", &active_field_title)],
+                );
                 let field_menu = widgets::tip(
                     "cards-lane-field",
-                    widgets::tool("cards-lane-field")
+                    board_tools::tool("cards-lane-field", cx)
                         .child(
                             div()
                                 .flex()
@@ -3066,10 +3073,10 @@ impl Pane {
                                 .gap_1p5()
                                 .ui_body()
                                 .child(div().text_color(c.muted).child(lang.t("cards.lane_field_short")))
-                                .child(active_field_title),
+                                .child(div().max_w(px(140.0)).truncate().child(active_field_title)),
                         )
                         .dropdown_caret(true)
-                        .accessibility_label(lang.t("cards.lane_field"))
+                        .accessibility_label(field_name.clone())
                         .dropdown_menu(move |mut menu, _, _| {
                             let w1 = weak_field.clone();
                             let w2 = weak_field.clone();
@@ -3133,9 +3140,9 @@ impl Pane {
                             }
                             menu
                         }),
-                    lang.t("cards.lane_field"),
+                    field_name,
                 );
-                left = left.child(field_menu);
+                tools = tools.child(field_menu);
 
                 if sanitized.field == LaneField::Keywords {
                     let kw_list: Vec<(String, String, bool)> = manifest
@@ -3145,8 +3152,9 @@ impl Pane {
                         .collect();
                     let no_kw_label = lang.t("cards.no_keywords");
                     let weak_kw = cx.entity().downgrade();
-                    let kw_menu =
-                        widgets::tool("cards-lane-keywords").label(lang.t("cards.lane_keywords"))
+                    let kw_menu = board_tools::tool("cards-lane-keywords", cx)
+                        .label(lang.t("cards.lane_keywords"))
+                        .dropdown_caret(true)
                         .dropdown_menu(move |mut menu, _, _| {
                             if kw_list.is_empty() {
                                 menu = menu.item(PopupMenuItem::new(no_kw_label.clone()).disabled(true));
@@ -3179,97 +3187,51 @@ impl Pane {
                             }
                             menu
                         });
-                    left = left.child(kw_menu);
+                    tools = tools.child(kw_menu);
                 }
             }
             CardArrangement::Freeform => {
-                let (cards_empty, can_apply, pct) = {
-                    let v = view.read(cx);
-                    (v.cards().is_empty(), v.can_apply_order(cx), (v.freeform_zoom() * 100.0).round() as i32)
-                };
-                let filtering = view.read(cx).filter_counts().is_some();
+                let cards = view.read(cx);
+                let can_tidy = !cards.cards().is_empty() && cards.filter_counts().is_none();
+                let can_apply = cards.can_apply_order(cx);
                 let v_tidy = view.clone();
                 let v_apply = view.clone();
-                let v_out = view.clone();
-                let v_reset = view.clone();
-                let v_in = view.clone();
-                let v_fit = view;
-
-                left = left
-                    .child(
-                        widgets::tool("cards-tidy").label(lang.t("cards.tidy"))
-                            .disabled(cards_empty || filtering)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
-                                this.focus(window, cx);
-                            })),
-                    )
-                    .child(
-                        widgets::tool("cards-apply-order").label(lang.t("cards.apply_order"))
-                            .disabled(!can_apply)
-                            .on_click(move |_, window, cx| {
-                                v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
-                            }),
-                    )
-                    .child(
-                        widgets::tool("cards-zoom-out")
-                            .label("−")
-                            .accessibility_label(lang.t("cards.zoom_out"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                v_out.update(cx, |v, cx| v.zoom_freeform(1.0 / 1.25, cx));
-                                this.focus(window, cx);
-                            }))
-                            .tip(lang.t("cards.zoom_out")),
-                    )
-                    .child(
-                        widgets::tool("cards-zoom-reset")
-                            .label(format!("{pct}%"))
-                            .accessibility_label(lang.t("cards.zoom_reset"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                v_reset.update(cx, |v, cx| v.reset_freeform_zoom(cx));
-                                this.focus(window, cx);
-                            }))
-                            .tip(lang.t("cards.zoom_reset")),
-                    )
-                    .child(
-                        widgets::tool("cards-zoom-in")
-                            .label("+")
-                            .accessibility_label(lang.t("cards.zoom_in"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                v_in.update(cx, |v, cx| v.zoom_freeform(1.25, cx));
-                                this.focus(window, cx);
-                            }))
-                            .tip(lang.t("cards.zoom_in")),
-                    )
-                    .child(
-                        widgets::tool("cards-zoom-fit").label(lang.t("cards.zoom_fit"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                v_fit.update(cx, |v, cx| v.fit_freeform(cx));
-                                this.focus(window, cx);
-                            })),
-                    );
+                let tidy = board_tools::tool("cards-tidy", cx)
+                    .icon(AssetIcon::Grid2x2)
+                    .label(lang.t("cards.tidy"))
+                    .disabled(!can_tidy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
+                        this.focus(window, cx);
+                    }));
+                let apply = board_tools::tool("cards-apply-order", cx)
+                    .label(lang.t("cards.apply_order"))
+                    .disabled(!can_apply)
+                    .on_click(move |_, window, cx| {
+                        v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
+                    });
+                let zoom = board_tools::zoom(view.clone(), c, cx);
+                let fit = board_tools::icon("cards-zoom-fit", cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        view.update(cx, |v, cx| v.fit_freeform(cx));
+                        this.focus(window, cx);
+                    }))
+                    .icon_tip(AssetIcon::Maximize, lang.t("cards.zoom_fit"));
+                tools = tools.child(board_tools::pair(tidy, apply, c).mr_3());
+                sizing = sizing.child(zoom).child(fit);
             }
         }
 
-        let new_card = view_for_new.read(cx).is_single_container().then(|| {
-            widgets::tool("cards-new").icon(IconName::Plus).label(lang.t("cards.new_card"))
-                .on_click(move |_, window, cx| {
-                    view_for_new.update(cx, |v, cx| v.new_card(window, cx));
-                })
-        });
-
-        // The slider named by what it sizes, as a bare track reads as
-        // nothing, and padded as a tool is, so the tools stand evenly apart.
-        // Its name is the only word it has, so it takes the text's ink, as
-        // the new card's does: muted, a 12 px 幅 thinned to a grey smudge.
+        // Leave room for the knob to overhang either end of its track.
         let slider = div()
+            .flex_none()
             .flex()
             .items_center()
-            .gap_1p5()
-            .px_2()
+            .gap_3()
+            .pr_1p5()
             .child(div().ui_body().text_color(c.fg).child(lang.t("cards.width_short")))
             .child(slider);
-        div().flex().flex_none().items_center().gap_2().children(new_card).child(left.flex_none()).child(slider)
+        tools.child(sizing.child(board_tools::rule(c)).child(slider))
     }
 }
 
@@ -3348,14 +3310,6 @@ fn path_icon_width(name: AssetIcon, scale: f32) -> Pixels {
     let size = if name == AssetIcon::Lock { px(14.0) } else { PATH_ICON };
     let blank = (size * scale * inset / 24.0).floor() / scale;
     size + PATH_GAP - blank * 2.0
-}
-
-/// The rule parting a view's tools from the view switch, standing as far
-/// from the switch's track as from what comes before it: 16 px a side.
-/// Tools that end in their own padding, as the cards' and the outline's do,
-/// bring half of that themselves; the writing direction's track brings none.
-fn header_rule(c: &crate::theme::Chrome, padded: bool) -> Div {
-    widgets::group_rule(c).mr_2().when(!padded, |d| d.ml_2())
 }
 
 /// The line under the active pane's header, in the accent: thick
@@ -3522,6 +3476,7 @@ impl Pane {
                 .h(px(widgets::BAND))
                 .flex_none()
                 .px_1()
+                .when(planning, |d| d.pr_1p5())
                 .border_b_1()
                 .border_color(edge)
                 .bg(band_bg)
@@ -3534,7 +3489,7 @@ impl Pane {
             div()
                 .id("pane-tools")
                 .flex_none()
-                .h(px(widgets::BAND))
+                .min_h(px(widgets::BAND))
                 .flex()
                 .items_center()
                 .overflow_x_scroll()
@@ -3564,17 +3519,16 @@ impl Pane {
                 };
             }
             let (inline, below) = if self.bounds().size.width < px(inline_width) {
-                (None, Some(tool_row(controls.into_any_element())))
+                // Wrap between groups, never through the zoom controls or a pair of commands.
+                let inset = (px(widgets::BAND - 1.0) - scale::CONTROL) / 2.0;
+                let tools = controls.w_full().flex_wrap().px_1p5().py(inset);
+                (None, Some(tool_row(tools.into_any_element())))
             } else {
                 (Some(controls), None)
             };
             let header = header.child(self.render_title(false, false, window, cx)).child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(inline, |d, tools| d.child(tools).child(header_rule(&c, true)))
+                board_tools::row()
+                    .when_some(inline, |d, tools| d.child(tools).child(board_tools::rule(&c)))
                     .child(self.board_filter_button(cx))
                     .child(self.view_switch(cx))
                     .child(menu),
@@ -3606,7 +3560,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when_some(mode_button.filter(|_| !narrow), |d, b| d.child(b).child(header_rule(&c, false)))
+                    .when_some(mode_button.filter(|_| !narrow), |d, b| d.child(b).child(widgets::group_rule(&c).mx_2()))
                     .child(view_switch)
                     .child(menu),
             );
@@ -3695,7 +3649,7 @@ impl Pane {
                             .icon_key_tip(AssetIcon::Lock, lang.t("cmd.toggle_mode_lock"), "ruqoku::ToggleModeLock", cx),
                     )
                 })
-                .when(!narrow, |d| d.child(header_rule(&chrome(cx), false)))
+                .when(!narrow, |d| d.child(widgets::group_rule(&chrome(cx)).mx_2()))
                 .when(self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
                     d.child(
                         widgets::bar_icon("print-preview")

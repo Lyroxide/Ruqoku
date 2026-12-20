@@ -7,7 +7,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::search::BoardFilter;
 use ruqoku_editor::Translate;
 
-use super::{Pane, PaneContent};
+use super::{Pane, PaneContent, board_tools};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
@@ -56,19 +56,19 @@ impl Pane {
         }
     }
 
-    pub(super) fn board_filter_button(&self, cx: &mut Context<Self>) -> Div {
-        div().debug_selector(|| "board-filter-toggle".into()).child(
-            widgets::bar_icon("board-filter-toggle")
-                .toggled(self.board_filter.is_some())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.board_filter.is_some() {
-                        this.close_board_filter(window, cx);
-                    } else {
-                        this.open_board_filter(window, cx);
-                    }
-                }))
-                .icon_key_tip(AssetIcon::ListFilter, cx.t("board.filter"), "ruqoku::Find", cx),
-        )
+    pub(super) fn board_filter_button(&self, cx: &mut Context<Self>) -> widgets::KeyTip {
+        let open = self.board_filter.is_some();
+        board_tools::icon("board-filter-toggle", cx)
+            .when(open, |b| board_tools::accent(b, cx))
+            .toggled(open)
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.board_filter.is_some() {
+                    this.close_board_filter(window, cx);
+                } else {
+                    this.open_board_filter(window, cx);
+                }
+            }))
+            .icon_key_tip(AssetIcon::ListFilter, cx.t("board.filter"), "ruqoku::Find", cx)
     }
 
     pub(super) fn render_board_filter(&self, cx: &mut Context<Self>) -> Option<Div> {

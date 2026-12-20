@@ -7504,6 +7504,73 @@ fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAppContext) {
+    use ruqoku_core::cards::CardArrangement;
+
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(1520.0), px(820.0)));
+    let pane = win.pane(cx, 0);
+    let ms = win.manuscript(cx);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms.clone()], w, cx)));
+    win.settle(cx);
+    let expand = win.bounds_of(cx, "outline-expand-all");
+    let collapse = win.bounds_of(cx, "outline-collapse-all");
+    let columns = win.bounds_of(cx, "outline-columns");
+    let filter = win.bounds_of(cx, "board-filter-toggle");
+    let switch = win.bounds_of(cx, "pane-view");
+    let gap = columns.left() - collapse.right();
+    assert!(gap > px(0.0));
+    assert_eq!(collapse.left() - expand.right(), px(1.0));
+    assert_eq!(switch.left() - filter.right(), gap);
+    for b in [collapse, columns, filter, switch, win.bounds_of(cx, "pane-menu")] {
+        assert_eq!((b.top(), b.bottom()), (expand.top(), expand.bottom()));
+    }
+
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![ms], w, cx);
+            p.set_cards_arrangement(CardArrangement::Freeform, cx);
+        });
+    });
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let zoom = win.bounds_of(cx, "cards-zoom");
+    let fit = win.bounds_of(cx, "cards-zoom-fit");
+    assert_eq!(fit.left() - zoom.right(), gap);
+    for id in ["cards-new", "cards-options", "cards-tidy", "cards-apply-order", "cards-zoom-fit"] {
+        let b = win.bounds_of(cx, id);
+        assert_eq!((b.top(), b.bottom()), (zoom.top(), zoom.bottom()), "{id}");
+    }
+    let buttons = |cx: &mut TestAppContext| {
+        ["cards-zoom-out-tip", "cards-zoom-reset-tip", "cards-zoom-in-tip"].map(|id| win.bounds_of(cx, id))
+    };
+    let [out, reset, plus] = buttons(cx);
+    assert_eq!(out.right(), reset.left());
+    assert_eq!(reset.right(), plus.left());
+    assert_eq!(reset.center(), zoom.center());
+    for (id, expected) in [
+        ("cards-zoom-out-tip", 0.8),
+        ("cards-zoom-reset-tip", 1.0),
+        ("cards-zoom-in-tip", 1.25),
+        ("cards-zoom-fit", 1.0),
+    ] {
+        win.click_on(cx, id);
+        assert_eq!(cards.read_with(cx, |v, _| v.freeform_zoom()), expected, "{id}");
+        assert_eq!(buttons(cx), [out, reset, plus], "{id}");
+    }
+    cx.simulate_window_resize(win.window, size(px(1056.0), px(820.0)));
+    win.settle(cx);
+    let wrapped = win.bounds_of(cx, "cards-zoom");
+    assert!(wrapped.top() > win.bounds_of(cx, "cards-apply-order").bottom());
+    assert_eq!(wrapped.left(), win.bounds_of(cx, "cards-new").left());
+    assert_eq!(wrapped.size, zoom.size);
+    assert_eq!(win.bounds_of(cx, "cards-zoom-fit").left() - wrapped.right(), gap);
+    assert!(win.bounds_of(cx, "cards-zoom-fit").right() <= win.bounds_of(cx, "inspector").left());
+    win.close(cx);
+}
+
+#[gpui::test]
 fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
     use ruqoku_core::cards::GridMove;
     setup(cx);

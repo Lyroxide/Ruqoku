@@ -208,7 +208,7 @@ pub fn over(top: Hsla, under: Hsla) -> Hsla {
 /// `c` itself where it reads at 4.5:1 on every ground (WCAG AA for text),
 /// else the nearest shade of its hue that does: darker on the light
 /// paper, lighter on the dark browns.
-fn readable(mut c: Hsla, grounds: &[Hsla], dark: bool) -> Hsla {
+pub(crate) fn readable(mut c: Hsla, grounds: &[Hsla], dark: bool) -> Hsla {
     let step = if dark { 0.01 } else { -0.01 };
     while grounds.iter().any(|g| contrast(c, *g) < 4.5) && (0.0..=1.0).contains(&(c.l + step)) {
         c.l += step;
