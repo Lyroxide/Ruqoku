@@ -3,6 +3,8 @@ use gpui_kit::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
 use ruqoku_core::settings::ThemeChoice;
 use ruqoku_editor::EditorConfig;
+pub use ruqoku_editor::colors::contrast;
+use ruqoku_editor::colors::dark_selection;
 
 fn is_dark_appearance(a: WindowAppearance) -> bool {
     matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)
@@ -80,6 +82,9 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         k.primary_foreground = on_accent;
         k.ring = text;
         k.caret = a;
+        if dark {
+            k.selection = dark_selection(rgb(accent).into(), k.foreground);
+        }
         k.button_primary = a;
         k.button_primary_hover = a.opacity(0.9);
         k.button_primary_active = a.opacity(0.8);
@@ -200,17 +205,6 @@ pub fn over(top: Hsla, under: Hsla) -> Hsla {
     gpui_kit::Rgba { r: mix(t.r, u.r), g: mix(t.g, u.g), b: mix(t.b, u.b), a }.into()
 }
 
-/// The WCAG 2.1 contrast ratio of two opaque colours, from 1 to 21.
-pub fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let luminance = |c: Hsla| {
-        let c = c.to_rgb();
-        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    };
-    let (x, y) = (luminance(a), luminance(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
-}
-
 /// `c` itself where it reads at 4.5:1 on every ground (WCAG AA for text),
 /// else the nearest shade of its hue that does: darker on the light
 /// paper, lighter on the dark browns.
@@ -231,6 +225,7 @@ pub struct Chrome {
     pub sidebar: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
+    pub text_selection: Hsla,
     /// The accent as a fill: a button, a checkbox, a chosen row's wash.
     pub accent: Hsla,
     /// The accent for text and thin marks on the chrome, at 4.5:1.
@@ -271,7 +266,7 @@ impl Chrome {
             .with_foreground(self.fg)
             .with_muted_foreground(self.muted)
             .with_link(self.accent_text)
-            .with_selection(self.accent.opacity(0.25))
+            .with_selection(self.text_selection)
             .with_code_background(self.surround)
             .with_inline_code(gpui_kit::HighlightStyle {
                 color: Some(self.fg),
@@ -315,6 +310,7 @@ pub fn chrome(cx: &App) -> Chrome {
         sidebar: t.colors.sidebar,
         hover: t.colors.list_hover,
         selected,
+        text_selection: if dark { t.colors.selection } else { accent.opacity(0.25) },
         accent,
         accent_text: t.colors.link,
         success: t.colors.success,

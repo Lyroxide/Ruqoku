@@ -75,6 +75,14 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 ruqoku_ui::theme::apply(None, cx);
                 let c = chrome(cx);
                 let t = cx.theme();
+                if theme == ThemeChoice::Dark {
+                    assert_eq!(c.reading_style().selection(), t.selection);
+                    for ground in [c.bg, c.sidebar, c.card, t.popover] {
+                        let selected = over(t.selection, ground);
+                        assert!(contrast(selected, ground) >= 2.3, "{accent:?}: selection on {ground:?}");
+                        assert!(contrast(c.fg, selected) >= 4.5, "{accent:?}: text on selection");
+                    }
+                }
                 // A hover is a film in the dark theme, so it is judged as
                 // it is seen: over the page and over a menu.
                 let grounds = [

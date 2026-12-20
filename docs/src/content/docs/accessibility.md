@@ -82,6 +82,8 @@ Choose **Light**, **Dark** or **Follow system** in **Settings > General > Theme*
 - The colours for success, warnings and errors are adjusted the same way.
 - The label on a button filled with the accent colour is white or near-black, whichever stands out more.
 
+On dark backgrounds, selected text has a solid highlight in the accent colour. Ruqoku adjusts the shade so the selection stands out and the text stays readable.
+
 The editor's palettes are **White**, **Paper**, **Sepia**, **Dark** and **Black**. In each of them, the text has a contrast of at least 4.5:1 with the page. You choose one palette for the light theme and one for the dark theme in **Settings > Editor**. See [Settings](../settings/).
 
 Colour is never the only sign of something:

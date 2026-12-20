@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod colors;
 pub mod comment;
 pub mod config;
 mod fenwick;

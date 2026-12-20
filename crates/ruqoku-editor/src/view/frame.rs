@@ -522,10 +522,10 @@ impl EditorView {
             bg: bg.map(|c| (bounds, c)).or(paper),
             ink: ink_c,
             secondary: secondary_c,
-            selection: {
-                let mut h: Hsla = rgb(accent).into();
-                h.a = if dark { 0.35 } else { 0.22 };
-                h
+            selection: if dark {
+                crate::colors::dark_selection(to_hsla(accent), ink_c)
+            } else {
+                to_hsla(accent).opacity(0.22)
             },
             warning: if dark { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
             found: {

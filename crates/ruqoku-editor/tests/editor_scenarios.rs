@@ -2036,6 +2036,41 @@ fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 #[gpui::test]
+fn selected_text_stands_out_on_dark_paper(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::{Accent, Palette};
+
+    setup(cx);
+    let m = model(cx, "あいうえお", plain_assists());
+    let ed = open(cx, &[m], WritingMode::Horizontal);
+    cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(true));
+    ed.select(cx, (0, 0, 0), (0, 0, 9));
+    for palette in [Palette::Dark, Palette::Black] {
+        for accent in Accent::ALL {
+            settings(cx, |s| {
+                s.palette_dark = palette;
+                s.accent = accent;
+            });
+            let paper = srgb(ed.paper(cx));
+            let ink = srgb(glyph_ink(cx, &ed)[0].1);
+            let fill = ed.with(cx, |w, _| {
+                let k = w.scale_factor();
+                w.painted_quads()
+                    .iter()
+                    .find(|q| {
+                        let size = q.bounds.size;
+                        size.width.0 > 4.0 * k && size.width.0 < SIZE.0 * k && size.height.0 > 4.0 * k
+                    })
+                    .and_then(|q| q.background.as_solid())
+                    .expect("selection behind the first three characters")
+            });
+            let selected = std::array::from_fn(|i| paper[i] * (1.0 - fill.a) + srgb(fill)[i] * fill.a);
+            assert!(contrast(selected, paper) >= 2.4, "{palette:?} {accent:?}: selection blends into paper");
+            assert!(contrast(ink, selected) >= 4.5, "{palette:?} {accent:?}: selected text is hard to read");
+        }
+    }
+}
+
+#[gpui::test]
 fn marks_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "あいうえおかきく", plain_assists());
