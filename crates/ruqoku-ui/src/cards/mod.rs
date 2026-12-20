@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -1497,7 +1497,7 @@ impl CardsView {
         let label_mode = settings.cards_label;
         let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
 
-        let (title_text, title_empty, kind, label_color, label_name, keywords, custom) = {
+        let (title_text, title_empty, kind, icon, label_color, label_name, keywords, custom) = {
             let p = self.project.read(cx).project();
             let it = p.item(id)?;
             let label = it.label.as_deref().filter(|_| self.face.shows(&CardField::Label))
@@ -1511,7 +1511,17 @@ impl CardsView {
                 .take(if self.face.shows(&CardField::Keywords) { MAX_KEYWORDS } else { 0 })
                 .collect();
             let custom = self.face.custom_line(it, p.manifest(), lang);
-            (display_title(it, lang), it.title.trim().is_empty(), it.kind, label_color, label_name, keywords, custom)
+            let icon = Icon::new(widgets::item_icon(p, it, false));
+            (
+                display_title(it, lang),
+                it.title.trim().is_empty(),
+                it.kind,
+                icon,
+                label_color,
+                label_name,
+                keywords,
+                custom,
+            )
         };
 
         let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
@@ -1527,14 +1537,6 @@ impl CardsView {
         let card_text = self.texts.get(id).cloned().unwrap_or_default();
         // An image item's card shows its picture where others show the synopsis.
         let thumb = if kind == ItemKind::Image { self.project.update(cx, |m, cx| m.thumb(id, cx)) } else { None };
-
-        let icon: Icon = match kind {
-            ItemKind::Text => IconName::FileText.into(),
-            ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
-            ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
-            ItemKind::Webpage => gpui_kit::assets::IconName::Globe.into(),
-            _ => IconName::Folder.into(),
-        };
 
         let pad_x = px((12.0 * scale).max(3.0));
         let pad_y = px((6.0 * scale).max(2.0));

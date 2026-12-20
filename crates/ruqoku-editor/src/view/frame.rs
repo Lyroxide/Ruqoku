@@ -363,7 +363,7 @@ impl EditorView {
         let engine = cfg.engine().clone();
         let (style, margin, pad) = self.compute_style(cfg, bounds);
         let settings = cfg.settings();
-        let palette = if cfg.dark() { settings.palette_dark } else { settings.palette_light };
+        let palette = self.palette(cx);
         let caret_width = settings.caret_width;
         let highlight_line = settings.highlight_current_line;
         let (show_invisibles, show_fullwidth_spaces) = (settings.show_invisibles, settings.show_fullwidth_spaces);
@@ -503,10 +503,9 @@ impl EditorView {
             }
         };
 
-        let paper = look.as_ref().filter(|l| l.frame_trim.is_none()).map(|l| {
+        let sheet = |pad: f32| {
             let (i0, i1) = (g.origin_inline - pad, g.origin_inline + g.style.line_length + pad);
-            let r = match self.mode {
-                _ if !l.sheet => bounds,
+            match self.mode {
                 WritingMode::Horizontal => Bounds::from_corners(
                     point(px(i0), bounds.top()),
                     point(px(i1), bounds.bottom()),
@@ -515,11 +514,20 @@ impl EditorView {
                     point(bounds.left(), px(i0)),
                     point(bounds.right(), px(i1)),
                 ),
-            };
-            (r, l.paper)
-        });
+            }
+            .intersect(&bounds)
+        };
+        let backdrop = self.regular_paper(cx).filter(|p| p.visible_backdrop().is_some());
+        let paper = match &look {
+            Some(l) if l.frame_trim.is_some() => None,
+            Some(l) => Some((if l.sheet { sheet(pad) } else { bounds }, l.paper)),
+            None => bg.map(|c| match backdrop {
+                Some(p) => (sheet(margin * 0.5), c.opacity(f32::from(p.appearance.paper_opacity) / 100.0)),
+                None => (bounds, c),
+            }),
+        };
         let mut f = Frame {
-            bg: bg.map(|c| (bounds, c)).or(paper),
+            bg: paper,
             ink: ink_c,
             secondary: secondary_c,
             selection: if dark {
@@ -554,9 +562,8 @@ impl EditorView {
             caret: None,
             vertical: self.mode == WritingMode::Vertical,
             // No deeper than the lead, the room text at rest keeps from the
-            // edge it starts at, so only scrolled text ever fades; a look
-            // sets its text on paper of its own.
-            edge_fade: if look.is_some() { 0.0 } else { g.lead.min(48.0) },
+            // edge it starts at, so only scrolled text ever fades.
+            edge_fade: if look.is_some() || backdrop.is_some() { 0.0 } else { g.lead.min(48.0) },
             pending_layout: pending,
         };
         let cull = Bounds::from_corners(

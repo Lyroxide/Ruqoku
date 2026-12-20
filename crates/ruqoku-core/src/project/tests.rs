@@ -87,6 +87,7 @@ fn template_web_novel_target_and_sheets_do_not_change_imported_text() {
     assert_eq!(p.body_file(&imported).read().unwrap().doc, notation::read_document("original"));
     p.move_items(std::slice::from_ref(&imported), Place::After(ep.clone())).unwrap();
     assert_eq!(p.item(&imported).unwrap().target, None);
+    p.set_meta(std::slice::from_ref(&ep), MetaChange::Icon(Some("moon".into()))).unwrap();
     let seed = p.capture_document(&ep, &body).unwrap();
     let key = p.save_document_template(seed, "A", None).unwrap();
     let other = p.document_template(&key).unwrap();
@@ -96,6 +97,7 @@ fn template_web_novel_target_and_sheets_do_not_change_imported_text() {
     let research = p.manifest().research.clone();
     let id = p.create_document("sheet", Place::LastIn(research), TemplateDefault::Set(key), None).unwrap();
     assert_eq!(p.item(&id).unwrap().target, target);
+    assert_eq!(p.item(&id).unwrap().icon.as_deref(), Some("moon"));
     assert_eq!(p.body_file(&id).read().unwrap().doc, body);
 }
 
@@ -151,6 +153,31 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
     assert_eq!(p.item(&chapter).unwrap().defaults.template.key(), Some("blank"));
     assert_eq!(p.item(&id).unwrap().target, Some(target));
     assert!(p.document_template(&key).is_none());
+}
+
+#[test]
+fn template_editor_settings_keep_colours_but_omit_project_images() {
+    use crate::focus::Backdrop;
+    use crate::settings::Palette;
+
+    let (_dir, mut p) = new_project(Template::Blank);
+    let dir = tmp();
+    let from_template = |p: &Project, title, settings| {
+        let options = CaptureOptions { settings, ..Default::default() };
+        let template = p.capture_project(title, "", &options, &HashMap::new()).unwrap();
+        let path = template.create(&dir, title, WritingMode::Vertical, Lang::En).unwrap();
+        Project::open_unlocked(&path, Lang::En).unwrap().manifest().editor.clone()
+    };
+    p.update_manifest(|m| {
+        m.editor.palette_dark = Some(Palette::Black);
+        m.editor.backdrop = Some(Backdrop::Color(0x126575));
+        m.editor.paper_opacity = 70;
+    });
+    assert_eq!(from_template(&p, "Colour", true), p.manifest.editor);
+    assert_eq!(from_template(&p, "No settings", false), EditorAppearance::default());
+    p.update_manifest(|m| m.editor.backdrop = Some(Backdrop::with_image(None, "sun.png".into())));
+    let copy = from_template(&p, "Photo", true);
+    assert_eq!(copy, EditorAppearance { palette_dark: Some(Palette::Black), ..Default::default() });
 }
 
 #[test]
@@ -2035,6 +2062,122 @@ fn members_of_a_subject() {
     assert_eq!(p.members(std::slice::from_ref(&research)), [research.clone(), img]);
     assert!(p.text_members(std::slice::from_ref(&research)).is_empty());
     assert_eq!(p.text_members(std::slice::from_ref(&ch2)), [ch2, s3]);
+}
+
+#[test]
+fn roots_reorder_as_siblings_without_changing_their_jobs() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, rs, trash) = (p.manifest.manuscript.clone(), p.manifest.research.clone(), p.manifest.trash.clone());
+    let doc = text(&mut p, ItemKind::Text, "First", Place::LastIn(ms.clone()));
+    let before = p.roots();
+    let one = std::slice::from_ref(&trash);
+    assert_eq!(p.nudge_place(&trash, Nudge::Indent), None);
+    assert_eq!(p.nudge_place(&rs, Nudge::Outdent), None);
+    let up = p.nudge_place(&trash, Nudge::Up).unwrap();
+    p.move_items(one, up).unwrap();
+    assert_eq!(p.roots(), [ms.clone(), trash.clone(), rs.clone()]);
+    let undo = p.next_undo();
+    p.move_items(one, Place::Before(rs.clone())).unwrap();
+    assert_eq!(p.next_undo(), undo);
+    p.move_items(&[rs.clone(), trash.clone()], Place::Before(ms.clone())).unwrap();
+    assert_eq!(p.roots(), [trash.clone(), rs.clone(), ms.clone()]);
+    assert_eq!(p.in_tree_order(&[doc.clone(), rs.clone(), ms.clone()]), [rs.clone(), ms.clone(), doc.clone()]);
+    let reopened = reopen(&p);
+    assert_eq!(reopened.roots(), p.roots());
+    assert_eq!(reopened.manuscript_documents(), [doc.clone()]);
+    assert!(reopened.in_trash(&trash) && !reopened.in_trash(&doc));
+    assert!(reopened.roots().iter().all(|id| reopened.item(id).unwrap().parent.is_none()));
+    assert!(p.move_items(one, Place::After(doc.clone())).is_err());
+    assert!(p.move_items(one, Place::LastIn(rs.clone())).is_err());
+    assert!(p.move_items(&[doc.clone(), ms.clone()], Place::After(trash.clone())).is_err());
+    assert!(p.move_items(&[doc], Place::Before(ms.clone())).is_err());
+    assert_eq!(p.move_to_trash(one), Err(StoreError::Root));
+    assert_eq!(p.roots(), reopened.roots());
+    p.undo().unwrap().unwrap();
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.roots(), before);
+    p.redo().unwrap().unwrap();
+    assert_eq!(p.roots(), [ms, trash.clone(), rs]);
+    p.move_items(one, p.nudge_place(&trash, Nudge::Down).unwrap()).unwrap();
+    assert_eq!(p.roots(), before);
+}
+
+#[test]
+fn legacy_character_folder_keeps_its_role_after_renaming_reordering_and_retemplating() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let cast = p.roots()[1].clone();
+    let path = meta_path(&p, &cast);
+    let mut old = p.item(&cast).unwrap().to_document();
+    old.remove("root_role");
+    old.remove("portraits");
+    old.remove("document_template");
+    old["title"] = toml_edit::value("Cast");
+    fs::write(path, old.to_string()).unwrap();
+    p = reopen(&p);
+    assert!(p.item(&cast).unwrap().portraits);
+    p.move_items(std::slice::from_ref(&cast), Place::After(p.manifest.trash.clone())).unwrap();
+    p.set_meta(std::slice::from_ref(&cast), MetaChange::Portraits(false)).unwrap();
+    p.set_meta(std::slice::from_ref(&cast), MetaChange::Icon(Some("crown".into()))).unwrap();
+    let p = reopen(&p);
+    let template = p.capture_project("Custom", "", &CaptureOptions::default(), &HashMap::new()).unwrap();
+    let parent = tmp();
+    let path = template.create(&parent, "New", WritingMode::Vertical, Lang::Ja).unwrap();
+    let copy = Project::open_unlocked(&path, Lang::Ja).unwrap();
+    for project in [&p, &copy] {
+        let roots = project.roots();
+        let it = project.item(roots.last().unwrap()).unwrap();
+        assert_eq!(it.title, "Cast");
+        assert_eq!(it.root_role, Some(RootRole::Characters));
+        assert!(!it.portraits);
+        assert_eq!(it.icon.as_deref(), Some("crown"));
+        assert_eq!(project.item(&roots[1]).unwrap().root_role, Some(RootRole::World));
+    }
+}
+
+#[test]
+fn choosing_the_character_sheet_does_not_turn_on_portraits() {
+    let (_dir, mut p) = new_project(Template::Sample);
+    let names = p.roots().into_iter().find(|id| !p.is_fixed_root(id)).unwrap();
+    let defaults = DocumentDefaults { template: TemplateDefault::Set("character".into()), ..Default::default() };
+    p.set_meta(std::slice::from_ref(&names), MetaChange::Defaults(defaults)).unwrap();
+    let p = reopen(&p);
+    let template = p.capture_project("Sample", "", &CaptureOptions::default(), &HashMap::new()).unwrap();
+    let dir = tmp();
+    let path = template.create(&dir, "Copy", WritingMode::Vertical, Lang::En).unwrap();
+    let copy = Project::open_unlocked(&path, Lang::En).unwrap();
+    for project in [&p, &copy] {
+        let it = project.items().find(|it| it.defaults.template.key() == Some("character")).unwrap();
+        assert_eq!(it.root_role, None);
+        assert!(!it.portraits);
+    }
+}
+
+#[test]
+fn blank_projects_can_choose_portrait_folders_and_change_icons_together() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let (ms, rs) = (p.manifest.manuscript.clone(), p.manifest.research.clone());
+    let folder = text(&mut p, ItemKind::Folder, "Cast", Place::LastIn(rs.clone()));
+    let page = text(&mut p, ItemKind::Text, "Name", Place::LastIn(folder.clone()));
+    assert!(p.is_reference_folder(&folder) && p.is_reference_folder(&rs));
+    assert!(!p.is_reference_folder(&ms) && !p.is_reference_folder(&page));
+    p.set_meta(std::slice::from_ref(&folder), MetaChange::Portraits(true)).unwrap();
+    let ids = [folder.clone(), page.clone(), rs.clone()];
+    p.set_meta(&ids, MetaChange::Icon(Some("star".into()))).unwrap();
+    let reloaded = reopen(&p);
+    assert!(reloaded.item(&folder).unwrap().portraits);
+    assert!(ids.iter().all(|id| reloaded.item(id).unwrap().icon.as_deref() == Some("star")));
+    p.undo().unwrap().unwrap();
+    assert!(ids.iter().all(|id| p.item(id).unwrap().icon.is_none()));
+    p.undo().unwrap().unwrap();
+    assert!(!p.item(&folder).unwrap().portraits);
+    p.redo().unwrap().unwrap();
+    p.redo().unwrap().unwrap();
+    p.set_meta(&ids, MetaChange::Icon(None)).unwrap();
+    assert!(reopen(&p).item(&page).unwrap().icon.is_none());
+    p.move_items(std::slice::from_ref(&folder), Place::LastIn(ms)).unwrap();
+    assert!(!p.is_reference_folder(&folder));
+    p.undo().unwrap().unwrap();
+    assert!(p.is_reference_folder(&folder) && p.item(&folder).unwrap().portraits);
 }
 
 #[test]

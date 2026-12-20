@@ -1651,8 +1651,9 @@ impl Pane {
         let mode = self.mode.unwrap_or(self.project.read(cx).project().manifest().default_mode);
         let (zoom, look) = (self.zoom, self.look.clone());
         let names = self.project.read(cx).names().clone();
+        let paper = self.project.read(cx).paper.clone();
         let editor = cx.new(|cx| {
-            let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom);
+            let mut e = EditorView::with_sources(models, mode, window, cx).with_zoom(zoom).with_paper(paper, cx);
             e.set_mode_lock(lock, mode, cx);
             e.set_look(look, cx);
             e.set_names(names, cx);
@@ -2341,8 +2342,8 @@ impl Pane {
         let (before, after) = path_insets(PATH_GAP, factor);
         let slot = |name| path_icon_width(name, factor);
         let path_icon = |name| {
-            let (left, right) = path_insets(slot(name) - PATH_ICON, factor);
-            Icon::from(name).with_size(PATH_ICON).flex_none().ml(left).mr(right)
+            let (left, right) = path_icon_blanks(name, PATH_ICON, factor);
+            Icon::from(name).with_size(PATH_ICON).flex_none().ml(before - left).mr(after - right)
         };
         let grip = div()
             .id("pane-grip")
@@ -2376,13 +2377,7 @@ impl Pane {
         let p = self.project.read(cx).project();
         let item_icon = |id: &ItemId| {
             let it = p.item(id)?;
-            let name = match it.kind {
-                ItemKind::Text => AssetIcon::FileText,
-                ItemKind::Root | ItemKind::Folder => AssetIcon::Folder,
-                ItemKind::Image => AssetIcon::Image,
-                ItemKind::Pdf => AssetIcon::FileStack,
-                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()),
-            };
+            let name = widgets::item_icon(p, it, false);
             Some(path_icon(name).text_color(widgets::item_icon_color(p, it, &c).unwrap_or(c.muted)))
         };
         let (dot, icon) = match &self.content {
@@ -3321,20 +3316,30 @@ fn path_label(text: SharedString, size: Pixels, room: Pixels, window: &Window, c
 }
 
 fn path_icon_width(name: AssetIcon, scale: f32) -> Pixels {
-    // From the edge of the SVG's 24-unit viewBox to the outside of its
-    // stroke. Only whole empty device pixels count towards the gap.
-    let inset = match name {
-        AssetIcon::ChevronRight => 8.0,
-        AssetIcon::GripVertical => 7.0,
-        AssetIcon::ArrowLeft | AssetIcon::ArrowRight | AssetIcon::Bookmark => 4.0,
-        AssetIcon::FileText | AssetIcon::Settings2 => 3.0,
-        AssetIcon::Folder | AssetIcon::Globe | AssetIcon::BookOpen => 1.0,
-        _ => 2.0,
-    };
     // The lock is a small button; the other icons are medium.
     let size = if name == AssetIcon::Lock { px(14.0) } else { PATH_ICON };
-    let blank = (size * scale * inset / 24.0).floor() / scale;
-    size + PATH_GAP - blank * 2.0
+    let (left, right) = path_icon_blanks(name, size, scale);
+    size + PATH_GAP - left - right
+}
+
+fn path_icon_blanks(name: AssetIcon, size: Pixels, scale: f32) -> (Pixels, Pixels) {
+    use AssetIcon::*;
+    // From the edge of the SVG's 24-unit viewBox to the outside of its
+    // stroke. Only whole empty device pixels count towards the gap.
+    let (left, right) = match name {
+        ChevronRight => (8., 8.),
+        GripVertical => (7., 7.),
+        Lightbulb => (5., 5.),
+        ArrowLeft | ArrowRight | Bookmark | User => (4., 4.),
+        FileText | Settings2 | MapPin | Flag => (3., 3.),
+        Notebook => (1., 3.),
+        Key => (1., 2.),
+        Folder | Globe | BookOpen | Feather | Users | MessageCircle | Drama | Heart | Crown | Castle | Compass
+        | Waypoints | Clock | Puzzle | Star | CircleCheck => (1., 1.),
+        _ => (2., 2.),
+    };
+    let blank = |inset: f32| (size * scale * inset / 24.0).floor() / scale;
+    (blank(left), blank(right))
 }
 
 /// The line under the active pane's header, in the accent: thick

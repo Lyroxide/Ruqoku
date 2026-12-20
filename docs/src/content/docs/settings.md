@@ -3,7 +3,7 @@ title: Settings
 description: Every setting in Ruqoku, tab by tab, with what it does and its default.
 ---
 
-Settings holds the choices that shape how Ruqoku looks and behaves. Most of them belong to the application and apply to every project on this computer. The **Project** tab and the project targets belong to the open project and are saved with it. This page goes through the tabs in the order Settings shows them.
+Settings holds the choices that shape how Ruqoku looks and behaves. Most apply to every project on this computer. The **Project** tab, project targets and the editor palette and backdrop you choose in a project are saved with that project. This page goes through the tabs in the order Settings shows them.
 
 ## Open Settings
 
@@ -109,6 +109,23 @@ The first row, **Settings for**, chooses **Vertical** or **Horizontal**. Under i
 
 The **Font** and **Size and spacing** groups apply to the chosen writing mode only, so each mode keeps its own values.
 
+### Editor palette and backdrop
+
+The palette sets the paper and ink colours. Choose **White**, **Paper**, **Sepia**, **Dark** or **Black** for each theme. With a project open, the choices apply to that project alone, in both writing modes and in every pane. **Reset to default** returns that theme to the application palette. To change the application palettes, open **Settings > Editor** from the start screen.
+
+| Setting | What it does | Default |
+|---|---|---|
+| **With the light theme** | The palette while the interface is light. | **Paper** |
+| **With the dark theme** | The palette while the interface is dark. | **Dark** |
+| **Backdrop** | **None** fills the pane with paper. **Colour** adds a colour around the paper. **Image** asks for a picture to copy into the project. | **None** |
+| **Paper opacity** | How much of the backdrop the paper hides. At 100% the backdrop shows only around the paper. | 90% |
+
+For an image, **Cover** fills the pane. Use **Horizontal position** and **Vertical position** to choose which part stays in view. **Contain** fits the whole picture and **Tile** repeats it. Adjust **Darken** and **Blur** to keep the text easy to read. The folder button chooses another picture. The preview shows your changes.
+
+If Ruqoku can't read a picture you choose, it keeps the previous backdrop. If the saved picture is missing from the project, the editor uses opaque paper. Choose another picture or set **Backdrop** to **None**.
+
+The backdrop is shared by the two themes. It doesn't change your [Focus mode](../focus-mode/) presets or the exported text.
+
 ### Font
 
 **In use** names the font of the chosen writing mode. Under it are **Search fonts** and the font list. The list has one row for each family, and each name is drawn in its own typeface. The rows are in three sections: **Bundled**, **Imported** and **System**. Choose a row to use that font.
@@ -128,15 +145,6 @@ The **Font** and **Size and spacing** groups apply to the chosen writing mode on
 | **Letter spacing** | Extra space between characters, as a share of the text size, from 0 to 0.20. | 0.00 |
 | **Line length** | The most characters a line holds, from 10 to 80. | 40 chars |
 | **Shorten lines to fit the window** | On, lines shorten when the pane is too small for the full line length. Off, every line has the full length. | On |
-
-### Editor palette
-
-The palette is the page and ink colours of the editor. You choose one for each theme. The choices are **White**, **Paper**, **Sepia**, **Dark** and **Black**.
-
-| Setting | What it does | Default |
-|---|---|---|
-| **With the light theme** | The palette while the interface is light. | **Paper** |
-| **With the dark theme** | The palette while the interface is dark. | **Dark** |
 
 ### Caret and display
 

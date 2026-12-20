@@ -62,6 +62,15 @@ impl NewImage {
         Ok(NewImage { title, source: Source::Link(path) })
     }
 
+    /// Decode the exact bytes to be stored before replacing a displayed
+    /// picture. A readable header alone doesn't rule out a truncated file.
+    pub fn copy_for_display(path: &Path) -> Result<(Self, images::Picture), ImageError> {
+        let image = Self::from_file(path, false)?;
+        let Source::Copy { bytes, .. } = &image.source else { return Err(ImageError::Unsupported) };
+        let picture = images::decode(bytes, images::DISPLAY_PIXELS)?;
+        Ok((image, picture))
+    }
+
     pub(super) fn reference(&self) -> ImageRef {
         match &self.source {
             Source::Copy { format, .. } => ImageRef::File(AssetName::copied(*format)),

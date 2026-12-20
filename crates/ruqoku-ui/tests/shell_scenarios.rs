@@ -982,6 +982,53 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tree_roots_move_by_keyboard_and_drag_even_across_trash(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let tree = win.tree(cx);
+    let roots = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().roots());
+    let [ms, rs, trash]: [ItemId; 3] = roots(cx).try_into().unwrap();
+    win.focus_tree(cx);
+    tree.update(cx, |t, cx| t.select_only(&rs, cx));
+    win.press(cx, "ctrl-up");
+    assert_eq!(roots(cx), [rs.clone(), ms.clone(), trash.clone()]);
+    win.press(cx, "ctrl-z");
+    assert_eq!(roots(cx), [ms.clone(), rs.clone(), trash.clone()]);
+    let drag = |cx: &mut TestAppContext, source: &ItemId, target: &ItemId, offset: f32| {
+        let row =
+            |cx: &mut TestAppContext, id: &ItemId| win.bounds_of(cx, Box::leak(format!("tr-{id}").into_boxed_str()));
+        let from = row(cx, source).center();
+        let to = row(cx, target).center() + point(px(0.0), px(offset));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        win.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for position in [from + point(px(0.0), px(8.0)), to] {
+                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+                w.dispatch_event(moved.to_platform_input(), cx);
+                frame(w, cx);
+            }
+            w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
+        });
+        win.settle(cx);
+    };
+    drag(cx, &rs, &trash, 10.0);
+    assert_eq!(roots(cx), [ms.clone(), trash.clone(), rs.clone()]);
+    drag(cx, &trash, &ms, -10.0);
+    assert_eq!(roots(cx), [trash.clone(), ms.clone(), rs.clone()]);
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [trash.clone()]);
+    drag(cx, &f.a, &trash, -10.0);
+    assert!(project.read_with(cx, |m, _| m.project().in_trash(&f.a)));
+    win.click_on(cx, "sidebar-collections");
+    win.settle(cx);
+    let link = |id: &ItemId| Box::leak(format!("col-root-{id}").into_boxed_str()) as &'static str;
+    assert!(win.shown(cx, link(&trash)) && win.shown(cx, link(&rs)));
+    assert!(!win.shown(cx, link(&ms)));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -9722,6 +9769,170 @@ fn the_project_settings_choose_where_names_get_their_ruby(cx: &mut TestAppContex
     win.close(cx);
 }
 
+fn editor_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::WindowHandle<SettingsPage>, Win) {
+    let (files, _) = AppFiles::load(config.join("settings.toml"), config.join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let project = win.project(cx).downgrade();
+    let page = cx.open_window(size(px(900.0), px(3000.0)), move |w, cx| SettingsPage::new(Some(project), w, cx));
+    page.update(cx, |p, w, cx| {
+        p.set_category(Category::Editor, w, cx);
+        p.focus_handle(cx).focus(w, cx);
+    })
+    .unwrap();
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    sw.settle(cx);
+    (page, sw)
+}
+
+#[gpui::test]
+fn editor_paper_keeps_keyboard_navigation_after_choosing_a_searched_palette(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (page, sw) = editor_page(cx, &win, f._dir.path());
+    sw.press(cx, "ctrl-f");
+    sw.type_text(cx, "black");
+    assert!(sw.shown(cx, "pal-l-0") && !sw.shown(cx, "row-ebackdrop"));
+    sw.tab_from_button(cx);
+    sw.press_focused_button(cx);
+    let palette = win.project(cx).read_with(cx, |m, _| m.project().manifest().editor.palette_light);
+    assert_eq!(palette, Some(ruqoku_core::settings::Palette::White));
+    sw.press(cx, "escape ctrl-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Writing);
+
+    // The reset button now comes first and disappears when activated.
+    sw.press(cx, "ctrl-f");
+    sw.type_text(cx, "black");
+    sw.tab_from_button(cx);
+    sw.press_focused_button(cx);
+    assert!(!sw.shown(cx, "pal-l-reset"));
+    sw.press(cx, "escape ctrl-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Views);
+}
+
+#[gpui::test]
+fn editor_paper_follows_its_project_and_not_the_focused_window(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::Palette;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-\\");
+    let g = fixture();
+    let other = open(cx, &g.root);
+    other.open_item(cx, &g.a);
+    let (page, sw) = editor_page(cx, &win, f._dir.path());
+    let preview = page.read_with(cx, |p, _| p.preview().clone()).unwrap();
+    let palette = |cx: &mut TestAppContext, w: &Win, i| {
+        w.pane(cx, i).read_with(cx, |p, cx| p.editor().unwrap().read(cx).palette(cx))
+    };
+    let defaults = AppSettings::default();
+    assert!(!sw.shown(cx, "pal-l-reset"));
+    sw.click_on(cx, "pal-l-2");
+    sw.click_on(cx, "pal-d-4");
+    sw.click_on(cx, "ebackdrop-1");
+    sw.click_on(cx, "eopacity-minus");
+    for (dark, chosen, default) in
+        [(false, Palette::Sepia, defaults.palette_light), (true, Palette::Black, defaults.palette_dark)]
+    {
+        cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+        assert_eq!(preview.read_with(cx, |e, cx| e.palette(cx)), chosen);
+        assert_eq!(palette(cx, &win, 0), chosen);
+        assert_eq!(palette(cx, &win, 1), chosen);
+        assert_eq!(palette(cx, &other, 0), default);
+    }
+    win.settle(cx);
+    assert!(win.shown(cx, "editor-backdrop"));
+    assert!(sw.shown(cx, "editor-backdrop"));
+    assert!(!other.shown(cx, "editor-backdrop"));
+    flush(cx, &win);
+    let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let saved = &reopened.manifest().editor;
+    assert_eq!((saved.palette_light, saved.palette_dark), (Some(Palette::Sepia), Some(Palette::Black)));
+    assert_eq!(saved.paper_opacity, 85);
+    assert!(matches!(saved.backdrop, Some(ruqoku_core::focus::Backdrop::Color(_))));
+    sw.click_on(cx, "pal-d-reset");
+    assert_eq!(palette(cx, &win, 1), defaults.palette_dark);
+    sw.click_on(cx, "ebackdrop-0");
+    win.settle(cx);
+    assert!(!win.shown(cx, "editor-backdrop"));
+    assert!(!sw.shown(cx, "row-eopacity"));
+}
+
+#[gpui::test]
+fn editor_paper_copies_the_photo_and_focus_mode_temporarily_replaces_it(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::{Backdrop, Fit};
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end shift-left");
+    let selection = win.selection(cx, 0);
+    let (_, sw) = editor_page(cx, &win, f._dir.path());
+    let original = f._dir.path().join("sky.png");
+    let bytes = png(180, 160);
+    fs::write(&original, &bytes).unwrap();
+    sw.click_on(cx, "ebackdrop-2");
+    let path = original.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+    sw.settle(cx);
+    assert!(sw.shown(cx, "editor-photo"));
+    sw.click_on(cx, "eimgx-plus");
+    sw.click_on(cx, "eimgy-minus");
+    sw.click_on(cx, "eimgdim-plus");
+    sw.click_on(cx, "eblur-plus");
+    sw.click_on(cx, "efit-2");
+    assert!(!sw.shown(cx, "row-eimgx"));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    sw.settle(cx);
+    sw.click_on(cx, "efit-1");
+    // An intact header alone isn't enough to replace a working picture.
+    let data = bytes.windows(4).position(|b| b == b"IDAT").unwrap();
+    let truncated = &bytes[..data + 5];
+    assert!(ruqoku_core::images::probe(truncated).is_ok());
+    for contents in [truncated, b"not a picture"] {
+        let bad = f._dir.path().join("bad.png");
+        fs::write(&bad, contents).unwrap();
+        sw.click_on(cx, "ebackdrop-choose");
+        cx.simulate_path_prompt_response(move |_| Some(vec![bad]));
+        sw.settle(cx);
+        assert!(sw.shown(cx, "editor-photo-error") && sw.shown(cx, "editor-photo"));
+    }
+    sw.with(cx, |w, _| w.remove_window());
+    win.with(cx, |w, _| w.activate_window());
+    win.focus_pane(cx, 0);
+    win.settle(cx);
+    assert!(win.shown(cx, "editor-backdrop"));
+    win.press(cx, "ctrl-shift-enter");
+    assert!(win.in_focus_mode(cx) && !win.shown(cx, "editor-backdrop"));
+    win.press(cx, "escape");
+    assert!(win.shown(cx, "editor-backdrop"));
+    assert_eq!(win.selection(cx, 0), selection);
+    win.close(cx);
+    fs::remove_file(original).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    assert!(win.shown(cx, "editor-backdrop"));
+    let bg = win.project(cx).read_with(cx, |m, _| m.project().manifest().editor.backdrop.clone());
+    let Some(Backdrop::Image { file, fit, position, dim, blur }) = bg else { panic!("saved photo") };
+    assert_eq!((fit, position, dim, blur), (Fit::Contain, [55, 45], 0.05, 4.0));
+    assert_eq!(fs::read(f.root.join("memo-images").join(file)).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn editor_paper_missing_photo_keeps_the_editor_opaque_and_can_be_reset(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::Backdrop;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.project(cx).update(cx, |m, cx| {
+        m.update_manifest(cx, |m| m.editor.backdrop = Some(Backdrop::with_image(None, "missing.png".into())));
+    });
+    let (_, sw) = editor_page(cx, &win, f._dir.path());
+    win.settle(cx);
+    assert!(sw.shown(cx, "editor-photo-error"));
+    assert!(!win.shown(cx, "editor-backdrop"));
+    sw.click_on(cx, "ebackdrop-reset");
+    assert!(!sw.shown(cx, "editor-photo-error"));
+    assert!(!sw.shown(cx, "row-efit"));
+}
+
 #[gpui::test]
 fn a_copy_of_a_built_in_preset_is_saved_and_worn_by_focus_mode(cx: &mut TestAppContext) {
     use ruqoku_core::focus::FocusPresets;
@@ -10694,6 +10905,112 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn tree_menu_icons_and_portraits_work_in_a_blank_project(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (folder, people) = name_pages(&f, &["A", "B", "C", "D"]);
+    let win = open(cx, &f.root);
+    let project = win.project(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.tree(cx).update(cx, |t, cx| t.select_and_show(&folder, cx));
+    win.settle(cx);
+    let selector = |kind: &str, id: &ItemId| Box::leak(format!("{kind}-{id}").into_boxed_str()) as &'static str;
+    let menu = |cx: &mut TestAppContext| {
+        let position = win.bounds_of(cx, selector("tr", &folder)).center();
+        win.with(cx, |w, cx| {
+            let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+        });
+        win.settle(cx);
+    };
+    let entries = [
+        "New document",
+        "New child document",
+        "New document from template…",
+        "New folder",
+        "Import image…",
+        "Link image instead of copying…",
+        "Import PDF…",
+        "Add web page…",
+        "Rename",
+        "Duplicate",
+        "Convert to document",
+        "Lock",
+        "Recognise names",
+        "Show character portraits",
+    ];
+    menu(cx);
+    win.choose_from_menu(cx, &entries);
+    assert!(project.read_with(cx, |m, _| m.project().item(&folder).unwrap().portraits));
+    win.focus_tree(cx);
+    win.press(cx, "shift-f10");
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("\"Item icon\""));
+    win.press(cx, &vec!["down"; entries.len() + 1].join(" "));
+    win.press(cx, "right");
+    // Right has already selected the first entry, Default.
+    win.choose_from_menu(cx, &["Character", "Cast"]);
+    let icon = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&folder).unwrap().icon.clone());
+    assert_eq!(icon(cx).as_deref(), Some("users"));
+    win.focus_tree(cx);
+    win.press(cx, "ctrl-z");
+    assert_eq!(icon(cx), None);
+    win.press(cx, "ctrl-shift-z");
+    assert_eq!(icon(cx).as_deref(), Some("users"));
+    win.click_on(cx, "sidebar-collections");
+    win.settle(cx);
+    assert!(win.shown(cx, selector("portrait", &people[0])));
+    assert!(!win.shown(cx, selector("portrait", &people[3])));
+    win.click_on(cx, selector("collection.next_characters", &folder));
+    assert!(win.shown(cx, selector("portrait", &people[3])));
+    win.click_on(cx, selector("portrait", &people[3]));
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(people[3].clone())]);
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn nested_portrait_folders_have_independent_pages_and_follow_tree_edits(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (folder, inner) = name_pages(&f, &["A", "B", "C", "D"]);
+    let win = open_sized(cx, &f.root, size(px(1280.0), px(1150.0)));
+    let project = win.project(cx);
+    let (research, outer) = project.update(cx, |m, cx| {
+        m.command(cx, |p| {
+            let research = p.manifest().research.clone();
+            let outer = ["E", "F", "G", "H"]
+                .map(|name| p.create_item(ItemKind::Text, name, Place::LastIn(research.clone())).unwrap());
+            p.set_meta(&[research.clone(), folder.clone()], MetaChange::Portraits(true)).unwrap();
+            (research, outer)
+        })
+    });
+    let selector = |kind: &str, id: &ItemId| Box::leak(format!("{kind}-{id}").into_boxed_str()) as &'static str;
+    let shown = |cx: &mut TestAppContext, id: &ItemId| win.shown(cx, selector("portrait", id));
+    win.click_on(cx, "sidebar-collections");
+    win.settle(cx);
+    assert!(shown(cx, &outer[0]) && shown(cx, &inner[0]));
+    win.click_on(cx, selector("collection.next_characters", &research));
+    assert!(shown(cx, &outer[3]) && shown(cx, &inner[0]));
+    assert!(!shown(cx, &outer[0]) && !shown(cx, &inner[3]));
+    win.click_on(cx, selector("collection.next_characters", &folder));
+    assert!(shown(cx, &outer[3]) && shown(cx, &inner[3]));
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.move_items(std::slice::from_ref(&folder), Place::LastIn(p.manifest().manuscript.clone())))
+            .unwrap();
+    });
+    win.settle(cx);
+    assert!(shown(cx, &outer[3]));
+    assert!(!win.shown(cx, selector("col-root", &folder)));
+    project.update(cx, |m, cx| m.command(cx, |p| p.undo_with(&|_, _| None)).unwrap().unwrap());
+    win.settle(cx);
+    assert!(shown(cx, &inner[3]));
+    win.close(cx);
+}
+
+#[gpui_kit::test]
 fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppContext) {
     use ruqoku_core::memos::{SEPARATOR, encode};
 
@@ -10706,6 +11023,7 @@ fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppCo
         m.command(cx, |p| {
             let characters = p.roots()[1].clone();
             p.rename(&characters, "Cast").unwrap();
+            p.move_items(std::slice::from_ref(&characters), Place::Before(p.manifest().manuscript.clone())).unwrap();
             p.create_item(ItemKind::Text, "Aki", Place::LastIn(characters)).unwrap()
         })
     });

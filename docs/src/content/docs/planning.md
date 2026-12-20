@@ -115,7 +115,11 @@ Your own collections follow. A manual collection holds exactly the items you put
 
 Click the cover beside the project title to choose a picture, or drop an image file on it. Ruqoku copies the picture into the project. Click it again to replace it, or right-click and choose **Remove cover**. This does not remove the picture from any memos.
 
-In a **Web novel** project, the **Characters** section below the collections shows the first picture attached to each character document's memos. Click a portrait to open the document. Use the arrows to see more characters. Click a folder name here to jump to it in the tree.
+Any project can show character portraits below its collections. In a **Blank** project, make a folder under **Research**, right-click it in the tree and choose **Show character portraits**. You can also use **Research** itself. In a **Web novel** project this is already on for **Characters**.
+
+Make a document for each character and attach a picture to its memos. The strip shows the first picture for each document. Click a portrait to open the document, use the arrows to see more characters, or click the folder name to jump to it in the tree.
+
+You can turn portraits on for several folders outside **Manuscript** and **Trash**. If one is inside another, each document appears only in its nearest strip. Choose **Show character portraits** again to hide a strip without removing any pictures.
 
 ### Work with the items in a collection
 

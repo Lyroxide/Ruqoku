@@ -85,8 +85,8 @@ pub enum FrameStyle {
 #[serde(rename_all = "snake_case")]
 pub enum Backdrop {
     Color(#[serde(with = "hex")] u32),
-    /// A file in the `focus` folder, darkened by `dim` (0–1) and
-    /// blurred by `blur` pixels.
+    /// A file in the preset or project's image store, darkened by `dim`
+    /// (0–1) and blurred by `blur` pixels.
     Image {
         file: String,
         #[serde(default)]
@@ -150,6 +150,24 @@ fn finite_in(v: f32, (lo, hi): (f32, f32), d: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { d }
 }
 
+impl Backdrop {
+    pub fn sanitize(&mut self) {
+        if let Self::Image { position, dim, blur, .. } = self {
+            *position = position.map(|v| v.min(100));
+            *dim = finite_in(*dim, (0.0, 1.0), 0.0);
+            *blur = finite_in(*blur, BLUR, 0.0);
+        }
+    }
+
+    pub fn with_image(previous: Option<&Self>, file: String) -> Self {
+        let (fit, dim, blur) = match previous {
+            Some(Self::Image { fit, dim, blur, .. }) => (*fit, *dim, *blur),
+            _ => (Fit::Cover, 0.0, 0.0),
+        };
+        Self::Image { file, fit, position: centred(), dim, blur }
+    }
+}
+
 impl FocusPreset {
     /// Kept within the ranges the settings offer.
     pub fn sanitized(mut self) -> Self {
@@ -158,11 +176,7 @@ impl FocusPreset {
         self.margin = finite_in(self.margin, MARGIN, 3.0);
         self.size = self.size.map(|s| finite_in(s, (10.0, 48.0), 18.0));
         self.line_spacing = self.line_spacing.map(|s| finite_in(s, (1.5, 3.0), 1.8));
-        if let Backdrop::Image { position, dim, blur, .. } = &mut self.backdrop {
-            *position = position.map(|v| v.min(100));
-            *dim = finite_in(*dim, (0.0, 1.0), 0.0);
-            *blur = finite_in(*blur, BLUR, 0.0);
-        }
+        self.backdrop.sanitize();
         self
     }
 

@@ -124,6 +124,7 @@ impl DocumentTemplate {
             TargetDefault::Set(t) => Some(t),
         };
         it.label.clone_from(&src.label);
+        it.icon.clone_from(&src.icon);
         it.status.clone_from(&src.status);
         it.keywords.clone_from(&src.keywords);
         it.custom.clone_from(&src.custom);
@@ -278,6 +279,7 @@ impl Project {
         metadata.created = None;
         metadata.target = it.target;
         metadata.label.clone_from(&it.label);
+        metadata.icon.clone_from(&it.icon);
         metadata.status.clone_from(&it.status);
         metadata.keywords.clone_from(&it.keywords);
         metadata.custom.clone_from(&it.custom);
@@ -443,7 +445,7 @@ impl Project {
         for id in &options.contents {
             selected.extend(self.subtree(id));
         }
-        for root in self.roots() {
+        for (position, root) in self.roots().into_iter().enumerate() {
             for id in self.subtree(&root) {
                 let Some(it) = self.item(&id) else { continue };
                 let content = selected.contains(&id) && !self.in_trash(&id);
@@ -459,6 +461,10 @@ impl Project {
                 let parent = self.ancestors(&id).find_map(|p| ids.get(p).cloned());
                 let mut clean = Item::new(it.kind, &it.title, parent, it.order.clone());
                 ids.insert(id.clone(), clean.id.clone());
+                clean.root_position = (it.kind == ItemKind::Root).then_some(position);
+                clean.root_role = it.root_role;
+                clean.portraits = it.portraits;
+                clean.icon.clone_from(&it.icon);
                 clean.recognise_names = it.recognise_names;
                 clean.include_in_export = it.include_in_export;
                 clean.indent_assist = it.indent_assist;
@@ -505,6 +511,11 @@ impl Project {
             self.lang,
         );
         if options.settings {
+            m.editor.clone_from(&src.editor);
+            // Personal templates don't include the project's image files.
+            if matches!(m.editor.backdrop, Some(crate::focus::Backdrop::Image { .. })) {
+                m.editor.backdrop = None;
+            }
             m.targets = src.targets.clone();
             m.targets.deadline = None;
             m.assists.clone_from(&src.assists);

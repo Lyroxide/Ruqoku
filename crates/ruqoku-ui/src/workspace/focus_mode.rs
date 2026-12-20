@@ -9,16 +9,16 @@ use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseMoveEvent, ParentElement, RenderImage, Role, StatefulInteractiveElement, Styled, Task, Window,
-    canvas, div, ease_in_out, hsla, img, prelude::*, px, rgb,
+    Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, ImgResourceLoader,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, RenderImage, Role,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, ease_in_out, prelude::*, px, rgb,
 };
 
 use ruqoku_core::focus::{Backdrop, Fit, FocusPreset, FrameStyle};
 use ruqoku_core::i18n;
 use ruqoku_core::project::{WritingMode, display_title};
 use ruqoku_core::targets::TargetStatus;
-use ruqoku_editor::{Look, Translate};
+use ruqoku_editor::{Look, Translate, backdrop};
 
 use super::Workspace;
 use crate::focus;
@@ -325,39 +325,21 @@ impl Workspace {
     }
 
     fn render_backdrop(&mut self, preset: &FocusPreset, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let layer = div().absolute().inset_0().overflow_hidden();
-        let (file, fit, position, dim, blur) = match &preset.backdrop {
-            Backdrop::Color(c) => return layer.bg(rgb(*c)).into_any_element(),
-            Backdrop::Image { file, fit, position, dim, blur } => (file, *fit, *position, *dim, *blur),
-        };
-        let backdrop = self.backdrop_image(file, blur, window, cx);
-        let image = backdrop.and_then(|b| b.image.clone());
-        let layer = layer.bg(rgb(preset.paper));
-        let layer = match (image, fit) {
-            (None, Fit::Cover | Fit::Contain) => {
-                layer.children(backdrop.and_then(|b| b.preview.clone()).map(|path| focus::preview(path, fit, position)))
-            }
-            (None, _) => layer,
-            (Some(image), Fit::Cover | Fit::Contain) => {
-                layer.child(focus::fitted_photo(fit, position, move |_, _| Some(image)))
-            }
-            (Some(image), Fit::Tile) => {
-                let s = image.size(0);
-                let k = window.scale_factor();
-                let (mut w, mut h) = ((s.width.0 as f32 / k).max(1.0), (s.height.0 as f32 / k).max(1.0));
-                let view = window.viewport_size();
-                let (vw, vh) = (view.width.as_f32(), view.height.as_f32());
-                while (vw / w).ceil() * (vh / h).ceil() > 400.0 {
-                    (w, h) = (w * 2.0, h * 2.0);
-                }
-                let (cols, rows) = ((vw / w).ceil() as usize, (vh / h).ceil() as usize);
-                layer.children((0..rows * cols).map(|i| {
-                    let (x, y) = ((i % cols) as f32 * w, (i / cols) as f32 * h);
-                    img(image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-                }))
+        let (image, preview) = match &preset.backdrop {
+            Backdrop::Color(_) => (None, None),
+            Backdrop::Image { file, fit, blur, .. } => {
+                let b = self.backdrop_image(file, *blur, window, cx);
+                (b.and_then(|b| b.image.clone()), b.filter(|_| *fit != Fit::Tile).and_then(|b| b.preview.clone()))
             }
         };
-        layer.when(dim > 0.0, |d| d.child(div().absolute().inset_0().bg(hsla(0.0, 0.0, 0.0, dim)))).into_any_element()
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgb(preset.paper))
+            .child(backdrop::layer(&preset.backdrop, move |window, cx| {
+                image.or_else(|| window.use_asset::<ImgResourceLoader>(&preview?.into(), cx)?.ok())
+            }))
+            .into_any_element()
     }
 
     /// Title, count and targets, writing mode, zoom, appearance, exit.

@@ -16,7 +16,7 @@ Other keys that help you move around:
 - In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Writing > Tab inserts**. **Nothing** makes it type nothing.
 - In the project tree and the outline, the arrow keys move between items. **Enter** opens one, **F2** renames it and **Delete** moves it to the trash.
 - In the cards view, the arrow keys move between cards and **Ctrl+Enter** opens one. **Enter** adds a new card after the selected one.
-- To move from the editor to the project tree, run a tree command such as **Next item** from the command palette. The keyboard goes to the tree, and the tree appears if it was hidden.
+- To move from the editor to the project tree, choose **Reveal in Tree** in the command palette. This shows the tree and selects the current document. **Shift+F10** opens the selected row's context menu.
 - **Ctrl+Alt+Left**, **Ctrl+Alt+Right**, **Ctrl+Alt+Up** and **Ctrl+Alt+Down** move between panes.
 - **F1** opens this guide. On the chapter tabs, use **Left** and **Right** to change chapters or **Up** and **Down** to move through topics. In the article, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll. **Esc** clears a search or closes the guide if the search is empty.
 
@@ -84,7 +84,7 @@ Choose **Light**, **Dark** or **Follow system** in **Settings > General > Theme*
 
 On dark backgrounds, selected text has a solid highlight in the accent colour. Ruqoku adjusts the shade so the selection stands out and the text stays readable.
 
-The editor's palettes are **White**, **Paper**, **Sepia**, **Dark** and **Black**. In each of them, the text has a contrast of at least 4.5:1 with the page. You choose one palette for the light theme and one for the dark theme in **Settings > Editor**. See [Settings](../settings/).
+The editor's palettes are **White**, **Paper**, **Sepia**, **Dark** and **Black**. On opaque paper each gives the text a contrast of at least 4.5:1 with the page. A backdrop showing through the paper can reduce the contrast. Set **Paper opacity** to 100% or choose **None** for the backdrop. Choose a palette for each theme in [Settings > Editor](../settings/).
 
 Colour is never the only sign of something:
 

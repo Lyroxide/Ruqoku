@@ -91,6 +91,16 @@ pub enum ItemKind {
     Pdf,
 }
 
+/// The extra folders supplied by the Web novel template. Their identity
+/// survives a rename, a different default sheet and a change in tree order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootRole {
+    Characters,
+    World,
+    Plot,
+}
+
 impl ItemKind {
     pub fn has_text(self) -> bool {
         matches!(self, ItemKind::Folder | ItemKind::Text)
@@ -430,6 +440,13 @@ pub struct Item {
     pub title: String,
     pub parent: Option<ItemId>,
     pub order: String,
+    /// Top-level display order after the first reorder. Older projects used
+    /// `order` only among the extra roots, not between those and the fixed ones.
+    pub(super) root_position: Option<usize>,
+    pub root_role: Option<RootRole>,
+    /// An optional icon name. A newer app's unknown choice is kept intact.
+    pub icon: Option<String>,
+    pub portraits: bool,
     /// None when the file names no moment; what it holds is kept.
     pub created: Option<Timestamp>,
     pub include_in_export: bool,
@@ -476,6 +493,10 @@ impl Item {
             title: title.to_string(),
             parent,
             order,
+            root_position: None,
+            root_role: None,
+            icon: None,
+            portraits: false,
             created: Some(Timestamp::now()),
             include_in_export: true,
             indent_assist: IndentAssist::Default,
@@ -562,6 +583,20 @@ impl Item {
         d["title"] = value(&self.title);
         set_opt(&mut d, "parent", self.parent.as_ref().map(ItemId::as_str));
         d["order"] = value(&self.order);
+        if let Some(position) = self.root_position {
+            d["root_position"] = value(position as i64);
+        } else {
+            d.remove("root_position");
+        }
+        if let Some(role) = self.root_role {
+            d["root_role"] = value(util::name_of(&role));
+        }
+        set_opt(&mut d, "icon", self.icon.as_deref());
+        if self.portraits || self.root_role == Some(RootRole::Characters) {
+            d["portraits"] = value(self.portraits);
+        } else {
+            d.remove("portraits");
+        }
         if let Some(t) = self.created {
             d["created"] = t.to_toml();
         }
@@ -715,12 +750,17 @@ impl Item {
                 }
             }
         }
+        let root_role = d.get("root_role").and_then(|v| v.as_str()).and_then(util::from_name);
         Ok(Item {
             id,
             kind,
             title: str_of("title").unwrap_or_default(),
             parent: str_of("parent").as_deref().and_then(ItemId::parse),
             order,
+            root_position: d.get("root_position").and_then(|v| usize::try_from(v.as_integer()?).ok()),
+            root_role,
+            icon: str_of("icon"),
+            portraits: d.get("portraits").and_then(|v| v.as_bool()).unwrap_or(root_role == Some(RootRole::Characters)),
             created: Timestamp::from_toml(d.get("created")),
             include_in_export: d.get("include_in_export").and_then(|v| v.as_bool()).unwrap_or(true),
             indent_assist: str_of("indent_assist").as_deref().and_then(util::from_name).unwrap_or_default(),

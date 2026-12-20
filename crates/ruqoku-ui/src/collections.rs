@@ -1051,13 +1051,7 @@ impl CollectionsPanel {
         for (id, badge) in slice.iter().zip(badges) {
             let Some(it) = p.item(id) else { continue };
             let selected = self.member_selection.contains(id);
-            let icon: Icon = match it.kind {
-                ItemKind::Text => IconName::FileText.into(),
-                ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
-                ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
-                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
-                _ => IconName::Folder.into(),
-            };
+            let icon = Icon::new(widgets::item_icon(p, it, false));
             let title = display_title(it, lang);
             let dot = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
             let dragged: Vec<ItemId> = if selected { self.member_selection.clone() } else { vec![id.clone()] };

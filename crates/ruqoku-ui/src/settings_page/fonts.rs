@@ -9,7 +9,7 @@ use gpui_kit::{ScrollStrategy, Stateful, UniformListScrollHandle, uniform_list};
 use ruqoku_core::history::Sequence;
 use ruqoku_core::notation;
 use ruqoku_core::project::ItemId;
-use ruqoku_editor::{DocConfig, DocModel, EditorView};
+use ruqoku_editor::{DocConfig, DocModel, EditorPaper, EditorView};
 
 use super::*;
 
@@ -53,11 +53,17 @@ enum Item {
 }
 
 /// Paragraphs of the sample, with ruby and dialogue.
-pub(super) fn sample_view(mode: WritingMode, window: &mut Window, cx: &mut App) -> Entity<EditorView> {
+pub(super) fn sample_view(paper: Option<Entity<EditorPaper>>, window: &mut Window, cx: &mut App) -> Entity<EditorView> {
     let doc = notation::read_document(&cx.t("fonts.preview_sample"));
     let config = DocConfig { checks: Default::default(), ..DocConfig::default() };
     let model = cx.new(|_| DocModel::new(ItemId::generate(), "", doc, true, config, Sequence::new()));
-    cx.new(|cx| EditorView::with_sources(vec![model], mode, window, cx))
+    cx.new(|cx| {
+        let view = EditorView::with_sources(vec![model], WritingMode::Vertical, window, cx);
+        match paper {
+            Some(paper) => view.with_paper(paper, cx),
+            None => view,
+        }
+    })
 }
 
 /// `view`, framed and out of the pointer's reach, `height` tall. It isn't
@@ -83,7 +89,7 @@ impl SettingsPage {
     pub(super) fn preview_entry(&self, c: &Chrome) -> Entry {
         let height = if self.mode == WritingMode::Vertical { PREVIEW_VERTICAL } else { PREVIEW_HORIZONTAL };
         Entry {
-            terms: terms_of(&["settings.preview"]),
+            terms: terms_of(&["settings.preview", "settings.palette", "focus.backdrop"]),
             element: div()
                 .px_4()
                 .pt_1()

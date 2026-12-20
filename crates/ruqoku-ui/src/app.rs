@@ -849,6 +849,21 @@ gpui_kit::assets::icon_assets!(
         NotebookPen,
         Users,
         Waypoints,
+        MessageCircle,
+        Drama,
+        Swords,
+        Crown,
+        MapPin,
+        House,
+        Castle,
+        Compass,
+        Notebook,
+        Lightbulb,
+        Key,
+        Puzzle,
+        Music,
+        Flag,
+        ListTodo,
         Image,
         ImageOff,
         RotateCcw,
@@ -1177,7 +1192,8 @@ mod tests {
             TriangleAlert,
             Type,
         ];
-        for icon in named {
+        let item_icons = crate::widgets::ITEM_ICONS.iter().map(|(_, glyph, _)| *glyph);
+        for icon in named.into_iter().chain(item_icons) {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }

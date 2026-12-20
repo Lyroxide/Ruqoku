@@ -3,15 +3,12 @@
 pub(crate) mod frame;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use gpui_kit::{
-    App, Bounds, DevicePixels, Global, ImgResourceLoader, IntoElement, ObjectFit, Pixels, RenderImage, Size, Styled,
-    Window, canvas,
-};
+use gpui_kit::{App, Global, ImgResourceLoader, IntoElement, RenderImage};
 
 use ruqoku_core::focus::{Fit, FocusPreset, FocusPresets, image_path};
-use ruqoku_editor::EditorConfig;
+use ruqoku_editor::{EditorConfig, backdrop::fitted_photo};
 
 use crate::settings_page::AppFiles;
 
@@ -102,38 +99,8 @@ pub(crate) fn small_preview(path: &Path) -> Option<PathBuf> {
     preview.is_file().then_some(preview)
 }
 
-/// Preserve the chosen part of the scene as the window changes shape.
-/// An axis with nothing to crop stays flush with the window.
-fn photo_bounds(view: Bounds<Pixels>, image: Size<DevicePixels>, fit: Fit, [x, y]: [u8; 2]) -> Bounds<Pixels> {
-    if fit == Fit::Contain {
-        return ObjectFit::Contain.get_bounds(view, image);
-    }
-    let mut photo = ObjectFit::Cover.get_bounds(view, image);
-    photo.origin.x = view.left() + (view.size.width - photo.size.width) * (f32::from(x) / 100.0);
-    photo.origin.y = view.top() + (view.size.height - photo.size.height) * (f32::from(y) / 100.0);
-    photo
-}
-
-pub(crate) fn fitted_photo(
-    fit: Fit,
-    position: [u8; 2],
-    load: impl FnOnce(&mut Window, &mut App) -> Option<Arc<RenderImage>> + 'static,
-) -> impl IntoElement {
-    canvas(
-        move |_, window, cx| load(window, cx),
-        move |view, image, window, _| {
-            let Some(image) = image else { return };
-            let bounds = photo_bounds(view, image.size(0), fit, position);
-            if let Err(e) = window.paint_image(view, bounds, Default::default(), image, 0, false) {
-                tracing::warn!(error = %e, "could not paint the focus backdrop");
-            }
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
 pub(crate) fn preview(path: PathBuf, fit: Fit, position: [u8; 2]) -> impl IntoElement {
+    let fit = if fit == Fit::Tile { Fit::Cover } else { fit };
     fitted_photo(fit, position, move |window, cx| window.use_asset::<ImgResourceLoader>(&path.into(), cx)?.ok())
 }
 
@@ -142,38 +109,19 @@ pub(crate) fn preview(path: PathBuf, fit: Fit, position: [u8; 2]) -> impl IntoEl
 /// detail it would show.
 pub fn backdrop_image(path: &Path, blur: f32) -> Option<RenderImage> {
     let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?;
+    Some(render_backdrop(image, blur))
+}
+
+pub(crate) fn render_backdrop(image: image::DynamicImage, blur: f32) -> RenderImage {
     let largest = if blur > 0.0 { 960 } else { 3840 };
     let image = if image.width().max(image.height()) > largest { image.thumbnail(largest, largest) } else { image };
-    let mut pixels = image.to_rgba8();
+    let mut pixels = image.into_rgba8();
     if blur > 0.0 {
-        let sigma = blur * image.width() as f32 / 1920.0;
+        let sigma = blur * pixels.width() as f32 / 1920.0;
         pixels = image::imageops::fast_blur(&pixels, sigma);
     }
     for p in pixels.chunks_exact_mut(4) {
         p.swap(0, 2);
     }
-    Some(RenderImage::new(vec![image::Frame::new(pixels)]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::{point, px, size};
-
-    #[test]
-    fn a_low_horizon_and_a_right_hand_subject_survive_different_screens() {
-        let landscape = size(DevicePixels(3000), DevicePixels(2000));
-        let wide = Bounds::new(point(px(20.), px(40.)), size(px(3600.), px(1200.)));
-        let photo = photo_bounds(wide, landscape, Fit::Cover, [90, 100]);
-        assert_eq!((photo.left(), photo.right(), photo.bottom()), (wide.left(), wide.right(), wide.bottom()));
-        assert_eq!(photo.size.height, px(2400.));
-        let tall = Bounds::new(wide.origin, size(px(900.), px(1600.)));
-        let photo = photo_bounds(tall, landscape, Fit::Cover, [100, 90]);
-        assert_eq!((photo.top(), photo.bottom(), photo.right()), (tall.top(), tall.bottom(), tall.right()));
-        assert_eq!(photo_bounds(tall, landscape, Fit::Cover, [50, 50]), ObjectFit::Cover.get_bounds(tall, landscape));
-        assert_eq!(
-            photo_bounds(wide, landscape, Fit::Contain, [90, 100]),
-            ObjectFit::Contain.get_bounds(wide, landscape)
-        );
-    }
+    RenderImage::new(vec![image::Frame::new(pixels)])
 }

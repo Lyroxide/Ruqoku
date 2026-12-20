@@ -59,6 +59,8 @@ Both set 40 characters to a line, with margins of 3 characters, and dim nothing.
 
 Your default preset is the one focus mode opens with. Set it from the bar's **Appearance** menu, or with **Make default** in **Settings > Focus mode**. Presets belong to the app, not to a project, so the same ones are there in every project.
 
+When you leave focus mode, the project's usual palette and backdrop return. To change those without editing a preset, open [Settings > Editor](../settings/) in the project.
+
 ### Local collections
 
 Cards marked **Collection** are originals installed on this computer. Choose **Duplicate to edit** to make your own version. Deleting a copy leaves the original and its picture in place.

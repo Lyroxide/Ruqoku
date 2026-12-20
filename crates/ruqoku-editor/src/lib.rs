@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod backdrop;
 pub mod colors;
 pub mod comment;
 pub mod config;
@@ -12,6 +13,7 @@ pub mod ruby;
 pub mod scale;
 pub mod view;
 
+pub use backdrop::EditorPaper;
 pub use config::{EditorConfig, Translate};
 pub use look::Look;
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};

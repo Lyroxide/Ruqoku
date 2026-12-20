@@ -1,3 +1,4 @@
+use gpui_kit::assets::IconName as Glyph;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -16,7 +17,7 @@ use gpui_kit::base::{TooltipDefaults, TooltipPositioner};
 use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
 use ruqoku_core::keymap::{Keys, Platform};
-use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, Item, MetaChange, Project};
+use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, Item, ItemKind, MetaChange, Project, RootRole};
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -176,6 +177,64 @@ pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::a
         gpui_kit::assets::IconName::Bookmark
     } else {
         gpui_kit::assets::IconName::Globe
+    }
+}
+
+/// The stored names are independent of the icon library and the UI language.
+pub(crate) const ITEM_ICONS: &[(&str, Glyph, &str)] = &[
+    ("user", Glyph::User, "tree.icon.user"),
+    ("users", Glyph::Users, "tree.icon.users"),
+    ("dialogue", Glyph::MessageCircle, "tree.icon.dialogue"),
+    ("drama", Glyph::Drama, "tree.icon.drama"),
+    ("heart", Glyph::Heart, "tree.icon.heart"),
+    ("swords", Glyph::Swords, "tree.icon.swords"),
+    ("crown", Glyph::Crown, "tree.icon.crown"),
+    ("globe", Glyph::Globe, "tree.icon.globe"),
+    ("map", Glyph::Map, "tree.icon.map"),
+    ("pin", Glyph::MapPin, "tree.icon.pin"),
+    ("house", Glyph::House, "tree.icon.house"),
+    ("castle", Glyph::Castle, "tree.icon.castle"),
+    ("compass", Glyph::Compass, "tree.icon.compass"),
+    ("plot", Glyph::Waypoints, "tree.icon.plot"),
+    ("clock", Glyph::Clock, "tree.icon.clock"),
+    ("book", Glyph::BookOpen, "tree.icon.book"),
+    ("feather", Glyph::Feather, "tree.icon.feather"),
+    ("notes", Glyph::Notebook, "tree.icon.notes"),
+    ("bookmark", Glyph::Bookmark, "tree.icon.bookmark"),
+    ("idea", Glyph::Lightbulb, "tree.icon.idea"),
+    ("key", Glyph::Key, "tree.icon.key"),
+    ("puzzle", Glyph::Puzzle, "tree.icon.puzzle"),
+    ("moon", Glyph::Moon, "tree.icon.moon"),
+    ("music", Glyph::Music, "tree.icon.music"),
+    ("star", Glyph::Star, "tree.icon.star"),
+    ("flag", Glyph::Flag, "tree.icon.flag"),
+    ("todo", Glyph::ListTodo, "tree.icon.todo"),
+    ("done", Glyph::CircleCheck, "tree.icon.done"),
+];
+
+pub(crate) fn item_icon(p: &Project, item: &Item, expanded: bool) -> Glyph {
+    if let Some(name) = item.icon.as_deref()
+        && let Some((_, icon, _)) = ITEM_ICONS.iter().find(|(key, _, _)| *key == name)
+    {
+        return *icon;
+    }
+    let m = p.manifest();
+    match item.kind {
+        ItemKind::Text => Glyph::FileText,
+        ItemKind::Image => Glyph::Image,
+        ItemKind::Pdf => Glyph::FileStack,
+        ItemKind::Webpage => page_icon(item.webpage.as_ref()),
+        ItemKind::Root if item.id == m.manuscript => Glyph::Feather,
+        ItemKind::Root if item.id == m.research => Glyph::BookOpen,
+        ItemKind::Root if item.id == m.trash => Glyph::Trash,
+        ItemKind::Root => match item.root_role {
+            Some(RootRole::Characters) => Glyph::Users,
+            Some(RootRole::World) => Glyph::Globe,
+            Some(RootRole::Plot) => Glyph::Waypoints,
+            None => Glyph::Folder,
+        },
+        ItemKind::Folder if expanded => Glyph::FolderOpen,
+        ItemKind::Folder => Glyph::Folder,
     }
 }
 

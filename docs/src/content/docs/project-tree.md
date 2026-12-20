@@ -15,11 +15,15 @@ Every project has these three folders. Built-in templates use their Japanese nam
 | **資料** (Research) | Notes, pictures, PDFs and web pages that are not part of the story. |
 | **ごみ箱** (Trash) | Items you have deleted. They stay here until you empty the trash. |
 
-A **Web novel** project also has **登場人物** (Characters), **世界観** (World) and **プロット** (Plot) between **原稿** and **資料**. You can rename those three. You can't rename **原稿**, **資料** or **ごみ箱**, and you can't move or delete any top-level folder.
+A **Web novel** project starts with **登場人物** (Characters), **世界観** (World) and **プロット** (Plot) between **原稿** and **資料**. You can rename those three, but not **原稿**, **資料** or **ごみ箱**.
+
+You can reorder all the top-level folders, including **Trash**. Drag one onto the upper or lower half of another to put it before or after that folder, or select it and press **Ctrl+Up** or **Ctrl+Down**. Each folder keeps its contents and purpose. You can't delete a top-level folder or put it inside another folder.
 
 The small number beside each top-level folder counts its immediate children. A row badge such as the character count replaces that number when available.
 
 A small card at the end of a folder's row means the folder recognises names: the documents under it are name pages, and their names are underlined in your text. See [Names](../names/).
+
+To see character pictures in **Collections**, right-click a folder outside **Manuscript** and **Trash** and choose **Show character portraits**. This is separate from **Recognise names**. See [Planning](../planning/).
 
 Inside the top-level folders, a folder groups items and a document holds text. A folder can have text of its own, and a document can have documents under it. Pictures, PDFs and web pages can't hold other items. For pictures, PDFs and web pages, see [Research](../research/).
 
@@ -43,7 +47,7 @@ Right-click a folder or document and choose **New child document** to create ins
 
 **Ctrl+N**, new cards (including **Enter** in Cards) and new name pages use the destination folder's defaults. **Enter** in the tree still opens the selection. **File > New document from template…** previews a sheet and overrides the default for one document. Its headings are ordinary text that counts toward the document length.
 
-Choose **File > Save document as template…** to keep the text, synopsis, notes, target and planning fields in this project. A folder must have text of its own. Choose an existing template to replace it. To rename or duplicate a sheet, enter a new name before choosing the operation. Built-ins can only be duplicated. Their English and Japanese names are reserved. Press **Enter** to confirm replacement or deletion. Deleting a custom sheet resets its folder bindings to Blank and clears tree undo history. Existing documents never change. Imports, copies, moves and splits do not apply folder defaults.
+Choose **File > Save document as template…** to keep the text, synopsis, notes, icon, target and planning fields in this project. A folder must have text of its own. Choose an existing template to replace it. To rename or duplicate a sheet, enter a new name before choosing the operation. Built-ins can only be duplicated. Their English and Japanese names are reserved. Press **Enter** to confirm replacement or deletion. Deleting a custom sheet resets its folder bindings to Blank and clears tree undo history. Existing documents never change. Imports, copies, moves and splits do not apply folder defaults.
 
 ## Open an item
 
@@ -70,6 +74,10 @@ To open an item in another pane, **Alt+click** it or click it with the middle bu
 
 Right-clicking a row outside the selection selects that row alone. Commands in the context menu act on every selected item.
 
+## Choose an item icon
+
+Right-click a row and open **Item icon**. Choose a symbol, such as **Character**, **Map** or **Scene**. You can change several selected rows together, including top-level folders. Choose **Default** to go back to the item's usual icon. The icon doesn't change what the item can hold.
+
 ## Find an item by its title
 
 Click **Filter by title** beside the project title, then type in the field that opens. The tree keeps the items whose titles contain what you type, and the folders that hold them. Hiragana and katakana match each other, as do full-width and half-width letters. If nothing matches, the tree says **No titles match**.
@@ -88,9 +96,9 @@ Drag a row to a new place. A line or a frame shows where it lands.
 
 - Drop on the upper or lower edge of a row to place the item before or after it.
 - Drop on the middle of a folder or document to put the item inside it, at the end.
-- A picture, PDF or web page row only takes items before or after it. A top-level folder only takes items inside it.
+- A picture, PDF or web page row only takes items before or after it. Dropping an ordinary item on a top-level folder puts it inside.
 
-If you drag a selected row, every selected item moves with it. Hold the pointer over a closed folder and it opens after a moment. Drag near the top or bottom of the tree to scroll. Drop on **Trash** to delete. To open an item beside your draft instead, drag it onto a pane, as [Panes](../panes/) describes.
+If you drag a selected row, every selected item moves with it. Hold the pointer over a closed folder and it opens after a moment. Drag near the top or bottom of the tree to scroll. Dropping an ordinary item on **Trash** deletes it. Drag top-level folders separately from the items inside them. To open an item beside your draft instead, drag it onto a pane, as [Panes](../panes/) describes.
 
 ### Use the keyboard
 
@@ -124,7 +132,7 @@ Press **Ctrl+V** in the tree to paste what you copied: a picture, files, or web 
 
 ## The context menu
 
-Right-click a row to see what you can do with it. The menu shows only what applies to the selected items.
+Right-click a row, or select it with the arrow keys and press **Shift+F10**. The menu shows only what applies to the selected items.
 
 | Item | What it does |
 |---|---|
@@ -135,6 +143,8 @@ Right-click a row to see what you can do with it. The menu shows only what appli
 | **Convert to folder**, **Convert to document** | Changes the kind of item |
 | **Lock**, **Unlock** | Keeps the text from changing, as described below |
 | **Recognise names** | Makes the documents under a folder name pages, as [Names](../names/) describes |
+| **Show character portraits** | Shows a strip of portraits for this folder in **Collections** |
+| **Item icon** | Chooses a symbol for the selected items or restores their usual icons |
 | **Label**, **Status** | Sets a label or status, or **None** |
 | **Add to collection** | Adds the items to a manual collection, or to a **New manual collection…** |
 | **Exclude from export with descendants**, **Include in export with descendants** | Sets whether export uses these documents |
@@ -153,7 +163,7 @@ Labels, statuses and collections are covered in [Planning](../planning/).
 
 Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "Tomorrow's ticket (copy)". Everything under the item is copied too, with the same titles.
 
-The copies keep the label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
+The copies keep the icon, label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
 
 ## Change a folder into a document
 

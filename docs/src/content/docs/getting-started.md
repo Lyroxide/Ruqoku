@@ -142,6 +142,8 @@ The new project can keep your character targets, but it always starts without a 
 
 Choose **File > Save project as template…**. Give the template a name and an optional description. By default you keep folders, document templates, folder defaults, metadata definitions, writing settings, targets and smart collections. Smart collections require the metadata definitions. A rule that refers to an omitted item leaves that collection out.
 
+The template keeps the order of the top-level folders, the icons of included items and which folders show character portraits. Writing settings include the project palettes and a colour backdrop, but not a backdrop image.
+
 Document titles and prose are off by default. To reuse a beat sheet, select **プロット** under **Include text, synopses and notes under**. This includes all descendants. Check the selected folders, template text, names and collection rules for private material before saving. Trash, pictures, PDFs, web pages, revision comments, history and snapshots are never included.
 
 In **New project**, choose a saved setup under **My templates**. Each project is independent. To rename, duplicate, replace or delete a personal template, select it in **Save project as template…**. Enter a different name for a duplicate. Replacing captures the current project with the options shown. Templates are stored on this computer, not in the source project.

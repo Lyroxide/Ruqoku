@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
@@ -169,24 +169,6 @@ const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
 const ROW_HEIGHT: f32 = 32.0;
 
-/// The Web Novel template's extra roots can be renamed but never reordered.
-pub(crate) fn character_root(roots: &[ItemId]) -> Option<&ItemId> {
-    (roots.len() == 6).then(|| &roots[1])
-}
-
-pub(crate) fn root_icon(roots: &[ItemId], id: &ItemId) -> gpui_kit::assets::IconName {
-    use gpui_kit::assets::IconName as Glyph;
-    match roots.iter().position(|r| r == id) {
-        Some(0) => Glyph::Feather,
-        Some(i) if i + 1 == roots.len() => Glyph::Trash,
-        Some(i) if i + 2 == roots.len() => Glyph::BookOpen,
-        Some(1) if roots.len() == 6 => Glyph::Users,
-        Some(2) if roots.len() == 6 => Glyph::Globe,
-        Some(3) if roots.len() == 6 => Glyph::Waypoints,
-        _ => Glyph::Folder,
-    }
-}
-
 struct Renaming {
     item: ItemId,
     input: Entity<InputState>,
@@ -203,6 +185,7 @@ pub struct TreeView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
+    menu_target: FocusHandle,
     expanded: HashSet<ItemId>,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
@@ -284,6 +267,7 @@ impl TreeView {
             project,
             notices,
             focus: cx.focus_handle(),
+            menu_target: cx.focus_handle(),
             expanded: open,
             selection: Vec::new(),
             cursor: None,
@@ -791,7 +775,9 @@ impl TreeView {
             None => return,
             Some(Ok(o)) => {
                 let p = self.project.read(cx).project();
-                if let Some(s) = o.subject.filter(|s| p.item(s).is_some() && !p.in_trash(s)) {
+                if let Some(s) =
+                    o.subject.filter(|s| p.item(s).is_some() && (*s == p.manifest().trash || !p.in_trash(s)))
+                {
                     self.select_and_show(&s, cx);
                     cx.emit(TreeEvent::ExpansionChanged);
                 }
@@ -823,7 +809,14 @@ impl TreeView {
             return;
         }
         let p = self.project.read(cx).project();
-        let r = if *target == p.manifest().trash {
+        let roots = items.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Root));
+        let r = if roots {
+            match at {
+                DropAt::Before => self.command(cx, |p| p.move_items(items, Place::Before(target.clone()))),
+                DropAt::After => self.command(cx, |p| p.move_items(items, Place::After(target.clone()))),
+                DropAt::Into => Err(StoreError::Root),
+            }
+        } else if *target == p.manifest().trash {
             self.command(cx, |s| s.move_to_trash(items))
         } else {
             match p.drop_place(target, at, self.open_rows.contains(target)) {
@@ -834,7 +827,7 @@ impl TreeView {
         match r {
             Ok(()) => {
                 let moved = self.project.read(cx).project().in_tree_order(items);
-                if !moved.iter().any(|id| self.project.read(cx).project().in_trash(id)) {
+                if roots || !moved.iter().any(|id| self.project.read(cx).project().in_trash(id)) {
                     self.select_items(&moved, cx);
                 }
                 cx.emit(TreeEvent::ExpansionChanged);
@@ -844,14 +837,30 @@ impl TreeView {
         cx.notify();
     }
 
-    fn drag_over_row(&mut self, id: &ItemId, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn drag_over_row<T: 'static>(&mut self, id: &ItemId, ev: &DragMoveEvent<T>, cx: &mut Context<Self>) {
+        let (b, pos) = (ev.bounds, ev.event.position);
         if !b.contains(&pos) {
             return;
         }
         let fraction = (pos.y - b.top()).as_f32() / b.size.height.as_f32().max(1.0);
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else { return };
-        let at = DropAt::at(fraction, it.kind.can_have_children(), it.parent.is_none());
+        let dragging_roots = ev
+            .dragged_item()
+            .downcast_ref::<DraggedItems>()
+            .is_some_and(|d| d.items.iter().any(|id| self.roots.contains(id)));
+        let at = if dragging_roots {
+            if it.kind != ItemKind::Root {
+                self.hover = None;
+                if self.drop.take().is_some() {
+                    cx.notify();
+                }
+                return;
+            }
+            DropAt::beside(fraction)
+        } else {
+            DropAt::at(fraction, it.kind.can_have_children(), it.parent.is_none())
+        };
         let collapsed = !self.filtering() && !self.open_rows.contains(id) && !p.children(id).is_empty();
         if self.drop.as_ref() != Some(&(id.clone(), at)) {
             self.drop = Some((id.clone(), at));
@@ -1370,15 +1379,7 @@ impl TreeView {
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let root = it.kind == ItemKind::Root;
             let names = it.recognise_names && p.recognises_names(&id);
-            let icon: Icon = match it.kind {
-                ItemKind::Text => IconName::FileText.into(),
-                ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
-                ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
-                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()).into(),
-                ItemKind::Root => root_icon(&self.roots, &id).into(),
-                _ if expanded => IconName::FolderOpen.into(),
-                _ => IconName::Folder.into(),
-            };
+            let icon = Icon::new(widgets::item_icon(p, it, expanded));
             let chevron: AnyElement = if has_children {
                 let id2 = id.clone();
                 div()
@@ -1474,7 +1475,7 @@ impl TreeView {
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
-                .when(root && id != p.manifest().manuscript && !selected, |d| {
+                .when(root && self.rows.first().is_some_and(|(first, _)| *first != id) && !selected, |d| {
                     d.child(div().absolute().top_0().left_2().right_2().h(px(1.)).bg(c.border.opacity(0.72)))
                 })
                 .when(depth > 0, |d| {
@@ -1550,10 +1551,10 @@ impl TreeView {
                 )
                 .on_drag(DraggedItems::new(dragged, label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
                 .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_row(&id_move, ev.event.position, ev.bounds, cx)
+                    this.drag_over_row(&id_move, ev, cx)
                 }))
                 .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                    this.drag_over_row(&id_file_move, ev.event.position, ev.bounds, cx)
+                    this.drag_over_row(&id_file_move, ev, cx)
                 }))
                 .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                     match this.drop.clone().filter(|(t, _)| *t == id_file_drop) {
@@ -1590,6 +1591,11 @@ impl TreeView {
                         .icon_tip(IconName::Undo2, lang.t("tree.restore")),
                 );
             }
+            // Keep keyboard focus on the tree while directing Shift+F10
+            // to the same menu (and the same row) as a right click.
+            if self.cursor.as_ref() == Some(&id) {
+                row = row.child(div().absolute().track_focus(&self.menu_target));
+            }
             let weak = weak.clone();
             out.push(
                 row.context_menu(move |menu, window, cx| context_menu(&weak, &id_menu, menu, window, cx))
@@ -1617,9 +1623,31 @@ fn context_menu(
     }
     let manifest = p.manifest().clone();
     let emit = |ev: TreeEvent| act(tree, move |_, _, cx| cx.emit(ev.clone()));
+    let icon_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.icon.clone()));
+    let with_icons = |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+        let (tree, ids) = (tree.clone(), targets.clone());
+        menu.submenu(lang.t("tree.icon"), window, cx, move |menu, _, _| {
+            let current = widgets::MenuCheck::from_shared(icon_now.as_ref());
+            let choice = |name: Option<&'static str>, label: &str| {
+                let ids = ids.clone();
+                let checked = current == widgets::MenuCheck::Selected(name);
+                let pick = act(&tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Icon(name.map(str::to_owned)), cx));
+                PopupMenuItem::new(lang.t(label)).checked(checked).on_click(pick)
+            };
+            let mut menu = menu
+                .check_side(gpui_kit::component::Side::Right)
+                .scrollable(true)
+                .item(choice(None, "tree.icon.default"))
+                .separator();
+            for &(name, glyph, label) in widgets::ITEM_ICONS {
+                menu = menu.item(choice(Some(name), label).icon(glyph));
+            }
+            menu
+        })
+    };
     if *id == manifest.trash {
         let empty = p.children(id).is_empty();
-        return menu.item(
+        return with_icons(menu, window, cx).separator().item(
             widgets::menu_item(lang.t("tree.empty_trash"), "ruqoku::EmptyTrash", cx)
                 .disabled(empty)
                 .on_click(emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new()))),
@@ -1742,7 +1770,15 @@ fn context_menu(
                 .checked(!mark)
                 .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::RecogniseNames(mark), cx))),
         );
+        let ids = targets.clone();
+        let show = !ids.iter().all(|id| p.item(id).is_some_and(|it| it.portraits));
+        menu = menu.item(
+            PopupMenuItem::new(lang.t("tree.portraits"))
+                .checked(!show)
+                .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Portraits(show), cx))),
+        );
     }
+    menu = with_icons(menu.separator(), window, cx);
     if !root {
         let (tree, ids) = (tree.clone(), targets.clone());
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -1751,7 +1787,7 @@ fn context_menu(
         let none = lang.t("meta.none");
         let (pick1, none1) = (pick.clone(), none.clone());
         let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-        menu = menu.separator().submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
+        menu = menu.submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
             widgets::value_menu(
                 m,
                 &none1,
@@ -1946,13 +1982,8 @@ pub fn lock_change(p: &Project, items: &[ItemId]) -> Option<(Vec<ItemId>, bool)>
 /// already. None unless each is a root or folder outside the Manuscript
 /// and the Trash.
 pub fn names_change(p: &Project, items: &[ItemId]) -> Option<bool> {
-    let markable = |id: &ItemId| {
-        p.item(id).is_some_and(|it| matches!(it.kind, ItemKind::Root | ItemKind::Folder))
-            && !p.in_manuscript(id)
-            && !p.in_trash(id)
-    };
     let marked = |id: &ItemId| p.item(id).is_some_and(|it| it.recognise_names);
-    (!items.is_empty() && items.iter().all(markable)).then(|| !items.iter().all(marked))
+    (!items.is_empty() && items.iter().all(|id| p.is_reference_folder(id))).then(|| !items.iter().all(marked))
 }
 
 pub(crate) fn episode_folder<'a>(p: &'a Project, ids: &[ItemId]) -> Option<&'a Item> {
@@ -2053,11 +2084,22 @@ impl Render for TreeView {
             );
         let nothing = (count == 0 && self.filtering())
             .then(|| div().px_3().py_2().ui_body().text_color(c.muted).child(lang.t("tree.filter_none")));
+        let (focus, menu_target) = (self.focus.clone(), self.menu_target.clone());
+        let forwarding = std::cell::Cell::new(false);
         div()
             .id("tree-view")
             .role(Role::Group)
             .key_context(TREE)
             .track_focus(&self.focus)
+            .on_action(move |action: &ShowContextMenu, window, cx| {
+                // An unpainted row can pass the action back to the tree.
+                if !focus.is_focused(window) || forwarding.replace(true) {
+                    cx.propagate();
+                    return;
+                }
+                menu_target.dispatch_action(action, window, cx);
+                forwarding.set(false);
+            })
             .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.step(-1, false, cx)))
             .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.step(1, false, cx)))
             .on_action(cx.listener(|this, _: &TreeSelectUp, _, cx| this.step(-1, true, cx)))

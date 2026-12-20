@@ -36,11 +36,13 @@ use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
+use ruqoku_core::settings::Palette;
 use ruqoku_core::text;
 use ruqoku_text::{Affinity, FaceId};
 use ruqoku_text::layout::ParagraphLayout;
 
 use crate::actions::*;
+use crate::backdrop::{self, EditorPaper};
 use crate::comment::CommentPopover;
 use crate::config::{EditorConfig, Translate};
 use crate::ime::{Composition, Utf16Index};
@@ -156,6 +158,7 @@ pub struct EditorView {
     painted_links: Vec<links::LinkMark>,
     pointed: links::Pointed,
     look: Option<Look>,
+    paper: Option<Entity<EditorPaper>>,
     a11y: a11y::Cache,
     source_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -237,6 +240,7 @@ impl EditorView {
             painted_links: Vec::new(),
             pointed: links::Pointed::Nothing,
             look: None,
+            paper: None,
             a11y: a11y::Cache::default(),
             source_subs: Vec::new(),
             _subs: subs,
@@ -631,6 +635,30 @@ impl EditorView {
         self
     }
 
+    pub fn with_paper(mut self, paper: Entity<EditorPaper>, cx: &mut Context<Self>) -> Self {
+        self._subs.push(cx.observe(&paper, |_, _, cx| cx.notify()));
+        self.paper = Some(paper);
+        self
+    }
+
+    /// The ordinary editor's palette. Focus mode supplies its own ink and paper.
+    pub fn palette(&self, cx: &App) -> Palette {
+        let cfg = cx.global::<EditorConfig>();
+        let app = cfg.settings();
+        match &self.paper {
+            Some(paper) => paper.read(cx).appearance.palette(app, cfg.dark()),
+            None if cfg.dark() => app.palette_dark,
+            None => app.palette_light,
+        }
+    }
+
+    fn regular_paper<'a>(&self, cx: &'a App) -> Option<&'a EditorPaper> {
+        if self.look.is_some() {
+            return None;
+        }
+        Some(self.paper.as_ref()?.read(cx))
+    }
+
     fn clamp_zoom(z: f32) -> f32 {
         ((z * 10.0).round() / 10.0).clamp(0.5, 3.0)
     }
@@ -779,9 +807,12 @@ impl Render for EditorView {
                 ctx.add(context::COMPOSING);
             }
         }
-        let dark = cx.global::<EditorConfig>().dark();
-        let s = cx.global::<EditorConfig>().settings();
-        let (bg, _, _) = (if dark { s.palette_dark } else { s.palette_light }).colors();
+        let (bg, _, _) = self.palette(cx).colors();
+        let backdrop = self.regular_paper(cx).and_then(|paper| {
+            let backdrop = paper.visible_backdrop()?;
+            let image = paper.image.clone();
+            Some(backdrop::layer(backdrop, move |_, _| image).debug_selector(|| "editor-backdrop".into()))
+        });
         let exposed = if window.is_a11y_active() { self.exposed(cx) } else { None };
         let mut root = div()
             .id("rq-editor")
@@ -793,6 +824,7 @@ impl Render for EditorView {
             .relative()
             .overflow_hidden()
             .when(self.look.is_none(), |d| d.bg(rgb(bg)))
+            .children(backdrop)
             .cursor(if vertical { CursorStyle::IBeamCursorForVerticalLayout } else { CursorStyle::IBeam })
             .on_action(cx.listener(Self::prev_char_a))
             .on_action(cx.listener(Self::next_char_a))

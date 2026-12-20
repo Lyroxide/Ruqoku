@@ -39,10 +39,12 @@ pub use commands::{
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};
 pub use images::{ImageSource, NewImage};
 pub use item::{
-    Alias, AssetName, CardBoard, CardLink, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo, WebPageRef,
-    display_title,
+    Alias, AssetName, CardBoard, CardLink, CardPos, ImageRef, IndentAssist, Item, ItemId, ItemKind, PageNames,
+    RootRole, TrashInfo, WebPageRef, display_title,
 };
-pub use manifest::{KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors};
+pub use manifest::{
+    EditorAppearance, KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors,
+};
 pub use references::{NewPdf, NewReference, PageTextCache, PdfSource};
 pub(crate) use references::PageSource;
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
@@ -193,6 +195,13 @@ pub enum Template {
     WebNovel,
     Sample,
 }
+
+// The order here is also the order of the original Web novel root keys.
+const WEB_NOVEL_ROOTS: [(RootRole, &str, &str); 3] = [
+    (RootRole::Characters, "template.characters", "character"),
+    (RootRole::World, "template.world", "location"),
+    (RootRole::Plot, "template.plot", "beats"),
+];
 
 fn write_new_item(root: &Path, item: &Item) -> io::Result<PathBuf> {
     let dir = root.join("items").join(&item.id);
@@ -465,26 +474,27 @@ impl Project {
         fsx::create_dir_durable(&dir.join("items"))?;
         let mut items: Vec<Item> = Vec::new();
         let keys = order::spread(8);
-        let mut root_item = |key: &str, k: usize, recognise_names: bool| {
+        let mut root_item = |key: &str, k: usize, defaults: Option<(RootRole, &str)>| {
             let mut it = Item::new(ItemKind::Root, &CONTENT_LANG.t(key), None, keys[k].clone());
-            it.recognise_names = recognise_names;
+            if let Some((role, sheet)) = defaults {
+                it.root_role = Some(role);
+                it.defaults.template = TemplateDefault::Set(sheet.into());
+                it.recognise_names = matches!(role, RootRole::Characters | RootRole::World);
+                it.portraits = role == RootRole::Characters;
+            }
             let id = it.id.clone();
             items.push(it);
             id
         };
-        let manuscript = root_item("root.manuscript", 0, false);
-        let research = root_item("root.research", 1, false);
+        let manuscript = root_item("root.manuscript", 0, None);
+        let research = root_item("root.research", 1, None);
         if template == Template::WebNovel {
-            let roots = [("template.characters", true), ("template.world", true), ("template.plot", false)];
-            for (i, (key, names)) in roots.into_iter().enumerate() {
-                root_item(key, 2 + i, names);
+            for (i, (role, key, sheet)) in WEB_NOVEL_ROOTS.into_iter().enumerate() {
+                root_item(key, 2 + i, Some((role, sheet)));
             }
         }
-        let trash = root_item("root.trash", 7, false);
+        let trash = root_item("root.trash", 7, None);
         if template == Template::WebNovel {
-            for (item, sheet) in items[2..5].iter_mut().zip(["character", "location", "beats"]) {
-                item.defaults.template = TemplateDefault::Set(sheet.into());
-            }
             if let Some(t) = target {
                 items[0].defaults.target = TargetDefault::Set(t);
             }
@@ -749,7 +759,33 @@ impl Project {
     fn repair_structure(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
         self.recreate_missing_roots();
         self.detach_root_parents();
+        self.read_legacy_root_roles();
         self.recover_invalid_items(unreadable, lang);
+    }
+
+    // Older Web novels identified the extra roots only by their original
+    // order keys. Personal templates rewrote those keys but kept the sheets.
+    fn read_legacy_root_roles(&mut self) {
+        let keys = order::spread(8);
+        let m = &self.manifest;
+        let original = self.items[&m.manuscript].order == keys[0] && self.items[&m.research].order == keys[1];
+        let legacy = self
+            .items
+            .values_mut()
+            .filter(|it| it.kind == ItemKind::Root && it.root_role.is_none() && it.root_position.is_none());
+        for it in legacy {
+            if it.id == m.manuscript || it.id == m.research || it.id == m.trash || it.toml.contains_key("root_role") {
+                continue;
+            }
+            it.root_role = WEB_NOVEL_ROOTS.into_iter().enumerate().find_map(|(i, (role, _, sheet))| {
+                let matches =
+                    if original { it.order == keys[2 + i] } else { it.defaults.template.key() == Some(sheet) };
+                matches.then_some(role)
+            });
+            if it.root_role == Some(RootRole::Characters) && !it.toml.contains_key("portraits") {
+                it.portraits = true;
+            }
+        }
     }
 
     fn recreate_missing_roots(&mut self) {
@@ -1132,7 +1168,8 @@ impl Project {
         self.children.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
-    /// The top-level roots in display order: Manuscript, custom roots, Research, Trash.
+    /// The top-level folders in display order. Until first reordered, keep
+    /// the original Manuscript, extra folders, Research, Trash order.
     pub fn roots(&self) -> Vec<ItemId> {
         let m = &self.manifest;
         let mut custom: Vec<&Item> = self
@@ -1145,11 +1182,19 @@ impl Project {
         v.extend(custom.into_iter().map(|i| i.id.clone()));
         v.push(m.research.clone());
         v.push(m.trash.clone());
+        v.sort_by_key(|id| self.items[id].root_position.unwrap_or(usize::MAX));
         v
     }
 
     pub fn is_fixed_root(&self, id: &ItemId) -> bool {
         *id == self.manifest.manuscript || *id == self.manifest.research || *id == self.manifest.trash
+    }
+
+    /// A folder that can recognise names or show character portraits.
+    pub fn is_reference_folder(&self, id: &ItemId) -> bool {
+        self.items.get(id).is_some_and(|it| matches!(it.kind, ItemKind::Folder | ItemKind::Root))
+            && !self.in_manuscript(id)
+            && !self.in_trash(id)
     }
 
     /// The parent of `id`, its parent and so on, nearest first. A parent

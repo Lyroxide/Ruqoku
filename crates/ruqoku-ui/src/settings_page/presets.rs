@@ -5,9 +5,7 @@ use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPick
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{Hsla, KeyDownEvent, ObjectFit, Stateful, StyledImage, hsla, img};
 
-use ruqoku_core::focus::{
-    BUILT_IN, Backdrop, Dimming, Fit, FocusPreset, FrameStyle, IMAGE_EXTENSIONS, PAPER, keep_image,
-};
+use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, FocusPreset, FrameStyle, IMAGE_EXTENSIONS, PAPER, keep_image};
 use ruqoku_editor::Look;
 
 use super::*;
@@ -62,7 +60,7 @@ fn hsla_of(v: u32) -> Hsla {
 }
 
 /// The built-in presets' colours, offered first by every picker.
-fn featured() -> Vec<Hsla> {
+pub(super) fn featured() -> Vec<Hsla> {
     let mut out: Vec<Hsla> = Vec::new();
     for b in BUILT_IN.iter() {
         for v in [Some(b.text), Some(b.paper), Colour::Backdrop.of(b)].into_iter().flatten() {
@@ -77,7 +75,7 @@ fn featured() -> Vec<Hsla> {
 
 /// A colour picker in a ring of the chrome's border, so that a colour near
 /// the page's own still shows.
-fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
+pub(super) fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
     // A control's height in all, ring and gap included.
     let picker = picker.with_size(gpui_kit::component::Size::Size(scale::PAGE_CONTROL - px(6.0)));
     div().flex().p(px(2.0)).rounded(px(7.0)).border_1().border_color(c.field_edge).child(picker)
@@ -438,11 +436,7 @@ impl SettingsPage {
                     Ok(file) => {
                         this.preset_error = None;
                         this.edit_preset(&id, cx, |p| {
-                            let (fit, dim, blur) = match p.backdrop {
-                                Backdrop::Image { fit, dim, blur, .. } => (fit, dim, blur),
-                                Backdrop::Color(_) => (Fit::Cover, 0.0, 0.0),
-                            };
-                            p.backdrop = Backdrop::Image { file, fit, position: [50, 50], dim, blur };
+                            p.backdrop = Backdrop::with_image(Some(&p.backdrop), file);
                         });
                     }
                     Err(CopyError::NotAnImage) => {
@@ -1124,81 +1118,7 @@ impl SettingsPage {
             terms,
             element: div().flex().flex_col().child(row).children(error).into_any_element(),
         }];
-        let Backdrop::Image { fit, position, dim, blur, .. } = p.backdrop else { return out };
-        let fits = vec![
-            (Fit::Cover, lang.t("focus.fit_cover")),
-            (Fit::Contain, lang.t("focus.fit_contain")),
-            (Fit::Tile, lang.t("focus.fit_tile")),
-        ];
-        out.push(Self::preset_choice(c, "focus.fit", "pfit", &pid, fits, fit, Fit::default(), disabled, cx, |p, v| {
-            if let Backdrop::Image { fit, .. } = &mut p.backdrop {
-                *fit = v;
-            }
-        }));
-        if fit == Fit::Cover {
-            for (axis, key, id) in [(0, "focus.position_x", "pimgx"), (1, "focus.position_y", "pimgy")] {
-                out.push(Self::preset_stepper(
-                    c,
-                    key,
-                    id,
-                    &pid,
-                    format!("{}%", position[axis]),
-                    position[axis] != 50,
-                    disabled,
-                    cx,
-                    move |p, d| {
-                        if let Backdrop::Image { position, .. } = &mut p.backdrop {
-                            position[axis] = (i32::from(position[axis]) + 5 * d).clamp(0, 100) as u8;
-                        }
-                    },
-                    move |p| {
-                        if let Backdrop::Image { position, .. } = &mut p.backdrop {
-                            position[axis] = 50;
-                        }
-                    },
-                ));
-            }
-        }
-        out.push(Self::preset_stepper(
-            c,
-            "focus.image_dim",
-            "pimgdim",
-            &pid,
-            format!("{}%", (dim * 100.0).round()),
-            dim > 0.0,
-            disabled,
-            cx,
-            |p, d| {
-                if let Backdrop::Image { dim, .. } = &mut p.backdrop {
-                    *dim = ((*dim * 100.0).round() + d as f32 * 5.0).clamp(0.0, 100.0) / 100.0;
-                }
-            },
-            |p| {
-                if let Backdrop::Image { dim, .. } = &mut p.backdrop {
-                    *dim = 0.0;
-                }
-            },
-        ));
-        out.push(Self::preset_stepper(
-            c,
-            "focus.blur",
-            "pblur",
-            &pid,
-            format!("{}px", blur.round()),
-            blur > 0.0,
-            disabled,
-            cx,
-            |p, d| {
-                if let Backdrop::Image { blur, .. } = &mut p.backdrop {
-                    *blur = (blur.round() + d as f32 * 4.0).max(0.0);
-                }
-            },
-            |p| {
-                if let Backdrop::Image { blur, .. } = &mut p.backdrop {
-                    *blur = 0.0;
-                }
-            },
-        ));
+        out.extend(Self::image_entries(c, &p.backdrop, Some(pid), disabled, cx));
         out
     }
 }

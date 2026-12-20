@@ -234,6 +234,7 @@ macOSでは、エディタの次のショートカットが、CommandとOption�
 | 展開 | **Right** |  |
 | 折りたたむ | **Left** |  |
 | 項目を開く | **Enter** |  |
+| 右クリックメニューを開く | **Shift+F10** |  |
 | 名前を変更 | **F2** |  |
 | ごみ箱に移動 | **Delete** | **Command+Backspace**、**Delete** |
 | ツリーの操作を元に戻す | **Ctrl+Z** |  |

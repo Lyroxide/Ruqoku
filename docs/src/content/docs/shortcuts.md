@@ -234,6 +234,7 @@ These work while the project tree has the focus. See [The project tree](../proje
 | Expand | **Right** |  |
 | Collapse | **Left** |  |
 | Open item | **Enter** |  |
+| Open the context menu | **Shift+F10** |  |
 | Rename | **F2** |  |
 | Move to trash | **Delete** | **Command+Backspace**, **Delete** |
 | Undo in the tree | **Ctrl+Z** |  |

@@ -9,20 +9,58 @@ use ruqoku_core::targets::TargetStatus;
 
 use super::*;
 use crate::project::Thumb;
-use crate::tree::{character_root, root_icon};
 
 const PAGE: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Artwork {
-    page: usize,
+    sections_at: Option<u64>,
+    sections: Vec<Section>,
+    pages: HashMap<ItemId, usize>,
     portraits: HashMap<ItemId, Option<AssetName>>,
     reading: HashMap<ItemId, Task<()>>,
     thumbnails: HashMap<AssetName, Thumb>,
     importing: Option<Task<()>>,
 }
 
+struct Section {
+    folder: ItemId,
+    people: Option<Vec<ItemId>>,
+}
+
 impl Artwork {
+    /// Each document appears once, under its nearest portrait folder. Keep
+    /// the walk out of redraws while thumbnails arrive or the writer types.
+    fn refresh_sections(&mut self, p: &Project) {
+        if self.sections_at == Some(p.revision()) {
+            return;
+        }
+        self.sections_at = Some(p.revision());
+        self.sections.clear();
+        let m = p.manifest();
+        for root in p.roots().into_iter().filter(|id| *id != m.manuscript) {
+            let mut stack = vec![(root, None::<usize>)];
+            while let Some((id, mut owner)) = stack.pop() {
+                let Some(it) = p.item(&id) else { continue };
+                let portraits = it.portraits && p.is_reference_folder(&id);
+                if it.kind == ItemKind::Root || portraits {
+                    if portraits {
+                        owner = Some(self.sections.len());
+                    }
+                    self.sections.push(Section { folder: id.clone(), people: portraits.then(Vec::new) });
+                } else if it.kind == ItemKind::Text
+                    && let Some(owner) = owner
+                {
+                    self.sections[owner].people.as_mut().unwrap().push(id.clone());
+                }
+                if id != m.trash {
+                    stack.extend(p.children(&id).iter().rev().map(|child| (child.clone(), owner)));
+                }
+            }
+        }
+        self.pages.retain(|id, _| p.item(id).is_some_and(|it| it.portraits));
+    }
+
     pub(super) fn notes_changed(&mut self, id: &ItemId, notes: &str) {
         // Cancel the old read so it can't overwrite a newly attached picture.
         if self.reading.remove(id).is_some() || self.portraits.contains_key(id) {
@@ -203,15 +241,17 @@ impl CollectionsPanel {
     pub(super) fn references(&mut self, c: &Chrome, cx: &mut Context<Self>) -> gpui_kit::Div {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
-        let roots = p.roots();
+        self.art.refresh_sections(p);
         let mut links = div().flex_none().flex().flex_col().gap_1();
-        for root in roots.iter().skip(1) {
+        for section in 0..self.art.sections.len() {
+            let Section { folder, people } = &self.art.sections[section];
             let p = self.project.read(cx).project();
-            let Some(item) = p.item(root) else { continue };
+            let Some(item) = p.item(folder) else { continue };
             let title = display_title(item, lang);
-            let id = root.clone();
+            let id = folder.clone();
             let mut row = div()
                 .id(SharedString::from(format!("col-root-{id}")))
+                .debug_selector(|| format!("col-root-{id}"))
                 .role(Role::Button)
                 .aria_label(title.clone())
                 .h(px(32.))
@@ -220,38 +260,36 @@ impl CollectionsPanel {
                 .items_center()
                 .gap_2()
                 .px_2()
+                .when(item.kind != ItemKind::Root, |d| d.pl_5())
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(CollectionsEvent::Reveal(id.clone()))))
-                .child(Icon::new(root_icon(&roots, root)).small().text_color(c.accent_text))
+                .child(Icon::new(widgets::item_icon(p, item, false)).small().text_color(c.accent_text))
                 .child(div().flex_1().min_w_0().truncate().ui_body().child(title));
-            if Some(root) != character_root(&roots) {
-                links = links.child(row.child(widgets::count_badge(p.children(root).len(), c)));
+            let Some(people) = people else {
+                links = links.child(row.child(widgets::count_badge(p.children(folder).len(), c)));
                 continue;
-            }
-            let people: Vec<_> = p
-                .subtree(root)
-                .into_iter()
-                .filter_map(|id| {
-                    let it = p.item(&id)?;
-                    (it.kind == ItemKind::Text).then(|| (id, display_title(it, lang)))
-                })
-                .collect();
+            };
             let last = people.len().saturating_sub(1) / PAGE;
-            self.art.page = self.art.page.min(last);
+            let page = self.art.pages.entry(folder.clone()).or_default();
+            *page = (*page).min(last);
+            let page = *page;
             row = row.child(widgets::count_badge(people.len(), c));
             if last > 0 {
                 for (next, key, icon) in [
                     (false, "collection.prev_characters", IconName::ChevronLeft),
                     (true, "collection.next_characters", IconName::ChevronRight),
                 ] {
+                    let id = folder.clone();
                     row = row.child(
                         widgets::bar_icon(key)
-                            .disabled(self.art.page == if next { last } else { 0 })
+                            .debug_selector(|| format!("{key}-{id}"))
+                            .disabled(page == if next { last } else { 0 })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.art.page = if next { this.art.page + 1 } else { this.art.page.saturating_sub(1) };
+                                let page = this.art.pages.entry(id.clone()).or_default();
+                                *page = if next { *page + 1 } else { page.saturating_sub(1) };
                                 cx.notify();
                             }))
                             .icon_tip(icon, lang.t(key)),
@@ -263,7 +301,10 @@ impl CollectionsPanel {
                 continue;
             }
             let mut gallery = div().flex_none().flex().gap_1p5().px_1().pb_2();
-            for (id, name) in people.into_iter().skip(self.art.page * PAGE).take(PAGE) {
+            let visible: Vec<_> = people.iter().skip(page * PAGE).take(PAGE).cloned().collect();
+            for id in visible {
+                let Some(item) = self.project.read(cx).project().item(&id) else { continue };
+                let name = display_title(item, lang);
                 let portrait = self.portrait(&id, cx);
                 let tile = div()
                     .id(SharedString::from(format!("portrait-{id}")))

@@ -28,7 +28,7 @@ This is the folder of the sample project, *Shiomachi Station*, with one item sho
 
 | File or folder | What it holds |
 |---|---|
-| `project.ruqoku` | The project settings: title, author, default writing mode, where names get their ruby, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
+| `project.ruqoku` | The project settings: title, author, default writing mode, editor palettes and backdrop, where names get their ruby, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
 | `collections.toml` | Your collections. |
 | `.gitignore` | One line, `.ruqoku/`, so that git leaves out the hidden folder. |
 | `items/` | One folder for each item in the tree. |
@@ -41,11 +41,11 @@ To open a project, choose its folder or its `project.ruqoku` file with **File > 
 
 ## Each item's folder
 
-Every item in the tree has a folder in `items/`: documents, folders, pictures, PDFs, web pages, and **Manuscript**, **Research** and **Trash** themselves. The folder's name is the item's ID, 26 letters and digits that never change. Renaming or moving an item in the tree changes its `item.toml` and nothing else. To find an item's folder, right-click the item in the tree and choose **Show in file manager**.
+Every item in the tree has a folder in `items/`: documents, folders, pictures, PDFs, web pages, and **Manuscript**, **Research** and **Trash** themselves. The folder's name is the item's ID, 26 letters and digits that never change. Renaming or moving items changes their `item.toml` files, not the names or locations of their folders. To find an item's folder, right-click the item in the tree and choose **Show in file manager**.
 
 | File | What it holds |
 |---|---|
-| `item.toml` | The title, the kind of item, its place in the tree, its label, status, keywords and custom fields, its target, whether it is included in export, its card positions, whether a folder recognises names, a name page's reading and aliases, and where it came from while it is in the trash. |
+| `item.toml` | The title, the kind of item, its place in the tree, its icon, its label, status, keywords and custom fields, its target, whether it is included in export, its card positions, whether a folder recognises names or shows character portraits, a name page's reading and aliases, and where it came from while it is in the trash. |
 | `text.txt` | The body of a document or a folder. |
 | `synopsis.txt` | The synopsis, as plain text. |
 | `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
@@ -57,7 +57,7 @@ Every item in the tree has a folder in `items/`: documents, folders, pictures, P
 
 An empty synopsis or empty notes have no file. A linked picture isn't copied. Its `item.toml` records the full path of the picture on your computer.
 
-In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Picture links point to copies in the project's `memo-images/` folder. Keep this folder with the project. Removing a picture from a memo removes the link, not the copy, because other memos may use it.
+In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Memo pictures, the cover and the regular editor's backdrop share the project's `memo-images/` folder. Keep this folder with the project. Removing a picture from a memo or changing the backdrop leaves the copy in place because it may still be in use.
 
 An `item.toml` for one of the sample's scenes looks like this:
 
@@ -76,7 +76,7 @@ indent_assist = "default"
 chars = 300
 ```
 
-`kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item in the tree. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
+`kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item under its parent. After you reorder the top-level folders, their `root_position` values give their order. The Web novel template's extra folders keep their roles in `root_role`, independently of their names and positions. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
 
 A folder marked to recognise names has `recognise_names = true`. A name page keeps its names in a `[names]` table:
 
@@ -90,6 +90,8 @@ aliases = [{ text = "彼女", reading = "かのじょ", ruby = true }]
 `reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `ruby = true`, for the title or an alias, writes the reading as ruby over that name. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
 
 `project.ruqoku` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
+
+The `[editor]` table in `project.ruqoku` holds the project's palette choices, backdrop and paper opacity. A theme without a saved palette follows the application's [Editor settings](../settings/).
 
 `comments.toml` keeps each note in a `[[comments]]` table. Here a phrase is linked to a foreshadowing note in another document:
 

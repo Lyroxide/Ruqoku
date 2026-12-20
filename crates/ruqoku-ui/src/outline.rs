@@ -184,6 +184,7 @@ struct RowRenderCtx<'a> {
 
 struct RowSnapshot {
     title_text: String,
+    icon: gpui_kit::assets::IconName,
     title_empty: bool,
     kind: ItemKind,
     label_id: Option<String>,
@@ -1988,6 +1989,7 @@ impl OutlineView {
                 .collect();
             RowSnapshot {
                 title_text: display_title(it, ctx.lang),
+                icon: widgets::item_icon(p, it, row.has_children && row.expanded),
                 title_empty: it.title.trim().is_empty(),
                 kind: it.kind,
                 label_id: it.label.clone(),
@@ -2194,14 +2196,7 @@ impl OutlineView {
                 } else {
                     div().w(px(16.0)).flex_none().into_any_element()
                 };
-                let icon: Icon = match kind {
-                    ItemKind::Text => IconName::FileText.into(),
-                    ItemKind::Image => gpui_kit::assets::IconName::Image.into(),
-                    ItemKind::Pdf => gpui_kit::assets::IconName::FileStack.into(),
-                    ItemKind::Webpage => gpui_kit::assets::IconName::Globe.into(),
-                    _ if row.has_children && row.expanded => IconName::FolderOpen.into(),
-                    _ => IconName::Folder.into(),
-                };
+                let icon = Icon::new(snap.icon);
                 let editing_title = match &self.editing {
                     Some(CellEdit::Field { kind: EditKind::Title, anchor, input, .. }) if anchor == id => Some(input.clone()),
                     _ => None,

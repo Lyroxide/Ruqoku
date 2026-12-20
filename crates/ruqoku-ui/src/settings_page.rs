@@ -51,6 +51,7 @@ mod about;
 mod backups;
 mod discord;
 mod fonts;
+mod paper;
 mod presets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +243,7 @@ pub struct SettingsPage {
     fonts_revealed: std::collections::HashMap<&'static str, Option<FamilyId>>,
     /// A sample of writing as the editor settings set it out.
     preview: Entity<EditorView>,
+    editor_backdrop: Option<paper::BackdropEditor>,
     /// The focus-mode preset shown; `None`: the default one.
     preset: Option<String>,
     preset_editor: Option<presets::PresetEditor>,
@@ -387,7 +389,13 @@ impl SettingsPage {
         let (mut proj_pairs, mut proj_closing) = (None, None);
         let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
         let mut defaults = None;
+        let mut paper = None;
+        let mut editor_backdrop = None;
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
+            let editor_paper = p.read(cx).paper.clone();
+            editor_backdrop = Some(paper::BackdropEditor::new(window, cx));
+            subs.push(cx.observe(&editor_paper, |_, _, cx| cx.notify()));
+            paper = Some(editor_paper);
             // The Discord preview may open before the first manuscript count finishes.
             subs.push(cx.subscribe(&p, |_, _, event, cx| {
                 if matches!(event, ProjectEvent::Counted | ProjectEvent::TextChanged(_)) {
@@ -490,13 +498,14 @@ impl SettingsPage {
             font_scroll: gpui_kit::UniformListScrollHandle::new(),
             preset_font_scroll: gpui_kit::UniformListScrollHandle::new(),
             fonts_revealed: Default::default(),
-            preview: fonts::sample_view(WritingMode::Vertical, window, cx),
+            preview: fonts::sample_view(paper, window, cx),
+            editor_backdrop,
             preset: None,
             preset_editor: None,
             preset_error: None,
             preset_list: cx.focus_handle().tab_stop(true),
             preset_scroll: ScrollHandle::new(),
-            preset_preview: fonts::sample_view(WritingMode::Vertical, window, cx),
+            preset_preview: fonts::sample_view(None, window, cx),
             pane_mode: None,
             show_all_system_fonts: false,
             font_validation: None,
@@ -1051,7 +1060,12 @@ impl SettingsPage {
             .debug_selector(move || selector)
             .ghost()
             .large()
-            .on_click(cx.listener(move |this, _, window, cx| on_reset(this, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // Reset removes this button, sometimes its neighbours too.
+                // Keep Escape and the tab commands on the page.
+                this.focus.focus(window, cx);
+                on_reset(this, window, cx);
+            }))
             .icon_tip(IconName::Undo, cx.t("settings.reset"))
             .into_any_element()
     }
@@ -1455,7 +1469,6 @@ impl SettingsPage {
         let mode = self.mode;
         let ap = s.appearance(mode).clone();
         let def_ap = ModeAppearance::default_for(mode);
-        let palettes: Vec<(Palette, String)> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
         let modes_entry = Entry {
             // The settings under it are this mode's, so a search for one
             // keeps the switch in sight.
@@ -1532,28 +1545,7 @@ impl SettingsPage {
                 s.appearance_mut(mode).fit = v
             }),
         ];
-        let palette = vec![
-            Self::choice_row(
-                c,
-                "settings.palette_light",
-                "pal-l",
-                palettes.clone(),
-                s.palette_light,
-                def.palette_light,
-                cx,
-                |s, p| s.palette_light = p,
-            ),
-            Self::choice_row(
-                c,
-                "settings.palette_dark",
-                "pal-d",
-                palettes,
-                s.palette_dark,
-                def.palette_dark,
-                cx,
-                |s, p| s.palette_dark = p,
-            ),
-        ];
+        let palette = self.paper_group(c, &s, &def, cx);
         let caret = vec![
             Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, def.caret_blink, cx, |s, v| {
                 s.caret_blink = v
@@ -1619,9 +1611,9 @@ impl SettingsPage {
         ];
         vec![
             Group::untitled(shown),
+            palette,
             Group::titled("settings.font", font),
             Group::titled("settings.size_and_spacing", main),
-            Group::titled("settings.palette", palette),
             Group::titled("settings.caret", caret),
             Group::titled("settings.imported_fonts", self.imported_fonts(c, cx)),
         ]
@@ -2702,6 +2694,7 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_editor_colour(window, cx);
         self.sync_preset_editor(window, cx);
         let lang = cx.lang();
         let c = chrome(cx);
@@ -2772,7 +2765,9 @@ impl Render for SettingsPage {
                 if this.search.read(cx).value().is_empty() {
                     this.close(window, cx);
                 } else {
-                    this.clear_search(window, cx);
+                    // A focused result (for example a palette button) goes
+                    // away with the results, just like a field on another tab.
+                    this.show(this.category, window, cx);
                 }
             }))
             .on_action(cx.listener(Self::focus_search))

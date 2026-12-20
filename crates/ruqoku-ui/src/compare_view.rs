@@ -255,7 +255,8 @@ impl CompareView {
         let (presentation, mode, zoom) = (self.presentation, self.mode, self.zoom);
         let title = self.project.read(cx).project().item(&self.item).map(|it| display_title(it, cx.lang()));
         let title = title.unwrap_or_default();
-        let diff = cx.new(|cx| DiffView::new(comparison, &title, labels, presentation, mode, zoom, window, cx));
+        let paper = self.project.read(cx).paper.clone();
+        let diff = cx.new(|cx| DiffView::new(comparison, &title, labels, presentation, mode, zoom, paper, window, cx));
         let sub = cx.subscribe(&diff, |this, _, ev: &EditorEvent, cx| this.editor_event(ev, cx));
         let focused = self.focus.is_focused(window);
         self.shown = Shown::Ready(Ready { diff, net: self.net_against_older(newer_chars), restore, _sub: sub });

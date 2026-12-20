@@ -12,7 +12,7 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::keymap::context::COMPARE;
-use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorView, ScrollPos, Translate};
+use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorPaper, EditorView, ScrollPos, Translate};
 
 use crate::actions::{NextChange, OtherVersion, PreviousChange};
 use crate::scale::TypeScale;
@@ -80,11 +80,12 @@ impl DiffView {
         presentation: ComparePresentation,
         mode: WritingMode,
         zoom: f32,
+        paper: Entity<EditorPaper>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let [inline, older, newer] = [comparison.inline(), comparison.old(), comparison.new()]
-            .map(|text| text_view(text, title, mode, zoom, window, cx));
+            .map(|text| text_view(text, title, mode, zoom, paper.clone(), window, cx));
         let mut subs: Vec<Subscription> = [(None, &inline), (Some(Side::Older), &older), (Some(Side::Newer), &newer)]
             .into_iter()
             .map(|(from, e)| cx.subscribe(e, move |this, _, ev: &EditorEvent, cx| this.editor_event(from, ev, cx)))
@@ -261,6 +262,7 @@ fn text_view(
     title: &str,
     mode: WritingMode,
     zoom: f32,
+    paper: Entity<EditorPaper>,
     window: &mut Window,
     cx: &mut Context<DiffView>,
 ) -> Entity<EditorView> {
@@ -268,7 +270,7 @@ fn text_view(
     let doc = text.doc.clone();
     let model = cx.new(|_| DocModel::new(ItemId::generate(), title, doc, true, config, Sequence::new()));
     cx.new(|cx| {
-        let mut e = EditorView::with_sources(vec![model], mode, window, cx).with_zoom(zoom);
+        let mut e = EditorView::with_sources(vec![model], mode, window, cx).with_zoom(zoom).with_paper(paper, cx);
         e.set_change_marks(text.marks.clone(), cx);
         e
     })

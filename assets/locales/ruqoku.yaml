@@ -377,7 +377,7 @@ tree.toggle: {en: "Show or hide the tree", ja: "ツリーの表示を切り替�
 tree.restore: {en: "Restore", ja: "元に戻す"}
 tree.trashed: {en: "Moved to the trash", ja: "ごみ箱に移動しました"}
 tree.error.no_item: {en: "The item no longer exists", ja: "項目が見つかりません"}
-tree.error.root: {en: "Top-level folders cannot be moved or deleted", ja: "最上位のフォルダは移動も削除もできません"}
+tree.error.root: {en: "Top-level folders can only be reordered at the top level", ja: "最上位のフォルダは最上位での並べ替えのみ可能です"}
 tree.error.fixed_root: {en: "Manuscript, Research and Trash cannot be renamed", ja: "原稿・資料・ごみ箱の名前は変更できません"}
 tree.error.cannot_hold: {en: "Images, PDFs and web pages cannot hold other items", ja: "画像、PDF、ウェブページの中には項目を置けません"}
 tree.error.into_itself: {en: "An item cannot be moved into itself", ja: "項目をそれ自身の中には移動できません"}
@@ -637,6 +637,9 @@ settings.chars_n: {en: "{n} chars", ja: "{n}字"}
 settings.chars_n.one: {en: "{n} char", ja: "{n}字"}
 settings.fit: {en: "Shorten lines to fit the window", ja: "ウィンドウに合わせて行を短くする"}
 settings.palette: {en: "Editor palette", ja: "エディタの配色"}
+settings.project_paper: {en: "Editor palette and backdrop (this project)", ja: "エディタの配色と背景（このプロジェクト）"}
+settings.no_backdrop: {en: "None", ja: "なし"}
+settings.paper_opacity: {en: "Paper opacity", ja: "用紙の不透明度"}
 settings.palette_light: {en: "With the light theme", ja: "ライトテーマ時"}
 settings.palette_dark: {en: "With the dark theme", ja: "ダークテーマ時"}
 settings.caret: {en: "Caret and display", ja: "カーソルと表示"}
@@ -982,6 +985,37 @@ tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
 tree.lock: {en: "Lock", ja: "ロック"}
 tree.unlock: {en: "Unlock", ja: "ロックを解除"}
 tree.recognise_names: {en: "Recognise names", ja: "名前を認識"}
+tree.portraits: {en: "Show character portraits", ja: "人物のポートレートを表示"}
+tree.icon: {en: "Item icon", ja: "項目のアイコン"}
+tree.icon.default: {en: "Default", ja: "既定"}
+tree.icon.user: {en: "Character", ja: "人物"}
+tree.icon.users: {en: "Cast", ja: "登場人物"}
+tree.icon.dialogue: {en: "Dialogue", ja: "会話"}
+tree.icon.drama: {en: "Scene", ja: "場面"}
+tree.icon.heart: {en: "Heart", ja: "ハート"}
+tree.icon.swords: {en: "Conflict", ja: "対立"}
+tree.icon.crown: {en: "Crown", ja: "王冠"}
+tree.icon.globe: {en: "World", ja: "世界観"}
+tree.icon.map: {en: "Map", ja: "地図"}
+tree.icon.pin: {en: "Location", ja: "場所"}
+tree.icon.house: {en: "House", ja: "家"}
+tree.icon.castle: {en: "Castle", ja: "城"}
+tree.icon.compass: {en: "Compass", ja: "羅針盤"}
+tree.icon.plot: {en: "Plot", ja: "プロット"}
+tree.icon.clock: {en: "Timeline", ja: "時系列"}
+tree.icon.book: {en: "Book", ja: "本"}
+tree.icon.feather: {en: "Quill", ja: "羽根ペン"}
+tree.icon.notes: {en: "Notebook", ja: "ノート"}
+tree.icon.bookmark: {en: "Bookmark", ja: "しおり"}
+tree.icon.idea: {en: "Idea", ja: "アイデア"}
+tree.icon.key: {en: "Clue", ja: "手がかり"}
+tree.icon.puzzle: {en: "Mystery", ja: "謎"}
+tree.icon.moon: {en: "Moon", ja: "月"}
+tree.icon.music: {en: "Music", ja: "音楽"}
+tree.icon.star: {en: "Star", ja: "星"}
+tree.icon.flag: {en: "Flag", ja: "旗"}
+tree.icon.todo: {en: "To do", ja: "やること"}
+tree.icon.done: {en: "Done", ja: "完了"}
 tree.recognises_names: {en: "Recognises names", ja: "名前を認識中"}
 name_ruby.title: {en: "Add ruby to names", ja: "名前にルビを振る"}
 name_ruby.summary: {en: "{n} places in {items} documents", ja: "{items}文書の{n}か所"}

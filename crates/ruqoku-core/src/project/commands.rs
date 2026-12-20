@@ -18,7 +18,7 @@ use crate::timestamp::Timestamp;
 pub enum StoreError {
     #[error("no such item")]
     NoSuchItem,
-    #[error("top-level folders cannot be moved or deleted")]
+    #[error("top-level folders can only be reordered at the top level")]
     Root,
     #[error("fixed roots cannot be renamed")]
     FixedRoot,
@@ -119,6 +119,8 @@ pub enum Nudge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaChange {
     Title(String),
+    Icon(Option<String>),
+    Portraits(bool),
     Label(Option<String>),
     Status(Option<String>),
     Keywords(Vec<String>),
@@ -159,14 +161,19 @@ pub enum DropAt {
 }
 
 impl DropAt {
+    /// A row that can only take the dragged items as siblings.
+    pub fn beside(fraction: f32) -> DropAt {
+        if fraction < 0.5 { DropAt::Before } else { DropAt::After }
+    }
+
     /// The zone of a row the pointer is in, `fraction` of the way down it.
     /// A row that can hold items takes them in its middle half; a top-level
-    /// folder takes them anywhere, since nothing goes beside it.
+    /// folder takes ordinary items anywhere.
     pub fn at(fraction: f32, can_hold: bool, root: bool) -> DropAt {
         if root {
             DropAt::Into
         } else if !can_hold {
-            if fraction < 0.5 { DropAt::Before } else { DropAt::After }
+            Self::beside(fraction)
         } else if fraction < 0.25 {
             DropAt::Before
         } else if fraction > 0.75 {
@@ -824,11 +831,16 @@ impl Project {
             if matches!(change, MetaChange::Locked(_) | MetaChange::ModeLock(_)) && !self.is_document(id) {
                 return Err(StoreError::NotText);
             }
+            if matches!(change, MetaChange::Portraits(_)) && !self.is_reference_folder(id) {
+                return Err(StoreError::CannotHold);
+            }
             let it = self.item_mut(id).ok_or(StoreError::NoSuchItem)?;
             match change.clone() {
                 MetaChange::Defaults(d) if matches!(it.kind, ItemKind::Folder | ItemKind::Root) => it.defaults = d,
                 MetaChange::Defaults(_) => return Err(StoreError::CannotHold),
                 MetaChange::Title(t) => it.title = t,
+                MetaChange::Icon(icon) => it.icon = icon,
+                MetaChange::Portraits(show) => it.portraits = show,
                 MetaChange::Label(l) => it.label = l,
                 MetaChange::Status(s) => it.status = s,
                 MetaChange::Keywords(ks) => {
@@ -1020,11 +1032,14 @@ impl Project {
         if moving.is_empty() {
             return Ok(());
         }
-        let (parent, idx) = self.locate(place, &moving)?;
-        for id in &moving {
-            if self.items[id].kind == ItemKind::Root {
+        if moving.iter().any(|id| self.items[id].kind == ItemKind::Root) {
+            if ids.iter().any(|id| self.items[id].kind != ItemKind::Root) {
                 return Err(StoreError::Root);
             }
+            return self.move_roots(&moving, place);
+        }
+        let (parent, idx) = self.locate(place, &moving)?;
+        for id in &moving {
             if self.is_within(&parent, id) {
                 return Err(StoreError::IntoItself);
             }
@@ -1048,6 +1063,24 @@ impl Project {
         Ok(())
     }
 
+    fn move_roots(&mut self, moving: &[ItemId], place: &Place) -> Result<(), StoreError> {
+        let (target, after) = match place {
+            Place::Before(id) => (id, false),
+            Place::After(id) => (id, true),
+            _ => return Err(StoreError::Root),
+        };
+        let current = self.roots();
+        let mut order: Vec<_> = current.iter().filter(|id| !moving.contains(id)).cloned().collect();
+        let index = order.iter().position(|id| id == target).ok_or(StoreError::BadPlace)? + usize::from(after);
+        order.splice(index..index, moving.iter().cloned());
+        if order != current {
+            for (position, id) in order.iter().enumerate() {
+                self.item_mut(id).unwrap().root_position = Some(position);
+            }
+        }
+        Ok(())
+    }
+
     /// The place items dropped on `target` go: beside it, or into it
     /// at the end. Dropped after an expanded item with children, they go
     /// first among those children, which is where the line is drawn.
@@ -1066,14 +1099,23 @@ impl Project {
 
     /// The place a keyboard move takes an item to, if it can move.
     pub fn nudge_place(&self, id: &ItemId, nudge: Nudge) -> Option<Place> {
-        let parent = self.items.get(id)?.parent.clone()?;
-        let sibs = self.children(&parent);
+        let parent = self.items.get(id)?.parent.as_ref();
+        let roots;
+        let sibs = if let Some(parent) = parent {
+            self.children(parent)
+        } else {
+            roots = self.roots();
+            &roots
+        };
         let i = sibs.iter().position(|s| s == id)?;
         match nudge {
             Nudge::Up => i.checked_sub(1).map(|j| Place::Before(sibs[j].clone())),
             Nudge::Down => sibs.get(i + 1).map(|s| Place::After(s.clone())),
-            Nudge::Indent => i.checked_sub(1).map(|j| Place::LastIn(sibs[j].clone())),
-            Nudge::Outdent => self.items[&parent].parent.as_ref().map(|_| Place::After(parent.clone())),
+            Nudge::Indent => parent.and(i.checked_sub(1)).map(|j| Place::LastIn(sibs[j].clone())),
+            Nudge::Outdent => {
+                let parent = parent?;
+                self.items[parent].parent.as_ref().map(|_| Place::After(parent.clone()))
+            }
         }
     }
 
@@ -1886,6 +1928,8 @@ impl Project {
         it.include_in_export = src.include_in_export;
         it.defaults = src.defaults;
         it.indent_assist = src.indent_assist;
+        it.icon = src.icon;
+        it.portraits = src.portraits;
         it.label = src.label;
         it.status = src.status;
         it.keywords = src.keywords;

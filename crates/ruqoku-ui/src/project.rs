@@ -33,10 +33,11 @@ use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
 use ruqoku_core::web::{self, CaptureError, Captured, Fetch, FetchError, Limits, Response, Skipped, WebUrl};
 use ruqoku_core::writing_history::{self, Segment, WritingHistory};
-use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, FirstEditWatch, Translate};
+use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, EditorPaper, FirstEditWatch, Translate};
 
 mod appearances;
 mod notes;
+mod paper;
 
 use appearances::Appearances;
 use notes::NoteIndex;
@@ -149,6 +150,8 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
+    pub(crate) paper: Entity<EditorPaper>,
+    backdrop_load: Option<Task<()>>,
     pub(crate) backups: Source,
     daily_backup: Option<DailyBackup>,
     names: Arc<NameIndex>,
@@ -294,6 +297,8 @@ impl ProjectModel {
             backups: Source::new(&project),
             daily_backup: None,
             project,
+            paper: cx.new(paper::new),
+            backdrop_load: None,
             docs: HashMap::new(),
             counts: CountCache::default(),
             doc_subs: HashMap::new(),
@@ -334,6 +339,7 @@ impl ProjectModel {
             batch_epoch: 0,
             _subs: subs,
         };
+        m.sync_paper(cx);
         m.pictures = picture_refs(&m.project);
         m.pages = page_refs(&m.project);
         m.batch_epoch = m.project.queue().fingerprints().epoch();
@@ -499,6 +505,7 @@ impl ProjectModel {
 
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
         self.project.update_manifest(f);
+        self.sync_paper(cx);
         self.counts.manuscript_stats = None;
         self.eval_gen += 1;
         self.manifest_gen += 1;
@@ -1129,6 +1136,7 @@ impl ProjectModel {
             }
         }
         if r.tree {
+            self.sync_paper(cx);
             self.modified_times.retain(|id, _| self.project.item(id).is_some());
             self.modified_seeded = false;
             self.eval_gen += 1;

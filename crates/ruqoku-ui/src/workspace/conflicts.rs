@@ -128,8 +128,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<DiffView> {
         let mode = self.project.read(cx).project().manifest().default_mode;
-        let untitled = "";
-        cx.new(|cx| DiffView::new(comparison, untitled, labels, ComparePresentation::SideBySide, mode, 1.0, window, cx))
+        let paper = self.project.read(cx).paper.clone();
+        cx.new(|cx| {
+            DiffView::new(comparison, "", labels, ComparePresentation::SideBySide, mode, 1.0, paper, window, cx)
+        })
     }
 
     fn settle_recovery(&mut self, i: usize, use_it: bool, window: &mut Window, cx: &mut Context<Self>) {

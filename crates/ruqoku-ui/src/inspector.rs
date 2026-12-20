@@ -1804,13 +1804,9 @@ impl Render for Inspector {
             [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
             many => lang.t_args("pane.n_items", &[("n", &i18n::format_int(many.len()))]),
         };
-        let icon = match self.one().and_then(|id| p.item(id)).map(|it| it.kind) {
-            Some(ItemKind::Text) => Icon::new(IconName::FileText),
-            Some(ItemKind::Image) => Icon::new(gpui_kit::assets::IconName::Image),
-            Some(ItemKind::Pdf) => Icon::new(gpui_kit::assets::IconName::FileStack),
-            Some(ItemKind::Webpage) => Icon::new(gpui_kit::assets::IconName::Globe),
+        let icon = match self.one().and_then(|id| p.item(id)) {
+            Some(it) => Icon::new(widgets::item_icon(p, it, false)),
             None => Icon::new(gpui_kit::assets::IconName::Files),
-            _ => Icon::new(IconName::Folder),
         };
         let snapshots = self.one().is_some_and(|id| p.is_document(id));
         let planted = self.one().is_some_and(|id| related::lists_foreshadowing(p, id));
