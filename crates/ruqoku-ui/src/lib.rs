@@ -6,6 +6,7 @@ pub mod collections;
 pub mod compare_view;
 pub mod custom_field_settings;
 pub mod diff_view;
+mod discord;
 pub mod export_dialog;
 pub mod finder;
 pub mod focus;

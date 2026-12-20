@@ -3,11 +3,11 @@ title: Privacy
 description: What Ruqoku sends over the network and when, what it never does, what stays on your computer, and what its log records.
 ---
 
-Ruqoku works on your computer. It has no account and collects nothing about you or your writing. It goes on the network only when you ask it to fetch a web page or to check for updates. This page lists every case, and what the log records.
+Ruqoku works on your computer. It has no account and collects nothing about you or your writing. This page explains its web requests, optional sharing through Discord and what the log records.
 
 ## When Ruqoku uses the network
 
-Ruqoku makes a request only to save a web page for reading offline, or to check for updates when you ask.
+Ruqoku makes web requests only to save a web page for reading offline, or to check for updates when you ask. Optional Discord sharing uses the Discord app on your computer.
 
 ### Save a web page
 
@@ -41,6 +41,16 @@ Ruqoku checks for a new version only when you choose **Check for updates** in **
 
 GitHub sees your network address and the time of the request.
 
+## Sharing progress on Discord
+
+**Show writing progress on Discord** is off by default in [Settings > General](../settings/). The preview works without contacting Discord.
+
+When you turn sharing on, Ruqoku passes an activity to the Discord desktop app on this computer. Discord publishes it according to your Discord privacy settings. Sharing applies to every project you open, including one reopened at launch.
+
+- The activity includes the manuscript character count, its target if set, and the public address of the Ruqoku logo on GitHub. Discord fetches the logo. Ruqoku never uploads the cover from Collections.
+- The project title is included only if you also turn on **Include the project title**. Ruqoku doesn't share your text, document titles, notes, file paths or author name.
+- Ruqoku updates the activity as the count changes. Closing the project, quitting Ruqoku or switching sharing off clears it.
+
 ## Links that open in your browser
 
 Some links open in your web browser:
@@ -58,7 +68,7 @@ Ruqoku hands the address to the browser you use, and the browser makes the reque
 - It has no account, sign-in or licence check.
 - It sends no usage statistics and no crash reports.
 - It doesn't check for updates by itself, and it never updates itself. To look for a new version, choose **Check for updates** in **Settings > General**. When one is out, **Download** opens its page in your browser.
-- It never goes on the network by itself, when it starts or at any time after.
+- It never fetches a page or checks for updates on its own.
 - It doesn't sync or upload your projects. A project stays where you put it.
 
 ## What stays on your computer

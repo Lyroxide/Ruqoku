@@ -154,6 +154,6 @@ For a bookmark, **Capture again** tries once more without asking.
 
 ### What Ruqoku sends over the network
 
-Capturing a page is the only time Ruqoku uses the network. It asks for the page, then for each picture it keeps. An `http` address is tried over `https` first. Ruqoku sends no cookies and no referrer. It names itself only as Ruqoku with its version number.
+When you capture a page, Ruqoku asks for the page, then for each picture it keeps. An `http` address is tried over `https` first. Ruqoku sends no cookies and no referrer. It names itself only as Ruqoku with its version number.
 
 Opening a link or the original page hands the address to your web browser. Ruqoku itself fetches nothing more. See [Privacy](../privacy/).

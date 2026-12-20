@@ -6,7 +6,7 @@
 
 Ruqoku is a desktop editor for novels written in Japanese. It sets your text vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, shows ruby and emphasis dots as you write them, and keeps a long manuscript in order: chapters and scenes in a tree, cards, an outline, targets and snapshots.
 
-A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays readable without Ruqoku, and nothing leaves your computer.
+A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays on your computer and remains readable without Ruqoku.
 
 ![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/src/assets/screenshot.png)
 
@@ -16,10 +16,10 @@ A project is a folder of plain UTF-8 text files, written in the notation that �
 - **Structure.** Documents of any size in a tree you rearrange by dragging. Read a chapter as one continuous text, plan it on cards (grid, lanes or freeform) or check it in an outline. Up to four panes side by side.
 - **Planning.** A synopsis and notes for each scene, labels, statuses, keywords and fields of your own, and collections that gather scenes without moving them.
 - **Revision.** Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
-- **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode.
+- **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode. You can share manuscript progress on Discord.
 - **Research.** Text notes, images, and web pages saved for offline reading.
 - **Posting.** Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説, or export plain text.
-- **Private and offline.** No account, no telemetry and no automatic updates. Ruqoku goes online only when you ask it to save a web page.
+- **Private and offline.** No account, no telemetry and no automatic updates. Saving web pages, checking for updates and sharing progress are optional.
 - English and Japanese interface, eight bundled Japanese fonts, and your system's or your own fonts.
 
 ## Install

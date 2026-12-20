@@ -9609,6 +9609,43 @@ impl Win {
 }
 
 #[gpui::test]
+fn discord_preview_and_independent_sharing_choices_in_settings(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("settings.toml");
+    let (files, _) = AppFiles::load(path.clone(), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let weak = win.project(cx).downgrade();
+    let page = cx.open_window(size(px(900.0), px(600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
+    let sw = Win { window: page.into(), ws: win.ws.clone() };
+    sw.with(cx, |w, _| w.activate_window());
+    page.update(cx, |p, w, cx| p.search().update(cx, |s, cx| s.set_value("discord", w, cx))).unwrap();
+    cx.run_until_parked();
+    sw.with(cx, frame);
+    let read = |cx: &mut TestAppContext| {
+        flush_app_files(cx);
+        let s = AppSettings::load_from(&path).0;
+        (s.discord_presence, s.discord_project_title)
+    };
+    let toggle = |cx: &mut TestAppContext, selector| {
+        let row = sw.bounds_of(cx, selector);
+        sw.click_at(cx, row.right().as_f32() - 32.0, row.center().y.as_f32());
+    };
+    assert!(sw.shown(cx, "discord-preview"), "a preview does not require sharing");
+    assert_eq!(read(cx), (false, false));
+    toggle(cx, "row-discord-title");
+    assert_eq!(read(cx), (false, true));
+    toggle(cx, "row-discord-share");
+    assert_eq!(read(cx), (true, true));
+    sw.click_on(cx, "discord-title-reset");
+    assert_eq!(read(cx), (true, false));
+    sw.click_on(cx, "discord-share-reset");
+    assert_eq!(read(cx), (false, false));
+    sw.with(cx, |w, _| w.remove_window());
+    win.close(cx);
+}
+
+#[gpui::test]
 fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestAppContext) {
     use ruqoku_core::project::backup::{Schedule, Source};
     let (f, win) = start(cx);

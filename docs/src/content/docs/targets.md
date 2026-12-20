@@ -65,6 +65,8 @@ With a target and a deadline, a line under the deadline tells you where you stan
 
 Ruqoku works out the daily figure from the manuscript as it stood when the writing day began. It holds steady while you write that day.
 
+You can share the manuscript count on Discord in [Settings > General](../settings/). A manuscript target adds a progress bar to the count. Hover over the Ruqoku logo in the activity to see the percentage.
+
 ### Choose a session target
 
 - **Fixed** sets a number of characters for every session. It starts at 1,000. Type another number in the field below it.

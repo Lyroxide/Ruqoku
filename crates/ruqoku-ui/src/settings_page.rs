@@ -39,7 +39,7 @@ use crate::actions::*;
 use crate::page;
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
-use crate::project::ProjectModel;
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::shortcuts::ShortcutEditor;
 use crate::stats_popover::deadline_note;
@@ -49,6 +49,7 @@ use crate::widgets::{self, IconButton};
 
 mod about;
 mod backups;
+mod discord;
 mod fonts;
 mod presets;
 
@@ -363,6 +364,7 @@ impl SettingsPage {
                 }
             }),
             cx.observe_global::<SystemCatalogue>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::discord::Status>(|_, cx| cx.notify()),
             cx.observe_global::<crate::updates::UpdateCheck>(|_, cx| cx.notify()),
         ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
@@ -386,6 +388,12 @@ impl SettingsPage {
         let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
         let mut defaults = None;
         if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
+            // The Discord preview may open before the first manuscript count finishes.
+            subs.push(cx.subscribe(&p, |_, _, event, cx| {
+                if matches!(event, ProjectEvent::Counted | ProjectEvent::TextChanged(_)) {
+                    cx.notify();
+                }
+            }));
             let m = p.read(cx).project().manifest().clone();
             defaults = Some(cx.new(|cx| crate::templates::Defaults::new(p.clone(), m.manuscript.clone(), window, cx)));
             let pa = p.read(cx).effective_assists(cx);
@@ -1403,6 +1411,7 @@ impl SettingsPage {
         ]
         .into_iter()
         .chain(self.backup_group(c, &s, cx))
+        .chain([self.discord_group(c, &s, cx)])
         .chain(self.about_groups(c, cx))
         .collect()
     }

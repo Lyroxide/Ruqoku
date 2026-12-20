@@ -11,6 +11,7 @@ pub mod collections;
 pub mod comments;
 pub mod compare;
 pub mod count;
+pub mod discord;
 pub mod doc;
 pub mod docx;
 pub mod edit;

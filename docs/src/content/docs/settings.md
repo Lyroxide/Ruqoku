@@ -70,6 +70,19 @@ These settings apply to the open project on this computer. See [Saving and recov
 | **Backup folder** | Choose a folder outside the project. Ruqoku shows the subfolder that holds this project's ZIPs. | None |
 | **Backups to keep** | Keep this many recent ZIPs, from 1 to 999. Appears after you choose a folder. | 7 |
 
+### Discord Rich Presence
+
+Open a project to preview what others would see before you share it. These choices apply to every project on this computer.
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Show writing progress on Discord** | Shows the Ruqoku logo and the manuscript character count on your Discord profile. A [manuscript target](../targets/) adds the goal and a progress bar. | Off |
+| **Include the project title** | Replaces **Writing a story** with the name of the project, such as **Writing “Shiomachi Station”**. Changes only the preview while sharing is off. | Off |
+
+Start the Discord desktop app and sign in. **Waiting for Discord** changes to **Shared with Discord** when Discord accepts the activity. If others can't see it, check your activity privacy settings in Discord. The browser version alone doesn't work.
+
+The bar moves as you write or delete text, not as time passes. Hover over the logo to see the percentage. A document or session target doesn't change the bar. Close the project or turn sharing off to clear the activity. See [Privacy](../privacy/) for what gets shared.
+
 ### About
 
 The group starts with Ruqoku's seal, its name and its version, such as **Version 0.1.0**. The rows below it are these:

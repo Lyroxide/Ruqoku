@@ -48,6 +48,7 @@ enum Closing {
 
 pub struct RuqokuApp {
     screen: Screen,
+    discord: crate::discord::Discord,
     settings: Option<Entity<SettingsPage>>,
     guide: Option<Entity<crate::guide::Guide>>,
     focus: FocusHandle,
@@ -83,6 +84,7 @@ impl RuqokuApp {
         let start = cx.new(StartScreen::new);
         let mut app = RuqokuApp {
             screen: Screen::Start(start.clone()),
+            discord: crate::discord::Discord::default(),
             settings: None,
             guide: None,
             focus: cx.focus_handle(),
@@ -93,9 +95,9 @@ impl RuqokuApp {
             screen_subs: Vec::new(),
         };
         app.watch_start(&start, window, cx);
-        app.set_title(window, cx);
+        app.sync_project(window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
-        app._subs.push(cx.observe_global_in::<EditorConfig>(window, |app, window, cx| app.set_title(window, cx)));
+        app._subs.push(cx.observe_global_in::<EditorConfig>(window, |app, window, cx| app.sync_project(window, cx)));
         app._subs.push(cx.observe_global_in::<fonts_ui::SystemCatalogue>(window, |app, _, cx| {
             app.flush_font_notices(cx);
         }));
@@ -123,12 +125,16 @@ impl RuqokuApp {
         });
     }
 
-    fn set_title(&self, window: &mut Window, cx: &App) {
+    fn sync_project(&mut self, window: &mut Window, cx: &mut App) {
         let name = cx.t("app.name");
-        let title = match &self.screen {
-            Screen::Start(_) => name,
-            Screen::Project(ws) => format!("{} — {name}", ws.read(cx).title(cx)),
+        let (title, project) = match &self.screen {
+            Screen::Start(_) => (name, None),
+            Screen::Project(ws) => {
+                let ws = ws.read(cx);
+                (format!("{} — {name}", ws.title(cx)), Some(ws.project().clone()))
+            }
         };
+        self.discord.follow(project.as_ref(), cx);
         if window.window_title() != title {
             window.set_window_title(&title);
         }
@@ -239,7 +245,7 @@ impl RuqokuApp {
                 self.screen = Screen::Project(ws);
                 self.guide = None;
                 self.settings = None;
-                self.set_title(window, cx);
+                self.sync_project(window, cx);
                 self.flush_font_notices(cx);
                 cx.notify();
             }
@@ -478,7 +484,7 @@ impl RuqokuApp {
         self.screen = Screen::Start(start);
         self.guide = None;
         self.settings = None;
-        self.set_title(window, cx);
+        self.sync_project(window, cx);
         cx.notify();
     }
 
@@ -892,6 +898,7 @@ struct AppAssets;
 /// The start screen uses the whole seal (scripts/logo.py) and the brush
 /// and ink flecks from scripts/enso.py. The chrome uses just 刻.
 pub(crate) const SEAL: &str = "ruqoku/logo.svg";
+pub(crate) const APP_ICON: &str = "ruqoku/icon.png";
 pub(crate) const ENSO: &str = "ruqoku/enso.svgz";
 pub(crate) const SHIOMACHI: &str = "ruqoku/shiomachi.webp";
 pub(crate) const SEAL_SPRAY: &str = "ruqoku/seal-spray.svg";
@@ -914,6 +921,7 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         let own: Option<&'static [u8]> = match path {
             SEAL => Some(include_bytes!("../../../docs/src/assets/logo.svg")),
+            APP_ICON => Some(include_bytes!("../../../packaging/icons/ruqoku.png")),
             ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
             SHIOMACHI => Some(include_bytes!("../../../assets/shiomachi.webp")),
             SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
@@ -1171,7 +1179,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
-        for path in [SEAL, ENSO, SEAL_SPRAY, SHIOMACHI, COMMENT] {
+        for path in [SEAL, APP_ICON, ENSO, SEAL_SPRAY, SHIOMACHI, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }

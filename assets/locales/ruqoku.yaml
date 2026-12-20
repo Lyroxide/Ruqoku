@@ -578,6 +578,18 @@ settings.interface: {en: "Interface", ja: "インターフェース"}
 settings.startup: {en: "Startup", ja: "起動"}
 settings.export: {en: "Export and posting", ja: "書き出しと投稿"}
 
+# Discord Rich Presence
+settings.discord: {en: "Discord Rich Presence", ja: "Discord Rich Presence"}
+discord.share: {en: "Show writing progress on Discord", ja: "Discord に執筆の進捗を表示"}
+discord.share_hint: {en: "Shares each project's character count and manuscript target with the Discord desktop app.", ja: "開いたプロジェクトの原稿の文字数と目標を、デスクトップ版 Discord に送ります。"}
+discord.show_title: {en: "Include the project title", ja: "作品のタイトルも表示"}
+discord.writing: {en: "Writing a story", ja: "小説を執筆中"}
+discord.writing_title: {en: "Writing “{title}”", ja: "『{title}』を執筆中"}
+discord.no_project: {en: "Sharing starts when you open a project", ja: "プロジェクトを開くと共有が始まります"}
+discord.waiting: {en: "Waiting for Discord", ja: "Discord の起動を待っています"}
+discord.shared: {en: "Shared with Discord", ja: "Discord と共有中"}
+discord.rejected: {en: "Discord declined the activity", ja: "Discord がアクティビティを受け付けませんでした"}
+
 # The shortcut editor
 shortcuts.search: {en: "Search commands", ja: "コマンドを検索"}
 shortcuts.by_keys: {en: "Search by keys", ja: "キーで検索"}

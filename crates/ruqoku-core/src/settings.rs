@@ -403,6 +403,9 @@ pub struct AppSettings {
     /// `None`: follow the system language.
     pub language: Option<Lang>,
     pub reopen_last: bool,
+    /// Share the open manuscript's progress with the local Discord client.
+    pub discord_presence: bool,
+    pub discord_project_title: bool,
     pub accent: Accent,
     pub theme: ThemeChoice,
     pub vertical: ModeAppearance,
@@ -463,6 +466,8 @@ impl Default for AppSettings {
         AppSettings {
             language: None,
             reopen_last: true,
+            discord_presence: false,
+            discord_project_title: false,
             accent: Accent::Red,
             theme: ThemeChoice::System,
             vertical: ModeAppearance::default_for(WritingMode::Vertical),
@@ -616,6 +621,8 @@ mod tests {
         assert_eq!(s, AppSettings::default());
         let mut s2 = s.clone();
         s2.language = Some(Lang::Ja);
+        s2.discord_presence = true;
+        s2.discord_project_title = true;
         s2.vertical.size = 22.0;
         s2.standard_mark_vertical = ExplicitMark::CircleOpen;
         s2.horizontal.font = FamilyId::system("ヒラギノ角ゴシック", Some("W3"));
@@ -677,6 +684,7 @@ mod tests {
         assert_eq!(s4_hi.reading_speed, READING_SPEED.1);
         assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
+        assert!(!s4.discord_presence && !s4.discord_project_title, "older settings share nothing with Discord");
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
         assert_eq!(s4.cards_label, CardLabel::Stripe);
