@@ -38,10 +38,8 @@ def host():
     return next(line.split()[1] for line in out.splitlines() if line.startswith("host:"))
 
 
-def metadata(targets):
-    args = ["cargo", "metadata", "--format-version", "1", "--locked"]
-    for t in targets or [host()]:
-        args += ["--filter-platform", t]
+def metadata(target):
+    args = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
     return json.loads(subprocess.run(args, cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout)
 
 
@@ -158,7 +156,7 @@ def write(path, packages):
         "Crates and their licences:",
         "",
     ]
-    for p in sorted(packages, key=lambda p: (p["name"], p["version"])):
+    for p in packages:
         lines.append(f"  {p['name']} {p['version']}  {licence_of(p)}")
     for text, users in sorted(groups.values(), key=lambda g: sorted(g[1])[0]):
         lines += ["", rule, "Used by: " + ", ".join(sorted(set(users))), rule, "", text]
@@ -207,7 +205,14 @@ def main():
     ap.add_argument("--output")
     ap.add_argument("--target", action="append", default=[])
     args = ap.parse_args()
-    packages = [p for p in shipped(metadata(args.target)) if p["source"] is not None]
+    # Traversing a combined graph can follow a Linux-only dependency into
+    # its Windows-only dependencies. Combine the results, not the graphs.
+    by_id = {}
+    for target in args.target or [host()]:
+        for p in shipped(metadata(target)):
+            if p["source"] is not None:
+                by_id[p["id"]] = p
+    packages = sorted(by_id.values(), key=lambda p: (p["name"], p["version"]))
     bad = [p for p in packages if not satisfiable(licence_of(p))]
     for p in bad:
         print(f"{p['name']} {p['version']}: licence {licence_of(p)!r} is not allowed", file=sys.stderr)
