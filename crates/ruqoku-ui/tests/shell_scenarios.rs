@@ -3906,18 +3906,80 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pane_path_leaves_twelve_pixels_between_visible_marks(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let ms = win.manuscript(cx);
+    // Widths of the painted grip, arrow, chevron and file in device pixels.
+    for (scale, dots, arrow, chevron, file) in [
+        (1.25, 10., 14., 8., 16.),
+        (1.5, 10., 16., 8., 18.),
+        (2.0, 14., 22., 12., 24.),
+        (1.0, 8., 12., 6., 12.),
+    ] {
+        cx.simulate_window_scale_factor_change(win.window, scale);
+        win.settle(cx);
+        let grip = win.bounds_of(cx, "pane-grip");
+        let back = win.bounds_of(cx, "pane-back-tip");
+        let forward = win.bounds_of(cx, "pane-forward-tip");
+        let crumb = win.bounds_of(cx, "pane-ancestor-0");
+        let title = win.bounds_of(cx, "pane-title");
+        let device = |distance: gpui_kit::Pixels| (distance * scale).round();
+        let gap = px(12.0 * scale);
+        assert_eq!(device(back.center().x - grip.center().x), px((dots + arrow) / 2.) + gap, "{scale}x");
+        assert_eq!(device(forward.center().x - back.center().x), px(arrow) + gap, "{scale}x");
+        assert_eq!(device(crumb.left()), device(forward.right()), "the buttons share the gap at {scale}x");
+        assert_eq!(device(title.left() - crumb.right()), px(chevron + file) + gap * 2., "{scale}x");
+    }
+
+    let title_width = |cx: &mut TestAppContext, name| {
+        win.project(cx).update(cx, |p, cx| p.command(cx, |s| s.rename(&f.a, name)).unwrap());
+        win.settle(cx);
+        win.bounds_of(cx, "pane-title").size.width
+    };
+    // All three names are three ems wide. あ has one blank column on the
+    // left and ら two on the right. The brackets have ten apiece.
+    let kanji = title_width(cx, "第一話");
+    assert_eq!(kanji - title_width(cx, "あきら"), px(3.0));
+    assert_eq!(kanji - title_width(cx, "「夏」"), px(20.0));
+
+    win.click_on(cx, "pane-ancestor-0");
+    assert_eq!(win.pane(cx, 0).read_with(cx, |p, _| p.subject()), [ms]);
+    let forward = win.bounds_of(cx, "pane-forward-tip");
+    let folder = win.bounds_of(cx, "pane-title");
+    assert_eq!(folder.left() - forward.right(), px(16.0 + 12.0), "no parent or chevron before the folder");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_pane_path_yields_to_a_long_name_and_its_lock(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.project(cx).update(cx, |p, cx| {
+        p.command(cx, |s| s.rename(&f.a, &"長いタイトル".repeat(10))).unwrap();
+        p.command(cx, |s| s.set_meta(std::slice::from_ref(&f.a), MetaChange::Locked(true))).unwrap();
+    });
+    win.open_item(cx, &f.a);
+    for (width, show_parent) in [(1520., true), (760., false), (1520., true)] {
+        cx.simulate_window_resize(win.window, size(px(width), px(820.0)));
+        win.settle(cx);
+        assert_eq!(win.shown(cx, "pane-ancestor-0"), show_parent);
+        let path = win.bounds_of(cx, "pane-path");
+        let title = win.bounds_of(cx, "pane-title");
+        let lock = win.bounds_of(cx, "doc-locked");
+        assert!(title.size.width > px(0.0) && title.right() == lock.left());
+        assert!(lock.right() <= path.right(), "the lock stays in the path at {width}");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
     let project = win.project(cx);
     let title_of = |cx: &mut TestAppContext| project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
-    let edit = |cx: &mut TestAppContext| {
-        win.with(cx, |w, cx| {
-            pane.update(cx, |p, cx| p.edit_title(w, cx));
-            frame(w, cx);
-        })
-    };
+    let edit = |cx: &mut TestAppContext| win.click_on(cx, "pane-title");
 
     edit(cx);
     assert!(pane.read_with(cx, |p, _| p.title_input().is_some()));

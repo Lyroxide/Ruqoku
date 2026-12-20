@@ -197,6 +197,7 @@ pub struct Pane {
     open_in_other: bool,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    path_space: Rc<Cell<Pixels>>,
     marked: bool,
     can_split: bool,
     can_close: bool,
@@ -302,6 +303,7 @@ impl Pane {
             open_in_other: state.open_in_other,
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            path_space: Rc::new(Cell::new(Pixels::MAX)),
             marked: false,
             can_split: true,
             can_close: false,
@@ -2299,11 +2301,24 @@ impl Pane {
         }
     }
 
-    fn render_title(&self, read_only: bool, locked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_title(
+        &self,
+        read_only: bool,
+        locked: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
         let drag = DraggedPane(cx.entity_id());
         let tip = lang.t("pane.drag");
+        let factor = window.scale_factor();
+        let (before, after) = path_insets(PATH_GAP, factor);
+        let slot = |name| path_icon_width(name, factor);
+        let path_icon = |name| {
+            let (left, right) = path_insets(slot(name) - PATH_ICON, factor);
+            Icon::from(name).with_size(PATH_ICON).flex_none().ml(left).mr(right)
+        };
         let grip = div()
             .id("pane-grip")
             .debug_selector(|| "pane-grip".into())
@@ -2311,17 +2326,18 @@ impl Pane {
             .flex()
             .items_center()
             .justify_center()
-            .w(px(20.0))
-            .h(px(26.0))
+            .h(scale::CONTROL)
             .rounded(px(widgets::CONTROL_RADIUS))
             .text_color(c.muted)
             .hover(move |d| d.bg(c.hover).text_color(c.accent_text))
             .cursor_grab()
             .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
             .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
-            .child(Icon::from(AssetIcon::GripVertical).small());
-        let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, enabled: bool, forward: bool, cx: &mut Context<Self>| {
+            .child(path_icon(AssetIcon::GripVertical));
+        let nav = |id: &'static str, icon: AssetIcon, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
+            let enabled = if forward { self.can_go_forward() } else { self.can_go_back() };
             widgets::bar_icon(id)
+                .w(slot(icon))
                 .disabled(!enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // Buttons don't take focus, so the pane takes it.
@@ -2330,95 +2346,82 @@ impl Pane {
                 }))
                 .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
         };
-        let back = nav("pane-back", IconName::ArrowLeft, "pane.back", "ruqoku::GoBack", self.can_go_back(), false, cx);
-        let forward =
-            nav("pane-forward", IconName::ArrowRight, "pane.forward", "ruqoku::GoForward", self.can_go_forward(), true, cx);
+        let back = nav("pane-back", AssetIcon::ArrowLeft, "pane.back", "ruqoku::GoBack", false, cx);
+        let forward = nav("pane-forward", AssetIcon::ArrowRight, "pane.forward", "ruqoku::GoForward", true, cx);
         let p = self.project.read(cx).project();
-        let text_kind = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
-        let (dot, icon): (_, Option<Icon>) = match &self.content {
+        let item_icon = |id: &ItemId| {
+            let it = p.item(id)?;
+            let name = match it.kind {
+                ItemKind::Text => AssetIcon::FileText,
+                ItemKind::Root | ItemKind::Folder => AssetIcon::Folder,
+                ItemKind::Image => AssetIcon::Image,
+                ItemKind::Webpage => widgets::page_icon(it.webpage.as_ref()),
+            };
+            Some(path_icon(name).text_color(widgets::item_icon_color(p, it, &c).unwrap_or(c.muted)))
+        };
+        let (dot, icon) = match &self.content {
             PaneContent::Empty => (None, None),
-            PaneContent::Editor { .. } | PaneContent::Compare { .. } => (None, Some(IconName::FileText.into())),
-            PaneContent::Viewer { view: Viewer::Image(_), .. } => (None, Some(gpui_kit::assets::IconName::Image.into())),
-            PaneContent::Viewer { view: Viewer::Page(_), item } => {
-                (None, Some(widgets::page_icon(p.item(item).and_then(|it| it.webpage.as_ref())).into()))
+            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => {
+                (None, item_icon(item))
             }
             PaneContent::Continuous { subject, .. }
             | PaneContent::Cards { subject, .. }
             | PaneContent::Outline { subject, .. } => match subject {
                 Subject::Collection(col) => match col {
-                    CollectionRef::RecentlyEdited => (None, Some(IconName::Calendar.into())),
-                    CollectionRef::SearchResults => (None, Some(IconName::Search.into())),
+                    CollectionRef::RecentlyEdited => (None, Some(path_icon(AssetIcon::Calendar))),
+                    CollectionRef::SearchResults => (None, Some(path_icon(AssetIcon::Search))),
                     CollectionRef::User(id) => {
                         let col = p.collection(id);
                         let dot = col.and_then(|c| c.color.as_deref()).and_then(parse_hex);
                         let icon = if col.is_some_and(|c| matches!(c.kind, CollectionKind::Rules { .. })) {
-                            IconName::Settings2
+                            AssetIcon::Settings2
                         } else {
-                            IconName::BookOpen
+                            AssetIcon::BookOpen
                         };
-                        (dot, Some(icon.into()))
+                        (dot, Some(path_icon(icon)))
                     }
                 },
-                // A selection of several items is no one kind of thing, so
-                // it goes without the folder icon a container has; a list of
-                // chosen items marks it, so its count reads as the items
-                // gathered and not as a folder's name.
+                // The icon belongs to the named subject, not the document
+                // under the caret or a selected card within it.
                 Subject::Items(items) => match items.as_slice() {
-                    [one] if text_kind(one) => (None, Some(IconName::FileText.into())),
-                    [_] => (None, Some(IconName::Folder.into())),
-                    _ => (None, Some(gpui_kit::assets::IconName::ListChecks.into())),
+                    [one] => (None, item_icon(one)),
+                    _ => (None, Some(path_icon(AssetIcon::ListChecks))),
                 },
             },
         };
         let (ancestors, last) = self.crumb_path(cx);
-        let mut crumb_els: Vec<AnyElement> = Vec::with_capacity(ancestors.len() * 2);
-        for (anc_id, anc_title) in ancestors {
-            let id_click = anc_id.clone();
-            // Ancestors give way first, each ending in an ellipsis rather
-            // than being cut through a glyph, so the item itself stays whole.
-            // The pill keeps clear of the chevrons by their own margin.
-            let crumb = widgets::text_button(SharedString::from(format!("crumb-{anc_id}")), anc_title)
-                .min_w(px(24.0))
-                .truncate()
-                .text_color(c.muted)
-                .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id_click, window, cx)));
-            crumb_els.push(crumb.hover_pill(&c).mx_0().into_any_element());
-            // A chevron, not a slash: a title's own ideographic space is as wide
-            // as a slash and its gaps, and the path would run together.
-            crumb_els.push(
-                Icon::new(IconName::ChevronRight)
-                    .small()
-                    .flex_none()
-                    .text_color(c.muted.opacity(0.7))
-                    .into_any_element(),
-            );
-        }
+        let space = self.path_space.clone();
+        let mut room = space.get();
+        // The item has first claim on the space, then its nearest folder,
+        // and so on out towards the root.
         let title = match &self.title_edit {
-            Some(t) => div()
-                .w(px(200.0))
-                .min_w(px(60.0))
-                // Enter and Esc end the edit, and go no further.
-                .on_action(|_: &text_input::Enter, _, _| {})
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
-                .child(Input::new(&t.input).small().aria_label(lang.t("cmd.tree_rename")))
-                .into_any_element(),
+            Some(t) => {
+                let width = px(200.0);
+                room -= width + before + after;
+                div()
+                    .ml(before)
+                    .mr(after)
+                    .w(width)
+                    .min_w_0()
+                    // Enter and Esc end the edit, and go no further.
+                    .on_action(|_: &text_input::Enter, _, _| {})
+                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
+                    .child(Input::new(&t.input).small().aria_label(lang.t("cmd.tree_rename")))
+                    .into_any_element()
+            }
             None => {
                 let editable = self.titled_item(cx).is_some();
-                let name = last.clone();
-                // In bold and a size up, so what the pane shows anchors the
-                // header, standing out of its path and the view's controls.
-                widgets::strong(div())
+                let name = SharedString::from(last);
+                let label = path_label(name.clone(), scale::TITLE, room.min(px(320.0)), window, cx);
+                room -= label.width;
+                label.element()
                     .id("pane-title")
+                    .debug_selector(|| "pane-title".into())
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
                     .ui_title()
-                    .flex_shrink_0()
-                    .min_w(px(40.0))
-                    .max_w(px(320.0))
-                    .truncate()
                     // Beside the active pane, the others' titles sit back
                     // with their headers.
-                    .text_color(if self.can_close && !self.marked { c.muted } else { c.fg })
-                    .child(last)
+                    .text_color(if self.can_close && !self.marked { c.muted } else { c.accent_text })
                     .when(editable, |d| {
                         d.role(Role::Button)
                             .aria_label(name)
@@ -2429,38 +2432,46 @@ impl Pane {
                     .into_any_element()
             }
         };
-        // Three groups, each spaced to its kind: the two arrows as one pair,
-        // the path, and the subject, whose mark sits close by its title so
-        // the two read as one name. The groups stand as far apart as the
-        // arrows' glyphs do, so a lone folder's mark is as far from the
-        // arrows as they are from each other, and nearest its own title.
-        div()
-            .flex_1()
+        let mut crumbs = Vec::new();
+        for (depth, (id, name)) in ancestors.into_iter().rev().enumerate() {
+            room -= slot(AssetIcon::ChevronRight);
+            if room <= before + after {
+                break;
+            }
+            let name = SharedString::from(name);
+            let label = path_label(name.clone(), scale::BODY, room, window, cx);
+            if label.width > room || (label.text == "…" && label.text != name) {
+                break;
+            }
+            room -= label.width;
+            let crumb = label
+                .element()
+                .id(SharedString::from(format!("crumb-{id}")))
+                .debug_selector(|| format!("pane-ancestor-{depth}"))
+                .role(Role::Button)
+                .aria_label(name)
+                .cursor_pointer()
+                .text_color(c.muted)
+                .hover_pill(&c)
+                .mx_0()
+                .px_0()
+                .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id, window, cx)));
+            let chevron = path_icon(AssetIcon::ChevronRight).text_color(c.muted.opacity(0.7));
+            crumbs.push(div().flex().items_center().child(crumb).child(chevron));
+        }
+        let mark = div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_1p5()
-            .min_w(px(20.0))
-            .overflow_hidden()
-            .ui_body()
-            .child(grip)
-            .when(self.bounds().size.width >= px(NAV_WIDTH), |d| d.child(widgets::icon_run().child(back).child(forward)))
-            .when(!crumb_els.is_empty(), |d| {
-                // The first crumb's pill reaches back into the gap, so its
-                // word stands as far from the arrows as a lone subject's mark.
-                d.child(div().flex().items_center().min_w_0().overflow_hidden().ml(px(-4.0)).children(crumb_els))
+            .text_color(c.muted)
+            .when_some(dot, |d, color| {
+                d.child(div().size(px(8.0)).ml(before).mr(after).flex_none().rounded_full().bg(color))
             })
-            // The subject's mark sits with its title at the path's end, so
-            // it never reads as the kind of the outermost folder.
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-                    .when_some(icon, |d, icon| d.child(icon.small().flex_none().text_color(c.muted)))
-                    .child(title),
-            )
+            .children(icon);
+        let badges = div()
+            .flex()
+            .flex_none()
+            .items_center()
             // The lock stands by the title, as the tree's does, and opens it.
             .when(locked, |d| {
                 d.child(
@@ -2468,6 +2479,7 @@ impl Pane {
                         widgets::button("doc-locked")
                             .ghost()
                             .small()
+                            .w(slot(AssetIcon::Lock))
                             .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
                             .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip")),
                     ),
@@ -2477,13 +2489,46 @@ impl Pane {
                 d.child(
                     widgets::text_button("doc-read-only", lang.t("doc.read_only"))
                         .debug_selector(|| "doc-read-only".into())
+                        .ml(before)
+                        .mr(after)
                         .ui_small()
                         .text_color(c.warning)
                         .aria_description(lang.t("doc.rewrite_utf8"))
                         .on_click(cx.listener(|this, _, window, cx| this.confirm_rewrite_utf8(window, cx))),
                 )
             })
-            .when(self.locked, |d| d.child(div().ui_small().text_color(c.accent_text).child(lang.t("pane.locked"))))
+            .when(self.locked, |d| {
+                d.child(div().ml(before).mr(after).ui_small().text_color(c.accent_text).child(lang.t("pane.locked")))
+            });
+        let view = cx.entity_id();
+        let path = div()
+            .debug_selector(|| "pane-path".into())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(div().flex().min_w_0().overflow_hidden().children(crumbs.into_iter().rev()))
+            .child(mark)
+            .child(title)
+            .child(badges)
+            .on_children_prepainted(move |children, window, _| {
+                let [_, mark, _, badges] = children.as_slice() else { return };
+                let room = window.content_mask().bounds.size.width - mark.size.width - badges.size.width;
+                if space.replace(room) != room {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            });
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .min_w(px(20.0))
+            .overflow_hidden()
+            .ui_body()
+            .child(grip)
+            .when(self.bounds().size.width >= px(NAV_WIDTH), |d| d.child(back).child(forward))
+            .child(path)
     }
 
     fn pane_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3228,6 +3273,83 @@ impl Pane {
     }
 }
 
+const PATH_GAP: Pixels = px(12.0);
+const PATH_ICON: Pixels = px(16.0);
+
+/// At 125% the gap is 15 device pixels. Split it 7 before, 8 after,
+/// as for a centred button, rather than rounding both halves down.
+fn path_insets(width: Pixels, scale: f32) -> (Pixels, Pixels) {
+    let device = (width * scale).round();
+    let left = (device * 0.5).floor();
+    (left / scale, (device - left) / scale)
+}
+
+struct PathLabel {
+    text: SharedString,
+    left: Pixels,
+    width: Pixels,
+}
+
+impl PathLabel {
+    fn element(self) -> Div {
+        // Opening brackets can have more white than the whole inset. Move
+        // the text inside the button, never the hit area over its neighbour.
+        div()
+            .font_family(crate::app::UI_CJK)
+            .w(self.width)
+            .min_w_0()
+            .overflow_hidden()
+            .child(div().ml(self.left).whitespace_nowrap().child(self.text))
+    }
+}
+
+/// Fit the text before laying out its button. Letting flex shrink the
+/// button leaves up to a whole character of air after the ellipsis.
+fn path_label(text: SharedString, size: Pixels, room: Pixels, window: &Window, cx: &mut App) -> PathLabel {
+    let mut style = window.text_style();
+    style.font_family = crate::app::UI_CJK.into();
+    let system = window.text_system();
+    let scale = window.scale_factor();
+    let (before, after) = path_insets(PATH_GAP, scale);
+    let mut measure = |text: SharedString| {
+        let advance = system.layout_line(text.clone(), size, &[style.to_run(text.len())], None).width;
+        // A kana like あ has more white inside its em than a kanji like 第.
+        // Count whole blank columns at the edges, never between characters.
+        let mut bearings = |ch| crate::app::interface_bearings(ch, cx).unwrap_or_default();
+        let start = text.chars().next().map_or(0.0, |ch| bearings(ch).0);
+        let end = text.chars().next_back().map_or(0.0, |ch| bearings(ch).1);
+        let left = before - (size * start * scale).floor() / scale;
+        let width = left + ((advance - size * end) * scale).ceil() / scale + after;
+        PathLabel { text, left, width }
+    };
+    let label = measure(text);
+    if label.width <= room {
+        return label;
+    }
+    let mut wrapper = system.line_wrapper(style.font(), size);
+    let runs = [style.to_run(label.text.len())];
+    let available = (room - label.left - after).max(px(0.0));
+    let (short, _) = wrapper.truncate_line(label.text, available, "…", &runs, gpui_kit::TruncateFrom::End);
+    measure(short)
+}
+
+fn path_icon_width(name: AssetIcon, scale: f32) -> Pixels {
+    // From the edge of the SVG's 24-unit viewBox to the outside of its
+    // stroke. Only whole empty device pixels count towards the gap.
+    let inset = match name {
+        AssetIcon::ChevronRight => 8.0,
+        AssetIcon::GripVertical => 7.0,
+        AssetIcon::ArrowLeft | AssetIcon::ArrowRight | AssetIcon::Bookmark => 4.0,
+        AssetIcon::FileText | AssetIcon::Settings2 => 3.0,
+        AssetIcon::Folder | AssetIcon::Globe | AssetIcon::BookOpen => 1.0,
+        _ => 2.0,
+    };
+    // The lock is a small button; the other icons are medium.
+    let size = if name == AssetIcon::Lock { px(14.0) } else { PATH_ICON };
+    let blank = (size * scale * inset / 24.0).floor() / scale;
+    size + PATH_GAP - blank * 2.0
+}
+
 /// The rule parting a view's tools from the view switch, standing as far
 /// from the switch's track as from what comes before it: 16 px a side.
 /// Tools that end in their own padding, as the cards' and the outline's do,
@@ -3446,7 +3568,7 @@ impl Pane {
             } else {
                 (Some(controls), None)
             };
-            let header = header.child(self.render_title(false, false, cx)).child(
+            let header = header.child(self.render_title(false, false, window, cx)).child(
                 div()
                     .flex_none()
                     .flex()
@@ -3474,7 +3596,7 @@ impl Pane {
         if let PaneContent::Compare { view, .. } = &self.content {
             let view = view.clone();
             let mode = view.read(cx).keyboard_editor(cx).map(|e| e.read(cx).mode());
-            let title = self.render_title(false, false, cx);
+            let title = self.render_title(false, false, window, cx);
             let view_switch = self.view_switch(cx);
             let mode_button = mode.map(|m| self.mode_button(m, cx));
             let c = chrome(cx);
@@ -3493,7 +3615,7 @@ impl Pane {
 
         if let PaneContent::Viewer { view, .. } = &self.content {
             let view = view.clone();
-            let title = self.render_title(false, false, cx);
+            let title = self.render_title(false, false, window, cx);
             let controls = match &view {
                 Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
                 Viewer::Page(_) => None,
@@ -3519,7 +3641,7 @@ impl Pane {
             } else {
                 lang.t("pane.no_document")
             };
-            let title = self.render_title(false, false, cx);
+            let title = self.render_title(false, false, window, cx);
             let view_switch = self.view_kind().is_some().then(|| self.view_switch(cx));
             return root
                 .child(band(
@@ -3551,7 +3673,7 @@ impl Pane {
         };
         let find = self.render_find(cx);
         let view_switch = self.view_switch(cx);
-        let title = self.render_title(read_only, locked, cx);
+        let title = self.render_title(read_only, locked, window, cx);
         // The writing direction leads the view switch, so the switch keeps
         // its place by the menu in views that have no direction. A rule
         // parts the two, which are alike in shape but not in kind.

@@ -1416,8 +1416,11 @@ impl TreeView {
                         .into_any_element()
                 }
             };
-            let color = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
-            let (icon_color, row_tint) = if tint { (None, color) } else { (color, None) };
+            let (icon_color, row_tint) = if tint {
+                (None, widgets::item_label_color(p, it))
+            } else {
+                (widgets::item_icon_color(p, it, &c), None)
+            };
             let dragged: Vec<ItemId> = if selected { selection.clone() } else { vec![id.clone()] };
             let label = match dragged.as_slice() {
                 [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
@@ -1476,8 +1479,9 @@ impl TreeView {
                         .into_any_element()
                 } else {
                     let ink = if root || selected { c.accent_text } else { c.muted };
-                    let lifted = icon_color.map(|col| if c.dark { widgets::blend_hsla(col, c.fg, 0.3) } else { col });
-                    icon.with_size(px(if root { 17. } else { 15. })).text_color(lifted.unwrap_or(ink)).into_any_element()
+                    icon.with_size(px(if root { 17. } else { 15. }))
+                        .text_color(icon_color.unwrap_or(ink))
+                        .into_any_element()
                 })
                 .child(title)
                 // A lock at the row's end, in the muted ink of its other

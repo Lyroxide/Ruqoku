@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -695,6 +696,35 @@ impl Render for RuqokuApp {
 /// own family name, so kanji keep Japanese forms whatever the system's locale.
 pub const UI_CJK: &str = "Noto Sans JP";
 
+fn interface_cjk_family() -> Option<&'static ruqoku_text::fonts::BundledFamily> {
+    ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK)
+}
+
+#[derive(Default)]
+struct InterfaceBearings(HashMap<char, (f32, f32)>);
+
+impl gpui_kit::Global for InterfaceBearings {}
+
+/// Blank space to the left and right of the ink, in ems of regular UI_CJK.
+/// Reading an outline is costly; the bundled face never changes.
+pub(crate) fn interface_bearings(ch: char, cx: &mut App) -> Option<(f32, f32)> {
+    if let Some(&pair) = cx.try_global::<InterfaceBearings>().and_then(|cache| cache.0.get(&ch)) {
+        return Some(pair);
+    }
+    let family = ruqoku_core::font::FamilyId::Bundled(interface_cjk_family()?.id.into());
+    let fonts = &EditorConfig::global(cx).engine().fonts;
+    let face = fonts.face(fonts.load(&family, 400).ok()?);
+    let glyph = face.font.charmap().map_unicode(ch)?;
+    let metrics = face.font.glyph_metrics().scaled_f32(1.0);
+    let ink = metrics.extents(glyph)?;
+    if ink.width <= 0.0 {
+        return None;
+    }
+    let pair = (ink.x_bearing, metrics.h_advance(glyph) - ink.x_bearing - ink.width);
+    cx.default_global::<InterfaceBearings>().0.insert(ch, pair);
+    Some(pair)
+}
+
 /// The interface's font: the theme's family as GPUI Kit has resolved it,
 /// falling back to [`UI_CJK`]. The virtual `.SystemUIFont` fails to load on
 /// Linux and GPUI then substitutes a font of its own without our fallbacks,
@@ -743,7 +773,7 @@ impl gpui_kit::base::RootPlugin for InterfaceFont {
 /// names of its own.
 fn register_interface_cjk(cx: &mut App) {
     let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
-    let Some(family) = ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK) else { return };
+    let Some(family) = interface_cjk_family() else { return };
     let paths: Vec<PathBuf> = family.files.iter().map(|(_, file)| dir.join(family.id).join(file)).collect();
     let data: Vec<std::borrow::Cow<'static, [u8]>> = std::thread::scope(|s| {
         let handles: Vec<_> = paths

@@ -16,7 +16,7 @@ use gpui_kit::base::{TooltipDefaults, TooltipPositioner};
 use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
 use ruqoku_core::keymap::{Keys, Platform};
-use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, MetaChange};
+use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, Item, MetaChange, Project};
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
@@ -177,6 +177,18 @@ pub fn page_icon(page: Option<&ruqoku_core::project::WebPageRef>) -> gpui_kit::a
     } else {
         gpui_kit::assets::IconName::Globe
     }
+}
+
+pub(crate) fn item_label_color(p: &Project, item: &Item) -> Option<Hsla> {
+    let label = p.manifest().label(item.label.as_deref()?)?;
+    crate::theme::parse_hex(&label.color)
+}
+
+/// The same label ink in the tree and the pane header. Thin strokes need
+/// a lighter shade on dark surfaces; a whole row's tint does not.
+pub(crate) fn item_icon_color(p: &Project, item: &Item, c: &Chrome) -> Option<Hsla> {
+    let color = item_label_color(p, item)?;
+    Some(if c.dark { blend_hsla(color, c.fg, 0.3) } else { color })
 }
 
 /// The first live keyboard shortcut bound to `cmd_id`, if any.
@@ -1382,9 +1394,7 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
 /// How far an icon button's glyph sits in from its box's edge.
 pub const ICON_INSET: f32 = 4.0;
 
-/// The space between icon buttons side by side, one pitch everywhere: in
-/// the title bar, the bands, the pane's arrows, the find bar and the rows
-/// of a settings list alike.
+/// The space between adjacent icon buttons in an [`icon_run`].
 pub const ICON_GAP: f32 = 4.0;
 
 /// A row for a run of icon buttons, [`ICON_GAP`] apart.

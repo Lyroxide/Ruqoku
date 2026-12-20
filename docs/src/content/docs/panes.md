@@ -94,8 +94,8 @@ From left to right, a pane's header has:
 
 - the grip, for dragging the pane
 - **Back** and **Forward**
-- the folders above the item, which open when you click them, as [Views](../views/) describes
-- the item's icon and title. Click the title to rename the item.
+- the folders above the item. Click a folder to open it, as [Views](../views/) describes. In a narrow pane the outermost folders disappear first.
+- the item's icon and title. The active pane shows the title in the accent colour. A labelled item's icon takes the label colour. Click the title to rename the item.
 - **Locked**, when the pane is locked
 - the current view's own controls, such as the Cards layout or the Outline columns
 - **縦** and **横** in the editor, for the writing direction

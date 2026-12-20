@@ -18,7 +18,7 @@ pub const BODY: Pixels = px(14.0);
 /// is, so each centres exactly; its capitals stand as tall as the body's.
 pub const KEY: Pixels = px(15.0);
 
-/// What a pane, a card or a sheet shows, in bold over what it holds.
+/// The title of a pane, a card or a sheet.
 pub const TITLE: Pixels = px(16.0);
 
 /// A dialog's or a page's heading.
