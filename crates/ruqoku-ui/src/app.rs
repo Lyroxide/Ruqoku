@@ -14,7 +14,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::backup::Schedule;
-use ruqoku_core::project::{ManifestError, OpenError, Project};
+use ruqoku_core::project::{LEGACY_MANIFEST, ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, SaveStatus};
 use ruqoku_core::settings::AppSettings;
@@ -41,7 +41,8 @@ enum Screen {
 
 type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)>;
 
-enum Closing {
+enum ProjectTask {
+    Converting { then: Option<Then> },
     Saving(Then),
     BackingUp,
 }
@@ -53,7 +54,7 @@ pub struct RuqokuApp {
     guide: Option<Entity<crate::guide::Guide>>,
     focus: FocusHandle,
     discard_ok: bool,
-    closing: Option<Closing>,
+    task: Option<ProjectTask>,
     placed: Option<PathBuf>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
@@ -89,7 +90,7 @@ impl RuqokuApp {
             guide: None,
             focus: cx.focus_handle(),
             discard_ok: false,
-            closing: None,
+            task: None,
             placed: reopen.as_deref().and_then(Project::resolve),
             _subs: Vec::new(),
             screen_subs: Vec::new(),
@@ -174,7 +175,7 @@ impl RuqokuApp {
                 WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
                 WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
                 WorkspaceEvent::BackupDue => {
-                    if this.closing.is_none() {
+                    if this.task.is_none() {
                         let model = ws.read(cx).project().clone();
                         model.update(cx, |p, cx| p.start_daily_backup(cx));
                     }
@@ -210,8 +211,8 @@ impl RuqokuApp {
             self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx);
             return;
         };
-        if let Some(ws) = self.workspace().cloned() {
-            if ws.read(cx).root(cx) == root {
+        if self.workspace().is_some() || matches!(self.task, Some(ProjectTask::Converting { .. })) {
+            if self.workspace().is_some_and(|ws| ws.read(cx).root(cx) == root) {
                 return;
             }
             self.flush_then(
@@ -224,7 +225,48 @@ impl RuqokuApp {
             );
             return;
         }
-        match Project::open(&root, force, lang) {
+        if root.join(LEGACY_MANIFEST).is_file() {
+            // Backing up and verifying a large project can take much longer
+            // than an ordinary open. Keep the window responsive throughout.
+            self.task = Some(ProjectTask::Converting { then: None });
+            self.focus.focus(window, cx);
+            cx.notify();
+            let open = cx.background_spawn(async move {
+                let project = Project::open(&root, force, lang);
+                (root, project)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let (root, project) = open.await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    let Some(ProjectTask::Converting { then }) = app.task.take() else { return };
+                    cx.notify();
+                    if let Some(then) = then {
+                        drop(project);
+                        then(app, window, cx);
+                    } else {
+                        if project.is_err() {
+                            app.restore_focus(window, cx);
+                        }
+                        app.finish_open(root, project, window, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let project = Project::open(&root, force, lang);
+        self.finish_open(root, project, window, cx);
+    }
+
+    fn finish_open(
+        &mut self,
+        root: PathBuf,
+        project: Result<Project, OpenError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = cx.lang();
+        match project {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
@@ -294,6 +336,23 @@ impl RuqokuApp {
             Err(OpenError::NotAProject) => {
                 self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx)
             }
+            Err(OpenError::Recovery(e)) => {
+                let key = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "open.recovery_occupied"
+                } else {
+                    "open.recovery_failed"
+                };
+                self.show_message(PromptLevel::Critical, lang.t(key), Some(e.to_string()), window, cx);
+            }
+            Err(OpenError::ConversionBackup(e)) => {
+                self.show_message(
+                    PromptLevel::Critical,
+                    lang.t("open.backup_failed"),
+                    Some(e.message(lang)),
+                    window,
+                    cx,
+                );
+            }
             Err(e) => self.show_message(
                 PromptLevel::Critical,
                 lang.t_args("open.failed", &[("error", &e.to_string())]),
@@ -322,8 +381,12 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(ProjectTask::Converting { then: next }) = &mut self.task {
+            *next = Some(Box::new(then));
+            return;
+        }
         let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
-        if self.closing.is_some() {
+        if self.task.is_some() {
             return;
         }
         if let Some(page) = self.settings.clone() {
@@ -332,7 +395,7 @@ impl RuqokuApp {
         if self.discard_ok {
             return then(self, window, cx);
         }
-        self.closing = Some(Closing::Saving(Box::new(then)));
+        self.task = Some(ProjectTask::Saving(Box::new(then)));
         let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
         cx.spawn_in(window, async move |this, cx| {
             let r = flush.await;
@@ -348,7 +411,7 @@ impl RuqokuApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Closing::Saving(then)) = self.closing.take() else { return };
+        let Some(ProjectTask::Saving(then)) = self.task.take() else { return };
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
         match r {
             Ok(()) => match ws.read(cx).queue(cx).status() {
@@ -384,7 +447,7 @@ impl RuqokuApp {
         let folder = source.directory(&config.folder);
         let queue = ws.read(cx).queue(cx);
         let revision = queue.saved_revision();
-        self.closing = Some(Closing::BackingUp);
+        self.task = Some(ProjectTask::BackingUp);
         self.focus.focus(window, cx);
         cx.notify();
         let work = cx.background_spawn(async move { source.write(&config) });
@@ -420,7 +483,7 @@ impl RuqokuApp {
                 }
             };
             let _ = this.update_in(cx, |app, window, cx| {
-                app.closing = None;
+                app.task = None;
                 cx.notify();
                 match decision {
                     Decision::Close if revision.is_some() && queue.saved_revision() == revision => then(app, window, cx),
@@ -509,7 +572,7 @@ impl RuqokuApp {
     /// Window close request: refused until the writes are flushed, after
     /// which the window closes itself.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.workspace().is_none() || self.discard_ok {
+        if self.task.is_none() && (self.workspace().is_none() || self.discard_ok) {
             return true;
         }
         self.flush_then(|_, window, _| window.remove_window(), window, cx);
@@ -654,7 +717,12 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(self.closing, Some(Closing::BackingUp)) {
+        let progress = match self.task {
+            Some(ProjectTask::Converting { .. }) => Some("open.converting"),
+            Some(ProjectTask::BackingUp) => Some("backup.working"),
+            _ => None,
+        };
+        if let Some(message) = progress {
             let c = theme::chrome(cx);
             return div()
                 .track_focus(&self.focus)
@@ -665,7 +733,7 @@ impl Render for RuqokuApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(cx.t("backup.working"));
+                .child(cx.t(message));
         }
         let (screen, content) = match (&self.guide, &self.settings, &self.screen) {
             (Some(g), _, _) => (g.entity_id(), g.clone().into_any_element()),
@@ -1277,6 +1345,46 @@ mod tests {
         });
         cx.run_until_parked();
         (window, source.directory(&folder))
+    }
+
+    #[gpui_kit::test]
+    fn closing_while_converting_waits_for_the_verified_backup_and_the_new_index(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let legacy = root.join(LEGACY_MANIFEST);
+        ruqoku_core::fsx::write_atomic(
+            &legacy,
+            br#"format = 1
+id = "old"
+title = "Novel"
+[roots]
+manuscript = "manuscript"
+research = "research"
+trash = "trash"
+"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install_interface_font(cx);
+            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
+            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+            keymap::install_defaults(cx);
+        });
+        let window = cx.open_window(size(px(1000.), px(800.)), |w, cx| RuqokuApp::new(None, w, cx));
+        window
+            .update(cx, |app, w, cx| {
+                app.open_path(&legacy, false, w, cx);
+                assert!(matches!(app.task, Some(ProjectTask::Converting { then: None })));
+                assert!(!app.should_close(w, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert!(root.join(".ruqoku/before-conversion.zip").is_file());
+        assert!(root.join(ruqoku_core::project::MANIFEST).is_file());
+        assert!(!legacy.exists());
+        assert!(Project::open(root, false, Lang::En).is_ok(), "the worker released the project lock");
     }
 
     #[gpui_kit::test]

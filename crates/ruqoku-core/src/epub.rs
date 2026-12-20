@@ -135,7 +135,7 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
         r#"<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="ja">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-<dc:identifier id="book-id">{}</dc:identifier>
+<dc:identifier id="book-id">ruqoku:{}</dc:identifier>
 <dc:title>{title}</dc:title>{creator}
 <dc:language>ja</dc:language>
 <meta property="dcterms:modified">{}</meta>
@@ -147,7 +147,7 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
 </manifest>
 <spine page-progression-direction="rtl">{spine}</spine>
 </package>"#,
-        ulid::Ulid::new(),
+        crate::timestamp::file_stamp(),
         Timestamp::now(),
     )?;
     Ok(zip.finish()?.into_inner())

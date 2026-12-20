@@ -12,7 +12,7 @@ use super::{ItemId, ItemKind, NewImage, Outcome, Place, Project, StoreError, Web
 use crate::fsx;
 use crate::journal::Operation;
 use crate::pdf::{self, PdfError};
-use crate::save_queue::{Content, Folder, SaveQueue};
+use crate::save_queue::{Content, SaveQueue};
 use crate::web;
 
 pub struct NewPdf {
@@ -46,6 +46,7 @@ pub enum NewReference {
 
 #[derive(Clone, Debug)]
 pub struct PdfSource {
+    root: PathBuf,
     path: PathBuf,
     queue: Weak<SaveQueue>,
 }
@@ -56,15 +57,19 @@ impl PdfSource {
     /// The file given to the system viewer. Never follow a link in a
     /// project, even if the file was replaced while the pane was open.
     pub fn saved_path(&self) -> Result<&Path, PdfError> {
-        self.metadata()?;
+        self.metadata_at(&self.path)?;
         Ok(&self.path)
     }
 
     fn metadata(&self) -> Result<fs::Metadata, PdfError> {
-        if self.path.ancestors().take(3).any(fsx::is_redirection) {
+        self.metadata_at(&super::read_path(&self.queue, &self.path))
+    }
+
+    fn metadata_at(&self, path: &Path) -> Result<fs::Metadata, PdfError> {
+        if fsx::redirected_in(&self.root, path) {
             return Err(PdfError::Redirected);
         }
-        let meta = fs::metadata(&self.path).map_err(|_| PdfError::Missing)?;
+        let meta = fs::metadata(path).map_err(|_| PdfError::Missing)?;
         if !meta.is_file() {
             return Err(PdfError::Missing);
         }
@@ -85,7 +90,11 @@ impl PdfSource {
     pub fn open(&self) -> Result<pdf::Document, PdfError> {
         let bytes = match self.pending()? {
             Some(bytes) => bytes,
-            None => read_pdf(self.saved_path()?)?,
+            None => {
+                let path = super::read_path(&self.queue, &self.path);
+                self.metadata_at(&path)?;
+                read_pdf(&path)?
+            }
         };
         pdf::Document::open(bytes)
     }
@@ -94,7 +103,8 @@ impl PdfSource {
 impl Project {
     pub fn pdf_source(&self, id: &ItemId) -> Option<PdfSource> {
         (self.item(id)?.kind == ItemKind::Pdf).then(|| PdfSource {
-            path: self.item_dir(id).join(PdfSource::FILE_NAME),
+            root: self.root.clone(),
+            path: self.item_path(id),
             queue: Arc::downgrade(&self.queue),
         })
     }
@@ -120,20 +130,18 @@ impl Project {
             Ok(ids)
         })?;
         let mut op = Operation::journaled(&self.root, "add_references");
-        for (id, _) in &changed.items {
-            self.item_steps(&mut op, id);
-        }
+        self.tree_steps(&mut op, &changed, &[]);
         for (id, file) in ids.iter().zip(files) {
             let (path, bytes) = match file {
                 NewReference::Image(image) => {
-                    let Some((name, bytes)) = image.into_asset() else { continue };
-                    (self.item_dir(id).join(name.as_str()), Arc::new(bytes))
+                    let Some((_, bytes)) = image.into_asset() else { continue };
+                    (self.item_path(id), Arc::new(bytes))
                 }
-                NewReference::Pdf(pdf) => (self.item_dir(id).join(PdfSource::FILE_NAME), pdf.bytes),
+                NewReference::Pdf(pdf) => (self.item_path(id), pdf.bytes),
             };
-            op.write(path, Folder::Item { create: false }, Content::Bytes(bytes));
+            op.create_file(path, Content::Bytes(bytes));
         }
-        self.queue.run_op(op);
+        self.commit_tree(op);
         let subject = ids.first().cloned();
         self.record(subject.clone(), changed);
         Ok(Outcome { subject, items: ids, texts: Vec::new() })
@@ -267,7 +275,7 @@ mod tests {
             .map(|i| {
                 let path = dir.path().join(format!("{i}.pdf"));
                 fsx::write_atomic(&path, &bytes).unwrap();
-                PageSource::Pdf(PdfSource { path, queue: Weak::new() })
+                PageSource::Pdf(PdfSource { root: dir.path().to_owned(), path, queue: Weak::new() })
             })
             .collect();
         let first: Vec<_> = pages.iter().map(|page| cache.read(page).unwrap()).collect();

@@ -7,97 +7,82 @@ A Ruqoku project is a folder of ordinary files. The text is UTF-8 and opens in a
 
 ## What a project folder holds
 
-This is the folder of the sample project, **鷺坂の白地図**, with one item shown:
+The folders and documents in the tree are the folders and files you see on disk. Here is the sample project, **鷺坂の白地図**:
 
 ```
 鷺坂の白地図/
-├── project.ruqoku
-├── collections.toml
+├── project.toml
+├── 原稿/
+│   └── 十一月の測量/
+│       ├── 赤鉛筆の印.txt
+│       ├── 蔦の奥.txt
+│       └── 四番地の灯.txt
+├── 登場人物と舞台/
+│   ├── 三宅.txt
+│   ├── 園部.txt
+│   ├── 笠井.txt
+│   └── 鷺坂.txt
+├── 資料/
+│   └── 鷺坂の調査メモ.txt
+├── ごみ箱/
 ├── .gitignore
-├── items/
-│   └── 01JCG8M3E7A4QX2T9K5W6B8RZD/
-│       ├── item.toml
-│       ├── text.txt
-│       ├── synopsis.txt
-│       ├── notes.txt
-│       └── snapshots/
-├── history/
-│   └── 2026-12.jsonl
 └── .ruqoku/
+    └── data/
+        └── attachments/
 ```
 
-| File or folder | What it holds |
-|---|---|
-| `project.ruqoku` | The project settings: title, author, default writing mode, editor palettes and backdrop, where names get their ruby, posting and export choices, targets, labels, statuses, keywords and custom fields. It also names the items that are **Manuscript**, **Research** and **Trash**. A folder is a Ruqoku project when it holds this file. |
-| `collections.toml` | Your collections. |
-| `.gitignore` | One line, `.ruqoku/`, so that git leaves out the hidden folder. |
-| `items/` | One folder for each item in the tree. |
-| `history/` | The writing history, one file per month. Its lines record your writing sessions day by day. |
-| `.ruqoku/` | Working files for the computer the project is open on. See below. |
+Choose **File > Open project** (**Ctrl+O**) and select the folder or `project.toml`. You can also use **Open with** in your file manager to open that file in Ruqoku. Your prose lives in the `.txt` files, not in the project index. Right-click an item and choose **Show in file manager** to go straight to it.
 
-The folder takes its name from the title you gave when you created the project. Characters that file systems refuse, such as `/` and `?`, become `_`. Changing the title later in the project settings doesn't rename the folder. You can rename or move the folder yourself while the project is closed.
+**Opening an older project:** Close it on any other computer and copy the entire folder somewhere safe. Open the folder or its old `project.ruqoku` file. On the first normal open, Ruqoku makes and verifies a ZIP of the files it will change, then converts the project automatically. Settings, collections and item information go into `project.toml`. Older versions of Ruqoku cannot open the converted project.
 
-To open a project, choose its folder or its `project.ruqoku` file with **File > Open project** (**Ctrl+O**). `project.ruqoku` holds settings only. Your story is in `items/`.
+Large projects can take a while. If you close the window while it says **Backing up and converting the project…**, Ruqoku finishes the conversion before closing.
 
-## Each item's folder
+If conversion stops partway through, leave `.ruqoku/` in place and reopen the same folder. Ruqoku rolls back an unfinished preparation or finishes the moves it already committed. To get the original files back separately, extract `.ruqoku/before-conversion.zip` into **another empty folder**, not over the project.
 
-Every item in the tree has a folder in `items/`: documents, folders, pictures, PDFs, web pages, and **Manuscript**, **Research** and **Trash** themselves. The folder's name is the item's ID, 26 letters and digits that never change. Renaming or moving items changes their `item.toml` files, not the names or locations of their folders. To find an item's folder, right-click the item in the tree and choose **Show in file manager**.
+## Names and folders
 
-| File | What it holds |
-|---|---|
-| `item.toml` | The title, the kind of item, its place in the tree, its icon, its label, status, keywords and custom fields, its target, whether it is included in export, its card positions, whether a folder recognises names or shows character portraits, a name page's reading and aliases, and where it came from while it is in the trash. |
-| `text.txt` | The body of a document or a folder. |
-| `synopsis.txt` | The synopsis, as plain text. |
-| `notes.txt` | The notes, as plain text. A web page keeps your notes here too. |
-| `comments.toml` | The document's [notes and illustrations](../writing/): revision notes, foreshadowing, links and picture placements, each with its position, quote, text and timestamp. |
-| `snapshots/` | Snapshots. For each one, `<ID>.txt` holds the text and `<ID>.toml` its title, time, kind and character count. |
-| `asset.png`, `asset.jpg` or another picture file | A picture copied into the project with **File > Import image…**. |
-| `asset.pdf` | The original bytes of a PDF copied into the project with **File > Import PDF…**. |
-| `page.html` and `assets/` | A web page saved for reading offline, and its pictures. |
+- Rename or move a chapter in the tree and its folder and contents follow. Moving an item to **Trash** moves its file into `ごみ箱/`. Reordering siblings changes their order in the index, not the sort order in your file manager.
+- A document is a text file. If you add children to it, it becomes a folder and its own text moves to `本文.txt` inside. Moving its last child out turns it back into a file. A folder with its own text also uses `本文.txt`.
+- Ruqoku keeps Japanese names and spaces. It replaces characters such as `/` and `?` with `_`, shortens very long names, and distinguishes duplicates with ` (2)`, ` (3)` and so on. The tree still shows your original titles.
+- Pictures and PDFs copied into the project have their own filenames. A `.link` file points to a linked picture on your computer; the picture itself isn't copied. A `.url` file holds a web address.
+- The project folder takes its name from the title you gave at creation. Changing the title in project settings doesn't rename that outer folder. Move or rename it yourself with the project closed.
 
-An empty synopsis or empty notes have no file. A linked picture isn't copied. Its `item.toml` records the full path of the picture on your computer.
+## The project index
 
-In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Memo pictures, the cover and the regular editor's backdrop share the project's `memo-images/` folder. Keep this folder with the project. Removing a picture from a memo or changing the backdrop leaves the copy in place because it may still be in use.
-
-An `item.toml` for one of the sample's scenes looks like this:
+`project.toml` holds project settings, labels, statuses, keywords, custom fields, targets, collections and tree order. Each `[[items]]` entry records a path relative to the project folder and a stable key. For example, here are some fields from the sample:
 
 ```toml
-id = "01JCG8M3E7A4QX2T9K5W6B8RZD"
+[[items]]
+id = "scene-1-mark"
 kind = "text"
 title = "赤鉛筆の印"
-parent = "01JCG8M1P2RRRRRRRRRRRRRRRR"
-order = "V"
-created = 2026-12-01T09:30:15Z
-include_in_export = true
-status = "st-01"
-indent_assist = "default"
-
-[target]
-chars = 600
+path = "原稿/十一月の測量/赤鉛筆の印.txt"
+parent = "chapter-1"
+order = "F"
 ```
 
-`kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item under its parent. After you reorder the top-level folders, their `root_position` values give their order. The Web novel template's extra folders keep their roles in `root_role`, independently of their names and positions. Labels, statuses and keywords are stored as IDs that `project.ruqoku` defines, so renaming a label never touches an item's file.
+`id` is how collections, notes and card links refer to a document even when you change its title or move it. Don't change these keys by hand. `kind` is `root`, `folder`, `text`, `image`, `pdf` or `webpage`. `parent` and `order` place the item in the tree. The Web novel template's extra folders keep their roles in `root_role`, independently of their names and positions.
 
-A folder marked to recognise names has `recognise_names = true`. A name page keeps its names in a `[names]` table:
+A folder marked to recognise names has `recognise_names = true`. A name page keeps its names in a `[items.names]` table:
 
 ```toml
-[names]
+[items.names]
 reading = "てんこうせい"
 ruby = true
 aliases = [{ text = "彼女", reading = "かのじょ", ruby = true }]
 ```
 
-`reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `ruby = true`, for the title or an alias, writes the reading as ruby over that name. `off = true` stops the page's names being recognised. A page with none of these has no `[names]` table. See [Names](../names/).
+`reading` is how the title reads. Each alias has its `text` and, when it has one, its `reading`. `ruby = true`, for the title or an alias, writes the reading as ruby over that name. `off = true` stops the page's names being recognised. A page with none of these has no `[items.names]` table. See [Names](../names/).
 
-`project.ruqoku` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
+`project.toml` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
 
-The `[editor]` table in `project.ruqoku` holds the project's palette choices, backdrop and paper opacity. A theme without a saved palette follows the application's [Editor settings](../settings/).
+The `[editor]` table in `project.toml` holds the project's palette choices, backdrop and paper opacity. A theme without a saved palette follows the application's [Editor settings](../settings/).
 
 `comments.toml` keeps each note in a `[[comments]]` table. Here a phrase is linked to a foreshadowing note in another document:
 
 ```toml
 [[comments]]
-id = "01JF0000000000000000000003"
+id = "note-2026-12-15_15-00-00.000000Z"
 start_para = 0
 start_off = 0
 end_para = 0
@@ -106,8 +91,8 @@ quote = "鍵を回す"
 body = ""
 created = "2026-12-15T15:00:00Z"
 kind = "link"
-target = "01JCG8M3E7A4QX2T9K5W6B8RZD"
-target_note = "01JF0000000000000000000001"
+target = "scene-1-mark"
+target_note = "note-2026-12-15_14-30-00.000000Z"
 ```
 
 | Key | What it holds |
@@ -124,11 +109,11 @@ target_note = "01JF0000000000000000000001"
 
 A file written before notes had kinds reads as revision notes. A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.
 
-## The notation in text.txt
+## Text notation
 
-`text.txt` holds the body as plain text, one paragraph to a line. The full-width space that indents a paragraph is part of its line. Ruby and emphasis are written in brackets:
+A file such as `赤鉛筆の印.txt` holds the body as plain text, one paragraph to a line. The full-width space that indents a paragraph is part of its line. Ruby and emphasis are written in brackets:
 
-| In the editor | In `text.txt` |
+| In the editor | In the file |
 |---|---|
 | 鷺坂 with the reading さぎさか | `｜鷺坂《さぎさか》` |
 | The standard emphasis dots on 余白 | `《《余白》》` |
@@ -141,52 +126,47 @@ When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby 
 
 ## Line endings and encoding
 
-- Ruqoku writes UTF-8 without a byte-order mark, with line feeds on every system. A `text.txt` with text ends with a line feed.
+- Ruqoku writes UTF-8 without a byte-order mark, with line feeds on every system. A document with text ends with a line feed.
 - It also reads Windows and old Mac line endings and a byte-order mark. The next save of that file writes line feeds.
-- A `text.txt` that isn't valid UTF-8, such as one saved in Shift_JIS, opens read-only. Bytes that can't be read show as �, and the pane's header shows **Read-only**. Click **Read-only** to see **Rewrite as UTF-8**, which saves the text as it is shown, placeholder characters included, and makes the document editable.
+- A text file that isn't valid UTF-8, such as one saved in Shift_JIS, opens read-only. Bytes that can't be read show as �, and the pane's header shows **Read-only**. Click **Read-only** to see **Rewrite as UTF-8**, which saves the text as it is shown, placeholder characters included, and makes the document editable.
 
 Don't rewrite a Shift_JIS file this way, because the placeholder characters replace your text. Convert it to UTF-8 in another program first, or bring it in with **File > Import text files…**, which reads UTF-8, UTF-16 and Shift_JIS. See [Importing text](../import/).
 
-## Hidden working files
+## What to keep in .ruqoku
 
-`.ruqoku/` belongs to the computer the project is open on.
+**Keep `.ruqoku/data/` with your project.** The hidden folder holds both project material and temporary working files. Don't exclude the whole folder from backups or delete it to reset your layout.
 
-| File or folder | What it holds |
+| Inside `.ruqoku/` | What it holds |
 |---|---|
-| `workspace.json` | The window's size, the panes and what they show, the caret in each document, the folders open in the tree, the inspector, and the last import and export settings. |
-| `lock` | Present while the project is open. See [Saving and recovery](../saving/). |
-| `journal/` | A record of an operation that changes several files, while it runs. |
-| `recovery/` | Text written when Ruqoku stopped unexpectedly, until you use or discard it. |
-| `cache/thumbnails/` | Small copies of pictures for cards. |
+| `data/attachments/<key>/` | An item's `synopsis.txt`, `notes.txt`, `comments.toml`, snapshots and offline web pages (`page.html` and `assets/`). The key is the item's `id` in `project.toml`. Empty notes and synopses have no file. |
+| `data/memo-images/` | Pictures used in memos, the cover and the editor backdrop. |
+| `data/history/` | One writing history file per month. |
+| `before-conversion.zip` | Original files from an older project, saved before conversion. If the name was taken, look for a numbered copy such as `before-conversion (2).zip`. This local copy isn't included in scheduled backups. |
+| `workspace.json` | The window, panes, carets, expanded folders, inspector and last import and export settings. |
+| `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
+| `files.json`, `backup-key` and `cache/` | Local file information for detecting renames, the previous backup association after conversion, and thumbnails. |
 
-While Ruqoku saves a file, a temporary file whose name starts with a dot and ends in `.tmp` or `.next` appears beside it for a moment. Ruqoku removes any left over when it opens the project.
-
-Don't edit these files. You can leave `.ruqoku/` out of backups and syncing. Deleting it while the project is closed resets the window's layout. Don't delete it after a crash before you have opened the project again, because it may hold unsaved text or an unfinished operation.
+In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Each snapshot has two files in `snapshots/` with the same timestamp: a `.txt` for the text and a `.toml` for its title, time, kind and character count.
 
 ## Back up, sync and version control
 
-- **Automatic ZIP backups** include `project.ruqoku`, `collections.toml`, `.gitignore`, `items/`, `history/` and `memo-images/` when present. They omit temporary files, `.ruqoku/`, Git history and other files at the top level. See [Saving and recovery](../saving/). To make a manual copy, close the project and copy the whole folder, hidden files included.
-- **In a synced folder**, the lock travels with the project, so another computer sees the project as open while it is open here. Close the project on one computer and let the sync finish before you open it on another.
-- **Under git**, the `.gitignore` that Ruqoku creates already leaves out `.ruqoku/`. Each item is its own folder of plain text, so a change shows up in only the files it touches. Ruqoku waits until git has finished before it reads the changed files.
+- **Automatic ZIP backups** include `project.toml`, the tree folders, `.ruqoku/data/` and `.gitignore` when present. They omit temporary files, local window state, Git history and unrelated files at the top level. To make a manual copy, close the project and copy the whole folder, including hidden files.
+- **Sync** the visible folders, `project.toml` and `.ruqoku/data/` together. Close the project and let syncing finish before opening it on another computer.
+- **Git:** The supplied `.gitignore` leaves out local state but keeps `.ruqoku/data/`. If you have your own ignore rules, check that this folder is included. Ruqoku waits for Git to finish before reloading changes.
 
-An item's modified time comes from the times of its `item.toml`, `text.txt`, `synopsis.txt` and `notes.txt`. A copy, a sync or a checkout that doesn't keep file times makes every item look freshly edited. That changes **Modified** in the inspector and the outline, the **Recently edited** collection, and collection rules that use dates.
+The inspector, outline and collections use the item's own modification time and the times of its body, synopsis and notes. Copying files without preserving timestamps may make them look recently edited.
 
 ## Edit files by hand
 
-You can change a project's files with other programs, even while the project is open. Ruqoku reads the change once the folder has been quiet for a second.
+You can edit the UTF-8 files in another editor. Ruqoku checks for changes after a second of quiet, and again when you open the project. If both editors changed the same text, you choose which version to keep.
 
-| What you change | What Ruqoku does |
-|---|---|
-| `text.txt`, `synopsis.txt` or `notes.txt` | It shows the new text. If you had unsaved changes to the same text, you choose which version to keep. See [Saving and recovery](../saving/). |
-| A value in `item.toml`, such as `title` | It shows the change. It keeps keys it doesn't know when it rewrites the file. If the file can't be read, the item moves to **Recovered**. |
-| `project.ruqoku` | It reloads the settings. A version it can't read is ignored while the project is open, and the project doesn't open next time. |
-| `collections.toml` | It reloads the collections. A version it can't read is ignored while the project is open. When you next open the project, it starts with no collections and shows a notice. |
-| A folder you add to `items/` | It takes the folder for an item. Without a readable `item.toml`, the folder is reported and appears in **Recovered**. Use **File > Import text files…** to bring in text instead. |
-| A copy of an item's folder | The copy appears beside the original, with a notice that its ID didn't match its folder. Use **Duplicate** in the tree instead. |
-| An item's folder that you delete | The item leaves the tree, with its snapshots. |
-| Anything in `.ruqoku/` | Don't. |
+New folders and `.txt` files inside the tree appear automatically. PDFs and supported pictures outside **Manuscript** can also appear this way. A folder containing only unrelated files, such as `references.md`, stays outside the tree, as do files next to `project.toml`. Ruqoku skips inaccessible folders and does not follow symbolic links or junctions.
 
-Ruqoku leaves alone the files and folders it doesn't know in the project folder, such as a README or a `.git` folder. It never reads or writes through a symbolic link or a junction inside `items/`.
+If a document or folder disappears during a sync, it leaves the tree but keeps its entry in `project.toml` with `missing = true`. Return it to the same place to get its notes, snapshots, order and collection memberships back, even if you've closed the project in the meantime. A missing entry is not a backup of the text.
+
+For moves and renames, prefer the tree. Ruqoku can recognise a file moved on the same computer, but a copy followed by deletion or a sync to another device may look like a new file. Use **Duplicate** to copy an item with its metadata. Deleting a text file in the file manager bypasses **Trash**.
+
+A change to `project.toml` reloads the project settings and tree. If it is malformed, Ruqoku keeps the open version in memory. Fix the file before reopening. Leave hidden working files and temporary files ending in `.tmp` or `.next` alone.
 
 ## Where settings live
 

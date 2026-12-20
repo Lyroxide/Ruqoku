@@ -133,8 +133,8 @@ impl ImageSource {
         if let Some(bytes) = self.pending() {
             return Ok(bytes);
         }
-        self.metadata()?;
-        read_picture(&self.path)
+        let (path, _) = self.saved()?;
+        read_picture(&path)
     }
 
     /// A PNG thumbnail of the picture whose longer side is at most `max_side`
@@ -150,7 +150,7 @@ impl ImageSource {
         let version = match &pending {
             Some(bytes) => version_key(bytes.len() as u64, None),
             None => {
-                let meta = self.metadata()?;
+                let (_, meta) = self.saved()?;
                 version_key(meta.len(), meta.modified().ok())
             }
         };
@@ -175,18 +175,19 @@ impl ImageSource {
         self.queue.upgrade()?.pending(&self.path)?.recoverable()
     }
 
-    fn metadata(&self) -> Result<fs::Metadata, ImageError> {
-        if !self.linked && (fsx::is_redirection(&self.dir) || fsx::is_redirection(&self.path)) {
+    fn saved(&self) -> Result<(PathBuf, fs::Metadata), ImageError> {
+        let path = if self.linked { self.path.clone() } else { super::read_path(&self.queue, &self.path) };
+        if !self.linked && fsx::redirected_in(&self.dir, &path) {
             return Err(ImageError::Redirected);
         }
-        let meta = fs::metadata(&self.path).map_err(|_| ImageError::Missing)?;
+        let meta = fs::metadata(&path).map_err(|_| ImageError::Missing)?;
         if !meta.is_file() {
             return Err(ImageError::Missing);
         }
         if meta.len() > MAX_FILE_BYTES {
             return Err(ImageError::TooLarge { bytes: meta.len() });
         }
-        Ok(meta)
+        Ok((path, meta))
     }
 
     fn remove_thumbnails_but(&self, version: &str) {
@@ -231,7 +232,7 @@ fn is_thumbnail(path: &Path, max_side: u32) -> bool {
 
 /// The version a thumbnail file of item `id` was made from, when `name` is
 /// one: `<id>-<version>-<side>.png`.
-fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
+pub(super) fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
     let rest = name.strip_suffix(".png")?.strip_prefix(id.as_str())?.strip_prefix('-')?;
     let (version, side) = rest.split_once('-')?;
     let hex = version.len() == 16 && version.bytes().all(|b| b.is_ascii_hexdigit());
@@ -245,17 +246,17 @@ impl Project {
         let Source::Copy { bytes, format } = image.source else { return Err(ImageError::Unsupported) };
         let name = AssetName::parse(&format!("{}.{}", blake3::hash(&bytes), format.extension()))
             .ok_or(ImageError::Unsupported)?;
-        let path = self.root.join("memo-images").join(name.as_str());
-        self.queue.write_now(&path, Folder::InItem, bytes);
+        let path = self.root.join(super::DATA).join("memo-images").join(name.as_str());
+        self.queue.write_now(&path, Folder::Item { create: true }, bytes);
         Ok(name)
     }
 
     pub fn memo_image(&self, name: &AssetName) -> ImageSource {
-        let dir = self.root.join("memo-images");
+        let dir = self.root.join(if self.legacy { "memo-images" } else { ".ruqoku/data/memo-images" });
         ImageSource {
             path: dir.join(name.as_str()),
             linked: false,
-            dir,
+            dir: self.root.clone(),
             thumbnails: self.root.join(".ruqoku").join("cache").join("thumbnails"),
             id: ItemId::parse(name.as_str()).expect("an asset name is a plain component"),
             queue: Arc::downgrade(&self.queue),
@@ -263,10 +264,9 @@ impl Project {
     }
 
     /// Adds pictures as image items at `place`, in order, as one
-    /// command written as one operation: each copied picture is written to
-    /// its item's folder in the same operation as its `item.toml`, so that a
-    /// crash leaves both or neither. A linked picture writes no file
-    /// of its own. Undo moves the new items to the trash. The outcome lists
+    /// command. Each picture or link is written with its project index
+    /// entry, so that a crash leaves both or neither.
+    /// Undo moves the new items to the trash. The outcome lists
     /// them; its subject is the first. Pictures do not belong in the
     /// Manuscript.
     pub fn add_images(&mut self, images: Vec<NewImage>, place: Place) -> Result<Outcome, StoreError> {
@@ -292,9 +292,9 @@ impl Project {
     /// Where an image item's picture is read from; none for another kind of
     /// item, or an image item whose reference cannot be used.
     pub fn image_source(&self, id: &ItemId) -> Option<ImageSource> {
-        let dir = self.item_dir(id);
+        let dir = self.root.clone();
         let (path, linked) = match self.items.get(id)?.image.as_ref()? {
-            ImageRef::File(name) => (dir.join(name.as_str()), false),
+            ImageRef::File(_) => (self.item_path(id), false),
             ImageRef::Link(path) => (path.clone(), true),
         };
         Some(ImageSource {

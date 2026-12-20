@@ -20,7 +20,7 @@ use crate::targets::{DualCount, DualUnsigned, Weekday, WeekdaySet};
 use crate::timestamp::{self, Day, Timestamp};
 
 /// The project folder holding one history file per month.
-pub const DIR: &str = "history";
+pub const DIR: &str = ".ruqoku/data/history";
 
 /// One line of a history file: the part of one session within one history
 /// day. Figures are `[excluding, including whitespace]`.
@@ -71,7 +71,7 @@ pub fn append(root: &Path, segment: &Segment) -> Result<(), WriteError> {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = root.join(DIR);
     let path = dir.join(file_name(segment.day));
-    if fsx::is_redirection(&dir) || fsx::is_redirection(&path) {
+    if fsx::redirected_in(root, &path) {
         return Err(WriteError::Redirected);
     }
     fsx::create_dir_durable(&dir)?;
@@ -111,7 +111,7 @@ fn complete_len(file: &mut File) -> io::Result<u64> {
 /// and logged. A history folder or file that is a link is not read.
 pub fn read(root: &Path) -> Vec<Segment> {
     let dir = root.join(DIR);
-    if fsx::is_redirection(&dir) {
+    if fsx::redirected_in(root, &dir) {
         return Vec::new();
     }
     let mut files: Vec<_> = match fs::read_dir(&dir) {
@@ -563,9 +563,10 @@ mod tests {
         let s = seg("s1", "2026-11-11", 5, 5, None);
 
         let linked_folder = tempfile::TempDir::new().unwrap();
+        fs::create_dir_all(linked_folder.path().join(crate::project::DATA)).unwrap();
         symlink(outside.path(), linked_folder.path().join(DIR)).unwrap();
         let linked_file = tempfile::TempDir::new().unwrap();
-        fs::create_dir(linked_file.path().join(DIR)).unwrap();
+        fs::create_dir_all(linked_file.path().join(DIR)).unwrap();
         symlink(outside.path().join("2026-11.jsonl"), linked_file.path().join(DIR).join("2026-11.jsonl")).unwrap();
         for root in [linked_folder.path(), linked_file.path()] {
             assert_eq!(append(root, &s), Err(WriteError::Redirected));

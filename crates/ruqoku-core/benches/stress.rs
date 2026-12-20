@@ -58,7 +58,7 @@ fn stress_project_path() -> PathBuf {
 
 fn main() -> ExitCode {
     let root = stress_project_path();
-    if !root.join("project.ruqoku").is_file() {
+    if !root.join(ruqoku_core::project::MANIFEST).is_file() {
         println!(
             "stress project missing at {} — run `scripts/stress-project.py` first",
             root.display()
@@ -83,9 +83,9 @@ fn main() -> ExitCode {
     // Locate mega_doc_a and mega_doc_c (or largest text items).
     let id_a = ItemId::parse("mega_doc_a").unwrap();
     let id_c = ItemId::parse("mega_doc_c").unwrap();
-    let path_a = root.join("items").join(id_a.as_str()).join("text.txt");
+    let path_a = project.text_path(&id_a);
     let raw_a = std::fs::read_to_string(&path_a).expect("read mega_doc_a");
-    let path_c = root.join("items").join(id_c.as_str()).join("text.txt");
+    let path_c = project.text_path(&id_c);
     let raw_c = std::fs::read_to_string(&path_c).expect("read mega_doc_c");
 
     // 2. notation::read_document on 3.1M-char doc & 1.2M-char high-ruby doc

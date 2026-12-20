@@ -1,6 +1,0 @@
-[[collection]]
-id = "col-01"
-name = "未完成"
-type = "rules"
-match = "all"
-rules = [{ field = "status", op = "is_not", value = "st-04" }, { field = "location", op = "inside", value = "manuscript" }]

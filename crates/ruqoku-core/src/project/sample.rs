@@ -1,7 +1,7 @@
 //! The bundled sample project in `assets/sample/`, copied into a fresh,
 //! editable folder when the writer creates a sample.
 
-use super::{Item, ItemId, ItemKind, MANIFEST, WritingMode};
+use super::{ItemKind, MANIFEST, WritingMode};
 use crate::timestamp::Timestamp;
 use crate::{fsx, util};
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ fn summary() -> &'static Summary {
     CACHE.get_or_init(read_summary)
 }
 
-/// The sample project's title from `assets/sample/project.ruqoku`.
+/// The sample project's title from `assets/sample/project.toml`.
 pub fn title() -> &'static str {
     &summary().title
 }
@@ -38,7 +38,7 @@ fn embedded_file(rel: &str) -> Option<&'static [u8]> {
 }
 
 fn read_summary() -> Summary {
-    let manifest_bytes = embedded_file(MANIFEST).expect("assets/sample/project.ruqoku must be embedded");
+    let manifest_bytes = embedded_file(MANIFEST).expect("assets/sample/project.toml must be embedded");
     let manifest_str = std::str::from_utf8(manifest_bytes).expect("sample manifest is UTF-8");
     let doc = DocumentMut::from_str(manifest_str).expect("sample manifest is valid TOML");
     let title = doc.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -49,28 +49,17 @@ fn read_summary() -> Summary {
         .unwrap_or_default();
 
     let mut children: HashMap<String, Vec<(String, String, ItemKind)>> = HashMap::new();
-    for &(rel, bytes) in SAMPLE_FILES {
-        let Some(rest) = rel.strip_prefix("items/") else { continue };
-        let Some((id, file)) = rest.split_once('/') else { continue };
-        if file != "item.toml" {
-            continue;
-        }
-        let Ok(src) = std::str::from_utf8(bytes) else { continue };
-        let Some(item_id) = ItemId::parse(id) else { continue };
-        let Ok(item) = Item::from_toml(item_id, src) else { continue };
+    let index = super::storage::parse(Path::new(""), manifest_bytes, crate::i18n::Lang::Ja).expect("valid sample");
+    for item in index.items.into_values() {
         if let Some(parent) = item.parent {
-            children.entry(parent.as_str().to_string()).or_default().push((
-                item.order,
-                id.to_string(),
-                item.kind,
-            ));
+            children.entry(parent.to_string()).or_default().push((item.order, item.id.to_string(), item.kind));
         }
     }
     for list in children.values_mut() {
         list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     }
     let synopsis = first_text_id(manuscript, &children)
-        .and_then(|id| embedded_file(&format!("items/{id}/synopsis.txt")))
+        .and_then(|id| embedded_file(&format!(".ruqoku/data/attachments/{id}/synopsis.txt")))
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -104,14 +93,17 @@ pub(super) fn create(dir: &Path, title: &str, mode: WritingMode) -> io::Result<(
         }
         fsx::write_atomic(&dest, bytes)?;
     }
-    fsx::write_atomic(&dir.join(".gitignore"), b".ruqoku/\n")?;
+    fsx::write_atomic(&dir.join(".gitignore"), super::storage::IGNORE.as_bytes())?;
 
     let raw = manifest_bytes
         .and_then(|b| std::str::from_utf8(b).ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing embedded sample manifest"))?;
-    let mut doc = DocumentMut::from_str(raw)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    doc["id"] = value(ulid::Ulid::new().to_string());
+    let mut doc = DocumentMut::from_str(raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let index = super::storage::parse(dir, raw.as_bytes(), crate::i18n::Lang::Ja).map_err(io::Error::other)?;
+    for loc in index.files.values().filter(|loc| loc.directory) {
+        fsx::create_dir_durable(&loc.path)?;
+    }
+    doc["id"] = value(super::naming::project_id(title));
     doc["title"] = value(title);
     doc["created"] = Timestamp::now().to_toml();
     if !doc.contains_table("writing") {

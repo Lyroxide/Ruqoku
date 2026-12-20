@@ -27,6 +27,8 @@ pub enum ManifestError {
     MissingRoot(&'static str),
     #[error("the {0} root is not a valid item ID")]
     InvalidRoot(&'static str),
+    #[error("invalid project tree: {0}")]
+    InvalidTree(String),
 }
 
 /// A label. Items refer to it by `id`, so a rename touches no item file.
@@ -202,6 +204,10 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    pub(super) fn from_older_template(&self) -> bool {
+        self.toml.get("format").and_then(|v| v.as_integer()) == Some(1)
+    }
+
     pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
         const LABELS: [(&str, &str); 6] = [
             ("label.red", "#B8464E"),
@@ -216,7 +222,7 @@ impl Manifest {
         Manifest {
             toml: DocumentMut::new(),
             templates: Vec::new(),
-            id: util::new_ulid(),
+            id: super::naming::project_id(title),
             title: title.to_string(),
             author: String::new(),
             cover: None,
@@ -352,6 +358,10 @@ impl Manifest {
     }
 
     pub(super) fn to_toml(&self) -> String {
+        self.to_document().to_string()
+    }
+
+    pub(super) fn to_document(&self) -> DocumentMut {
         let mut d = self.toml.clone();
         super::templates::write_templates(&self.templates, &mut d);
         d["format"] = value(FORMAT);
@@ -408,11 +418,17 @@ impl Manifest {
         d["roots"]["manuscript"] = value(self.manuscript.as_str());
         d["roots"]["research"] = value(self.research.as_str());
         d["roots"]["trash"] = value(self.trash.as_str());
-        d.to_string()
+        d
     }
 
     pub(super) fn from_toml(s: &str, lang: Lang) -> Result<Manifest, ManifestError> {
-        let d = DocumentMut::from_str(s)?;
+        Self::from_document(DocumentMut::from_str(s)?, lang)
+    }
+
+    pub(super) fn from_document(mut d: DocumentMut, lang: Lang) -> Result<Manifest, ManifestError> {
+        d.remove("items");
+        d.remove("collection");
+        d.remove("next_item");
         let format = d.get("format").and_then(|v| v.as_integer()).ok_or(ManifestError::MissingFormat)?;
         if format > FORMAT {
             let by = d.get("app_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
@@ -426,7 +442,7 @@ impl Manifest {
         };
         let row = |t: &Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         Ok(Manifest {
-            id: s_of(d.get("id")).unwrap_or_else(util::new_ulid),
+            id: s_of(d.get("id")).unwrap_or_else(|| s_of(d.get("title")).unwrap_or_else(|| "Project".into())),
             title: s_of(d.get("title")).unwrap_or_default(),
             author: s_of(d.get("author")).unwrap_or_default(),
             cover: d.get("cover").and_then(TItem::as_str).and_then(AssetName::parse),
@@ -496,7 +512,7 @@ fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a 
 
 /// Puts a table and every table within it at `at`, so that they are
 /// written together, in the order they are held.
-fn place(t: &mut Table, at: Option<isize>) {
+pub(super) fn place(t: &mut Table, at: Option<isize>) {
     t.set_position(at);
     for (_, item) in t.iter_mut() {
         match item {

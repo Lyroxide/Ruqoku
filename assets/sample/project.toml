@@ -1,0 +1,254 @@
+# Ruqoku project
+format = 2
+id = "sample"
+next_item = 1
+title = "鷺坂の白地図"
+author = ""
+created = 2026-12-20T12:21:10Z
+app_version = "0.1.0"
+
+[writing]
+primary_count = "no_whitespace"
+default_mode = "vertical"
+
+[posting]
+keep_explicit_marks = false
+narou_emphasis = "・"
+
+[export]
+separator_blank_lines = 1
+separator_line = ""
+
+[assists]
+use_app_defaults = true
+
+[names]
+ruby = "first"
+
+[fields]
+label_title = "ラベル"
+status_title = "ステータス"
+
+[[labels]]
+id = "lbl-01"
+name = "赤"
+color = "#B8464E"
+
+[[labels]]
+id = "lbl-02"
+name = "橙"
+color = "#D9813F"
+
+[[labels]]
+id = "lbl-03"
+name = "黄"
+color = "#C3A537"
+
+[[labels]]
+id = "lbl-04"
+name = "緑"
+color = "#589367"
+
+[[labels]]
+id = "lbl-05"
+name = "青"
+color = "#577FB7"
+
+[[labels]]
+id = "lbl-06"
+name = "紫"
+color = "#8F73B0"
+
+[[statuses]]
+id = "st-01"
+name = "未着手"
+
+[[statuses]]
+id = "st-02"
+name = "下書き"
+
+[[statuses]]
+id = "st-03"
+name = "推敲中"
+
+[[statuses]]
+id = "st-04"
+name = "完成"
+
+[roots]
+manuscript = "manuscript"
+research = "research"
+trash = "trash"
+
+[[items]]
+path = "原稿"
+id = "manuscript"
+kind = "root"
+title = "原稿"
+order = "6"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+
+[[items]]
+path = "原稿/十一月の測量"
+id = "chapter-1"
+kind = "folder"
+title = "十一月の測量"
+parent = "manuscript"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[[items]]
+path = "原稿/十一月の測量/赤鉛筆の印.txt"
+id = "scene-1-mark"
+kind = "text"
+title = "赤鉛筆の印"
+parent = "chapter-1"
+order = "F"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+label = "lbl-05"
+status = "st-04"
+indent_assist = "default"
+
+[items.target]
+chars = 600
+
+[[items]]
+path = "原稿/十一月の測量/蔦の奥.txt"
+id = "scene-2-ivy"
+kind = "text"
+title = "蔦の奥"
+parent = "chapter-1"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+label = "lbl-02"
+status = "st-03"
+indent_assist = "default"
+
+[items.target]
+chars = 600
+
+[[items]]
+path = "原稿/十一月の測量/四番地の灯.txt"
+id = "scene-3-light"
+kind = "text"
+title = "四番地の灯"
+parent = "chapter-1"
+order = "k"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+label = "lbl-05"
+status = "st-02"
+indent_assist = "default"
+
+[items.target]
+chars = 600
+
+[[items]]
+path = "登場人物と舞台"
+id = "names"
+kind = "root"
+title = "登場人物と舞台"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+recognise_names = true
+
+[[items]]
+path = "登場人物と舞台/三宅.txt"
+id = "name-miyake"
+kind = "text"
+title = "三宅"
+parent = "names"
+order = "C"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[items.names]
+reading = "みやけ"
+aliases = [{ text = "調査員", reading = "ちょうさいん" }]
+
+[[items]]
+path = "登場人物と舞台/園部.txt"
+id = "name-sonobe"
+kind = "text"
+title = "園部"
+parent = "names"
+order = "O"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[items.names]
+reading = "そのべ"
+aliases = [{ text = "先輩", reading = "せんぱい" }]
+
+[[items]]
+path = "登場人物と舞台/笠井.txt"
+id = "name-kasai"
+kind = "text"
+title = "笠井"
+parent = "names"
+order = "b"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[items.names]
+reading = "かさい"
+
+[[items]]
+path = "登場人物と舞台/鷺坂.txt"
+id = "name-sagisaka"
+kind = "text"
+title = "鷺坂"
+parent = "names"
+order = "n"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[items.names]
+reading = "さぎさか"
+ruby = true
+
+[[items]]
+path = "資料"
+id = "research"
+kind = "root"
+title = "資料"
+order = "D"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+
+[[items]]
+path = "資料/鷺坂の調査メモ.txt"
+id = "research-survey-notes"
+kind = "text"
+title = "鷺坂の調査メモ"
+parent = "research"
+order = "V"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+indent_assist = "default"
+
+[[items]]
+path = "ごみ箱"
+id = "trash"
+kind = "root"
+title = "ごみ箱"
+order = "t"
+created = 2026-12-20T12:21:10Z
+include_in_export = true
+
+[[collection]]
+id = "col-01"
+name = "未完成"
+type = "rules"
+match = "all"
+rules = [{ field = "status", op = "is_not", value = "st-04" }, { field = "location", op = "inside", value = "manuscript" }]

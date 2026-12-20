@@ -1694,7 +1694,7 @@ fn context_menu(
     let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
     let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
-    let dir = p.item_dir(id);
+    let dir = p.item_path(id);
     let collectible: Vec<ItemId> = targets.iter().filter(|t| p.is_collectible(t)).cloned().collect();
     let manuals: Vec<(String, String, Option<gpui_kit::Hsla>)> = p
         .collections()

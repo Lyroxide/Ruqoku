@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <!-- Equal suffix weights make the contents decide. A literal filename
+       would win before the desktop checked the signature. -->
+  <mime-type type="application/toml">
+    <glob pattern="*project.toml"/>
+  </mime-type>
   <mime-type type="application/x-ruqoku-project">
     <comment>Ruqoku project</comment>
     <comment xml:lang="ja">鏤刻プロジェクト</comment>
     <sub-class-of type="application/toml"/>
     <icon name="ruqoku"/>
+    <glob pattern="*project.toml"/>
+    <magic priority="80">
+      <match type="string" offset="0" value="# Ruqoku project"/>
+    </magic>
     <glob pattern="project.ruqoku" weight="80"/>
     <glob pattern="*.ruqoku"/>
   </mime-type>

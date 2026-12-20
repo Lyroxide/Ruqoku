@@ -4,12 +4,12 @@ use std::sync::Arc;
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{COLLECTIONS, Manifest, Project, TemplateDefault, TextKind, normalize_color};
+use super::{Manifest, Project, TemplateDefault, TextKind, naming, normalize_color};
 use crate::collections::CollectionKind;
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
-use crate::save_queue::{Content, Folder};
+use crate::save_queue::Content;
 use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 
@@ -191,7 +191,7 @@ pub enum Text {
 }
 
 impl Text {
-    fn content(&self) -> Content {
+    pub(super) fn content(&self) -> Content {
         match self {
             Text::Body(doc) => Content::Text { doc: doc.clone(), blank: Vec::new() },
             Text::Plain(s) if s.is_empty() => Content::Absent,
@@ -389,39 +389,14 @@ impl Project {
         }
     }
 
-    fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
-        if op.is_empty() && texts.is_empty() && changed.members.is_empty() && changed.items.len() <= 1 {
-            for (id, _) in &changed.items {
-                for (path, folder, bytes) in self.item_writes(id) {
-                    self.queue.write_now(&path, folder, bytes);
-                }
-            }
-            return;
-        }
-        for (id, _) in &changed.items {
-            self.item_steps(&mut op, id);
-        }
-        if !changed.members.is_empty() {
-            op.write(
-                self.root.join(COLLECTIONS),
-                Folder::Existing,
-                Content::Bytes(Arc::new(self.collections.to_toml().into_bytes())),
-            );
-        }
-        for (id, kind, text) in texts {
-            self.touched_items.insert(id.clone());
-            op.involve(id.as_str());
-            let path = self.item_dir(id).join(kind.file_name());
-            match text.content() {
-                Content::Absent => op.remove(path),
-                c => op.write(path, Folder::Item { create: false }, c),
-            }
-        }
-        if !op.is_empty() {
-            self.queue.run_op(op);
+    pub(super) fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
+        self.tree_steps(&mut op, changed, texts);
+        if op.is_empty() && changed.items.len() <= 1 && op.name() == "items" {
+            self.save_index();
+        } else {
+            self.commit_tree(op);
         }
     }
-
     fn entry(&mut self, subject: Option<ItemId>, changed: Touched, texts: Vec<(ItemId, TextKind, Text, Text)>) -> Entry {
         let restores = changed
             .items
@@ -770,7 +745,7 @@ impl Project {
         let (parent, idx) = self.locate(place, &[])?;
         self.check_container(&parent, [kind])?;
         let key = self.alloc_keys(&parent, idx, 1, &[]).remove(0);
-        let it = Item::new(kind, title, Some(parent), key);
+        let it = Item::new(self.allocate_id(kind), kind, title, Some(parent), key);
         let id = it.id.clone();
         self.insert_item(it);
         self.rebuild_children();
@@ -1306,7 +1281,12 @@ impl Project {
 
     /// Adds a label, status or keyword with a fresh ID and returns the ID.
     pub fn add_value(&mut self, kind: ValueKind, name: &str, color: &str) -> String {
-        let id = crate::util::new_ulid().to_lowercase();
+        let prefix = match kind {
+            ValueKind::Label => "label",
+            ValueKind::Status => "status",
+            ValueKind::Keyword => "keyword",
+        };
+        let id = naming::key(prefix, name, self.manifest.values(kind).into_iter().map(|v| v.0));
         let (name, color, id2) = (name.to_string(), color.to_string(), id.clone());
         self.update_manifest(move |m| match kind {
             ValueKind::Label => m.labels.push(super::Label { id: id2, name, color }),
@@ -1490,13 +1470,7 @@ impl Project {
             Ok(())
         })?;
         manifest(&mut self.manifest);
-        let mut op = Operation::journaled(&self.root, name);
-        op.write(
-            self.root.join(super::MANIFEST),
-            Folder::Existing,
-            Content::Bytes(Arc::new(self.manifest.to_toml().into_bytes())),
-        );
-        self.write_changed(op, &changed, &[]);
+        self.write_changed(Operation::journaled(&self.root, name), &changed, &[]);
         self.history.undo.clear();
         self.history.redo.clear();
         Ok(())
@@ -1511,7 +1485,7 @@ impl Project {
         if self.manifest.custom_field_named(name).is_some() {
             return Err(StoreError::NameTaken);
         }
-        let id = crate::util::new_ulid().to_lowercase();
+        let id = naming::key("field", name, self.manifest.custom_fields.iter().map(|f| f.id.as_str()));
         let (id2, name) = (id.clone(), name.to_string());
         self.update_manifest(move |m| {
             m.custom_fields.push(CustomField { id: id2, name, kind: CustomFieldKind::from_type(kind) });
@@ -1613,7 +1587,7 @@ impl Project {
         if opts.iter().any(|o| o.name == name) {
             return Err(StoreError::NameTaken);
         }
-        let id = crate::util::new_ulid().to_lowercase();
+        let id = naming::key("option", name, opts.iter().map(|o| o.id.as_str()));
         let opt = ChoiceOption {
             id: id.clone(),
             name: name.to_string(),
@@ -1776,33 +1750,50 @@ impl Project {
         Ok(self.delete_for_good(gone, "delete"))
     }
 
-    fn delete_for_good(&mut self, gone: Vec<ItemId>, name: &'static str) -> usize {
+    fn delete_for_good(&mut self, mut gone: Vec<ItemId>, name: &'static str) -> usize {
         if gone.is_empty() {
             return 0;
         }
-        let mut op = Operation::journaled(&self.root, name);
-        for id in &gone {
-            op.involve(id.as_str());
-            op.remove_dir(self.item_dir(id));
-        }
-        for id in &gone {
-            self.items.remove(id);
-            self.touched_items.remove(id);
-        }
-        let gone_set: HashSet<&ItemId> = gone.iter().collect();
-        if self.collections.remove_items(&gone_set) {
-            op.write(
-                self.root.join(COLLECTIONS),
-                Folder::Existing,
-                Content::Bytes(Arc::new(self.collections.to_toml().into_bytes())),
+        let count = gone.len();
+        if !self.missing.is_empty() {
+            let folders: HashSet<_> = gone
+                .iter()
+                .filter_map(|id| self.files.get(id))
+                .filter(|l| l.directory)
+                .map(|l| l.path.as_path())
+                .collect();
+            gone.extend(
+                self.missing
+                    .iter()
+                    .filter_map(|(id, (_, loc))| loc.path.ancestors().any(|p| folders.contains(p)).then(|| id.clone())),
             );
         }
+        let mut op = Operation::journaled(&self.root, name);
+        let mut empty = Vec::new();
+        for id in &gone {
+            op.involve(id.as_str());
+            if let Some(loc) = Arc::make_mut(&mut self.files).remove(id) {
+                op.remove(loc.primary());
+                if loc.directory {
+                    empty.push(loc.path);
+                }
+            }
+            op.remove_dir(self.item_dir(id));
+            self.items.remove(id);
+            self.missing.remove(id);
+            self.touched_items.remove(id);
+        }
+        empty.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        for path in empty {
+            op.remove_empty(path);
+        }
+        self.collections.remove_items(&gone.iter().collect());
         self.revision += 1;
         self.rebuild_children();
-        self.queue.run_op(op);
+        self.write_changed(op, &Touched::default(), &[]);
         self.history.undo.clear();
         self.history.redo.clear();
-        gone.len()
+        count
     }
 
     /// Creates one text document per imported part at `place`, in order,

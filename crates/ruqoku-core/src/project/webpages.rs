@@ -23,6 +23,7 @@ use crate::web::{self, ASSETS, Captured, Limits, PAGE, PageError, SavedPage, Web
 /// again, since a project may come from someone else.
 #[derive(Clone, Debug)]
 pub struct WebPageSource {
+    root: PathBuf,
     dir: PathBuf,
     queue: Weak<SaveQueue>,
 }
@@ -39,7 +40,7 @@ impl WebPageSource {
         let path = self.dir.join(PAGE);
         match self.pending(&path) {
             Some(bytes) => bytes.ok_or(PageError::Missing),
-            None if fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) => Err(PageError::Redirected),
+            None if fsx::redirected_in(&self.root, &path) => Err(PageError::Redirected),
             None => read_capped(&path, Limits::CAPTURE.page_bytes)
                 .map_err(|too_large| if too_large { PageError::TooLarge } else { PageError::Missing }),
         }
@@ -55,7 +56,7 @@ impl WebPageSource {
         let path = assets.join(name.as_str());
         let bytes = match self.pending(&path) {
             Some(bytes) => bytes?,
-            None if [&self.dir, &assets, &path].into_iter().any(|p| fsx::is_redirection(p)) => return None,
+            None if fsx::redirected_in(&self.root, &path) => return None,
             None => read_capped(&path, Limits::CAPTURE.image_bytes).ok()?,
         };
         images::probe(&bytes).ok()?;
@@ -154,13 +155,10 @@ impl Project {
             Ok(())
         })?;
         let mut op = Operation::journaled(&self.root, "capture_web_page");
-        for (c, _) in &changed.items {
-            self.item_steps(&mut op, c);
-        }
         if let Some(page) = copy {
             self.copy_steps(&mut op, id, page);
         }
-        self.queue.run_op(op);
+        self.write_changed(op, &changed, &[]);
         self.rebase_history(id, apply);
         Ok(())
     }
@@ -173,7 +171,7 @@ impl Project {
     pub fn release_copy(&self, id: &ItemId) {
         let dir = self.item_dir(id);
         let assets = dir.join(ASSETS);
-        if fsx::is_redirection(&dir) {
+        if fsx::redirected_in(&self.root, &dir) {
             return;
         }
         let seen = self.queue.fingerprints();
@@ -190,10 +188,10 @@ impl Project {
         op.involve(id.as_str());
         let dir = self.item_dir(id);
         let assets = dir.join(ASSETS);
-        op.write(dir.join(PAGE), Folder::Item { create: false }, Content::Bytes(Arc::new(page.html.into_bytes())));
+        op.write(dir.join(PAGE), Folder::Item { create: true }, Content::Bytes(Arc::new(page.html.into_bytes())));
         // An earlier copy is listed only when no link leads there, so that
         // nothing outside the item is removed.
-        if !fsx::is_redirection(&dir) && !fsx::is_redirection(&assets) {
+        if !fsx::redirected_in(&self.root, &assets) {
             let keep: HashSet<&str> = page.assets.iter().map(|(n, _)| n.as_str()).collect();
             for path in stale(&assets, &keep) {
                 op.remove(path);
@@ -207,7 +205,10 @@ impl Project {
     /// Where a web-page item's saved copy is read from; none for another
     /// kind of item.
     pub fn web_page_source(&self, id: &ItemId) -> Option<WebPageSource> {
-        (self.items.get(id)?.kind == ItemKind::Webpage)
-            .then(|| WebPageSource { dir: self.item_dir(id), queue: Arc::downgrade(&self.queue) })
+        (self.items.get(id)?.kind == ItemKind::Webpage).then(|| WebPageSource {
+            root: self.root.clone(),
+            dir: self.item_dir(id),
+            queue: Arc::downgrade(&self.queue),
+        })
     }
 }

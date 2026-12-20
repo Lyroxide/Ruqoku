@@ -88,6 +88,8 @@ Press **Enter** or **Down** to move from the field to the rows. Press **Esc** to
 
 Press **F2**, double-click the row, or choose **Rename** from the context menu. Type the new title and press **Enter**. Clicking elsewhere also keeps it. Press **Esc** to leave the old title.
 
+Changing a title also renames the file or folder on disk. A chapter takes its documents with it. Notes, snapshots and links stay attached. If the name is already in use, Ruqoku adds a number to the filename, not to the title. See [The project folder](../project-files/).
+
 ## Move items
 
 ### Drag rows
@@ -217,6 +219,8 @@ Click the **Restore** button on an item at the top level of **Trash**, or choose
 To delete one item for good, right-click it in the trash and choose **Delete permanently**. To delete everything in the trash, right-click **Trash** and choose **Empty trash**, or choose **Project > Empty trash**.
 
 Ruqoku asks first and shows how many items and characters you are about to delete. Their snapshots are deleted with them. This can't be undone.
+
+Files Ruqoku doesn't manage, such as `references.md`, stay on disk. A folder left behind only for those files won't reappear in **Trash**.
 
 ## Undo changes to the tree
 

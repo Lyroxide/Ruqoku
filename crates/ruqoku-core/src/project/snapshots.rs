@@ -16,7 +16,7 @@ use crate::save_queue::{Content, SaveQueue};
 use crate::timestamp::{Day, Timestamp};
 use crate::util;
 
-/// A snapshot's ID: a ULID, which names its two files. Holding one
+/// A snapshot's timestamp names both its files. Holding one
 /// means the name was checked and can be joined to a path.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct SnapshotId(String);
@@ -24,16 +24,19 @@ pub struct SnapshotId(String);
 impl SnapshotId {
     #[cfg(test)]
     fn generate() -> SnapshotId {
-        SnapshotId(util::new_ulid())
+        Self::next()
     }
 
-    pub(super) fn next(ids: &std::sync::Mutex<ulid::Generator>) -> SnapshotId {
-        let mut g = ids.lock().unwrap_or_else(|e| e.into_inner());
-        SnapshotId(g.generate().unwrap_or_else(|_| ulid::Ulid::new()).to_string())
+    pub(super) fn next() -> SnapshotId {
+        SnapshotId(crate::timestamp::file_stamp())
+    }
+
+    fn micros(s: &str) -> Option<i64> {
+        crate::timestamp::stamp_micros(s).or_else(|| super::naming::legacy_millis(s)?.checked_mul(1000))
     }
 
     fn parse(s: &str) -> Option<SnapshotId> {
-        util::is_ulid(s).then(|| SnapshotId(s.to_string()))
+        Self::micros(s).map(|_| SnapshotId(s.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -41,7 +44,7 @@ impl SnapshotId {
     }
 
     fn taken(&self) -> Option<Timestamp> {
-        Timestamp::from_unix((util::ulid_millis(&self.0)? / 1000) as i64)
+        Timestamp::from_unix(Self::micros(&self.0)? / 1_000_000)
     }
 }
 
@@ -135,15 +138,15 @@ impl SnapshotInfo {
 /// One item's snapshots folder. Any thread can read it.
 #[derive(Clone, Debug)]
 pub struct Snapshots {
-    item_dir: PathBuf,
+    root: PathBuf,
     dir: PathBuf,
     queue: Weak<SaveQueue>,
 }
 
 impl Snapshots {
-    pub(super) fn new(item_dir: PathBuf, queue: Weak<SaveQueue>) -> Snapshots {
+    pub(super) fn new(root: PathBuf, item_dir: PathBuf, queue: Weak<SaveQueue>) -> Snapshots {
         let dir = item_dir.join("snapshots");
-        Snapshots { item_dir, dir, queue }
+        Snapshots { root, dir, queue }
     }
 
     #[cfg(test)]
@@ -163,7 +166,7 @@ impl Snapshots {
     /// an untitled snapshot dated from its ID; a description without a body
     /// is ignored. Nothing is read through a redirection.
     pub fn list(&self) -> Vec<SnapshotInfo> {
-        if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) {
+        if fsx::redirected_in(&self.root, &self.dir) {
             return Vec::new();
         }
         let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
@@ -178,7 +181,7 @@ impl Snapshots {
             let text = if fsx::is_redirection(&desc) { None } else { fs::read_to_string(&desc).ok() };
             out.push(SnapshotInfo::from_toml(id, &text.unwrap_or_default()));
         }
-        out.sort_by(|a, b| b.id.cmp(&a.id));
+        out.sort_by_cached_key(|i| std::cmp::Reverse((SnapshotId::micros(&i.id.0), i.id.clone())));
         out
     }
 
@@ -193,7 +196,7 @@ impl Snapshots {
     /// compared and restored at once.
     pub fn read(&self, id: &SnapshotId) -> Result<Document, ReadError> {
         let path = self.body_path(id);
-        if fsx::is_redirection(&self.item_dir) || fsx::is_redirection(&self.dir) || fsx::is_redirection(&path) {
+        if fsx::redirected_in(&self.root, &path) {
             return Err(ReadError::Redirected);
         }
         if let Some(Content::Text { doc, .. }) = self.queue.upgrade().and_then(|q| q.pending(&path)) {
@@ -204,8 +207,8 @@ impl Snapshots {
     }
 }
 
-pub(super) fn prune(item_dir: &Path, keep: usize) -> io::Result<()> {
-    let s = Snapshots::new(item_dir.to_path_buf(), Weak::new());
+pub(super) fn prune(root: &Path, item_dir: &Path, keep: usize) -> io::Result<()> {
+    let s = Snapshots::new(root.to_owned(), item_dir.to_path_buf(), Weak::new());
     let autos: Vec<SnapshotInfo> = s.list().into_iter().filter(|i| i.kind == SnapshotKind::Auto).collect();
     for old in autos.iter().skip(keep) {
         fsx::remove_durable(&s.body_path(&old.id))?;
@@ -222,7 +225,7 @@ mod tests {
     #[test]
     fn descriptions_round_trip_and_untitled_bodies_list() {
         let d = tempfile::TempDir::new().unwrap();
-        let s = Snapshots::new(d.path().to_path_buf(), Weak::new());
+        let s = Snapshots::new(d.path().to_owned(), d.path().to_path_buf(), Weak::new());
         fs::create_dir_all(s.dir()).unwrap();
         let a = SnapshotInfo::new(SnapshotId::generate(), SnapshotKind::Auto, "", Some(Reason::Split), 12);
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -247,13 +250,13 @@ mod tests {
     #[test]
     fn ids_are_checked() {
         assert!(SnapshotId::parse("../x").is_none());
-        assert!(SnapshotId::parse(&util::new_ulid()).is_some());
+        assert!(SnapshotId::parse(&crate::timestamp::file_stamp()).is_some());
     }
 
     #[test]
     fn pruning_keeps_manual_snapshots() {
         let d = tempfile::TempDir::new().unwrap();
-        let s = Snapshots::new(d.path().to_path_buf(), Weak::new());
+        let s = Snapshots::new(d.path().to_owned(), d.path().to_path_buf(), Weak::new());
         fs::create_dir_all(s.dir()).unwrap();
         let mut autos = Vec::new();
         for k in 0..5 {
@@ -266,7 +269,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        prune(d.path(), 2).unwrap();
+        prune(d.path(), d.path(), 2).unwrap();
         let left: Vec<SnapshotId> = s.list().into_iter().map(|i| i.id).collect();
         assert_eq!(left.len(), 3);
         assert!(left.contains(&autos[3]) && left.contains(&autos[2]) && !left.contains(&autos[0]));

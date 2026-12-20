@@ -1,5 +1,5 @@
 //! Collections: manual lists, rule-based queries, built-in dynamic views and
-//! `collections.toml` persistence.
+//! persistence in the project's collection tables.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -33,7 +33,7 @@ pub enum Subject {
     Collection(CollectionRef),
 }
 
-/// One user-defined collection in `collections.toml`.
+/// One user-defined collection in the project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
     pub id: String,
@@ -206,7 +206,7 @@ pub enum Rule {
     Names { page: ItemId },
 }
 
-/// Format-preserving `collections.toml` document.
+/// The collection tables, retaining unrecognised settings.
 #[derive(Clone, Debug, Default)]
 pub struct CollectionsFile {
     toml: DocumentMut,
@@ -220,12 +220,19 @@ impl CollectionsFile {
     }
 
     pub fn from_toml(s: &str) -> Result<Self, toml_edit::TomlError> {
-        let d = DocumentMut::from_str(s)?;
+        Ok(Self::from_document(DocumentMut::from_str(s)?))
+    }
+
+    pub(crate) fn from_document(d: DocumentMut) -> Self {
         let collections = existing_collection_tables(&d).iter().filter_map(|(id, t)| read_collection(id, t)).collect();
-        Ok(CollectionsFile { toml: d, collections, retired: HashSet::new() })
+        CollectionsFile { toml: d, collections, retired: HashSet::new() }
     }
 
     pub fn to_toml(&self) -> String {
+        self.to_document().to_string()
+    }
+
+    pub(crate) fn to_document(&self) -> DocumentMut {
         let mut d = self.toml.clone();
         let old = existing_collection_tables(&d);
         let at = old.iter().filter_map(|(_, t)| t.position()).min();
@@ -254,7 +261,7 @@ impl CollectionsFile {
         } else {
             d["collection"] = TItem::ArrayOfTables(out);
         }
-        d.to_string()
+        d
     }
 
     /// Removes collection `idx`. Its ID isn't given out again this session,
@@ -1049,8 +1056,7 @@ mod tests {
     use super::*;
     use crate::i18n::Lang;
     use crate::project::{
-        COLLECTIONS, CustomFieldType, MetaChange, Place, Repair, RepairKind, StoreError, Template, ValueKind,
-        WritingMode,
+        COLLECTIONS, CustomFieldType, MANIFEST, MetaChange, Place, StoreError, Template, ValueKind, WritingMode,
     };
     use crate::targets::DocumentTarget;
     use crate::watch::Batch;
@@ -1727,8 +1733,10 @@ query = "x > 1"
     fn web_novel_template_creates_unfinished_collection() {
         for (lang, expected_name) in [(Lang::Ja, "未完成"), (Lang::En, "Unfinished")] {
             let dir = tempfile::tempdir().unwrap();
-            let root = Project::create(dir.path(), "WebNovel", Template::WebNovel, WritingMode::Vertical, lang).unwrap();
-            assert!(root.join(COLLECTIONS).is_file());
+            let root =
+                Project::create(dir.path(), "WebNovel", Template::WebNovel, WritingMode::Vertical, lang).unwrap();
+            assert!(!root.join(COLLECTIONS).exists());
+            assert!(fs::read_to_string(root.join(MANIFEST)).unwrap().contains("[[collection]]"));
             let mut p = Project::open_unlocked(&root, lang).unwrap();
             assert_eq!(p.collections().len(), 1);
             let col = &p.collections()[0];
@@ -1833,11 +1841,12 @@ query = "x > 1"
     }
 
     #[test]
-    fn rescan_reloads_external_collections_and_load_survives_corrupt_file() {
+    fn rescan_reloads_external_collections_and_keeps_good_state_on_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "Rescan", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
         let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
-        let cpath = root.join(COLLECTIONS);
+        let cpath = root.join(MANIFEST);
+        let original = fs::read_to_string(&cpath).unwrap();
 
         let external = r#"
 [[collection]]
@@ -1846,7 +1855,7 @@ name = "External"
 type = "manual"
 items = []
 "#;
-        fs::write(&cpath, external).unwrap();
+        fs::write(&cpath, format!("{original}{external}")).unwrap();
         let mut batch = Batch::default();
         batch.paths.insert(cpath.clone());
         let scan = p.scanner().scan(&batch);
@@ -1861,14 +1870,9 @@ items = []
         assert!(!res.tree);
         assert_eq!(p.collections().len(), 1);
 
-        let corrupt = Project::open_unlocked(&root, Lang::En).unwrap();
-        assert!(corrupt.collections().is_empty());
-        assert_eq!(
-            corrupt.repairs(),
-            [Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable }]
-        );
-
-        fs::remove_file(&cpath).unwrap();
+        assert!(Project::open_unlocked(&root, Lang::En).is_err());
+        // A partial index must never replace the last valid set of collections.
+        fs::write(&cpath, original).unwrap();
         let scan = p.scanner().scan(&batch);
         let res = p.apply_scan(scan, Lang::En);
         assert!(res.tree);

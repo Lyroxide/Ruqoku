@@ -80,7 +80,7 @@ impl RecentList {
 
     /// Whether the project's folder still exists (missing ones are greyed).
     pub fn exists(p: &RecentProject) -> bool {
-        p.path.join(crate::project::MANIFEST).is_file()
+        crate::project::Project::resolve(&p.path).is_some()
     }
 }
 

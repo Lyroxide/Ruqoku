@@ -203,18 +203,10 @@ impl Drop for RestoreGuard {
 fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let root = stress_project_path();
     assert!(
-        root.join("project.ruqoku").is_file(),
+        root.join(ruqoku_core::project::MANIFEST).is_file(),
         "stress project missing at {} — run `scripts/stress-project.py` first",
         root.display()
     );
-
-    let _guard = RestoreGuard::save(&[
-        root.join(".ruqoku/workspace.json"),
-        root.join("items/mega_doc_a/text.txt"),
-        root.join("items/mega_doc_b/text.txt"),
-        root.join("items/mega_doc_c/text.txt"),
-        root.join("items/cont_ch_0001/text.txt"),
-    ]);
 
     cx.update(install);
 
@@ -227,6 +219,18 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let project = Project::open_unlocked(&root, Lang::Ja).expect("open stress project");
     let open_dt = t_open.elapsed();
     report_one("1a. Project::open (1034 items)", open_dt);
+
+    let id_a = ItemId::parse("mega_doc_a").unwrap();
+    let id_b = ItemId::parse("mega_doc_b").unwrap();
+    let id_c = ItemId::parse("mega_doc_c").unwrap();
+    let _guard = RestoreGuard::save(&[
+        root.join(".ruqoku/workspace.json"),
+        root.join(ruqoku_core::project::MANIFEST),
+        project.text_path(&id_a),
+        project.text_path(&id_b),
+        project.text_path(&id_c),
+        project.text_path(&ItemId::parse("cont_ch_0001").unwrap()),
+    ]);
 
     let t_ws = Instant::now();
     let handle = cx.open_window(size(px(1600.0), px(960.0)), move |window, cx| Workspace::new(project, window, cx));
@@ -368,9 +372,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     report("4c. Continuous (2.07M, 500 docs) IME typing (25x)", &cont_type_samples);
 
     // 5. Switching Pane 0 between heavy multi-million-char documents (warm & cold)
-    let id_a = ItemId::parse("mega_doc_a").unwrap();
-    let id_b = ItemId::parse("mega_doc_b").unwrap();
-    let id_c = ItemId::parse("mega_doc_c").unwrap();
     let id_lp = ItemId::parse("mega_long_para").unwrap();
     let mut switch_warm_samples = Vec::new();
     for target in [&id_c, &id_b, &id_a, &id_c, &id_b, &id_a] {

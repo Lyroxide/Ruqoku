@@ -234,6 +234,7 @@ def toml_escape(s: str) -> str:
 
 def write_item(
     root: Path,
+    paths: dict[str, Path],
     item_id: str,
     kind: str,
     title: str,
@@ -242,9 +243,19 @@ def write_item(
     body: str | None = None,
     synopsis: str | None = None,
 ) -> None:
-    d = root / "items" / item_id
-    d.mkdir(parents=True, exist_ok=True)
+    folder = root if parent is None else paths[parent]
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .")[:50] or "Document"
+    ext = ".txt" if kind == "text" else ""
+    path = folder / (stem + ext)
+    suffix = 1
+    while path.exists():
+        suffix += 1
+        path = folder / f"{stem} ({suffix}){ext}"
+    paths[item_id] = path
     lines = [
+        "", "[[items]]",
+        f'id = "{item_id}"',
+        f'path = "{toml_escape(path.relative_to(root).as_posix())}"',
         f'kind = "{kind}"',
         f'title = "{toml_escape(title)}"',
     ]
@@ -253,15 +264,21 @@ def write_item(
     lines.append(f'order = "{order}"')
     lines.append('created = 2026-12-14T00:00:00Z')
     lines.append('modified = 2026-12-14T00:00:00Z')
-    (d / "item.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    if body is not None:
-        (d / "text.txt").write_text(body, encoding="utf-8")
+    with (root / "project.toml").open("a", encoding="utf-8") as index:
+        index.write("\n".join(lines) + "\n")
+    if kind == "text":
+        path.write_text(body or "", encoding="utf-8")
+    else:
+        path.mkdir()
     if synopsis is not None:
+        d = root / ".ruqoku" / "data" / "attachments" / item_id
+        d.mkdir(parents=True, exist_ok=True)
         (d / "synopsis.txt").write_text(synopsis, encoding="utf-8")
 
 
 def write_manifest(root: Path, title: str) -> None:
-    content = f"""format = 1
+    content = f"""# Ruqoku project
+format = 2
 id = "stress-aozora-project"
 title = "{toml_escape(title)}"
 author = "青空文庫ストレステスト"
@@ -291,7 +308,7 @@ manuscript = "root_manuscript"
 research = "root_research"
 trash = "root_trash"
 """
-    (root / "project.ruqoku").write_text(content, encoding="utf-8")
+    (root / "project.toml").write_text(content, encoding="utf-8")
 
 
 def main() -> None:
@@ -321,13 +338,13 @@ def main() -> None:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    (out / "items").mkdir()
+    paths: dict[str, Path] = {}
     (out / ".ruqoku").mkdir()
 
     write_manifest(out, "青空文庫ストレステスト")
-    write_item(out, "root_manuscript", "root", "原稿", None, order_key(0))
-    write_item(out, "root_research", "root", "資料", None, order_key(1))
-    write_item(out, "root_trash", "root", "ゴミ箱", None, order_key(2))
+    write_item(out, paths, "root_manuscript", "root", "原稿", None, order_key(0))
+    write_item(out, paths, "root_research", "root", "資料", None, order_key(1))
+    write_item(out, paths, "root_trash", "root", "ゴミ箱", None, order_key(2))
 
     # Extract enough large real Japanese works for mega-docs A, B, C + continuous chapters.
     need_mega = args.mega_a + args.mega_b + args.mega_c + 100_000
@@ -394,13 +411,13 @@ def main() -> None:
     cont_folder_id = "folder_continuous"
 
     body_a, chars_a, paras_a, rub_a, emp_a = take_doc(args.mega_a)
-    write_item(out, doc_a_id, "text", f"長編A（{chars_a // 10000}万字）", "root_manuscript", order_key(0), body_a, "300万字級の超長編テスト文書")
+    write_item(out, paths, doc_a_id, "text", f"長編A（{chars_a // 10000}万字）", "root_manuscript", order_key(0), body_a, "300万字級の超長編テスト文書")
 
     body_b, chars_b, paras_b, rub_b, emp_b = take_doc(args.mega_b)
-    write_item(out, doc_b_id, "text", f"長編B（{chars_b // 10000}万字）", "root_manuscript", order_key(1), body_b, "200万字級の超長編テスト文書")
+    write_item(out, paths, doc_b_id, "text", f"長編B（{chars_b // 10000}万字）", "root_manuscript", order_key(1), body_b, "200万字級の超長編テスト文書")
 
     body_c, chars_c, paras_c, rub_c, emp_c = take_doc(args.mega_c)
-    write_item(out, doc_c_id, "text", f"長編C（{chars_c // 10000}万字）", "root_manuscript", order_key(2), body_c, "100万字級の超長編テスト文書")
+    write_item(out, paths, doc_c_id, "text", f"長編C（{chars_c // 10000}万字）", "root_manuscript", order_key(2), body_c, "100万字級の超長編テスト文書")
 
     # One single huge paragraph (~50k chars) for worst-case single-paragraph editing/layout.
     long_para_pieces = []
@@ -415,10 +432,10 @@ def main() -> None:
         if lp_chars >= 50_000:
             break
     long_para_body = "　単一段落ストレス文書。\n" + "".join(long_para_pieces) + "\n　結びの段落。"
-    write_item(out, long_para_id, "text", f"超長段落（{lp_chars // 1000}千字単一段落）", "root_manuscript", order_key(3), long_para_body)
+    write_item(out, paths, long_para_id, "text", f"超長段落（{lp_chars // 1000}千字単一段落）", "root_manuscript", order_key(3), long_para_body)
 
     # Continuous multi-chapter folder: args.chapters documents across sub-folders of 20 each.
-    write_item(out, cont_folder_id, "folder", "連作短編集", "root_manuscript", order_key(4))
+    write_item(out, paths, cont_folder_id, "folder", "連作短編集", "root_manuscript", order_key(4))
     cont_need = args.chapters * args.chapter_chars
     short_paras: list[tuple[str, list[str]]] = []
     short_total = 0
@@ -455,7 +472,7 @@ def main() -> None:
         if i % per_folder == 0:
             part_no = i // per_folder + 1
             part_id = f"cont_part_{part_no:03d}"
-            write_item(out, part_id, "folder", f"第{part_no}部", cont_folder_id, order_key(part_no - 1))
+            write_item(out, paths, part_id, "folder", f"第{part_no}部", cont_folder_id, order_key(part_no - 1))
         ch_id = f"cont_ch_{i + 1:04d}"
         if first_cont_doc_id is None:
             first_cont_doc_id = ch_id
@@ -468,17 +485,17 @@ def main() -> None:
             ch_chars += len(para)
         cont_chars_total += ch_chars
         synopsis = ch_paras[0][:80] if ch_paras else ""
-        write_item(out, ch_id, "text", f"第{i + 1}話", part_id, order_key(i % per_folder), "\n".join(ch_paras), synopsis)
+        write_item(out, paths, ch_id, "text", f"第{i + 1}話", part_id, order_key(i % per_folder), "\n".join(ch_paras), synopsis)
 
     # Research archive folder.
     res_folder_id = "folder_research_archive"
-    write_item(out, res_folder_id, "folder", "青空資料集", "root_research", order_key(0))
+    write_item(out, paths, res_folder_id, "folder", "青空資料集", "root_research", order_key(0))
     for i in range(args.research):
         if not research_works:
             break
         title, wp = research_works[i % len(research_works)]
         rid = f"res_{i + 1:04d}"
-        write_item(out, rid, "text", f"{title} ({i + 1})", res_folder_id, order_key(i), "\n".join(wp))
+        write_item(out, paths, rid, "text", f"{title} ({i + 1})", res_folder_id, order_key(i), "\n".join(wp))
 
     # Build workspace.json according to requested layout.
     pane_a = {"item": doc_a_id, "view": "editor", "subject": [doc_a_id], "mode": "vertical", "zoom": 1.0, "carets": {}}

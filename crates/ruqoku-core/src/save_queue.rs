@@ -17,17 +17,17 @@
 //! or wrote there ([`Fingerprints`]). A file someone else changed is
 //! not overwritten: the write is held as a conflict until the writer chooses.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::doc::Document;
 use crate::fsx::{self, Committer};
 use crate::i18n::Lang;
-use crate::journal::{self, OpError, Operation};
+use crate::journal::{self, OpError, OpStep, Operation};
 use crate::notation;
 use crate::timestamp::{Day, Timestamp};
 
@@ -227,6 +227,7 @@ pub struct Fingerprints(Arc<Mutex<Book>>);
 #[derive(Default)]
 struct Book {
     seen: HashMap<PathBuf, Seen>,
+    identities: HashMap<PathBuf, fsx::Identity>,
     noted: HashMap<PathBuf, u64>,
     epoch: u64,
 }
@@ -239,6 +240,7 @@ pub struct Found {
     /// None when there is no file.
     pub bytes: Option<Vec<u8>>,
     seen: Seen,
+    identity: Option<fsx::Identity>,
 }
 
 fn seen_of(read: Option<(&[u8], &std::fs::Metadata)>) -> Seen {
@@ -269,7 +271,21 @@ impl Fingerprints {
     /// Notes a file as it was read: its content and metadata from the same
     /// open file, or None when there was none.
     pub fn note_read(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
+        // Windows needs a handle to get the file number. Discovery, saves
+        // and reloads collect it, not a second open while noting a read.
+        #[cfg(unix)]
+        if let Some((_, meta)) = read {
+            self.identify(path, fsx::identity(path, meta));
+        }
         self.set(path, Some(seen_of(read)));
+    }
+
+    pub(crate) fn identify(&self, path: &Path, id: fsx::Identity) {
+        self.lock().identities.insert(path.to_owned(), id);
+    }
+
+    pub(crate) fn identity(&self, path: &Path) -> Option<fsx::Identity> {
+        self.lock().identities.get(path).copied()
     }
 
     pub(crate) fn note_unreadable(&self, path: &Path) {
@@ -291,6 +307,9 @@ impl Fingerprints {
         let seen = match bytes {
             Some(b) => {
                 let meta = std::fs::metadata(path).ok();
+                if let Some(m) = &meta {
+                    self.identify(path, fsx::identity(path, m));
+                }
                 Seen::Present {
                     len: b.len() as u64,
                     modified: meta.and_then(|m| m.modified().ok()),
@@ -300,6 +319,18 @@ impl Fingerprints {
             None => Seen::Absent,
         };
         self.set(path, Some(seen));
+    }
+
+    pub(crate) fn moved(&self, from: &Path, to: &Path) {
+        {
+            let mut b = self.lock();
+            if let Some(id) = b.identities.remove(from) {
+                b.identities.insert(to.to_owned(), id);
+            }
+        }
+        let old = self.lock().seen.get(from).cloned();
+        self.set(from, Some(Seen::Absent));
+        self.set(to, old);
     }
 
     /// Forgets a file: the next write goes ahead whatever is on disk (the
@@ -323,7 +354,13 @@ impl Fingerprints {
     /// never seen; None when it is. Nothing is noted, so that a rescan can
     /// look at a file and leave it to the writer to take what it found.
     pub fn peek(&self, path: &Path) -> io::Result<Option<Found>> {
-        let known = self.lock().seen.get(path).cloned();
+        self.peek_at(path, path)
+    }
+
+    /// Compare a file moved by another program with the content last
+    /// read at its old location, without accepting either change yet.
+    pub(crate) fn peek_at(&self, previous: &Path, path: &Path) -> io::Result<Option<Found>> {
+        let known = self.lock().seen.get(previous).cloned();
         let meta = match std::fs::metadata(path) {
             Ok(m) => Some(m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -347,7 +384,8 @@ impl Fingerprints {
             (Some(Seen::Present { hash: a, .. }), Seen::Present { hash: b, .. }) if a == b => return Ok(None),
             _ => {}
         }
-        Ok(Some(Found { path: path.to_path_buf(), bytes: read.map(|(b, _)| b), seen }))
+        let identity = read.as_ref().map(|(_, meta)| fsx::identity(path, meta));
+        Ok(Some(Found { path: path.to_path_buf(), bytes: read.map(|(b, _)| b), seen, identity }))
     }
 
     /// Whether Ruqoku has ever recorded a fingerprint for `path`.
@@ -357,6 +395,9 @@ impl Fingerprints {
 
     /// Takes what [`Self::peek`] found as what Ruqoku has read.
     pub fn take(&self, found: &Found) {
+        if let Some(identity) = found.identity {
+            self.identify(&found.path, identity);
+        }
         self.set(&found.path, Some(found.seen.clone()));
     }
 
@@ -409,6 +450,8 @@ struct State {
     conflicts: HashMap<PathBuf, Job>,
     ops: VecDeque<OpJob>,
     op_running: bool,
+    moving: Vec<(PathBuf, PathBuf)>,
+    vacating_dirs: Vec<PathBuf>,
     shutdown: bool,
     generation: u64,
     version: u64,
@@ -457,6 +500,18 @@ impl State {
         self.jobs.retain(|p, _| !op.touches(p));
         self.conflicts.retain(|p, _| !op.touches(p));
         self.failures.retain(|p, _| !op.touches(p));
+        // The editor has already switched to the new paths. Pending edits
+        // follow their files, but cannot run until the move has committed.
+        for (from, to) in op.moves() {
+            for jobs in [&mut self.jobs, &mut self.conflicts] {
+                if let Some(job) = jobs.remove(from) {
+                    jobs.insert(to.to_owned(), job);
+                }
+            }
+            if let Some(failure) = self.failures.remove(from) {
+                self.failures.insert(to.to_owned(), failure);
+            }
+        }
         self.ops.push_back(OpJob { op, retry_at: None, held: Vec::new() });
         self.version += 1;
     }
@@ -473,18 +528,19 @@ impl State {
     }
 
     fn held_by_op(&self, p: &Path) -> bool {
-        self.ops.iter().any(|o| o.op.touches(p))
+        self.ops.iter().any(|o| o.op.touches(p) || o.op.moves().any(|(_, to)| p == to))
     }
 
     /// An immediate flush can make a new item's notes due before the
     /// operation that creates its folder. Wait without treating the notes
     /// as part of that operation: their contents still have to be written.
     fn waits_for_item_folder(&self, path: &Path) -> bool {
-        self.ops.iter().flat_map(|o| o.op.steps()).any(|step| {
-            matches!(step,
-                journal::OpStep::Write { path: creator, folder: Folder::Item { create: true }, .. }
-                    if path.starts_with(fsx::parent_dir(creator))
-            )
+        self.ops.iter().flat_map(|o| o.op.steps()).any(|step| match step {
+            journal::OpStep::MakeDir { path: dir } => path.starts_with(dir),
+            journal::OpStep::Write { path: creator, folder: Folder::Item { create: true }, .. } => {
+                path.starts_with(fsx::parent_dir(creator))
+            }
+            _ => false,
         })
     }
 
@@ -498,6 +554,15 @@ impl State {
         }
         self.op_running = true;
         let op = self.ops.pop_front().expect("the first operation was just read").op;
+        self.moving = op.moves().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
+        self.vacating_dirs = op
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                OpStep::RemoveEmpty { path } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
         for (path, content) in op_contents(&op) {
             self.writing.insert(path, content);
         }
@@ -507,6 +572,8 @@ impl State {
     fn hold_op(&mut self, op: Operation, changed: Vec<PathBuf>) {
         tracing::warn!(op = op.name(), "a file changed outside Ruqoku; the operation is held");
         self.op_running = false;
+        self.moving.clear();
+        self.vacating_dirs.clear();
         self.version += 1;
         for p in op.paths() {
             self.writing.remove(p);
@@ -518,14 +585,66 @@ impl State {
         self.ops.front_mut().filter(|o| o.held.iter().any(|p| p == path))
     }
 
-    fn pending(&self, path: &Path) -> Option<Content> {
+    // The index describes the entire visible tree. Accepting someone else's
+    // version also abandons the uncommitted moves that depended on ours.
+    // Typing is independent: put pending edits back on the surviving paths.
+    fn abandon_tree(&mut self, index: &Path) -> bool {
+        // A split, merge or import already changed the open buffers. Its
+        // text and snapshots must be saved as a unit with its index.
+        if self.ops.iter().any(|job| {
+            !job.op.committed()
+                && job.op.touches(index)
+                && job.op.steps().iter().any(|step| match step {
+                    OpStep::Write { path, .. } => path != index,
+                    OpStep::MakeDir { path } => {
+                        self.jobs.keys().chain(self.conflicts.keys()).any(|p| p.starts_with(path))
+                    }
+                    _ => false,
+                })
+        }) {
+            return false;
+        }
+        for job in self.ops.iter().rev().filter(|o| !o.op.committed() && o.op.touches(index)) {
+            for (from, to) in job.op.moves().rev() {
+                for jobs in [&mut self.jobs, &mut self.conflicts] {
+                    if let Some(job) = jobs.remove(to) {
+                        jobs.insert(from.to_owned(), job);
+                    }
+                }
+                self.failures.remove(to);
+            }
+        }
+        self.ops.retain(|o| o.op.committed() || !o.op.touches(index));
+        self.jobs.remove(index);
+        self.conflicts.remove(index);
+        self.failures.remove(index);
+        self.version += 1;
+        true
+    }
+
+    fn before_queued_moves<'a>(&'a self, mut path: &'a Path) -> &'a Path {
+        for o in self.ops.iter().rev() {
+            if let Some((from, _)) = o.op.moves().find(|(_, to)| *to == path) {
+                path = from;
+            }
+        }
+        path
+    }
+
+    fn pending<'a>(&'a self, mut path: &'a Path) -> Option<Content> {
         if let Some(j) = self.jobs.get(path).or_else(|| self.conflicts.get(path)) {
             return Some(j.content.clone());
         }
         for o in self.ops.iter().rev() {
+            if let Some((from, _)) = o.op.moves().find(|(_, to)| *to == path) {
+                path = from;
+            }
             if let Some((_, c)) = op_contents(&o.op).into_iter().rev().find(|(p, _)| p == path) {
                 return Some(c);
             }
+        }
+        if let Some((from, _)) = self.moving.iter().find(|(_, to)| to == path) {
+            path = from;
         }
         self.writing.get(path).cloned()
     }
@@ -563,7 +682,7 @@ impl State {
         (due, next)
     }
 
-    fn finish(&mut self, w: Write, result: Result<(), WriteError>, now: Instant, timing: &Timing) {
+    fn finish(&mut self, mut w: Write, result: Result<(), WriteError>, now: Instant, timing: &Timing) {
         if let Some(i) = self.in_flight.iter().position(|p| *p == w.path) {
             self.in_flight.swap_remove(i);
         }
@@ -583,6 +702,11 @@ impl State {
             o.op.inherit_folder(&w.path, w.folder);
             self.failures.remove(&w.path);
             return;
+        }
+        for o in &self.ops {
+            if let Some((_, to)) = o.op.moves().find(|(from, _)| *from == w.path) {
+                w.path = to.to_owned();
+            }
         }
         if e == WriteError::Conflict {
             tracing::warn!("a file changed outside Ruqoku; the write is held");
@@ -625,6 +749,8 @@ impl State {
 
     fn finish_op(&mut self, op: Operation, result: Result<(), OpError>, now: Instant, timing: &Timing) {
         self.op_running = false;
+        self.moving.clear();
+        self.vacating_dirs.clear();
         self.version += 1;
         let paths: Vec<PathBuf> = op.paths().map(Path::to_path_buf).collect();
         for p in &paths {
@@ -654,8 +780,11 @@ impl State {
     fn attempted(&self) -> bool {
         self.in_flight.is_empty()
             && !self.op_running
-            && self.jobs.values().all(|j| j.retry_at.is_some())
-            && (self.ops.front().is_some_and(|o| !o.held.is_empty()) || self.ops.iter().all(|o| o.retry_at.is_some()))
+            && self.ops.front().is_none_or(|o| !o.held.is_empty() || o.retry_at.is_some())
+            && self
+                .jobs
+                .iter()
+                .all(|(path, j)| j.retry_at.is_some() || self.held_by_op(path) || self.waits_for_item_folder(path))
     }
 
     fn idle(&self) -> bool {
@@ -681,6 +810,7 @@ struct Shared {
     timing: Timing,
     committer: Box<dyn Committer>,
     seen: Fingerprints,
+    root: OnceLock<PathBuf>,
 }
 
 impl Shared {
@@ -707,6 +837,7 @@ impl SaveQueue {
             timing,
             committer,
             seen: Fingerprints::default(),
+            root: OnceLock::new(),
         });
         let s = shared.clone();
         let worker =
@@ -723,6 +854,36 @@ impl SaveQueue {
     /// file notes it here.
     pub fn fingerprints(&self) -> &Fingerprints {
         &self.shared.seen
+    }
+
+    pub(crate) fn guard_project(&self, root: &Path) {
+        let _ = self.shared.root.set(root.to_owned());
+    }
+
+    /// A read made between a tree edit and its commit still sees the
+    /// previous file on disk, even across several queued renames.
+    pub(crate) fn source_path(&self, path: &Path) -> PathBuf {
+        let (next, moving) = {
+            let st = self.shared.state();
+            let next = st.before_queued_moves(path);
+            let moving = st.moving.iter().find(|(_, to)| to == next).map(|(from, _)| from.clone());
+            (next.to_owned(), moving)
+        };
+        // For A -> B -> C, A may already have moved to B while the first
+        // operation is publishing its index. C is not on disk yet.
+        moving.filter(|p| std::fs::symlink_metadata(p).is_ok()).unwrap_or(next)
+    }
+
+    /// Take this snapshot before listing siblings: a directory entry read
+    /// during a rename can still name the old path after the job finishes.
+    pub(crate) fn vacating_paths(&self) -> HashSet<PathBuf> {
+        let state = self.shared.state();
+        let queued = state.ops.iter().flat_map(|job| job.op.steps()).filter_map(|s| match s {
+            OpStep::Move { from, .. } | OpStep::MoveDirectory { from, .. } => Some(from),
+            OpStep::RemoveEmpty { path } => Some(path),
+            _ => None,
+        });
+        state.moving.iter().map(|(src, _)| src).chain(&state.vacating_dirs).chain(queued).cloned().collect()
     }
 
     /// A text change: written after the idle delay, or the max delay during
@@ -818,6 +979,8 @@ impl SaveQueue {
             || st.in_flight.iter().any(|p| p == path)
             || st.conflicts.contains_key(path)
             || st.held_by_op(path)
+            || st.ops.iter().any(|o| o.op.moves().any(|(from, _)| from == path))
+            || st.moving.iter().any(|(a, b)| a == path || b == path)
             || st.writing.contains_key(path)
     }
 
@@ -865,19 +1028,25 @@ impl SaveQueue {
         self.settle(path, true, Operation::ordered("keep_mine"));
     }
 
-    /// "Use theirs": the held content is dropped. Whoever reads the file
-    /// again notes the other version.
-    pub fn use_theirs(&self, path: &Path) {
-        self.settle(path, false, Operation::ordered("use_theirs"));
+    /// Returns false if dropping the index would also discard unsaved files.
+    pub fn use_theirs(&self, path: &Path) -> bool {
+        self.settle(path, false, Operation::ordered("use_theirs"))
     }
 
     /// Settles a file held because someone else wrote it: writes
     /// the held content over theirs (`keep_mine`) or drops it. `first`, such
     /// as the snapshot of the version given up, is written before anything
     /// else happens to the file.
-    pub fn settle(&self, path: &Path, keep_mine: bool, first: Operation) {
+    pub fn settle(&self, path: &Path, keep_mine: bool, first: Operation) -> bool {
         let mut st = self.shared.state();
-        if let Some(j) = st.conflicts.remove(path) {
+        if !keep_mine
+            && self.shared.root.get().is_some_and(|root| path == root.join(crate::project::MANIFEST))
+            && (st.conflicts.contains_key(path) || st.held_op(path).is_some())
+        {
+            if !st.abandon_tree(path) {
+                return false;
+            }
+        } else if let Some(j) = st.conflicts.remove(path) {
             let mut op = first;
             if keep_mine {
                 self.shared.seen.forget(path);
@@ -906,6 +1075,7 @@ impl SaveQueue {
         }
         drop(st);
         self.shared.cv.notify_all();
+        true
     }
 
     /// Every text waiting to be written — writes pending, held as conflicts
@@ -1037,9 +1207,25 @@ fn worker(s: Arc<Shared>) {
                     continue;
                 }
                 let mut written = Vec::new();
-                let r = journal::run(&mut op, s.committer.as_ref(), &mut written);
+                let r = if s.root.get().is_some_and(|root| op.paths().any(|p| fsx::redirected_in(root, p))) {
+                    Err(OpError::Failed(WriteError::Redirected))
+                } else {
+                    journal::run(&mut op, s.committer.as_ref(), &mut written)
+                };
                 for (p, bytes) in written {
                     s.seen.note_written(&p, bytes.as_deref());
+                }
+                if r.is_ok() {
+                    for (from, to) in op.moves() {
+                        s.seen.moved(from, to);
+                    }
+                    for step in op.steps() {
+                        if let OpStep::MakeDir { path } = step
+                            && let Ok(meta) = std::fs::symlink_metadata(path)
+                        {
+                            s.seen.identify(path, fsx::identity(path, &meta));
+                        }
+                    }
                 }
                 st = s.state();
                 st.finish_op(op, r, Instant::now(), &s.timing);
@@ -1050,7 +1236,11 @@ fn worker(s: Arc<Shared>) {
                 let results: Vec<_> = due
                     .into_iter()
                     .map(|w| {
-                        let r = write(&w.path, w.folder, &w.content, s.committer.as_ref(), &s.seen);
+                        let r = if s.root.get().is_some_and(|root| fsx::redirected_in(root, &w.path)) {
+                            Err(WriteError::Redirected)
+                        } else {
+                            write(&w.path, w.folder, &w.content, s.committer.as_ref(), &s.seen)
+                        };
                         (w, r)
                     })
                     .collect();

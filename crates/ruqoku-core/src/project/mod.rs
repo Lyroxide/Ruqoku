@@ -1,4 +1,4 @@
-//! The project store and its storage format, version 1.
+//! The folder project store and its index, version 2.
 //!
 //! [`Project`] holds the items and the manifest of an open project. Items
 //! change only through tree commands, which write what they change and can be
@@ -9,13 +9,17 @@
 pub mod backup;
 mod commands;
 mod custom;
+mod discovery;
 mod images;
 mod item;
+mod legacy;
 mod manifest;
+mod naming;
 mod references;
 mod rescan;
 pub mod sample;
 mod snapshots;
+mod storage;
 mod templates;
 mod webpages;
 pub use templates::{
@@ -25,12 +29,15 @@ pub use templates::{
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests create v1 fixtures and simulate an external editor")]
+mod folder_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, RwLock, Weak};
 
 pub use commands::{
     CardLinkChange, DropAt, MergeInput, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
@@ -69,8 +76,10 @@ use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue};
 use crate::timestamp::Timestamp;
 use crate::workspace::WorkspaceState;
 
-pub const FORMAT: i64 = 1;
-pub const MANIFEST: &str = "project.ruqoku";
+pub const FORMAT: i64 = 2;
+pub const MANIFEST: &str = "project.toml";
+pub const LEGACY_MANIFEST: &str = "project.ruqoku";
+pub(crate) const DATA: &str = ".ruqoku/data";
 pub const COLLECTIONS: &str = "collections.toml";
 pub const COMMENTS_FILE: &str = "comments.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -102,6 +111,10 @@ pub enum OpenError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Locked(#[from] LockError),
+    #[error("could not finish the interrupted operation: {0}")]
+    Recovery(io::Error),
+    #[error("could not back up the original project: {0}")]
+    ConversionBackup(#[from] backup::BackupError),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -147,8 +160,10 @@ pub struct Repair {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepairKind {
     UnreadableMetadata,
+    CollectionsUnreadable,
+    UnreadableEntry,
     Redirection,
-    /// A folder whose name cannot be an item ID was skipped.
+    /// A file or folder with an unsupported name was skipped.
     InvalidName,
     ParentMissing,
     ParentCannotHold,
@@ -164,14 +179,14 @@ pub enum RepairKind {
     OperationRolledBack,
     /// A record of an interrupted operation could not be read and was set aside.
     OperationUnreadable,
-    /// `collections.toml` could not be read, so the project has no collections.
-    CollectionsUnreadable,
 }
 
 impl RepairKind {
     pub fn key(&self) -> &'static str {
         match self {
             Self::UnreadableMetadata => "repair.unreadable",
+            Self::CollectionsUnreadable => "repair.collections_unreadable",
+            Self::UnreadableEntry => "repair.unreadable_entry",
             Self::Redirection => "repair.redirection",
             Self::InvalidName => "repair.invalid_name",
             Self::ParentMissing => "repair.parent_missing",
@@ -184,7 +199,6 @@ impl RepairKind {
             Self::OperationCompleted => "repair.operation_completed",
             Self::OperationRolledBack => "repair.operation_rolled_back",
             Self::OperationUnreadable => "repair.operation_unreadable",
-            Self::CollectionsUnreadable => "repair.collections_unreadable",
         }
     }
 }
@@ -203,13 +217,6 @@ const WEB_NOVEL_ROOTS: [(RootRole, &str, &str); 3] = [
     (RootRole::Plot, "template.plot", "beats"),
 ];
 
-fn write_new_item(root: &Path, item: &Item) -> io::Result<PathBuf> {
-    let dir = root.join("items").join(&item.id);
-    fsx::create_dir_durable(&dir)?;
-    fsx::write_atomic(&dir.join("item.toml"), item.to_toml().as_bytes())?;
-    Ok(dir)
-}
-
 #[derive(Clone, Debug)]
 pub struct Body {
     pub doc: Document,
@@ -226,7 +233,7 @@ fn body_from(bytes: &[u8]) -> Body {
 /// The text files of an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextKind {
-    /// `text.txt`, in canonical notation.
+    /// The visible text file, in canonical notation.
     Body,
     /// `synopsis.txt`, plain text.
     Synopsis,
@@ -250,11 +257,16 @@ impl TextKind {
     }
 }
 
-/// An item's body file. The project resolves it; any thread can read it.
+// Only the pointer swap needs a lock. Workers never hold it across disk I/O.
+type LiveFiles = Arc<RwLock<Arc<storage::Files>>>;
+
+/// A background reader follows the item's key, not the filename it had
+/// when a search, document load or export started.
 #[derive(Clone)]
 pub struct BodyFile {
     dir: PathBuf,
     path: PathBuf,
+    current: Option<(ItemId, LiveFiles)>,
     queue: Weak<SaveQueue>,
     seen: Fingerprints,
 }
@@ -282,16 +294,35 @@ impl std::fmt::Debug for BodyFile {
 }
 
 impl BodyFile {
-    /// Reads the body. A missing file is an empty body; a redirected
-    /// file or folder is refused. What was read is noted for
-    /// the check before the next write.
+    /// Only a folder's optional body or a legacy body may be absent.
     pub fn read(&self) -> Result<Body, ReadError> {
         self.contents().map(BodyData::parse)
     }
 
     pub(crate) fn contents(&self) -> Result<BodyData, ReadError> {
-        let read = read_item(&self.dir, &self.path, &self.queue)?;
-        read.note(&self.path, &self.seen);
+        let read = if let Some((id, current)) = &self.current {
+            loop {
+                let files = current.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let loc = files.get(id).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                let path = loc.primary();
+                let read = read_item(&self.dir, &path, &self.queue);
+                // A move may have landed between resolving the name and opening it.
+                let now = current.read().unwrap_or_else(|e| e.into_inner());
+                if !Arc::ptr_eq(&files, &now) {
+                    continue;
+                }
+                let read = read?;
+                if matches!(read, Read::File(None)) && !loc.directory {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, path.display().to_string()).into());
+                }
+                read.note(&path, &self.seen);
+                break read;
+            }
+        } else {
+            let read = read_item(&self.dir, &self.path, &self.queue)?;
+            read.note(&self.path, &self.seen);
+            read
+        };
         Ok(match read {
             Read::Pending(Content::Text { doc, .. }) => BodyData::Document(doc),
             Read::Pending(c) => BodyData::Notation(c.bytes()),
@@ -299,6 +330,7 @@ impl BodyFile {
         })
     }
 
+    /// The path when this request was made. Reads resolve the current path.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -400,14 +432,36 @@ impl Read {
     }
 }
 
+fn read_path(queue: &Weak<SaveQueue>, path: &Path) -> PathBuf {
+    if let Some(q) = queue.upgrade() {
+        let source = q.source_path(path);
+        if source != path && naming::occupied(&source) {
+            return source;
+        }
+    }
+    path.to_owned()
+}
+
 fn read_item(dir: &Path, path: &Path, queue: &Weak<SaveQueue>) -> Result<Read, ReadError> {
-    if fsx::is_redirection(dir) || fsx::is_redirection(path) {
+    if fsx::redirected_in(dir, path) {
         return Err(ReadError::Redirected);
     }
     if let Some(c) = queue.upgrade().and_then(|q| q.pending(path)) {
         return Ok(Read::Pending(c));
     }
-    match fsx::read_with_meta(path) {
+    let source = read_path(queue, path);
+    if fsx::redirected_in(dir, &source) {
+        return Err(ReadError::Redirected);
+    }
+    let mut file = fsx::read_with_meta(&source);
+    if source != path && matches!(&file, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        let next = read_path(queue, path);
+        if fsx::redirected_in(dir, &next) {
+            return Err(ReadError::Redirected);
+        }
+        file = fsx::read_with_meta(&next);
+    }
+    match file {
         Ok(file) => Ok(Read::File(Some(file))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Read::File(None)),
         Err(e) => Err(e.into()),
@@ -429,14 +483,20 @@ pub struct Project {
     revision: u64,
     sequence: Sequence,
     snapshot_limit: usize,
-    snapshot_ids: std::sync::Mutex<ulid::Generator>,
+    files: Arc<storage::Files>,
+    missing: storage::Missing,
+    live_files: LiveFiles,
+    next_item: u64,
+    legacy: bool,
     queue: Arc<SaveQueue>,
     _lock: Option<ProjectLock>,
 }
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.queue.flush(std::time::Duration::from_secs(10));
+        if self.queue.flush(std::time::Duration::from_secs(10)).is_ok() {
+            self.remember_files();
+        }
     }
 }
 
@@ -467,7 +527,7 @@ impl Project {
         lang: Lang,
         target: Option<DocumentTarget>,
     ) -> Result<PathBuf, CreateError> {
-        let dir = parent.join(crate::util::sanitize_folder_name(title));
+        let dir = parent.join(naming::stem(title, "Project"));
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
             return Err(CreateError::NotEmpty);
         }
@@ -475,11 +535,11 @@ impl Project {
             sample::create(&dir, title, mode)?;
             return Ok(dir);
         }
-        fsx::create_dir_durable(&dir.join("items"))?;
         let mut items: Vec<Item> = Vec::new();
         let keys = order::spread(8);
         let mut root_item = |key: &str, k: usize, defaults: Option<(RootRole, &str)>| {
-            let mut it = Item::new(ItemKind::Root, &CONTENT_LANG.t(key), None, keys[k].clone());
+            let id = ItemId::parse(&format!("root-{}", key.split('.').next_back().unwrap())).unwrap();
+            let mut it = Item::new(id, ItemKind::Root, &CONTENT_LANG.t(key), None, keys[k].clone());
             if let Some((role, sheet)) = defaults {
                 it.root_role = Some(role);
                 it.defaults.template = TemplateDefault::Set(sheet.into());
@@ -503,14 +563,26 @@ impl Project {
                 items[0].defaults.target = TargetDefault::Set(t);
             }
             let first = order::spread(1).remove(0);
-            let ch = Item::new(ItemKind::Folder, &CONTENT_LANG.t("template.chapter1"), Some(manuscript.clone()), first.clone());
-            let mut ep = Item::new(ItemKind::Text, &CONTENT_LANG.t("template.episode1"), Some(ch.id.clone()), first);
+            let ch = Item::new(
+                ItemId::parse("chapter-1").unwrap(),
+                ItemKind::Folder,
+                &CONTENT_LANG.t("template.chapter1"),
+                Some(manuscript.clone()),
+                first.clone(),
+            );
+            let mut ep = Item::new(
+                ItemId::parse("episode-1").unwrap(),
+                ItemKind::Text,
+                &CONTENT_LANG.t("template.episode1"),
+                Some(ch.id.clone()),
+                first,
+            );
             ep.target = target;
             items.push(ch);
             items.push(ep);
         }
         let manifest = Manifest::new(title, mode, [manuscript, research, trash], lang);
-        if template != Template::Blank {
+        let collections = if template != Template::Blank {
             let unfinished = Collection {
                 id: "col-01".to_string(),
                 name: lang.t("collection.unfinished"),
@@ -523,67 +595,81 @@ impl Project {
                     ],
                 },
             };
-            let cf = CollectionsFile::new(vec![unfinished]);
-            fsx::write_atomic(&dir.join(COLLECTIONS), cf.to_toml().as_bytes())?;
-        }
-        fsx::write_atomic(&dir.join(".gitignore"), b".ruqoku/\n")?;
-        for it in &items {
-            write_new_item(&dir, it)?;
-        }
-        // Only a complete project should be recognised by Open or the desktop.
-        fsx::write_atomic(&dir.join(MANIFEST), manifest.to_toml().as_bytes())?;
+            CollectionsFile::new(vec![unfinished])
+        } else {
+            CollectionsFile::default()
+        };
+        storage::create(&dir, &manifest, &collections, &items, &[])?;
         Ok(dir)
     }
 
-    /// Resolves a folder or manifest path to the project folder.
+    /// Resolve both the current index and a pre-conversion project shortcut.
     pub fn resolve(path: &Path) -> Option<PathBuf> {
-        let dir = if path.file_name().is_some_and(|n| n == MANIFEST) {
-            path.parent()?.to_path_buf()
+        let dir = if !path.is_dir() && path.file_name().is_some_and(|n| n == MANIFEST || n == LEGACY_MANIFEST) {
+            path.parent()?
         } else {
-            path.to_path_buf()
+            path
         };
-        dir.join(MANIFEST).is_file().then_some(dir)
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        [MANIFEST, LEGACY_MANIFEST].iter().any(|name| dir.join(name).is_file()).then(|| dir.to_owned())
     }
 
-    fn read_and_verify_manifest(root: &Path, lang: Lang) -> Result<(Manifest, Vec<u8>, fs::Metadata), OpenError> {
-        let mpath = root.join(MANIFEST);
-        let (bytes, meta) = fsx::read_with_meta(&mpath)?;
-        let manifest = Manifest::from_toml(&String::from_utf8_lossy(&bytes), lang)?;
-        Ok((manifest, bytes, meta))
+    fn read_index(
+        root: &Path,
+        lang: Lang,
+        seen: &Fingerprints,
+    ) -> Result<(storage::Index, bool, Vec<Repair>), OpenError> {
+        let legacy = !naming::occupied(&root.join(MANIFEST));
+        let file = root.join(if legacy { LEGACY_MANIFEST } else { MANIFEST });
+        if fsx::is_redirection(&file) || fsx::is_redirection(&root.join(".ruqoku")) {
+            return Err(storage::invalid("project metadata is a link").into());
+        }
+        let (bytes, meta) = fsx::read_with_meta(&file)?;
+        seen.note_read(&file, Some((&bytes, &meta)));
+        let mut repairs = vec![];
+        let index =
+            if legacy { legacy::read(root, &bytes, lang, &mut repairs)? } else { storage::parse(root, &bytes, lang)? };
+        Ok((index, legacy, repairs))
     }
 
-    /// Opens a project, acquiring the single-writer lock. The recovery
-    /// folder uses `lang`; missing roots get their usual default titles.
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        let verified = Self::read_and_verify_manifest(&root, lang)?;
-        let lock = lock::acquire(&root.join(".ruqoku").join("lock"), force_lock)?;
-        let mut p = Self::load(root, SaveQueue::new(), lang, verified)?;
-        p._lock = Some(lock);
+        // Do not create a lock or replay a journal in an unrelated or newer project.
+        let file = root.join(if naming::occupied(&root.join(MANIFEST)) { MANIFEST } else { LEGACY_MANIFEST });
+        if fsx::is_redirection(&file) || fsx::redirected_in(&root, &root.join(".ruqoku/lock")) {
+            return Err(storage::invalid("project metadata is a link").into());
+        }
+        Manifest::from_toml(&fs::read_to_string(&file)?, lang)?;
+        let lock = lock::acquire(&root.join(".ruqoku/lock"), force_lock)?;
+        fsx::clean_stale_temps(&root, false);
+        fsx::clean_stale_temps(&root.join(".ruqoku"), true);
+        if file.ends_with(LEGACY_MANIFEST) {
+            fsx::clean_stale_temps(&root.join("items"), true);
+        }
+        let mut p = Self::load(root, SaveQueue::new(), lang, Some(lock))?;
+        if p.legacy {
+            p.convert_legacy(&fsx::Real)?;
+        }
+        p.discover_on_open()?;
         Ok(p)
     }
 
-    /// Opens without locking (tests, read-only inspection).
+    /// Inspection does not convert old projects.
     pub fn open_unlocked(path: &Path, lang: Lang) -> Result<Project, OpenError> {
         Self::open_unlocked_with(path, SaveQueue::new(), lang)
     }
 
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        let verified = Self::read_and_verify_manifest(&root, lang)?;
-        Self::load(root, queue, lang, verified)
+        Self::load(root, queue, lang, None)
     }
 
-    fn load(
-        root: PathBuf,
-        queue: SaveQueue,
-        lang: Lang,
-        verified: (Manifest, Vec<u8>, fs::Metadata),
-    ) -> Result<Project, OpenError> {
-        let mut items: HashMap<ItemId, Item> = HashMap::new();
-        let mut repairs = Vec::new();
-        let recovered = journal::recover(&root);
-        let journal_ran = !recovered.is_empty();
+    fn load(root: PathBuf, queue: SaveQueue, lang: Lang, lock: Option<ProjectLock>) -> Result<Project, OpenError> {
+        if fsx::is_redirection(&root.join(".ruqoku")) {
+            return Err(storage::invalid("project metadata is a link").into());
+        }
+        let recovered = journal::recover_checked(&root).map_err(OpenError::Recovery)?;
+        let (index, legacy, mut repairs) = Self::read_index(&root, lang, queue.fingerprints())?;
         for r in recovered {
             let kind = match r.outcome {
                 RecoveryOutcome::Completed => RepairKind::OperationCompleted,
@@ -592,153 +678,18 @@ impl Project {
             };
             repairs.push(Repair { item: r.op, kind });
         }
-        let seen = queue.fingerprints().clone();
-        let mpath = root.join(MANIFEST);
-        let (manifest, mbytes, mmeta) = if journal_ran {
-            let (bytes, meta) = fsx::read_with_meta(&mpath)?;
-            (Manifest::from_toml(&String::from_utf8_lossy(&bytes), lang)?, bytes, meta)
-        } else {
-            verified
-        };
-        seen.note_read(&mpath, Some((&mbytes, &mmeta)));
-        let cpath = root.join(COLLECTIONS);
-        let collections = if fsx::is_redirection(&cpath) {
-            None
-        } else {
-            match fsx::read_with_meta(&cpath) {
-                Ok((bytes, meta)) => {
-                    seen.note_read(&cpath, Some((&bytes, &meta)));
-                    CollectionsFile::from_toml(&String::from_utf8_lossy(&bytes))
-                        .inspect_err(
-                            |e| tracing::warn!(error = %e, "collections.toml could not be read; starting empty"),
-                        )
-                        .ok()
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    seen.note_read(&cpath, None);
-                    Some(CollectionsFile::default())
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "collections.toml could not be read; starting empty");
-                    None
-                }
-            }
-        }
-        .unwrap_or_else(|| {
-            repairs.push(Repair { item: COLLECTIONS.to_string(), kind: RepairKind::CollectionsUnreadable });
-            CollectionsFile::default()
-        });
-        let mut unreadable: Vec<ItemId> = Vec::new();
-        let items_dir = root.join("items");
-        let _ = fsx::clean_stale_temps(&root);
-        if let Ok(rd) = fs::read_dir(&items_dir) {
-            let mut candidates: Vec<(PathBuf, String, ItemId)> = Vec::new();
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
-                }
-                let path = e.path();
-                let is_dir = match e.file_type() {
-                    Ok(ft) if ft.is_symlink() => {
-                        repairs.push(Repair { item: name, kind: RepairKind::Redirection });
-                        continue;
-                    }
-                    #[cfg(not(windows))]
-                    Ok(ft) => ft.is_dir(),
-                    _ => {
-                        if fsx::is_redirection(&path) {
-                            repairs.push(Repair { item: name, kind: RepairKind::Redirection });
-                            continue;
-                        }
-                        path.is_dir()
-                    }
-                };
-                if !is_dir {
-                    continue;
-                }
-                let Some(id) = ItemId::parse(&name) else {
-                    repairs.push(Repair { item: name, kind: RepairKind::InvalidName });
-                    continue;
-                };
-                candidates.push((path, name, id));
-            }
-
-            enum LoadedItem {
-                Empty,
-                Ok { id: ItemId, name: String, item: Item, mismatch: bool },
-                Unreadable { id: ItemId, name: String },
-            }
-
-            let load_one = |seen: &Fingerprints, path: PathBuf, name: String, id: ItemId| -> LoadedItem {
-                if fsx::clean_stale_temps(&path) {
-                    return LoadedItem::Empty;
-                }
-                let meta_path = path.join("item.toml");
-                if fsx::is_redirection(&meta_path) {
-                    return LoadedItem::Unreadable { id, name };
-                }
-                match fsx::read_with_meta(&meta_path) {
-                    Ok((bytes, meta)) => {
-                        seen.note_read(&meta_path, Some((&bytes, &meta)));
-                        match rescan::from_disk(&id, &String::from_utf8_lossy(&bytes)) {
-                            Ok((item, mismatch)) => LoadedItem::Ok { id, name, item, mismatch },
-                            Err(()) => LoadedItem::Unreadable { id, name },
-                        }
-                    }
-                    Err(_) => LoadedItem::Unreadable { id, name },
-                }
-            };
-
-            let threads = if candidates.len() >= 64 {
-                std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8))
-            } else {
-                1
-            };
-            let loaded: Vec<LoadedItem> = if threads == 1 {
-                candidates.into_iter().map(|(p, n, id)| load_one(&seen, p, n, id)).collect()
-            } else {
-                let chunk_size = candidates.len().div_ceil(threads);
-                let seen_ref = &seen;
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = candidates
-                        .chunks(chunk_size)
-                        .map(|chunk| {
-                            s.spawn(move || {
-                                chunk
-                                    .iter()
-                                    .map(|(p, n, id)| load_one(seen_ref, p.clone(), n.clone(), id.clone()))
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-                })
-            };
-
-            items.reserve(loaded.len());
-            for entry in loaded {
-                match entry {
-                    LoadedItem::Empty => {}
-                    LoadedItem::Ok { id, name, item, mismatch } => {
-                        if mismatch {
-                            repairs.push(Repair { item: name, kind: RepairKind::IdMismatch });
-                        }
-                        items.insert(id, item);
-                    }
-                    LoadedItem::Unreadable { id, name } => {
-                        unreadable.push(id);
-                        repairs.push(Repair { item: name, kind: RepairKind::UnreadableMetadata });
-                    }
-                }
-            }
-        }
+        queue.guard_project(&root);
         let mut p = Project {
             lang,
             root,
-            manifest,
-            collections,
-            items,
+            manifest: index.manifest,
+            collections: index.collections,
+            items: index.items,
+            files: index.files,
+            missing: index.missing,
+            live_files: Arc::default(),
+            next_item: index.next_item,
+            legacy,
             children: HashMap::new(),
             repairs,
             recovered: None,
@@ -748,20 +699,51 @@ impl Project {
             revision: 0,
             sequence: Sequence::new(),
             snapshot_limit: 20,
-            snapshot_ids: std::sync::Mutex::new(ulid::Generator::new()),
             queue: Arc::new(queue),
-            _lock: None,
+            _lock: lock,
         };
-        p.repair_structure(unreadable, lang);
+        p.repair_structure(lang);
         p.rebuild_children();
+        if !legacy {
+            p.fill_missing_paths();
+        }
+        p.publish_files();
         Ok(p)
     }
 
-    fn repair_structure(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
+    fn publish_files(&self) {
+        *self.live_files.write().unwrap_or_else(|e| e.into_inner()) = self.files.clone();
+    }
+
+    fn fill_missing_paths(&mut self) {
+        if self.files.len() == self.items.len() {
+            return;
+        }
+        let planned =
+            storage::layout(&self.root, &self.ordered_items(), &self.files, &commands::Touched::default(), None);
+        for (id, loc) in planned {
+            Arc::make_mut(&mut self.files).entry(id).or_insert(loc);
+        }
+    }
+
+    fn repair_structure(&mut self, lang: Lang) {
+        let unreadable: Vec<_> = self
+            .items()
+            .filter(|it| it.memory_only && (!self.legacy || it.toml.is_empty()))
+            .map(|it| it.id.clone())
+            .collect();
+        for id in unreadable {
+            let parent = self.recovered_folder(lang);
+            self.items.get_mut(&id).unwrap().parent = Some(parent);
+            self.repaired(Repair { item: id.to_string(), kind: RepairKind::UnreadableMetadata });
+        }
         self.recreate_missing_roots();
         self.detach_root_parents();
         self.read_legacy_root_roles();
-        self.recover_invalid_items(unreadable, lang);
+        self.recover_invalid_items(lang);
+        if !self.legacy {
+            self.keep_original_rows();
+        }
     }
 
     // Older Web novels identified the extra roots only by their original
@@ -797,9 +779,7 @@ impl Project {
         ] {
             let ok = self.items.get(&id).is_some_and(|i| i.kind == ItemKind::Root);
             if !ok {
-                self.queue.fingerprints().note_absent_unless_seen(&self.item_dir(&id).join("item.toml"));
-                let mut it = Item::new(ItemKind::Root, &CONTENT_LANG.t(key), None, "V".into());
-                it.id = id.clone();
+                let it = Item::new(id.clone(), ItemKind::Root, &CONTENT_LANG.t(key), None, "V".into());
                 self.items.insert(id.clone(), it);
                 self.repaired(Repair { item: id.to_string(), kind: RepairKind::RootRecreated });
             }
@@ -822,13 +802,7 @@ impl Project {
         }
     }
 
-    fn recover_invalid_items(&mut self, unreadable: Vec<ItemId>, lang: Lang) {
-        for id in unreadable {
-            let r = self.recovered_folder(lang);
-            let mut it = Item::new(ItemKind::Text, id.as_str(), Some(r), "V".into());
-            it.id = id.clone();
-            self.items.insert(id, it);
-        }
+    fn recover_invalid_items(&mut self, lang: Lang) {
         let ids: Vec<ItemId> = self.items.keys().cloned().collect();
         let mut to_recover: Vec<(ItemId, RepairKind)> = Vec::new();
         for id in &ids {
@@ -896,7 +870,13 @@ impl Project {
         if let Some(r) = self.recovered.as_ref().filter(|r| self.items.contains_key(*r)) {
             return r.clone();
         }
-        let it = Item::new(ItemKind::Folder, &lang.t("root.recovered"), Some(self.manifest.research.clone()), "zz".into());
+        let it = Item::new(
+            self.allocate_id(ItemKind::Folder),
+            ItemKind::Folder,
+            &lang.t("root.recovered"),
+            Some(self.manifest.research.clone()),
+            "zz".into(),
+        );
         let id = it.id.clone();
         self.items.insert(id.clone(), it);
         self.recovered = Some(id.clone());
@@ -961,14 +941,10 @@ impl Project {
 
     fn save_collections(&mut self) {
         self.revision += 1;
-        self.queue.write_now(
-            &self.root.join(COLLECTIONS),
-            Folder::Existing,
-            self.collections.to_toml().into_bytes(),
-        );
+        self.save_index();
     }
 
-    /// Creates a new manual or rule-based collection and queues `collections.toml`.
+    /// Create a collection in the project index.
     pub fn create_collection(
         &mut self,
         name: &str,
@@ -1330,29 +1306,47 @@ impl Project {
         out
     }
 
-    pub fn item_dir(&self, id: &ItemId) -> PathBuf {
-        self.root.join("items").join(id)
+    /// The entry the writer sees in the file manager.
+    pub fn item_path(&self, id: &ItemId) -> PathBuf {
+        self.files.get(id).map_or_else(|| self.item_dir(id), |loc| loc.path.clone())
     }
 
-    /// The latest modification time among the files of the item in `dir`,
-    /// its [`item_dir`](Self::item_dir). It reads only the disk,
-    /// so any thread can ask.
-    pub fn latest_change(dir: &Path) -> Option<Timestamp> {
-        std::iter::once("item.toml")
-            .chain(TextKind::ALL.map(TextKind::file_name))
-            .filter_map(|n| fs::metadata(dir.join(n)).ok()?.modified().ok())
-            .max()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| Timestamp::from_unix(d.as_secs() as i64))
+    /// Supplementary files, independent of moves and renames of the visible entry.
+    pub fn item_dir(&self, id: &ItemId) -> PathBuf {
+        self.root.join(if self.legacy { "items" } else { storage::ATTACHMENTS }).join(id)
+    }
+
+    pub fn change_files(&self, id: &ItemId) -> ChangeFiles {
+        ChangeFiles {
+            paths: TextKind::ALL.map(|kind| self.content_path(id, kind)),
+            modified: self.files.get(id).and_then(|l| l.modified),
+        }
     }
 
     pub fn text_path(&self, id: &ItemId) -> PathBuf {
-        self.item_dir(id).join(TextKind::Body.file_name())
+        self.content_path(id, TextKind::Body)
     }
 
-    /// The item and text a file of the project is, if it is a text of an item.
+    pub fn content_path(&self, id: &ItemId, kind: TextKind) -> PathBuf {
+        if kind == TextKind::Body
+            && self.item(id).is_some_and(|i| i.kind.has_text())
+            && let Some(loc) = self.files.get(id)
+        {
+            return loc.primary();
+        }
+        self.item_dir(id).join(kind.file_name())
+    }
+
     pub fn text_at(&self, path: &Path) -> Option<(ItemId, TextKind)> {
-        crate::recovery::text_of(&self.root, path)
+        let id = self.item_for_path(path)?;
+        TextKind::ALL.into_iter().find(|&k| self.content_path(&id, k) == path).map(|k| (id, k))
+    }
+
+    pub fn item_for_path(&self, path: &Path) -> Option<ItemId> {
+        if let Ok(rel) = path.strip_prefix(self.root.join(if self.legacy { "items" } else { storage::ATTACHMENTS })) {
+            return ItemId::parse(rel.iter().next()?.to_str()?).filter(|id| self.items.contains_key(id));
+        }
+        self.files.iter().find(|(_, l)| l.path == path || l.primary() == path).map(|(id, _)| id.clone())
     }
 
     pub fn workspace_path(&self) -> PathBuf {
@@ -1413,10 +1407,10 @@ impl Project {
 
     /// An item's body file, to read here or on a background thread.
     pub fn body_file(&self, id: &ItemId) -> BodyFile {
-        let dir = self.item_dir(id);
         BodyFile {
-            path: dir.join(TextKind::Body.file_name()),
-            dir,
+            path: self.text_path(id),
+            dir: self.root.clone(),
+            current: (!self.legacy && self.is_document(id)).then(|| (id.clone(), self.live_files.clone())),
             queue: Arc::downgrade(&self.queue),
             seen: self.queue.fingerprints().clone(),
         }
@@ -1431,7 +1425,7 @@ impl Project {
         let dir = self.item_dir(id);
         PlainFile {
             path: dir.join(kind.file_name()),
-            dir,
+            dir: self.root.clone(),
             queue: Arc::downgrade(&self.queue),
             seen: self.queue.fingerprints().clone(),
         }
@@ -1439,7 +1433,7 @@ impl Project {
 
     /// An item's snapshots, to list and read on a background thread.
     pub fn snapshots(&self, id: &ItemId) -> Snapshots {
-        Snapshots::new(self.item_dir(id), Arc::downgrade(&self.queue))
+        Snapshots::new(self.root.clone(), self.item_dir(id), Arc::downgrade(&self.queue))
     }
 
     /// An item's anchored revision notes (`comments.toml`), readable on any thread.
@@ -1447,7 +1441,7 @@ impl Project {
         let dir = self.item_dir(id);
         CommentsFile {
             path: dir.join(COMMENTS_FILE),
-            dir,
+            dir: self.root.clone(),
             queue: Arc::downgrade(&self.queue),
             seen: self.queue.fingerprints().clone(),
         }
@@ -1456,7 +1450,7 @@ impl Project {
     /// Queues an item's revision notes (`comments.toml`). An empty list removes the file.
     pub fn save_comments(&self, id: &ItemId, list: &[Comment]) {
         let serialized = comments::to_toml(list);
-        self.queue.plain_changed(&self.item_dir(id).join(COMMENTS_FILE), Folder::Item { create: false }, &serialized);
+        self.queue.plain_changed(&self.item_dir(id).join(COMMENTS_FILE), Folder::Item { create: true }, &serialized);
     }
 
     fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {
@@ -1497,7 +1491,7 @@ impl Project {
     /// For [`TextKind::Body`], which is saved through [`Self::save_text`].
     pub fn save_plain(&self, id: &ItemId, kind: TextKind, text: &str) {
         assert!(kind != TextKind::Body, "the body is saved as a document");
-        self.queue.plain_changed(&self.item_dir(id).join(kind.file_name()), Folder::Item { create: false }, text);
+        self.queue.plain_changed(&self.item_dir(id).join(kind.file_name()), Folder::Item { create: true }, text);
     }
 
     /// How many automatic snapshots each document keeps, from the settings.
@@ -1532,14 +1526,14 @@ impl Project {
         reason: Option<Reason>,
     ) -> SnapshotInfo {
         let chars = count::count_document(doc).primary(self.manifest.primary_count);
-        let info = SnapshotInfo::new(SnapshotId::next(&self.snapshot_ids), kind, title, reason, chars);
+        let info = SnapshotInfo::new(SnapshotId::next(), kind, title, reason, chars);
         let s = self.snapshots(id);
         let folder = Folder::Item { create: true };
         op.write(s.body_path(&info.id), folder, Content::Text { doc: doc.clone(), blank: Vec::new() });
         op.write(s.description_path(&info.id), folder, Content::Bytes(Arc::new(info.to_toml().into_bytes())));
         if kind == SnapshotKind::Auto {
-            let (dir, keep) = (self.item_dir(id), self.snapshot_limit);
-            op.tidy(Arc::new(move || snapshots::prune(&dir, keep)));
+            let (root, dir, keep) = (self.root.clone(), self.item_dir(id), self.snapshot_limit);
+            op.tidy(Arc::new(move || snapshots::prune(&root, &dir, keep)));
         }
         info
     }
@@ -1548,7 +1542,7 @@ impl Project {
     /// automatic snapshot, then the recovered text replaces it and the
     /// recovery file goes. Returns the text written, for an open pane.
     pub fn use_recovered(&self, r: &crate::recovery::RecoveredText) -> Text {
-        let path = self.item_dir(&r.id).join(r.kind.file_name());
+        let path = self.content_path(&r.id, r.kind);
         let mut op = Operation::journaled(&self.root, "use_recovered");
         op.involve(r.id.as_str());
         let text = match r.kind {
@@ -1562,7 +1556,7 @@ impl Project {
             }
             _ => {
                 let t = notation::normalize_line_endings(&r.text);
-                op.write(path, Folder::Item { create: false }, Content::Bytes(Arc::new(t.clone().into_bytes())));
+                op.write(path, Folder::Item { create: true }, Content::Bytes(Arc::new(t.clone().into_bytes())));
                 Text::Plain(t)
             }
         };
@@ -1576,8 +1570,11 @@ impl Project {
     /// given up is kept as an automatic snapshot when it is a body.
     /// Returns the text the document now has, for its pane to show.
     pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Text> {
-        let path = self.item_dir(id).join(kind.file_name());
+        let path = self.content_path(id, kind);
         let mine = self.queue.pending(&path)?;
+        if fsx::redirected_in(&self.root, &path) {
+            return None;
+        }
         let theirs_bytes = fs::read(&path).unwrap_or_default();
         let theirs = String::from_utf8_lossy(&theirs_bytes).into_owned();
         let mine_doc = match &mine {
@@ -1626,40 +1623,41 @@ impl Project {
         let roots = (m.manuscript.clone(), m.research.clone(), m.trash.clone());
         f(&mut self.manifest);
         (self.manifest.manuscript, self.manifest.research, self.manifest.trash) = roots;
-        self.queue.write_now(&self.root.join(MANIFEST), Folder::Existing, self.manifest.to_toml().into_bytes());
+        self.save_index();
     }
+}
 
-    fn item_steps(&mut self, op: &mut Operation, id: &ItemId) {
-        op.involve(id.as_str());
-        for (path, folder, bytes) in self.item_writes(id) {
-            op.write(path, folder, Content::Bytes(Arc::new(bytes)));
-        }
-    }
+#[derive(Clone)]
+pub struct ChangeFiles {
+    paths: [PathBuf; 3],
+    modified: Option<Timestamp>,
+}
 
-    fn item_writes(&mut self, id: &ItemId) -> Vec<(PathBuf, Folder, Vec<u8>)> {
-        let mut chain: Vec<ItemId> = Vec::new();
-        let mut cur = self.items.get(id).and_then(|i| i.parent.clone());
-        while let Some(c) = cur {
-            match self.items.get(&c) {
-                Some(it) if it.memory_only && !chain.contains(&c) => {
-                    cur = it.parent.clone();
-                    chain.push(c);
-                }
-                _ => break,
-            }
-        }
-        chain.reverse();
-        chain.push(id.clone());
-        let mut out = Vec::new();
-        for c in chain {
-            let path = self.item_dir(&c).join("item.toml");
-            let Some(it) = self.items.get_mut(&c) else { continue };
-            out.push((path, Folder::Item { create: it.memory_only }, it.to_toml().into_bytes()));
-            it.memory_only = false;
-            self.touched_items.insert(c);
-        }
-        out
+impl ChangeFiles {
+    pub fn latest_change(&self) -> Option<Timestamp> {
+        self.paths.iter().filter_map(|p| modified(p)).chain(self.modified).max()
     }
+}
+
+pub(crate) fn recovery_paths(root: &Path, index: &[u8]) -> HashMap<PathBuf, (ItemId, TextKind)> {
+    let Ok(index) = storage::parse(root, index, Lang::En) else {
+        return HashMap::new();
+    };
+    let mut paths = HashMap::new();
+    for (id, loc) in index.files.iter() {
+        if index.items[id].kind.has_text() {
+            paths.insert(loc.primary(), (id.clone(), TextKind::Body));
+        }
+        for k in [TextKind::Notes, TextKind::Synopsis] {
+            paths.insert(root.join(storage::ATTACHMENTS).join(id).join(k.file_name()), (id.clone(), k));
+        }
+    }
+    paths
+}
+
+fn modified(path: &Path) -> Option<Timestamp> {
+    let elapsed = fs::symlink_metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Timestamp::from_unix(elapsed.as_secs() as i64)
 }
 
 fn normalize_color(color: Option<&str>) -> Option<String> {

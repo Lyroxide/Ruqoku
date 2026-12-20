@@ -867,7 +867,7 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.close(cx);
-    fs::write(f.root.join("items").join(&f.a).join("text.txt"), b"a\xffb").unwrap();
+    fs::write(text_path(&f, &f.a), b"a\xffb").unwrap();
 
     let win = open(cx, &f.root);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
@@ -3471,8 +3471,8 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     emit(cx, &win, TreeEvent::Run(TreeCommand::Export, vec![f.b.clone()]));
     assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope.clone()), Scope::Selection);
     assert_eq!(names(cx), ["01_B.txt"]);
-    export_to(cx, &f.root.join("items"));
-    assert!(!f.root.join("items").join("01_B.txt").exists());
+    export_to(cx, &f.root.join("原稿"));
+    assert!(!f.root.join("原稿").join("01_B.txt").exists());
     let refused = cx.update(|cx| cx.t("export.inside_project"));
     assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == refused)));
     assert!(dialog(cx).is_some());
@@ -4069,7 +4069,23 @@ fn outside(cx: &mut TestAppContext, win: &Win, paths: &[PathBuf]) {
 }
 
 fn text_path(f: &Fixture, id: &ItemId) -> PathBuf {
-    f.root.join("items").join(id).join("text.txt")
+    assert!(id == &f.a || id == &f.b);
+    f.root.join(if id == &f.a { "原稿/A.txt" } else { "原稿/B.txt" })
+}
+
+fn attachments(f: &Fixture, id: &ItemId) -> PathBuf {
+    f.root.join(".ruqoku/data/attachments").join(id)
+}
+
+fn add_orphan(f: &Fixture, id: &ItemId) -> PathBuf {
+    let path = f.root.join("project.toml");
+    let mut index = fs::read_to_string(&path).unwrap();
+    index.push_str(&format!(
+        "\n[[items]]\nid = \"{id}\"\nkind = \"text\"\ntitle = \"O\"\nparent = \"missing\"\npath = \"原稿/O.txt\"\n"
+    ));
+    fs::write(f.root.join("原稿/O.txt"), "orphan").unwrap();
+    fs::write(&path, index).unwrap();
+    path
 }
 
 fn flush(cx: &mut TestAppContext, win: &Win) {
@@ -4087,7 +4103,7 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     assert_eq!(win.caret(cx, 0), (0, "一二三四".len()));
     let theirs = "前置き\r\n一二三四\r\n";
     fs::write(text_path(&f, &f.a), theirs).unwrap();
-    let meta = f.root.join("items").join(&f.b).join("item.toml");
+    let meta = f.root.join("project.toml");
     fs::write(&meta, fs::read_to_string(&meta).unwrap().replace("title = \"B\"", "title = \"B from git\"")).unwrap();
     outside(cx, &win, &[text_path(&f, &f.a), meta.clone()]);
     let doc = win.doc(cx, 0);
@@ -4129,9 +4145,68 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_tree_scan_overtaken_by_a_save_retries_without_another_event(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let added = f.root.join("原稿/From outside.txt");
+    fs::write(&added, "new\n").unwrap();
+    let (scanner, batch) = project.update(cx, |m, _| {
+        m.look_again(added.clone());
+        m.take_batch().unwrap()
+    });
+    let stale = scanner.scan(&batch);
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "Renamed")).unwrap());
+    flush(cx, &win);
+    win.ws(cx, |ws, _, cx| ws.outside_changed(stale, cx));
+    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).expect("retry after the save");
+    assert!(batch.everything);
+    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+    flush(cx, &win);
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        assert!(p.item_for_path(&added).is_some());
+        assert_eq!(p.text_path(&f.b), f.root.join("原稿/Renamed.txt"));
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn use_theirs_on_the_index_keeps_a_split_and_explains_how_to_save_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let head = win.doc(cx, 0);
+    let meta = f.root.join("project.toml");
+    let theirs = format!("{}\n# outside\n", fs::read_to_string(&meta).unwrap());
+    fs::write(&meta, &theirs).unwrap();
+    win.press(cx, "home right ctrl-k");
+    win.press(cx, "escape");
+    flush(cx, &win);
+    let q = win.ws.read_with(cx, |ws, cx| ws.queue(cx));
+    assert_eq!(q.conflicts(), [meta.clone()]);
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), false, cx));
+    assert_eq!(q.conflicts(), [meta.clone()]);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    assert!(notices.read_with(cx, |n, cx| n.list().iter().any(|n| n.text == cx.t("save.tree_conflict"))));
+    assert_eq!(fs::read_to_string(&meta).unwrap(), theirs);
+    assert_eq!(text(cx, &head), "一");
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), true, cx));
+    flush(cx, &win);
+    assert!(q.conflicts().is_empty());
+    let project = win.project(cx);
+    project.read_with(cx, |m, _| {
+        let p = m.project();
+        let tail = &p.children(&p.manifest().manuscript)[1];
+        assert_eq!(fs::read_to_string(p.text_path(&f.a)).unwrap(), "一\n");
+        assert_eq!(fs::read_to_string(p.text_path(tail)).unwrap(), "二三\n");
+        assert_eq!(p.snapshots(&f.a).list().len(), 1);
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
 fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let meta = f.root.join("items").join(&f.a).join("item.toml");
+    let meta = f.root.join("project.toml");
     let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"外\"");
     assert!(theirs.contains("外"), "{theirs}");
     fs::write(&meta, &theirs).unwrap();
@@ -4173,12 +4248,8 @@ fn a_composition_is_not_reloaded_under(cx: &mut TestAppContext) {
 fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    let orphan = ItemId::generate();
-    let dir = f.root.join("items").join(&orphan);
-    fs::create_dir_all(&dir).unwrap();
-    let missing = ItemId::generate();
-    let toml = format!("id = \"{orphan}\"\nkind = \"text\"\ntitle = \"O\"\nparent = \"{missing}\"\norder = \"V\"\n");
-    fs::write(dir.join("item.toml"), &toml).unwrap();
+    let path = add_orphan(&f, &ItemId::generate());
+    let toml = fs::read_to_string(&path).unwrap();
     let win = open(cx, &f.root);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let action = notices.read_with(cx, |n, _| n.list().iter().find_map(|n| n.action.clone()));
@@ -4186,7 +4257,7 @@ fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::SaveRepairs)));
     cx.run_until_parked();
     flush(cx, &win);
-    assert_ne!(fs::read_to_string(dir.join("item.toml")).unwrap(), toml, "written into Recovered");
+    assert_ne!(fs::read_to_string(path).unwrap(), toml, "written into Recovered");
     win.close(cx);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     assert!(p.repairs().is_empty(), "{:?}", p.repairs());
@@ -4197,11 +4268,8 @@ fn repairs_are_saved_from_the_report(cx: &mut TestAppContext) {
 fn outside_items_needing_repair_are_reported(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let orphan = ItemId::generate();
-    let dir = f.root.join("items").join(&orphan);
-    fs::create_dir_all(&dir).unwrap();
-    let toml = format!("id = \"{orphan}\"\nkind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\n", ItemId::generate());
-    fs::write(dir.join("item.toml"), toml).unwrap();
-    outside(cx, &win, &[dir.clone()]);
+    let path = add_orphan(&f, &orphan);
+    outside(cx, &win, &[path]);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let report = notices.read_with(cx, |n, cx| {
         let want = cx.t("rescan.repaired");
@@ -5205,7 +5273,7 @@ fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext
         m.project().take_snapshot(&f.a, &notation::read_document(OLDER), SnapshotKind::Manual, "", None)
     });
     flush(cx, &win);
-    let file = f.root.join("items").join(f.a.to_string()).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
+    let file = attachments(&f, &f.a).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
     fs::remove_file(file).unwrap();
     let view = press_compare(cx, &win, snap);
     assert!(view.read_with(cx, |v, cx| v.failure().is_some() && v.keyboard_editor(cx).is_none()));
@@ -5702,7 +5770,7 @@ fn either_snapshot_compared_is_restored_from_the_header(cx: &mut TestAppContext)
 fn an_unreadable_newer_snapshot_says_why_the_two_cannot_be_compared(cx: &mut TestAppContext) {
     let (f, win, [_, second, _]) = three_snapshots(cx);
     flush(cx, &win);
-    let snaps = f.root.join("items").join(f.a.to_string()).join("snapshots");
+    let snaps = attachments(&f, &f.a).join("snapshots");
     fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
     win.click_on(cx, "snap-row-2");
     win.ctrl_click_on(cx, "snap-row-1");
@@ -5906,7 +5974,7 @@ fn a_comparison_of_two_snapshots_does_not_follow_the_text(cx: &mut TestAppContex
     win.ctrl_click_on(cx, "snap-row-1");
     let view = compare_selected(cx, &win);
     flush(cx, &win);
-    let snaps = f.root.join("items").join(f.a.to_string()).join("snapshots");
+    let snaps = attachments(&f, &f.a).join("snapshots");
     fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
     win.focus_pane(cx, 1);
     win.press(cx, "end");
@@ -6452,7 +6520,8 @@ fn the_recovery_dialog_marks_a_changed_character_on_both_sides(cx: &mut TestAppC
 fn a_recovered_synopsis_is_compared_as_plain_text(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    let synopsis = f.root.join("items").join(&f.a).join(TextKind::Synopsis.file_name());
+    let synopsis = attachments(&f, &f.a).join(TextKind::Synopsis.file_name());
+    fs::create_dir_all(synopsis.parent().unwrap()).unwrap();
     fs::write(&synopsis, "あらすじ\n").unwrap();
     std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(synopsis, "｜漢字《かんじ》のあらすじ\n".into())]);
@@ -6483,7 +6552,7 @@ fn the_conflict_dialog_marks_a_change_of_ruby(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_conflicting_metadata_file_is_compared_as_plain_lines(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let meta = f.root.join("items").join(&f.a).join("item.toml");
+    let meta = f.root.join("project.toml");
     let theirs = fs::read_to_string(&meta).unwrap().replace("title = \"A\"", "title = \"｜外《そと》\"");
     assert!(theirs.contains("《そと》"), "{theirs}");
     fs::write(&meta, &theirs).unwrap();
@@ -6499,6 +6568,10 @@ fn a_conflicting_metadata_file_is_compared_as_plain_lines(cx: &mut TestAppContex
     assert_eq!(side_text(cx, &diff, Side::Newer), theirs.strip_suffix('\n').unwrap(), "every line as it is");
     assert!(side_doc(cx, &diff, Side::Newer).paragraphs().iter().all(|p| p.spans.is_empty()));
     assert!(side_text(cx, &diff, Side::Older).lines().any(|l| l == "title = \"序章\""), "mine is the older side");
+    win.ws.read_with(cx, |ws, cx| ws.queue(cx).keep_mine(&meta));
+    win.flush(cx);
+    assert!(f.root.join("原稿/序章.txt").is_file());
+    assert!(!f.root.join("原稿/A.txt").exists());
     win.close(cx);
 }
 
@@ -7084,7 +7157,7 @@ fn writing_history_shows_todays_writing_and_closing_records_it(cx: &mut TestAppC
 
     let root = f.root.clone();
     win.close(cx);
-    let file = fs::read_to_string(root.join("history").join(writing_history::file_name(today))).unwrap();
+    let file = fs::read_to_string(root.join(writing_history::DIR).join(writing_history::file_name(today))).unwrap();
     assert_eq!(file.lines().count(), 1, "{file}");
     let lines = writing_history::read(&root);
     assert_eq!((lines.len(), lines[0].day), (1, today));
@@ -7168,7 +7241,8 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
     let (f, win) = start(cx);
     let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
     let today = targets::history_day(Timestamp::now(), day_start);
-    let blocker = f.root.join("history");
+    let blocker = f.root.join(writing_history::DIR);
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
     fs::write(&blocker, "").unwrap();
     win.open_item(cx, &f.a);
     win.press(cx, "end");
@@ -9737,7 +9811,7 @@ fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestA
     sw.click_on(cx, "backup-schedule-0");
     let changed = read(cx).unwrap();
     assert_eq!((changed.schedule, changed.keep), (Schedule::Off, 6));
-    assert!(!fs::read_to_string(f.root.join("project.ruqoku")).unwrap().contains(source.key()));
+    assert!(!fs::read_to_string(f.root.join("project.toml")).unwrap().contains(source.key()));
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
 }
@@ -9913,7 +9987,7 @@ fn editor_paper_copies_the_photo_and_focus_mode_temporarily_replaces_it(cx: &mut
     let bg = win.project(cx).read_with(cx, |m, _| m.project().manifest().editor.backdrop.clone());
     let Some(Backdrop::Image { file, fit, position, dim, blur }) = bg else { panic!("saved photo") };
     assert_eq!((fit, position, dim, blur), (Fit::Contain, [55, 45], 0.05, 4.0));
-    assert_eq!(fs::read(f.root.join("memo-images").join(file)).unwrap(), bytes);
+    assert_eq!(fs::read(f.root.join(".ruqoku/data/memo-images").join(file)).unwrap(), bytes);
 }
 
 #[gpui::test]
@@ -13393,7 +13467,7 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
     assert_eq!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
     assert!(
         project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_boards.is_empty()),
-        "ephemeral board does not persist positions to item.toml"
+        "ephemeral board does not persist positions to project.toml"
     );
     multi.update(cx, |v, cx| v.tidy_freeform(cx));
     assert_ne!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
@@ -13538,7 +13612,7 @@ fn pictures_dropped_on_the_tree_become_image_items(cx: &mut TestAppContext) {
     let added = tree.read_with(cx, |t, cx| t.selection(cx));
     assert_eq!(added.len(), 1, "the new item is selected");
     win.flush(cx);
-    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&added[0]).join("asset.png"));
+    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_path(&added[0]));
     assert_eq!(fs::read(asset).unwrap(), bytes, "the picture is copied into its item");
     win.close(cx);
 }
@@ -13758,7 +13832,7 @@ fn pdf_reader_keeps_its_place_and_selection_across_its_own_saves(cx: &mut TestAp
     let id = win.import_pdf(cx, false);
     let view = win.pdf(cx, 0);
     let project = win.project(cx);
-    let dir = project.read_with(cx, |m, _| m.project().item_dir(&id));
+    let dir = project.read_with(cx, |m, _| m.project().root().to_owned());
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-a");
     win.settle(cx);
@@ -13766,15 +13840,16 @@ fn pdf_reader_keeps_its_place_and_selection_across_its_own_saves(cx: &mut TestAp
     wheel(cx, &win, (center.x.as_f32(), center.y.as_f32()));
     let top = win.bounds_of(cx, "pdf-page-0").top();
     assert!(top < win.bounds_of(cx, "pdf-viewport").top());
-    let saved = |cx: &mut TestAppContext, files: &[&str]| {
+    let saved = |cx: &mut TestAppContext| {
         win.flush(cx);
-        win.rescan_files(cx, files.iter().map(|name| dir.join(name)));
+        let pdf = project.read_with(cx, |m, _| m.project().item_path(&id));
+        win.rescan_files(cx, [dir.join("project.toml"), pdf]);
         assert_eq!(win.bounds_of(cx, "pdf-page-0").top(), top);
         assert!(view.read_with(cx, |v, _| v.selected_text().is_some()));
     };
-    saved(cx, &[".asset.pdf.import.next", "asset.pdf", ".item.toml.import.next", "item.toml"]);
+    saved(cx);
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&id, "旅程表")).unwrap());
-    saved(cx, &[".item.toml.rename.next", "item.toml"]);
+    saved(cx);
     win.close(cx);
 }
 
@@ -13894,7 +13969,7 @@ fn pdf_search_forgets_an_edited_file_even_if_its_size_and_time_did_not_change(cx
     let (_f, win) = start(cx);
     let id = win.import_pdf(cx, false);
     win.flush(cx);
-    let path = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&id).join("asset.pdf"));
+    let path = win.project(cx).read_with(cx, |m, _| m.project().item_path(&id));
     win.rescan_files(cx, [path.clone()]); // The import itself.
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("取材", w, cx)));
@@ -13930,7 +14005,7 @@ fn a_scan_is_viewable_and_a_missing_pdf_can_be_repaired_in_place(cx: &mut TestAp
     assert!(view.read_with(cx, |v, _| v.matches().unwrap().0.is_empty()));
     win.flush(cx);
     let project = win.project(cx);
-    let path = project.read_with(cx, |m, _| m.project().item_dir(&id).join("asset.pdf"));
+    let path = project.read_with(cx, |m, _| m.project().item_path(&id));
     let rescan = |cx: &mut TestAppContext| win.rescan_files(cx, [path.clone()]);
     rescan(cx); // The project's own write.
     fs::remove_file(&path).unwrap();
@@ -13957,7 +14032,8 @@ fn a_repaired_comments_file_restores_the_plate_to_the_open_document_and_preview(
     use ruqoku_core::comments::{self, Comment, Kind};
     setup(cx);
     let f = fixture();
-    let path = text_path(&f, &f.a).with_file_name("comments.toml");
+    let path = attachments(&f, &f.a).join("comments.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "[[comments").unwrap();
     let win = open(cx, &f.root);
     let image = f._dir.path().join("地図.png");
@@ -13984,7 +14060,8 @@ fn adding_a_note_does_not_bypass_an_unreadable_illustration_conflict(cx: &mut Te
     use ruqoku_core::comments::Kind;
     setup(cx);
     let f = fixture();
-    let path = text_path(&f, &f.a).with_file_name("comments.toml");
+    let path = attachments(&f, &f.a).join("comments.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "[[comments").unwrap();
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -14237,12 +14314,11 @@ fn imported_pictures_go_after_the_selection(cx: &mut TestAppContext) {
     let linked = win.import_images(cx, vec![far.clone()], true).remove(0);
     assert_eq!(win.children(cx, &research).last().map(|c| c.0.as_str()), Some("遠く"), "not in the Manuscript");
     let image = project.read_with(cx, |m, _| m.project().item(&linked).and_then(|it| it.image.clone()));
-    assert_eq!(image, Some(ruqoku_core::project::ImageRef::Link(far)));
+    assert_eq!(image, Some(ruqoku_core::project::ImageRef::Link(far.clone())));
     win.flush(cx);
-    let dir_of = project.read_with(cx, |m, _| m.project().item_dir(&linked));
-    let files: Vec<String> =
-        fs::read_dir(dir_of).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert!(!files.iter().any(|f| f.starts_with("asset")), "a link copies nothing: {files:?}");
+    let link = project.read_with(cx, |m, _| m.project().item_path(&linked));
+    assert_eq!(link.extension().unwrap(), "link");
+    assert_eq!(fs::read_to_string(link).unwrap().trim(), far.to_str().unwrap());
     win.close(cx);
 }
 
@@ -14257,7 +14333,7 @@ fn a_picture_pasted_in_the_tree_becomes_an_item(cx: &mut TestAppContext) {
     assert_eq!(win.children(cx, &research), [("Pasted image".to_string(), ItemKind::Image)]);
     let id = win.tree(cx).read_with(cx, |t, cx| t.selection(cx)).remove(0);
     win.flush(cx);
-    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_dir(&id).join("asset.png"));
+    let asset = win.project(cx).read_with(cx, |m, _| m.project().item_path(&id));
     assert_eq!(fs::read(asset).unwrap(), bytes);
     win.close(cx);
 }
@@ -14590,7 +14666,7 @@ fn a_copy_changed_on_disk_is_read_again(cx: &mut TestAppContext) {
     let id = win.add_page(cx, PAGE);
     win.open_item(cx, &id);
     win.flush(cx);
-    let page = f.root.join("items").join(&id).join("page.html");
+    let page = attachments(&f, &id).join("page.html");
     let project = win.project(cx);
     // The batch that brings Ruqoku's own write of the copy.
     project.update(cx, |m, _| m.look_again(page.clone()));
@@ -14616,7 +14692,7 @@ fn a_missing_copy_says_so_and_is_captured_again_without_asking(cx: &mut TestAppC
     let id = win.add_page(cx, PAGE);
     win.open_item(cx, &id);
     win.flush(cx);
-    let page = f.root.join("items").join(&id).join("page.html");
+    let page = attachments(&f, &id).join("page.html");
     let project = win.project(cx);
     // The batch that brings Ruqoku's own write of the copy.
     project.update(cx, |m, _| m.look_again(page.clone()));
@@ -15197,10 +15273,10 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     win.settle(cx);
     assert_eq!(model.read_with(cx, |m, _| m.comments()[0].done()), Some(true), "resolve toggle marks TODO done");
 
-    // Flush save queue and verify comments.toml persisted beside text.txt.
+    // Flush save queue and verify comments.toml persisted in the document attachments.
     win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
-    let saved = f.root.join("items").join(&f.a).join("comments.toml");
-    assert!(saved.exists(), "comments.toml is saved beside text.txt");
+    let saved = attachments(&f, &f.a).join("comments.toml");
+    assert!(saved.exists(), "comments.toml is saved with the document");
     let raw = std::fs::read_to_string(&saved).unwrap();
     assert!(raw.contains("ここで伏線を張る") && raw.contains("resolved = true"), "{raw}");
 
@@ -15499,7 +15575,7 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
     win.click_on(cx, "related-to-1-remove");
     win.settle(cx);
     win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
-    let saved = fs::read_to_string(f.root.join("items").join(&f.b).join("comments.toml")).unwrap();
+    let saved = fs::read_to_string(attachments(&f, &f.b).join("comments.toml")).unwrap();
     assert!(!saved.contains(&links[1].id) && saved.contains(&links[0].id), "B, not open, loses that link alone");
     win.wait(cx, 600);
     assert!(win.a11y(cx).contains("Links to here 2"));

@@ -23,8 +23,8 @@ use ruqoku_core::outline::{
     SortDirection, build_flat_projection, build_projection, filtered_rows,
 };
 use ruqoku_core::project::{
-    CustomFieldKind, CustomFieldType, CustomValue, DropAt, ItemId, ItemKind, Manifest, MetaChange, Place, Project,
-    StoreError, TextKind, display_title,
+    CustomFieldKind, CustomFieldType, CustomValue, DropAt, ItemId, ItemKind, Manifest, MetaChange, Place, StoreError,
+    TextKind, display_title,
 };
 use ruqoku_core::search::BoardFilter;
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
@@ -874,7 +874,7 @@ impl OutlineView {
                     continue;
                 }
                 if p.item(id).is_some() {
-                    jobs.push((id.clone(), p.item_dir(id)));
+                    jobs.push((id.clone(), p.change_files(id)));
                 }
             }
         }
@@ -885,7 +885,7 @@ impl OutlineView {
             self.loading_modified.insert(id.clone());
         }
         let read = cx.background_spawn(async move {
-            jobs.into_iter().map(|(id, dir)| (id, Project::latest_change(&dir))).collect::<Vec<_>>()
+            jobs.into_iter().map(|(id, dir)| (id, dir.latest_change())).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let loaded = read.await;

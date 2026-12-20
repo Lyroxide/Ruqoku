@@ -48,7 +48,7 @@ A name page never underlines its own title and aliases in its own text. Names of
 
 A name is underlined with a row of faint blue dots beside its line, on the side away from ruby and emphasis dots: under the text in horizontal writing, and to its left in vertical writing. Underlines show in the editor and the Continuous view. A document's title has none, and neither has the paragraph you are converting text in with your input method until you confirm it. A note's line is drawn over the dots, and a name inside a [link](../writing/) has none.
 
-The underline is drawn on the screen only. It is not saved in `text.txt`, and copying and exporting leave it out.
+The underline is drawn on the screen only. It is not saved in the text file, and copying and exporting leave it out.
 
 To hide the underlines, or show them again, choose **View > Show or hide name underlines**. The menu item has a check mark while they are shown. The command is also in the command palette, **Ctrl+Shift+P**. **Settings > Editor > Underline names** sets the same thing. See [Settings](../settings/).
 
@@ -179,4 +179,4 @@ A notice says what was made, with an **Open** button that opens the new page in 
 
 ## How names are saved
 
-A folder's mark and a page's names are kept in the item's `item.toml`, and the rule for ruby on names in `project.ruqoku`, as [The project folder](../project-files/) describes.
+A folder's mark, a page's names and the rule for ruby on names are all kept in `project.toml`, as [The project folder](../project-files/) describes.

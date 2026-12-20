@@ -109,7 +109,7 @@ def main() -> None:
     project = Path(args.project)
     if not binary.is_file():
         sys.exit(f"binary not found: {binary}")
-    if not (project / "project.ruqoku").is_file():
+    if not (project / "project.toml").is_file():
         sys.exit(f"stress project not found: {project}")
 
     print(f"=== Real App Benchmark: {binary.name} on {project} ({args.runs} runs) ===")

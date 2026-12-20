@@ -33,7 +33,7 @@ The application settings are in `settings.toml` in Ruqoku's settings folder:
 
 The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If `settings.toml` can't be read, Ruqoku starts with the defaults and says so at the top of Settings. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
 
-The project settings are in the project's `project.ruqoku` file. See [The project folder](../project-files/).
+The project settings are in the project's `project.toml` file. See [The project folder](../project-files/).
 
 ## General
 
@@ -263,7 +263,7 @@ This tab is the shortcut editor. [Keyboard shortcuts](../shortcuts/) explains it
 
 ## Project
 
-These settings belong to the open project and are saved in its `project.ruqoku`. Without an open project the tab says **Open a project to change its settings**.
+These settings belong to the open project and are saved in its `project.toml`. Without an open project the tab says **Open a project to change its settings**.
 
 ### Details
 

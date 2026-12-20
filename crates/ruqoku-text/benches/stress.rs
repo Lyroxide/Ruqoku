@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use ruqoku_core::doc::{Document, ExplicitMark, Pos};
 use ruqoku_core::edit;
 use ruqoku_core::font::FamilyId;
-use ruqoku_core::notation;
-use ruqoku_core::project::WritingMode;
+use ruqoku_core::i18n::Lang;
+use ruqoku_core::project::{ItemId, Project, WritingMode};
 use ruqoku_core::settings::Tcy;
 use ruqoku_core::text::Strictness;
 use ruqoku_text::{Engine, FontRegistry, Style};
@@ -67,18 +67,18 @@ fn main() -> ExitCode {
     let root = std::env::var_os("RUQOKU_STRESS_PROJECT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/ruqoku-stress/project"));
-    let path_a = root.join("items/mega_doc_a/text.txt");
-    let path_c = root.join("items/mega_doc_c/text.txt");
-    let path_lp = root.join("items/mega_long_para/text.txt");
-    if !path_a.is_file() {
+    if !root.join(ruqoku_core::project::MANIFEST).is_file() {
         println!("stress project missing at {} — run `scripts/stress-project.py` first", root.display());
         return ExitCode::FAILURE;
     }
 
     let fonts = Arc::new(FontRegistry::bundled().expect("bundled fonts"));
-    let doc_a = notation::read_document(&std::fs::read_to_string(&path_a).unwrap());
-    let doc_c = notation::read_document(&std::fs::read_to_string(&path_c).unwrap());
-    let doc_lp = notation::read_document(&std::fs::read_to_string(&path_lp).unwrap());
+    let project = Project::open_unlocked(&root, Lang::Ja).expect("open stress project");
+    let read = |id| project.body_file(&ItemId::parse(id).unwrap()).read().unwrap().doc;
+    let doc_a = read("mega_doc_a");
+    let doc_c = read("mega_doc_c");
+    let doc_lp = read("mega_long_para");
+    drop(project);
 
     println!("=== ruqoku-text stress benchmark ({}) ===", root.display());
 

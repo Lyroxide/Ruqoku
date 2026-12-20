@@ -47,12 +47,12 @@ write-fonts = "0.56"
 kurbo = "0.13"
 icu_segmenter = "2.4"
 icu_properties = "2.4"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 toml = "0.9"
 toml_edit = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
-ulid = "1"
 regex = "1"
 memchr = { version = "2", default-features = false }
 encoding_rs = "0.8"
@@ -91,6 +91,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"
 tempfile = "3"
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+winapi-util = "0.1.11"
 windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
 

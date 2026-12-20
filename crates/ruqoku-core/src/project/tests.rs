@@ -5,7 +5,6 @@ use crate::doc::{Document, Pos};
 use crate::fsx;
 use crate::images::{ImageError, MAX_FILE_BYTES};
 use crate::save_queue::{Timing, WriteError};
-use crate::util;
 use crate::web::{self, Captured, PageError, SavedPage, Skipped, WebUrl};
 
 struct Dir {
@@ -344,7 +343,7 @@ fn create_and_open_web_novel() {
     let base = tmp();
     let dir = Project::create(&base, "鏤刻の街", Template::WebNovel, WritingMode::Vertical, Lang::Ja).unwrap();
     assert_eq!(dir.file_name().unwrap(), "鏤刻の街");
-    assert_eq!(fs::read_to_string(dir.join(".gitignore")).unwrap(), ".ruqoku/\n");
+    assert_eq!(fs::read_to_string(dir.join(".gitignore")).unwrap(), storage::IGNORE);
     let p = Project::open(&dir, false, Lang::En).unwrap();
     assert!(p.repairs().is_empty(), "{:?}", p.repairs());
     let roots = p.roots();
@@ -381,10 +380,8 @@ fn unknown_keys_preserved() {
     let ms = p.manifest().manuscript.clone();
     let id = text(&mut p, ItemKind::Text, "Scene", Place::LastIn(ms));
     flush(&p);
-    let path = p.item_dir(&id).join("item.toml");
-    let mut s = fs::read_to_string(&path).unwrap();
-    s.push_str("future_key = \"keep me\"\n");
-    fs::write(&path, s).unwrap();
+    edit_row(&dir, &id, |it| it["future_key"] = toml_edit::value("keep me"));
+    let path = dir.join(MANIFEST);
     let mpath = dir.join(MANIFEST);
     let m = fs::read_to_string(&mpath).unwrap().replacen("id = \"lbl-01\"", "id = \"lbl-01\"\nshape = \"star\"", 1);
     fs::write(&mpath, m).unwrap();
@@ -461,28 +458,20 @@ fn robustness_on_load() {
     let c = text(&mut p, ItemKind::Text, "C", Place::LastIn(ms.clone()));
     p.save_text(&c, notation::read_document("残す"), vec![]);
     drop(p);
-    let pa = dir.join("items").join(&a).join("item.toml");
-    let s = fs::read_to_string(&pa).unwrap().replace(&format!("parent = \"{ms}\""), &format!("parent = \"{b}\""));
-    fs::write(&pa, s).unwrap();
-    let pc = dir.join("items").join(&c);
-    fs::write(pc.join("item.toml"), "this is = = not toml").unwrap();
-    let orphan = ItemId::generate();
-    fs::create_dir_all(dir.join("items").join(&orphan)).unwrap();
-    fs::write(
-        dir.join("items").join(&orphan).join("item.toml"),
-        format!("kind = \"text\"\ntitle = \"O\"\nparent = \"{}\"\norder = \"V\"\n", util::new_ulid()),
-    )
-    .unwrap();
-    fs::write(dir.join("items").join(&b).join("text.txt"), [0x61, 0xff, 0x62]).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("/tmp", dir.join("items").join("01JLINKLINKLINKLINKLINKLIN")).unwrap();
+    edit_row(&dir, &a, |t| t["parent"] = toml_edit::value(b.as_str()));
+    edit_row(&dir, &c, |t| {
+        t.remove("kind");
+    });
+    fs::write(dir.join("原稿/A/B.txt"), [0x61, 0xff, 0x62]).unwrap();
+    let p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    let orphan = outside_item(&p, "O", "missing-parent");
+    drop(p);
     #[cfg(unix)]
     {
-        fs::create_dir_all(dir.join("items").join("a:b")).unwrap();
-        fs::write(dir.join("items").join("a:b").join("item.toml"), "kind = \"text\"\n").unwrap();
+        std::os::unix::fs::symlink("/tmp", dir.join("原稿/link")).unwrap();
+        fs::create_dir_all(dir.join("原稿/a:b")).unwrap();
     }
-
-    let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+    let mut p = Project::open(&dir, false, Lang::En).unwrap();
     let kinds: Vec<_> = p.repairs().iter().map(|r| r.kind.clone()).collect();
     assert!(kinds.contains(&RepairKind::Cycle), "{kinds:?}");
     assert!(kinds.contains(&RepairKind::UnreadableMetadata));
@@ -496,7 +485,7 @@ fn robustness_on_load() {
     assert!(p.children(&recovered).contains(&c));
     assert!(p.children(&recovered).contains(&orphan));
     assert_eq!(p.body_file(&c).read().unwrap().doc.plain_text(), "残す");
-    let s = fs::read_to_string(dir.join("items").join(&orphan).join("item.toml")).unwrap();
+    let s = row(&dir, &orphan);
     assert!(!s.contains(recovered.as_str()));
     let body = p.body_file(&b).read().unwrap();
     assert_eq!(body.doc.plain_text(), "a\u{FFFD}b");
@@ -506,7 +495,7 @@ fn robustness_on_load() {
     assert_eq!(p.repairs().iter().filter(|r| r.kind == RepairKind::InvalidUtf8).count(), 1);
     p.rename(&orphan, "O2").unwrap();
     flush(&p);
-    assert!(dir.join("items").join(&recovered).join("item.toml").is_file());
+    assert!(p.item_path(&recovered).is_dir());
     let p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&recovered));
 }
@@ -559,9 +548,7 @@ fn root_inside_its_own_subtree() {
     let rs = p.manifest().research.clone();
     let child = text(&mut p, ItemKind::Folder, "F", Place::LastIn(rs.clone()));
     drop(p);
-    let pr = dir.join("items").join(&rs).join("item.toml");
-    let s = fs::read_to_string(&pr).unwrap();
-    fs::write(&pr, format!("parent = \"{child}\"\n{s}")).unwrap();
+    edit_row(&dir, &rs, |t| t["parent"] = toml_edit::value(child.as_str()));
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert!(p.item(&rs).unwrap().parent.is_none());
     assert!(p.repairs().contains(&Repair { item: rs.to_string(), kind: RepairKind::RootParent }), "{:?}", p.repairs());
@@ -581,7 +568,7 @@ fn failed_write_is_kept_and_retried() {
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     p.move_to_trash(std::slice::from_ref(&a)).unwrap();
     flush(&p);
-    let d = p.item_dir(&a);
+    let d = dir.path.clone();
     fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(d.join("probe"), b"").is_ok() {
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
@@ -590,7 +577,7 @@ fn failed_write_is_kept_and_retried() {
     p.restore_from_trash(&a).unwrap();
     assert_eq!(p.children(&ms), std::slice::from_ref(&a));
     let failures = p.queue().flush(Duration::from_secs(5)).unwrap_err();
-    assert_eq!(failures[0].path, d.join("item.toml"));
+    assert_eq!(failures[0].path, p.item_path(&a));
     assert!(!p.queue().failing_paths().is_empty());
     assert!(Project::open_unlocked(&dir, Lang::En).unwrap().in_trash(&a));
     fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
@@ -621,7 +608,7 @@ fn newer_format_refused() {
     let base = tmp();
     let dir = Project::create(&base, "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
     let path = dir.join(MANIFEST);
-    let s = fs::read_to_string(&path).unwrap().replace("format = 1", "format = 9");
+    let s = fs::read_to_string(&path).unwrap().replace("format = 2", "format = 9");
     fs::write(&path, s).unwrap();
     assert!(matches!(Project::open_unlocked(&dir, Lang::En), Err(OpenError::Manifest(ManifestError::NewerFormat { format: 9, .. }))));
     assert!(matches!(Project::open_unlocked(&base, Lang::En), Err(OpenError::NotAProject)));
@@ -712,10 +699,7 @@ fn undo_restores_rebalanced_keys() {
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
     drop(p);
     for id in [&a, &b] {
-        let f = dir.join("items").join(id).join("item.toml");
-        let s = fs::read_to_string(&f).unwrap();
-        let order = s.lines().find(|l| l.starts_with("order")).unwrap().to_string();
-        fs::write(&f, s.replace(&order, "order = \"V\"")).unwrap();
+        edit_row(&dir, id, |t| t["order"] = toml_edit::value("V"));
     }
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     let (a, b) = (p.children(&ms)[0].clone(), p.children(&ms)[1].clone());
@@ -951,10 +935,9 @@ fn metadata_is_typed_and_written() {
     assert!(p.item(&a).unwrap().include_in_export && p.item(&b).unwrap().include_in_export);
     p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(Vec::new())).unwrap();
     p.set_meta(std::slice::from_ref(&a), MetaChange::Status(None)).unwrap();
-    let s = fs::read_to_string(p.item_dir(&a).join("item.toml")).unwrap_or_default();
     flush(&p);
-    let s2 = fs::read_to_string(p.item_dir(&a).join("item.toml")).unwrap();
-    assert!(!s2.contains("keywords") && !s2.contains("status"), "{s} / {s2}");
+    let s = row(p.root(), &a);
+    assert!(!s.contains("keywords") && !s.contains("status"), "{s}");
 }
 
 fn mark(p: &mut Project, id: &ItemId, on: bool) {
@@ -1104,7 +1087,9 @@ fn new_items_are_written() {
     assert!(!p.item(&a).unwrap().memory_only);
     p.save_text(&a, notation::read_document("一行目"), vec![]);
     flush(&p);
-    assert!(dir.join("items").join(&a).join("item.toml").is_file());
+    assert!(row(&dir, &a).contains("原稿/A.txt"));
+    assert_eq!(p.text_path(&a), dir.join("原稿/A.txt"));
+    assert!(!dir.join("items").exists());
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "一行目\n");
     let body = Project::open_unlocked(&dir, Lang::En).unwrap().body_file(&a).read().unwrap();
     assert_eq!(body.doc.plain_text(), "一行目");
@@ -1125,7 +1110,7 @@ fn bodies_read_on_any_thread() {
     let ms = p.manifest().manuscript.clone();
     let id = text(&mut p, ItemKind::Text, "new", Place::LastIn(ms));
     flush(&p);
-    assert!(!p.text_path(&id).exists());
+    assert_eq!(fs::metadata(p.text_path(&id)).unwrap().len(), 0);
     assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "");
 }
 
@@ -1440,6 +1425,7 @@ fn unreadable_revision_notes_are_not_saved_over_unasked() {
     use crate::comments::{Comment, Kind};
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "あいうえお");
+    fs::create_dir_all(p.item_dir(&a)).unwrap();
     let path = p.item_dir(&a).join(COMMENTS_FILE);
     let broken = "[[comments]]\nid = \"01\"\nstart_para = \"one\"\n";
     fs::write(&path, broken).unwrap();
@@ -1776,10 +1762,7 @@ fn interrupted_rebalance_recovers() {
             let c = written(&mut p, "C", "三");
             // Give A and B identical order keys so inserting C between them forces a rebalance.
             let set_order = |p: &Project, id: &ItemId, key: &str| {
-                let path = p.item_dir(id).join("item.toml");
-                let mut d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
-                d["order"] = toml_edit::value(key);
-                fs::write(&path, d.to_string()).unwrap();
+                edit_row(p.root(), id, |t| t["order"] = toml_edit::value(key));
             };
             let (first, second, t1, t2) = if a < b { (a, b, "一", "二") } else { (b, a, "二", "一") };
             set_order(&p, &first, "V");
@@ -1818,7 +1801,7 @@ fn multi_item_moves_are_journaled() {
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
     flush(&p);
     drop(p);
-    let mut p = open_failing(&dir, fsx::CrashAt::new(3));
+    let mut p = open_failing(&dir, fsx::CrashAt::new(2));
     p.move_items(&[a.clone(), b.clone()], Place::LastIn(rs.clone())).unwrap();
     assert!(p.queue().flush(Duration::from_secs(5)).is_err());
     drop(p);
@@ -1923,7 +1906,7 @@ fn values_are_renamed_recoloured_and_reordered() {
     let orange = p.manifest().labels[1].name.clone();
     p.set_meta(std::slice::from_ref(&a), MetaChange::Label(Some(red.clone()))).unwrap();
     flush(&p);
-    let item_file = fs::read(p.item_dir(&a).join("item.toml")).unwrap();
+    let item_file = row(p.root(), &a);
     p.rename_value(ValueKind::Label, &red, "  視点：太郎 ").unwrap();
     p.recolor_value(ValueKind::Label, &red, "#123456").unwrap();
     assert_eq!(p.rename_value(ValueKind::Label, &red, &orange), Err(StoreError::NameTaken));
@@ -1943,7 +1926,7 @@ fn values_are_renamed_recoloured_and_reordered() {
     assert_eq!(m.labels[0].name, orange);
     assert_eq!([&m.statuses[0].name, &m.statuses[1].name], ["First draft", "視点：太郎"]);
     assert_eq!(q.item(&a).unwrap().label.as_deref(), Some(red.as_str()));
-    assert_eq!(fs::read(q.item_dir(&a).join("item.toml")).unwrap(), item_file);
+    assert_eq!(row(q.root(), &a), item_file);
     let d: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
     let note = |id: &str| {
         let rows = d["labels"].as_array_of_tables().unwrap();
@@ -2106,13 +2089,12 @@ fn roots_reorder_as_siblings_without_changing_their_jobs() {
 fn legacy_character_folder_keeps_its_role_after_renaming_reordering_and_retemplating() {
     let (_dir, mut p) = new_project(Template::WebNovel);
     let cast = p.roots()[1].clone();
-    let path = meta_path(&p, &cast);
-    let mut old = p.item(&cast).unwrap().to_document();
-    old.remove("root_role");
-    old.remove("portraits");
-    old.remove("document_template");
-    old["title"] = toml_edit::value("Cast");
-    fs::write(path, old.to_string()).unwrap();
+    edit_row(p.root(), &cast, |old| {
+        old.remove("root_role");
+        old.remove("portraits");
+        old.remove("document_template");
+        old["title"] = toml_edit::value("Cast");
+    });
     p = reopen(&p);
     assert!(p.item(&cast).unwrap().portraits);
     p.move_items(std::slice::from_ref(&cast), Place::After(p.manifest.trash.clone())).unwrap();
@@ -2363,15 +2345,57 @@ fn rescan(paths: &[PathBuf], p: &mut Project) -> Rescan {
     p.apply_scan(scan, Lang::En)
 }
 
-fn meta_path(p: &Project, id: &ItemId) -> PathBuf {
-    p.item_dir(id).join("item.toml")
+fn meta_path(p: &Project, _: &ItemId) -> PathBuf {
+    p.root().join(MANIFEST)
+}
+
+fn index_document(root: &Path) -> toml_edit::DocumentMut {
+    fs::read_to_string(root.join(MANIFEST)).unwrap().parse().unwrap()
+}
+
+fn row(root: &Path, id: &ItemId) -> String {
+    index_document(root)["items"]
+        .as_array_of_tables()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_str() == Some(id.as_str()))
+        .unwrap()
+        .to_string()
+}
+
+fn edit_row(root: &Path, id: &ItemId, edit: impl FnOnce(&mut toml_edit::Table)) {
+    let mut d = index_document(root);
+    let t = d["items"]
+        .as_array_of_tables_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["id"].as_str() == Some(id.as_str()))
+        .unwrap();
+    edit(t);
+    fs::write(root.join(MANIFEST), d.to_string()).unwrap();
+}
+
+fn without_row(p: &Project, id: &ItemId) -> (PathBuf, Vec<u8>) {
+    let path = p.root().join(MANIFEST);
+    let bytes = fs::read(&path).unwrap();
+    let mut d = index_document(p.root());
+    d["items"].as_array_of_tables_mut().unwrap().retain(|t| t["id"].as_str() != Some(id.as_str()));
+    fs::write(&path, d.to_string()).unwrap();
+    (path, bytes)
 }
 
 fn outside_item(p: &Project, title: &str, parent: &str) -> ItemId {
     let id = ItemId::generate();
-    fs::create_dir_all(p.item_dir(&id)).unwrap();
-    let toml = format!("id = \"{id}\"\nkind = \"text\"\ntitle = \"{title}\"\nparent = \"{parent}\"\norder = \"W\"\n");
-    fs::write(meta_path(p, &id), toml).unwrap();
+    let parent = ItemId::parse(parent).unwrap();
+    let folder = if p.item(&parent).is_some() { p.item_path(&parent) } else { p.root().join("原稿/Parent") };
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{title}.txt"));
+    fs::write(&path, "").unwrap();
+    let mut d = index_document(p.root());
+    let mut row = Item::new(id.clone(), ItemKind::Text, title, Some(parent), "W".into()).to_document().into_table();
+    row["path"] = toml_edit::value(journal::relative(p.root(), &path).unwrap());
+    d["items"].as_array_of_tables_mut().unwrap().push(row);
+    fs::write(p.root().join(MANIFEST), d.to_string()).unwrap();
     id
 }
 
@@ -2390,11 +2414,12 @@ fn an_unreadable_folder_stays_in_recovered_with_its_children() {
         assert_eq!(p.repairs(), [Repair { item: ch.to_string(), kind: RepairKind::UnreadableMetadata }]);
     };
 
-    fs::write(meta_path(&p, &ch), "kind = [").unwrap();
+    edit_row(&dir, &ch, |row| {
+        row.remove("kind");
+    });
     rescan(&[meta_path(&p, &ch)], &mut p);
     kept(&p);
     drop(p);
-    fs::create_dir_all(dir.join("items").join(ItemId::generate())).unwrap();
     kept(&Project::open_unlocked(&dir, Lang::En).unwrap());
 }
 
@@ -2411,8 +2436,8 @@ fn outside_changes_are_taken() {
     let s = fs::read_to_string(meta_path(&p, &b)).unwrap().replace("title = \"B\"", "title = \"B from git\"");
     fs::write(meta_path(&p, &b), s).unwrap();
     let n = outside_item(&p, "New", ms.as_str());
-    fs::remove_dir_all(p.item_dir(&c)).unwrap();
-    let paths = [p.text_path(&a), meta_path(&p, &b), p.item_dir(&n), meta_path(&p, &n), p.item_dir(&c)];
+    fs::remove_file(p.item_path(&c)).unwrap();
+    let paths = [p.text_path(&a), meta_path(&p, &b), p.item_path(&ms), meta_path(&p, &n), p.item_path(&c)];
     let r = rescan(&paths, &mut p);
     assert!(r.tree);
     assert!(p.revision() > revision);
@@ -2500,10 +2525,14 @@ fn repairs_follow_the_tree() {
     assert!(p.has_unsaved_repairs());
     assert!(fs::read_to_string(meta_path(&p, &orphan)).unwrap().contains(missing.as_str()), "memory only");
     assert!(rescan(&[p.item_dir(&orphan)], &mut p).repairs.is_empty());
-    fs::create_dir_all(p.item_dir(&missing)).unwrap();
-    let toml = format!("id = \"{missing}\"\nkind = \"folder\"\ntitle = \"Parent\"\nparent = \"{ms}\"\norder = \"V\"\n");
-    fsx::write_atomic(&meta_path(&p, &missing), toml.as_bytes()).unwrap();
-    let r = rescan(&[p.item_dir(&missing)], &mut p);
+    let mut d = index_document(p.root());
+    let mut folder =
+        Item::new(missing.clone(), ItemKind::Folder, "Parent", Some(ms), "V".into()).to_document().into_table();
+    folder["path"] = toml_edit::value("原稿/Parent");
+    d["items"].as_array_of_tables_mut().unwrap().push(folder);
+    let path = p.root().join(MANIFEST);
+    fs::write(&path, d.to_string()).unwrap();
+    let r = rescan(&[path], &mut p);
     assert!(r.tree && r.repairs.is_empty());
     assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&missing));
     assert!(p.item(&recovered).is_none(), "the empty Recovered folder goes");
@@ -2520,6 +2549,12 @@ fn save_repairs_writes_them() {
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert!(p.has_unsaved_repairs());
     let recovered = p.recovered.clone().unwrap();
+    p.update_manifest(|m| m.author = "Edited during repairs".into());
+    flush(&p);
+    let raw = fs::read_to_string(dir.join(MANIFEST)).unwrap();
+    assert!(raw.contains("Edited during repairs"));
+    assert!(!raw.contains(&format!("id = \"{recovered}\"")));
+    assert!(reopen(&p).has_unsaved_repairs());
     assert_eq!(p.save_repairs(), 2, "the Recovered folder and the orphan");
     assert!(!p.has_unsaved_repairs());
     let p = reopen(&p);
@@ -2531,9 +2566,7 @@ fn save_repairs_writes_them() {
 #[test]
 fn save_repairs_leaves_a_restored_root() {
     let (dir, p) = new_project(Template::Blank);
-    let meta = meta_path(&p, &p.manifest().research.clone());
-    let bytes = fs::read(&meta).unwrap();
-    fs::remove_file(&meta).unwrap();
+    let (meta, bytes) = without_row(&p, &p.manifest().research);
     drop(p);
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert!(p.has_unsaved_repairs());
@@ -2549,12 +2582,9 @@ fn save_repairs_leaves_a_restored_root() {
 fn a_root_put_back_is_taken_back() {
     let (_dir, mut p) = new_project(Template::Blank);
     let research = p.manifest().research.clone();
-    let (dir, meta) = (p.item_dir(&research), meta_path(&p, &research));
-    let bytes = fs::read(&meta).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-    rescan(&[dir.clone()], &mut p);
+    let (meta, bytes) = without_row(&p, &research);
+    rescan(&[meta.clone()], &mut p);
     assert!(p.has_unsaved_repairs());
-    fs::create_dir_all(&dir).unwrap();
     fs::write(&meta, &bytes).unwrap();
     rescan(&[meta.clone()], &mut p);
     p.save_repairs();
@@ -2633,9 +2663,12 @@ fn document_target_round_trip_unknown_keys_and_undo() {
     assert_eq!(p.item(&a).unwrap().target, Some(t1));
     flush(&p);
 
-    let path = p.item_dir(&a).join("item.toml");
+    let path = p.root().join(MANIFEST);
     let raw = fs::read_to_string(&path).unwrap();
-    assert!(raw.contains("[target]") && raw.contains("chars = 3000") && raw.contains("max_chars = 6000"), "{raw}");
+    assert!(
+        raw.contains("[items.target]") && raw.contains("chars = 3000") && raw.contains("max_chars = 6000"),
+        "{raw}"
+    );
     fs::write(&path, raw.replace("max_chars = 6000", "max_chars = 6000\nfuture_field = \"keep\"")).unwrap();
 
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
@@ -2655,7 +2688,7 @@ fn document_target_round_trip_unknown_keys_and_undo() {
     assert_eq!(p.item(&a).unwrap().target, None);
     flush(&p);
     let raw = fs::read_to_string(&path).unwrap();
-    assert!(!raw.contains("[target]"), "{raw}");
+    assert!(!raw.contains("[items.target]"), "{raw}");
     assert_eq!(reopen(&p).item(&a).unwrap().target, None);
 
     p.undo().unwrap().unwrap();
@@ -2891,7 +2924,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
 
     // Rename keeps item values intact without rewriting item files.
     flush(&p);
-    let a_bytes_before = fs::read(p.item_dir(&a).join("item.toml")).unwrap();
+    let a_bytes_before = row(p.root(), &a);
     p.rename_custom_field(&f_text, "あらすじメモ").unwrap();
     assert_eq!(p.rename_custom_field(&f_text, "話数"), Err(StoreError::NameTaken));
     assert_eq!(p.rename_custom_field(&f_text, " "), Err(StoreError::EmptyName));
@@ -2902,7 +2935,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     p.recolor_choice_option(&f_choice, &opt2, Some("#4FA36B")).unwrap();
     p.move_choice_option(&f_choice, &opt2, 0).unwrap();
     flush(&p);
-    assert_eq!(fs::read(p.item_dir(&a).join("item.toml")).unwrap(), a_bytes_before);
+    assert_eq!(row(p.root(), &a), a_bytes_before);
 
     // Journaled delete of a choice option clears only items using that option.
     p.remove_choice_option(&f_choice, &opt1).unwrap();
@@ -3426,7 +3459,7 @@ fn collection_ids_stay_retired_across_an_outside_reload() {
     p.remove_from_collection(&emptied, std::slice::from_ref(&a)).unwrap();
     p.delete_collection(&emptied).unwrap();
     flush(&p);
-    let path = p.root().join(COLLECTIONS);
+    let path = p.root().join(MANIFEST);
     let edited = fs::read_to_string(&path).unwrap().replace("name = \"M\"", "name = \"Renamed outside\"");
     fs::write(&path, edited).unwrap();
     assert!(rescan(std::slice::from_ref(&path), &mut p).tree);
@@ -3491,9 +3524,9 @@ fn added_pictures_are_copied_into_their_items() {
     assert_eq!(o.subject.as_ref(), o.items.first());
     flush(&p);
     let first = &o.items[0];
-    assert_eq!(fs::read(p.item_dir(first).join("asset.png")).unwrap(), a);
-    let toml = fs::read_to_string(p.item_dir(first).join("item.toml")).unwrap();
-    assert!(toml.contains("[image]\nfile = \"asset.png\""), "{toml}");
+    assert_eq!(fs::read(p.item_path(first)).unwrap(), a);
+    let toml = fs::read_to_string(p.root().join(MANIFEST)).unwrap();
+    assert!(toml.contains("path = \"資料/一.png\"") && !toml.contains("asset.png"), "{toml}");
     let q = reopen(&p);
     let it = q.item(first).unwrap();
     assert_eq!((it.kind, it.image.clone()), (ItemKind::Image, copied_asset()));
@@ -3538,7 +3571,7 @@ fn pdf_and_picture_travel_with_the_project_and_undo_together() {
         backup::BackupSettings { folder: outside.path.clone(), schedule: backup::Schedule::OnClose, keep: 1 };
     let archive = backup::Source::new(&p).write(&settings).unwrap().path;
     let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
-    let stored = zip.by_name(&format!("items/{id}/asset.pdf")).unwrap();
+    let stored = zip.by_name("資料/trains.pdf").unwrap();
     assert_eq!(stored.size(), bytes.len() as u64);
 }
 
@@ -3573,7 +3606,7 @@ fn overlapping_pdf_searches_share_one_extraction_until_the_file_changes() {
         first
     });
     assert!(Arc::ptr_eq(&text, &cache.read(&page).unwrap()));
-    let path = p.item_dir(&id).join("asset.pdf");
+    let path = p.item_path(&id);
     let mut bytes = fs::read(&path).unwrap();
     let i = bytes.windows(3).position(|s| s == b"sea").unwrap();
     bytes[i..i + 3].copy_from_slice(b"bay");
@@ -3614,7 +3647,7 @@ fn pdf_search_hits_are_read_only_and_a_broken_asset_preserves_notes() {
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].field, Field::Notes);
     flush(&p);
-    let asset = p.item_dir(&id).join("asset.pdf");
+    let asset = p.item_path(&id);
     fs::remove_file(&asset).unwrap();
     let (results, failed) = search();
     assert!(failed);
@@ -3640,7 +3673,7 @@ fn a_copied_file_is_kept_by_its_content_not_its_name() {
     flush(&p);
     assert_eq!(p.item(&id).unwrap().title, "photo");
     assert_eq!(p.item(&id).unwrap().image, copied_asset());
-    assert!(p.item_dir(&id).join("asset.png").is_file());
+    assert!(p.item_path(&id).is_file());
 }
 
 #[test]
@@ -3653,9 +3686,10 @@ fn a_linked_picture_keeps_only_its_path() {
     let id = add_image(&mut p, NewImage::from_file(&file, true).unwrap());
     let q = reopen(&p);
     assert_eq!(q.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
-    let names: Vec<_> = fs::read_dir(q.item_dir(&id)).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(names, ["item.toml"]);
-    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
+    assert!(!q.item_dir(&id).exists());
+    assert_eq!(q.item_path(&id).extension().unwrap(), "link");
+    assert_eq!(fs::read_to_string(q.item_path(&id)).unwrap().trim(), file.to_str().unwrap());
+    let toml = fs::read_to_string(q.root().join(MANIFEST)).unwrap();
     assert!(toml.contains(&format!("link = \"{}\"", file.display())), "{toml}");
     let source = q.image_source(&id).unwrap();
     assert!(source.linked);
@@ -3715,7 +3749,7 @@ fn a_copied_picture_that_is_a_link_is_not_read() {
     let outside = tmp();
     let elsewhere = outside.join("elsewhere.png");
     fs::write(&elsewhere, png_bytes(3, 3)).unwrap();
-    let asset = p.item_dir(&id).join("asset.png");
+    let asset = p.item_path(&id);
     fs::remove_file(&asset).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &asset).unwrap();
     let source = p.image_source(&id).unwrap();
@@ -3728,14 +3762,16 @@ fn unknown_keys_in_an_image_table_survive_a_rewrite() {
     let (dir, mut p) = new_project(Template::Blank);
     let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
     flush(&p);
-    let path = p.item_dir(&id).join("item.toml");
-    let s = fs::read_to_string(&path).unwrap();
-    fs::write(&path, s.replace("file = \"asset.png\"", "file = \"asset.png\"\ncaption = \"kept\"")).unwrap();
+    let path = p.root().join(MANIFEST);
+    edit_row(p.root(), &id, |t| {
+        t["image"] = toml_edit::Item::Table(toml_edit::Table::new());
+        t["image"]["caption"] = toml_edit::value("kept");
+    });
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
     p.rename(&id, "y").unwrap();
     flush(&p);
     let s = fs::read_to_string(&path).unwrap();
-    assert!(s.contains("caption = \"kept\"") && s.contains("file = \"asset.png\""), "{s}");
+    assert!(s.contains("caption = \"kept\"") && s.contains("path = \"資料/y.png\""), "{s}");
 }
 
 #[test]
@@ -3792,11 +3828,13 @@ fn relinking_a_picture_is_undoable() {
     assert_eq!(p.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
     let q = reopen(&p);
     assert_eq!(q.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
-    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
+    let toml = fs::read_to_string(q.root().join(MANIFEST)).unwrap();
     assert!(toml.contains("link = ") && !toml.contains("file = "), "{toml}");
     p.undo().unwrap().unwrap();
     assert_eq!(p.item(&id).unwrap().image, copied_asset());
     assert_eq!(reopen(&p).item(&id).unwrap().image, copied_asset());
+    assert_eq!(fs::read(p.item_path(&id)).unwrap(), png_bytes(2, 2));
+    assert_eq!(fs::read(&file).unwrap(), png_bytes(3, 3));
     let research = p.manifest().research.clone();
     assert_eq!(p.relink_image(&research, &file), Err(StoreError::NotImage));
 }
@@ -3871,8 +3909,8 @@ fn a_web_page_is_added_as_a_bookmark_titled_from_its_address() {
     assert_eq!(it.webpage, Some(WebPageRef::bookmark(web_url(PAGE_URL))));
     let q = reopen(&p);
     assert_eq!(q.item(&id).unwrap().webpage, Some(WebPageRef::bookmark(web_url(PAGE_URL))));
-    let toml = fs::read_to_string(q.item_dir(&id).join("item.toml")).unwrap();
-    assert!(toml.contains(&format!("[webpage]\nurl = \"{PAGE_URL}\"\nbookmark_only = true\n")), "{toml}");
+    let toml = fs::read_to_string(q.root().join(MANIFEST)).unwrap();
+    assert!(toml.contains(&format!("[items.webpage]\nurl = \"{PAGE_URL}\"\nbookmark_only = true\n")), "{toml}");
     assert_eq!(q.web_page_source(&id).unwrap().read_page(), Err(PageError::Missing));
     p.undo().unwrap().unwrap();
     assert!(p.in_trash(&id));
@@ -3915,11 +3953,7 @@ fn a_web_page_out_of_place_is_recovered_on_load() {
     flush(&p);
     drop(p);
     let reparent = |id: &ItemId, to: &ItemId| {
-        let path = dir.join("items").join(id).join("item.toml");
-        let s = fs::read_to_string(&path)
-            .unwrap()
-            .replace(&format!("parent = \"{research}\""), &format!("parent = \"{to}\""));
-        fs::write(&path, s).unwrap();
+        edit_row(&dir, id, |t| t["parent"] = toml_edit::value(to.as_str()));
     };
     reparent(&in_manuscript, &ms);
     reparent(&held, &holder);
@@ -4177,7 +4211,7 @@ fn a_page_that_comes_back_as_a_bookmark_keeps_an_earlier_copy() {
     p.apply_capture(&saved, bookmark()).unwrap();
     assert_eq!(p.item(&saved).unwrap().to_toml(), before);
     flush(&p);
-    assert_eq!(listing(&p.item_dir(&saved)), ["assets", "item.toml", "page.html"]);
+    assert_eq!(listing(&p.item_dir(&saved)), ["assets", "page.html"]);
     assert!(p.web_page_source(&saved).unwrap().read_page().unwrap().contains("羅生門"));
 
     let research = p.manifest().research.clone();

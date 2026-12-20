@@ -87,6 +87,8 @@ A project is a folder of plain files, so other programs can change them: a text 
 
 For a document's text, the version you give up is kept as an automatic snapshot named **Before resolving a conflict**. You can get it back from [Snapshots and compare](../snapshots/). For a synopsis, notes or any other file, nothing is kept, so copy out what you need before you choose.
 
+If `project.toml` changed while you were splitting, merging or importing documents, **Use theirs** could discard unsaved text along with the tree changes. In that case Ruqoku leaves the conflict open. Copy the outside `project.toml` somewhere safe, then choose **Keep mine** to save the documents and the tree together.
+
 If a conflict is still open when you close the project or quit, Ruqoku opens the comparison instead of closing.
 
 ## Recovery after a crash
@@ -105,22 +107,23 @@ After a power cut or a forced quit there is no recovered text, because Ruqoku ha
 
 ## Damaged items and the Recovered folder
 
-Ruqoku opens a project even when some of its files can't be read. It repairs what it can and shows a notice: **Some problems were found and repaired while opening. Nothing has been written to disk yet.** Below it, the notice lists each repair. When files changed outside Ruqoku need repairs, the notice starts with **Files changed outside Ruqoku needed repairs.**
+When Ruqoku can open the project despite a problem, it lists what it repaired or skipped under **Some files needed attention when opening the project**. After changes in another program the notice starts with **Some files changed outside Ruqoku need attention**.
 
-The repairs exist only in the window until you choose **Save repairs** in the notice. Until then the files on disk stay as they were. If a sync or a git checkout was only half done, let it finish and open the project again.
+If the notice offers **Save repairs**, check the tree before saving the proposed changes. If a sync or a git checkout was only half done, let it finish and open the project again. [Conversion of an older project](../project-files/) saves its repairs automatically after backing up the original files.
 
 | Repair | What happened |
 |---|---|
-| **Unreadable item information; the item was kept in Recovered** | An item's `item.toml` can't be read. The item appears in **Recovered** as a document titled with its folder name, holding its text and the items that were in it. A picture, PDF or saved web page comes back as an empty document, and its file stays in the item's folder. |
-| **collections.toml could not be read, so no collections are shown. Making a collection replaces the file.** | The project's `collections.toml` can't be read. To get the collections back, fix the file and open the project again. |
+| **Unreadable item information; the item was kept in Recovered** | Ruqoku couldn't read an item's information, for example an older project's `item.toml`. Look for its text in **Recovered**. |
+| **Could not read the old collections** | Conversion continued without the collections. Check the old `collections.toml` in your copy of the project. |
+| **An inaccessible file or folder was skipped** | Ruqoku keeps the item's information. Check the permissions and reopen the project. |
 | **An item whose folder was missing was moved to Recovered** | The folder the item was in no longer exists. |
 | **An item in a place it cannot be was moved to Recovered** | For example, a picture inside **Manuscript**. |
 | **A loop in the tree was broken** | Items named each other as their parent. The newest one moved to **Recovered**. |
 | **A missing top-level folder was recreated** | **Manuscript**, **Research** or **Trash** was missing and was made again, empty. |
 | **A top-level folder found inside another item was moved back to the top level** | **Manuscript**, **Research** or **Trash** was placed inside another item. It is shown at the top level again. |
-| **An item's ID did not match its folder** | The ID in `item.toml` differs from the folder's name, as in a copied item folder. Ruqoku uses the folder's name. |
-| **A linked folder was skipped** | A symbolic link or junction in `items` was not followed. |
-| **A folder whose name cannot be an item ID was skipped** | A folder in `items` has a name Ruqoku can't use. |
+| **An item's ID did not match its folder** | In an older project, an ID in `item.toml` differs from the folder's name. Ruqoku uses the folder name during conversion. |
+| **A linked folder was skipped** | Ruqoku does not follow symbolic links or junctions in the tree. |
+| **A file or folder with an unsupported name was skipped** | Change the name to one that works across computers and open the project again. |
 | **A document is not valid UTF-8 and opened read-only** | See [The project folder](../project-files/). |
 | **A record of an interrupted operation could not be read and was set aside** | Ruqoku renamed the record without changing it and opened the project as it was. |
 
@@ -128,7 +131,7 @@ The repairs exist only in the window until you choose **Save repairs** in the no
 
 1. Close the project and copy the whole project folder somewhere else. Saving repairs rewrites the files of the damaged items.
 2. Open the project, look at the items in **Recovered**, and check the tree.
-3. Choose **Save repairs** in the notice. Ruqoku confirms with **The repairs were saved**.
+3. If the notice offers **Save repairs**, choose it. Ruqoku confirms with **The repairs were saved**.
 4. Move the recovered items where they belong. Moving an item out of **Recovered** also saves its new place. Delete **Recovered** when it is empty.
 
 ## Backups
@@ -146,10 +149,10 @@ Ruqoku checks the new ZIP before deleting older backups of this project in the s
 
 If a backup fails, the saved project and earlier backups remain. **Daily** tries again on the next save or when you close the project. If a backup fails at close, reconnect the drive and choose **Retry**, choose **Close without backup**, or choose **Cancel** to keep working.
 
-The ZIP is not encrypted. It includes snapshots, Trash and pictures copied into the project. Copy linked pictures separately. See [The project folder](../project-files/) for details.
+The ZIP is not encrypted. Keep the hidden `.ruqoku/data/` folder when extracting it: it includes your notes and other project material. It includes snapshots, Trash and pictures copied into the project. Copy linked pictures separately. See [The project folder](../project-files/) for details.
 
 ### Open a backup
 
 1. Open the folder shown under **Backup folder**. Each project has its own folder starting with `Ruqoku-`.
 2. Extract the dated ZIP into a new, empty folder. Don't extract over the original.
-3. Choose **File > Open project** and select the folder containing `project.ruqoku`. Check your latest writing before you use the copy.
+3. Choose **File > Open project** and select the folder containing `project.toml` (or `project.ruqoku` for older backups). Check your latest writing before you use the copy.

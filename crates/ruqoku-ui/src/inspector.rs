@@ -23,8 +23,8 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::project::{
-    CustomField, CustomFieldKind, CustomFieldType, CustomValue, Item, ItemId, ItemKind, MetaChange, Project,
-    SnapshotId, SnapshotInfo, SnapshotKind, StoreError, TextKind, display_title,
+    CustomField, CustomFieldKind, CustomFieldType, CustomValue, Item, ItemId, ItemKind, MetaChange, SnapshotId,
+    SnapshotInfo, SnapshotKind, StoreError, TextKind, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
 use ruqoku_core::timestamp::{self, Day, Month, Timestamp};
@@ -777,8 +777,8 @@ impl Inspector {
         if self.modified.as_ref().is_some_and(|(m, _)| *m == id) {
             return;
         }
-        let dir = self.project.read(cx).project().item_dir(&id);
-        let read = cx.background_spawn(async move { Project::latest_change(&dir) });
+        let dir = self.project.read(cx).project().change_files(&id);
+        let read = cx.background_spawn(async move { dir.latest_change() });
         cx.spawn(async move |this, cx| {
             let t = read.await;
             let _ = this.update(cx, |this: &mut Inspector, cx| {

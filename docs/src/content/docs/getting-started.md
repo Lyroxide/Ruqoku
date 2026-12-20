@@ -154,7 +154,7 @@ The start screen lists your **Recent projects**. Each row shows the title, folde
 
 Choose **…** beside a project to show its folder in your file manager or **Remove from list**. Removing an entry leaves its files alone. If the folder has moved or gone, the row reads **Folder not found** and only **Remove from list** is available.
 
-To open any other project, choose **Open project** or press **Ctrl+O**. Pick the project folder, or the `project.ruqoku` file inside it. **File > Open recent** lists the same recent projects as the start screen. [The project folder](../project-files/) describes what a project holds.
+To open any other project, choose **Open project** or press **Ctrl+O**. Pick the project folder, or the `project.toml` file inside it. **File > Open recent** lists the same recent projects as the start screen. [The project folder](../project-files/) describes what a project holds.
 
 ## Close the project
 

@@ -131,7 +131,7 @@ fn command(activity: Value) -> Value {
     json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": std::process::id(), "activity": activity },
-        "nonce": crate::util::new_ulid(),
+        "nonce": crate::timestamp::file_stamp(),
     })
 }
 

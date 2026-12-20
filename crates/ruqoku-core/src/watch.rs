@@ -99,7 +99,7 @@ fn classify(root: &Path, git: Option<&Path>, path: &Path) -> Seen {
     }
     let Ok(rel) = path.strip_prefix(root) else { return Seen::Ignored };
     match rel.iter().next().and_then(|c| c.to_str()) {
-        Some(".ruqoku") => return Seen::Ignored,
+        Some(".ruqoku") if !rel.starts_with(crate::project::DATA) => return Seen::Ignored,
         Some(".git") => return Seen::Activity,
         _ => {}
     }

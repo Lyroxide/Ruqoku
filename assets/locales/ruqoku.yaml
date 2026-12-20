@@ -145,8 +145,10 @@ status.done: {en: "Done", ja: "完成"}
 
 # Load repairs
 repair.unreadable: {en: "Unreadable item information; the item was kept in Recovered", ja: "項目情報を読めませんでした。項目は「復旧」に保護しました"}
+repair.collections_unreadable: {en: "Could not read the old collections. The project opened without them.", ja: "以前のコレクションを読み込めないため、コレクションなしで開きました。"}
+repair.unreadable_entry: {en: "An inaccessible file or folder was skipped. Its project information was kept.", ja: "アクセスできないファイルまたはフォルダを読み飛ばし、項目情報は保持しました。"}
 repair.redirection: {en: "A linked folder was skipped", ja: "リンクされたフォルダを読み飛ばしました"}
-repair.invalid_name: {en: "A folder whose name cannot be an item ID was skipped", ja: "項目IDにできない名前のフォルダを読み飛ばしました"}
+repair.invalid_name: {en: "A file or folder with an unsupported name was skipped", ja: "使えない名前のファイルやフォルダを読み飛ばしました"}
 repair.parent_missing: {en: "An item whose folder was missing was moved to Recovered", ja: "親が見つからない項目を「復旧」に移しました"}
 repair.parent_cannot_hold: {en: "An item in a place it cannot be was moved to Recovered", ja: "置けない場所にあった項目を「復旧」に移しました"}
 repair.cycle: {en: "A loop in the tree was broken", ja: "ツリーの循環を解消しました"}
@@ -157,7 +159,6 @@ repair.invalid_utf8: {en: "A document is not valid UTF-8 and opened read-only", 
 repair.operation_completed: {en: "An operation interrupted by a crash was completed", ja: "異常終了で中断した操作を完了しました"}
 repair.operation_rolled_back: {en: "An operation interrupted by a crash was undone; nothing was lost", ja: "異常終了で中断した操作を取り消しました。失われたものはありません"}
 repair.operation_unreadable: {en: "A record of an interrupted operation could not be read and was set aside", ja: "中断した操作の記録を読めなかったため、別に保管しました"}
-repair.collections_unreadable: {en: "collections.toml could not be read, so no collections are shown. Making a collection replaces the file.", ja: "collections.toml を読み込めなかったため、コレクションを表示していません。コレクションを作ると、このファイルは置き換えられます。"}
 
 # Appearance
 palette.white: {en: "White", ja: "白"}
@@ -195,7 +196,7 @@ format.indent_done.one: {en: "Indented {n} paragraph", ja: "{n}段落を字下�
 
 # Application
 app.name: {en: "Ruqoku", ja: "鏤刻"}
-app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.ruqoku] | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.ruqoku] | --version | --check-assets"}
+app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.toml] | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.toml] | --version | --check-assets"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
 app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
 about.version: {en: "Version {version}", ja: "バージョン {version}"}
@@ -262,12 +263,16 @@ open.locked_other: {en: "This project appears to be open on another computer, {h
 open.locked_other_detail: {en: "Opening it here while it is open there can overwrite changes made on the other computer.", ja: "向こうで開いたままここで開くと、別のコンピューターでの変更を上書きするおそれがあります。"}
 open.anyway: {en: "Open anyway", ja: "それでも開く"}
 open.failed: {en: "Could not open the project: {error}", ja: "プロジェクトを開けませんでした：{error}"}
+open.recovery_occupied: {en: "Another file or folder is in the way. Move the destination shown below aside, then reopen the project. Keep .ruqoku in place.", ja: "移動先に別のファイルまたはフォルダがあります。下記の移動先を別の場所に移し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
+open.recovery_failed: {en: "Could not finish saving. Check access to the path below, then reopen the project. Keep .ruqoku in place.", ja: "保存を完了できませんでした。下記のパスへのアクセスを確認し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
+open.backup_failed: {en: "Could not back up the old project. Conversion has not started.", ja: "以前のプロジェクトをバックアップできませんでした。変換は開始していません。"}
+open.converting: {en: "Backing up and converting the project…", ja: "プロジェクトをバックアップして変換しています…"}
 open.corrupt: {en: "The project file could not be read", ja: "プロジェクトファイルを読み込めませんでした"}
 open.lock_busy: {en: "The project could not be locked for editing. Try again in a moment.", ja: "編集用にプロジェクトをロックできませんでした。少し待ってからもう一度お試しください。"}
-load.repaired: {en: "Some problems were found and repaired while opening. Nothing has been written to disk yet.", ja: "開く際に問題が見つかり、修復しました。まだディスクには書き込まれていません。"}
+load.repaired: {en: "Some files needed attention when opening the project.", ja: "プロジェクトを開くときに、確認が必要なファイルが見つかりました。"}
 load.save_repairs: {en: "Save repairs", ja: "修復を保存"}
 load.repairs_saved: {en: "The repairs were saved", ja: "修復を保存しました"}
-rescan.repaired: {en: "Files changed outside Ruqoku needed repairs. Nothing has been written to disk yet.", ja: "鏤刻の外で変更されたファイルに修復が必要でした。まだディスクには書き込まれていません。"}
+rescan.repaired: {en: "Some files changed outside Ruqoku need attention.", ja: "鏤刻の外で変更されたファイルに、確認が必要なものがあります。"}
 project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
 quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
@@ -298,6 +303,7 @@ save.failed: {en: "Not saved: {error}", ja: "保存できません：{error}"}
 save.conflict: {en: "A file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されました"}
 save.keep_mine: {en: "Keep mine", ja: "こちらを残す"}
 save.use_theirs: {en: "Use theirs", ja: "外部の変更を使う"}
+save.tree_conflict: {en: "Using the outside index would discard unsaved files. Make a copy of the other project.toml, then choose Keep mine.", ja: "外部の索引を使うと未保存のファイルが失われます。外部の project.toml をコピーしてから「こちらを残す」を選んでください。"}
 save.compare: {en: "Compare", ja: "比較"}
 conflict.title: {en: "Changed outside Ruqoku: {title}", ja: "鏤刻の外で変更されました：{title}"}
 conflict.explain: {en: "Another program changed this file while this window had changes for it that were not yet saved. For a document's text, the version you give up is kept as a snapshot.", ja: "このウィンドウで未保存の変更があるあいだに、別のプログラムがこのファイルを変更しました。文書の本文では、選ばなかったほうがスナップショットとして残ります。"}

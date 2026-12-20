@@ -38,19 +38,6 @@ pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
-pub fn new_ulid() -> String {
-    ulid::Ulid::new().to_string()
-}
-
-/// The creation time encoded in a ULID, as Unix milliseconds.
-pub fn ulid_millis(id: &str) -> Option<u64> {
-    ulid::Ulid::from_string(id).ok().map(|u| u.timestamp_ms())
-}
-
-pub fn is_ulid(s: &str) -> bool {
-    ulid::Ulid::from_string(s).is_ok()
-}
-
 /// A folder name for a project title: characters illegal in file names
 /// replaced.
 pub fn sanitize_folder_name(title: &str) -> String {
@@ -70,7 +57,9 @@ pub fn sanitize_folder_name(title: &str) -> String {
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
         "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
-    if s.is_empty() || RESERVED.contains(&s.to_ascii_uppercase().as_str()) {
+    // Windows reserves device names even with a file extension.
+    let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if s.is_empty() || RESERVED.contains(&stem.as_str()) {
         s.insert(0, '_');
     }
     s
@@ -85,6 +74,7 @@ mod tests {
         assert_eq!(sanitize_folder_name("鏤刻の街"), "鏤刻の街");
         assert_eq!(sanitize_folder_name("a/b:c?"), "a_b_c_");
         assert_eq!(sanitize_folder_name("con"), "_con");
+        assert_eq!(sanitize_folder_name("Aux.txt"), "_Aux.txt");
         assert_eq!(sanitize_folder_name("  "), "_");
     }
 

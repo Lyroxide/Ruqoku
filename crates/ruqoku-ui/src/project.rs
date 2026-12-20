@@ -18,9 +18,9 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
-    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PdfSource, PlainFile, Project,
-    ReadError, Reason, Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind,
-    WebPageRef, display_title,
+    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
+    Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
+    display_title,
 };
 use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -179,6 +179,7 @@ pub struct ProjectModel {
     manuscript_seeded: bool,
     watcher: Option<FolderWatcher>,
     scanning: bool,
+    retry_tree: bool,
     again: Batch,
     search_results: Vec<ItemId>,
     pub(crate) search_history: crate::search::History,
@@ -316,6 +317,7 @@ impl ProjectModel {
             manuscript_seeded: false,
             watcher: None,
             scanning: false,
+            retry_tree: false,
             again: Batch::default(),
             search_results: Vec::new(),
             search_history: Default::default(),
@@ -1032,6 +1034,10 @@ impl ProjectModel {
             return None;
         }
         let mut batch = std::mem::take(&mut self.again);
+        if self.retry_tree && self.queue().saved_revision().is_some() {
+            batch.everything = true;
+            self.retry_tree = false;
+        }
         if let Some(b) = self.watcher.as_ref().and_then(|w| w.take()) {
             batch.merge(b);
         }
@@ -1043,11 +1049,7 @@ impl ProjectModel {
         Some((self.project.scanner(), batch))
     }
 
-    /// Notes the reference items whose files `batch` says
-    /// changed: a file in the item's folder other than its texts and
-    /// `item.toml`, or a web page's picture in `assets/`, not written by
-    /// Ruqoku since the last batch. A linked file outside the project is
-    /// not watched.
+    /// Refresh imported references and saved page assets changed on disk.
     fn note_touched(&mut self, batch: &Batch) {
         let seen = self.project.queue().fingerprints().clone();
         let since = std::mem::replace(&mut self.batch_epoch, seen.epoch());
@@ -1055,23 +1057,17 @@ impl ProjectModel {
             self.touched.extend(self.pictures.keys().chain(self.pages.keys()).cloned());
             return;
         }
-        let items = self.project.root().join("items");
         for path in &batch.paths {
-            let Some(rel) = path.strip_prefix(&items).ok() else { continue };
-            let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
-            let (folder, page_asset) = match parts[..] {
-                [folder, file] if file != "item.toml" && TextKind::from_file_name(file).is_none() => (folder, false),
-                [folder, web::ASSETS, _] => (folder, true),
-                _ => continue,
-            };
             if seen.noted_since(path, since) {
                 continue;
             }
-            let Some(id) = ItemId::parse(folder) else { continue };
+            let Some(id) = self.project.item_for_path(path) else { continue };
             let changed = match self.project.item(&id).map(|it| it.kind) {
-                Some(ItemKind::Pdf) => matches!(parts.as_slice(), [_, PdfSource::FILE_NAME]),
-                Some(ItemKind::Webpage) => true,
-                Some(ItemKind::Image) => !page_asset,
+                Some(ItemKind::Image | ItemKind::Pdf) => self.project.item_path(&id) == *path,
+                Some(ItemKind::Webpage) => {
+                    let dir = self.project.item_dir(&id);
+                    *path == dir.join(web::PAGE) || path.starts_with(dir.join(web::ASSETS))
+                }
                 _ => false,
             };
             if changed {
@@ -1094,6 +1090,7 @@ impl ProjectModel {
         self.scanning = false;
         let reported = self.project.repairs().len();
         let r = self.project.apply_scan(scan, cx.lang());
+        self.retry_tree |= r.retry;
         for id in &r.removed {
             self.forget(id);
         }
@@ -1824,11 +1821,11 @@ impl ProjectModel {
         if self.modified_seeded || self.modified_scanning {
             return;
         }
-        let dirs: Vec<(ItemId, PathBuf)> =
-            non_trash_items(&self.project).into_iter().map(|id| (id.clone(), self.project.item_dir(&id))).collect();
+        let dirs: Vec<_> =
+            non_trash_items(&self.project).into_iter().map(|id| (id.clone(), self.project.change_files(&id))).collect();
         self.modified_scanning = true;
         let scan = cx.background_spawn(async move {
-            dirs.into_iter().map(|(id, dir)| (id, Project::latest_change(&dir))).collect::<Vec<_>>()
+            dirs.into_iter().map(|(id, dir)| (id, dir.latest_change())).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let scanned = scan.await;
@@ -1950,7 +1947,7 @@ impl ProjectModel {
         let mut missing_body: Vec<(ItemId, BodyFile)> = Vec::new();
         let mut missing_synopsis: Vec<(ItemId, PlainFile)> = Vec::new();
         let mut missing_notes: Vec<(ItemId, PlainFile)> = Vec::new();
-        let mut missing_modified: Vec<(ItemId, PathBuf)> = Vec::new();
+        let mut missing_modified = Vec::new();
 
         for item_id in &all_ids {
             let is_doc = self.project.is_document(item_id);
@@ -1979,7 +1976,7 @@ impl ProjectModel {
                     data.modified.insert(item_id.clone(), ts);
                 }
                 if !self.modified_seeded {
-                    missing_modified.push((item_id.clone(), self.project.item_dir(item_id)));
+                    missing_modified.push((item_id.clone(), self.project.change_files(item_id)));
                 }
             }
         }
@@ -2030,7 +2027,7 @@ impl ProjectModel {
             }
             let mut modified = HashMap::new();
             for (item_id, dir) in missing_modified {
-                if let Some(ts) = Project::latest_change(&dir) {
+                if let Some(ts) = dir.latest_change() {
                     modified.insert(item_id, ts);
                 }
             }

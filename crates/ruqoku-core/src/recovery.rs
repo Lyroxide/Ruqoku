@@ -17,7 +17,7 @@ use std::thread::ThreadId;
 use std::time::SystemTime;
 
 use crate::fsx;
-use crate::project::{ItemId, TextKind};
+use crate::project::{ItemId, MANIFEST, TextKind, recovery_paths};
 use crate::save_queue::SaveQueue;
 
 /// The open projects whose unsaved texts a panic writes out.
@@ -75,7 +75,7 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("recovery")
 }
 
-pub(crate) fn text_of(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
+fn legacy_text(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
     let rel = path.strip_prefix(root.join("items")).ok()?;
     let mut parts = rel.iter();
     let id = ItemId::parse(&parts.next()?.to_string_lossy())?;
@@ -87,10 +87,27 @@ pub(crate) fn text_of(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
 /// Anything else, such as item files, is left to the next open's repairs.
 pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     let dir = recovery_dir(root);
+    if fsx::redirected_in(root, &dir) {
+        return 0;
+    }
+    let manifest = root.join(MANIFEST);
+    let mut paths = if !fsx::is_redirection(&manifest)
+        && let Ok(bytes) = fs::read(&manifest)
+    {
+        recovery_paths(root, &bytes)
+    } else {
+        Default::default()
+    };
+    if let Some((_, bytes)) = unsaved.iter().find(|(path, _)| path == &manifest) {
+        paths.extend(recovery_paths(root, bytes));
+    }
     let mut n = 0;
     for (path, bytes) in unsaved {
-        let Some((id, kind)) = text_of(root, path) else { continue };
+        let Some((id, kind)) = paths.get(path).cloned().or_else(|| legacy_text(root, path)) else { continue };
         let target = dir.join(format!("{id}.{}", kind.file_name()));
+        if fsx::is_redirection(&target) {
+            continue;
+        }
         if fsx::create_dir_durable(&dir).and_then(|()| fsx::write_atomic(&target, bytes)).is_ok() {
             n += 1;
         }
@@ -113,10 +130,18 @@ pub struct RecoveredText {
 /// not on disk, which may be new items whose files never landed.
 pub fn pending(root: &Path) -> Vec<RecoveredText> {
     let dir = recovery_dir(root);
-    if fsx::is_redirection(&dir) {
+    if fsx::redirected_in(root, &dir) {
         return Vec::new();
     }
     let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
+    let manifest = root.join(MANIFEST);
+    let paths: std::collections::HashMap<_, _> = if !fsx::is_redirection(&manifest)
+        && let Ok(bytes) = fs::read(&manifest)
+    {
+        recovery_paths(root, &bytes).into_iter().map(|(path, key)| (key, path)).collect()
+    } else {
+        Default::default()
+    };
     let mut out = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -125,8 +150,14 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
         if fsx::is_redirection(&file) {
             continue;
         }
-        let doc = root.join("items").join(id.as_str()).join(kind.file_name());
-        if !root.join("items").join(id.as_str()).is_dir() {
+        let doc = match paths.get(&(id.clone(), kind)) {
+            Some(path) => path.clone(),
+            None if !manifest.exists() && root.join("items").join(&id).is_dir() => {
+                root.join("items").join(&id).join(kind.file_name())
+            }
+            None => continue,
+        };
+        if fsx::redirected_in(root, &doc) {
             continue;
         }
         let Ok(text) = fs::read(&file) else { continue };
@@ -149,9 +180,10 @@ fn modified(p: &Path) -> Option<SystemTime> {
 }
 
 fn parse_name(name: &str) -> Option<(ItemId, TextKind)> {
-    let (id, file) = name.split_once('.')?;
-    let kind = TextKind::from_file_name(file)?;
-    Some((ItemId::parse(id)?, kind))
+    TextKind::ALL.into_iter().find_map(|kind| {
+        let id = name.strip_suffix(kind.file_name())?.strip_suffix('.')?;
+        Some((ItemId::parse(id)?, kind))
+    })
 }
 
 pub fn discard(r: &RecoveredText) -> io::Result<()> {

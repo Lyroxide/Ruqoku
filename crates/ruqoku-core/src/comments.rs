@@ -101,16 +101,7 @@ impl Comment {
             normalized_range(doc, range)
         };
         let quote = extract_quote(doc, start..end);
-        Comment {
-            id: ulid::Ulid::new().to_string(),
-            start,
-            end,
-            quote,
-            body,
-            created,
-            kind,
-            unknown: toml::Table::new(),
-        }
+        Comment { id: new_note_id(), start, end, quote, body, created, kind, unknown: toml::Table::new() }
     }
 
     /// Whether the note is resolved or paid off; `None` for a link.
@@ -247,6 +238,10 @@ impl StoredComment {
     }
 }
 
+fn new_note_id() -> String {
+    format!("note-{}", crate::timestamp::file_stamp())
+}
+
 fn is_false(b: &bool) -> bool {
     !b
 }
@@ -276,7 +271,7 @@ pub fn from_toml(src: &str) -> Result<Vec<Comment>, toml::de::Error> {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
             let kind = s.kind();
             Comment {
-                id: if s.id.is_empty() { ulid::Ulid::new().to_string() } else { s.id },
+                id: if s.id.is_empty() { new_note_id() } else { s.id },
                 start,
                 end,
                 quote: s.quote,

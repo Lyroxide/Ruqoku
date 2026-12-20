@@ -17,17 +17,30 @@ use crate::timestamp::Timestamp;
 use crate::util;
 use crate::web::WebUrl;
 
-/// An item's ID: the name of its folder under `items/`, and how every other
-/// file refers to the item. Items Ruqoku creates get a ULID, but an
-/// item loads under whatever its folder is called, so any name that
-/// is one plain path component is an ID. Holding one means the name
-/// was checked: it can be joined to a path and written. Cheap to clone.
+/// A stable, project-local key for links, independent of the item's path.
+/// Also safe as a single component for the item's supplementary files.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(Arc<str>);
 
 impl ItemId {
+    /// An ephemeral key for detached documents (previews, tests). Persistent
+    /// items get a name from their project's own namespace.
     pub fn generate() -> ItemId {
-        ItemId(util::new_ulid().into())
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        ItemId(format!("draft-{}", NEXT.fetch_add(1, Ordering::Relaxed)).into())
+    }
+
+    pub(super) fn numbered(kind: ItemKind, number: u64) -> ItemId {
+        let prefix = match kind {
+            ItemKind::Root => "root",
+            ItemKind::Folder => "folder",
+            ItemKind::Text => "document",
+            ItemKind::Image => "image",
+            ItemKind::Webpage => "page",
+            ItemKind::Pdf => "pdf",
+        };
+        ItemId(format!("{prefix}-{number}").into())
     }
 
     /// `s` as an ID, if it can name an item folder: one plain path component
@@ -486,9 +499,9 @@ pub struct Item {
 }
 
 impl Item {
-    pub(super) fn new(kind: ItemKind, title: &str, parent: Option<ItemId>, order: String) -> Item {
+    pub(super) fn new(id: ItemId, kind: ItemKind, title: &str, parent: Option<ItemId>, order: String) -> Item {
         Item {
-            id: ItemId::generate(),
+            id,
             kind,
             title: title.to_string(),
             parent,

@@ -266,7 +266,7 @@ impl Project {
             body,
             synopsis: String::new(),
             notes: String::new(),
-            metadata: Item::new(ItemKind::Text, "", None, "V".into()),
+            metadata: Item::new(ItemId::generate(), ItemKind::Text, "", None, "V".into()),
         })
     }
 
@@ -275,7 +275,7 @@ impl Project {
         if !it.kind.has_text() || (it.kind == ItemKind::Folder && body.is_empty()) {
             return Err(StoreError::NotText);
         }
-        let mut metadata = Item::new(ItemKind::Text, "", None, "V".into());
+        let mut metadata = Item::new(ItemId::generate(), ItemKind::Text, "", None, "V".into());
         metadata.created = None;
         metadata.target = it.target;
         metadata.label.clone_from(&it.label);
@@ -313,7 +313,10 @@ impl Project {
         let idx = replace
             .map(|k| self.manifest.templates.iter().position(|t| t.key == k).ok_or(StoreError::UnknownValue))
             .transpose()?;
-        seed.metadata.id = idx.map(|i| self.manifest.templates[i].metadata.id.clone()).unwrap_or_else(ItemId::generate);
+        seed.metadata.id = idx.map(|i| self.manifest.templates[i].metadata.id.clone()).unwrap_or_else(|| {
+            let key = naming::key("template", name, self.manifest.templates.iter().map(|t| t.key.as_str()));
+            ItemId::parse(&key).unwrap()
+        });
         if let Some(i) = idx {
             seed.metadata.toml.clone_from(&self.manifest.templates[i].metadata.toml);
         }
@@ -459,7 +462,8 @@ impl Project {
                     continue;
                 }
                 let parent = self.ancestors(&id).find_map(|p| ids.get(p).cloned());
-                let mut clean = Item::new(it.kind, &it.title, parent, it.order.clone());
+                let slot = ItemId::parse(&format!("slot-{}", ids.len() + 1)).unwrap();
+                let mut clean = Item::new(slot, it.kind, &it.title, parent, it.order.clone());
                 ids.insert(id.clone(), clean.id.clone());
                 clean.root_position = (it.kind == ItemKind::Root).then_some(position);
                 clean.root_role = it.root_role;
@@ -620,7 +624,12 @@ impl ProjectBlueprint {
         if Self::list(dir).entries.iter().any(|(k, b)| Some(k) != replace && b.name == self.name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let id = replace.cloned().unwrap_or_else(ItemId::generate);
+        let id = replace.cloned().unwrap_or_else(|| {
+            let mut names = naming::Names::default();
+            let name = names
+                .file(&naming::stem(&self.name, "Template"), "", |n| naming::occupied(&dir.join(format!("{n}.toml"))));
+            ItemId::parse(&name).unwrap()
+        });
         fsx::create_dir_durable(dir)?;
         fsx::write_atomic(
             &dir.join(format!("{id}.toml")),
@@ -655,7 +664,7 @@ impl ProjectBlueprint {
             if let Some(p) = &it.parent {
                 it.parent = Some(ids.get(p).cloned().ok_or_else(invalid)?);
             }
-            it.id = ItemId::generate();
+            it.id = ItemId::numbered(it.kind, ids.len() as u64 + 1);
             it.order = order;
             it.created = Some(Timestamp::now());
             if ids.insert(id, it.id.clone()).is_some() {
@@ -666,7 +675,7 @@ impl ProjectBlueprint {
         for root in [&mut m.manuscript, &mut m.research, &mut m.trash] {
             *root = ids.get(root).cloned().ok_or_else(invalid)?;
         }
-        m.id = crate::util::new_ulid();
+        m.id = naming::project_id(title);
         m.targets.deadline = None;
         m.created = Some(Timestamp::now());
         m.title = title.into();
@@ -675,24 +684,17 @@ impl ProjectBlueprint {
         for item in &mut items {
             remap_card_boards(item, &ids, &cf);
         }
-        let dir = parent.join(crate::util::sanitize_folder_name(title));
+        let dir = parent.join(naming::stem(title, "Project"));
         if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
             return Err(CreateError::NotEmpty);
         }
-        fsx::create_dir_durable(&dir.join("items"))?;
+        let mut texts = vec![];
         for (item, e) in items.iter().zip(&self.entries) {
-            let folder = write_new_item(&dir, item)?;
             for (kind, s) in TextKind::ALL.into_iter().zip([&e.body, &e.synopsis, &e.notes]) {
-                if !s.is_empty() {
-                    fsx::write_atomic(&folder.join(kind.file_name()), s.as_bytes())?;
-                }
+                texts.push((item.id.clone(), kind, s.as_str()));
             }
         }
-        if !cf.collections.is_empty() {
-            fsx::write_atomic(&dir.join(COLLECTIONS), cf.to_toml().as_bytes())?;
-        }
-        fsx::write_atomic(&dir.join(".gitignore"), b".ruqoku/\n")?;
-        fsx::write_atomic(&dir.join(MANIFEST), m.to_toml().as_bytes())?;
+        storage::create(&dir, &m, &cf, &items, &texts)?;
         Ok(dir)
     }
 }

@@ -1,2 +1,2 @@
-.ruqoku/
-history/
+.ruqoku/*
+!.ruqoku/data/

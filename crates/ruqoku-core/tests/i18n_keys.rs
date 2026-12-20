@@ -45,7 +45,7 @@ fn the_scan_sees_keys_however_they_are_named() {
     for k in ["save.failed", "palette.dark", "template.chapter1", "cmd.split_right"] {
         assert!(found.contains_key(k), "{k}");
     }
-    for k in ["item.toml", "project.ruqoku"] {
+    for k in ["project.toml", "item.toml", "project.ruqoku"] {
         assert!(!found.contains_key(k), "{k}");
     }
 }

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
@@ -48,6 +49,28 @@ pub fn month_grid(year: i32, month: Month) -> Vec<[Option<Day>; 7]> {
 }
 
 const DAY_FMT: &[time::format_description::FormatItem<'static>] = format_description!("[year]-[month]-[day]");
+
+const FILE_FMT: &[time::format_description::FormatItem<'static>] =
+    format_description!("[year]-[month]-[day]_[hour]-[minute]-[second].[subsecond digits:6]Z");
+
+/// A sortable, filename-safe UTC time for events. Several can be recorded
+/// in one clock tick, even on different threads.
+pub(crate) fn file_stamp() -> String {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1000) as i64;
+    let next = |last: i64| now.max(last + 1);
+    let last = LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(next(last))).unwrap();
+    stamp_at(next(last)).expect("current UTC time fits in a file name")
+}
+
+pub(crate) fn stamp_at(micros: i64) -> Option<String> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).ok()?.format(FILE_FMT).ok()
+}
+
+pub(crate) fn stamp_micros(s: &str) -> Option<i64> {
+    let t = time::PrimitiveDateTime::parse(s, FILE_FMT).ok()?.assume_utc();
+    Some((t.unix_timestamp_nanos() / 1000) as i64)
+}
 
 pub fn format_day(day: Day) -> String {
     day.format(DAY_FMT).unwrap_or_else(|_| format!("{:04}-{:02}-{:02}", day.year(), u8::from(day.month()), day.day()))
@@ -168,6 +191,16 @@ impl<'de> Deserialize<'de> for Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_times_are_sortable_and_round_trip() {
+        let a = file_stamp();
+        let b = file_stamp();
+        assert!(a < b);
+        assert_eq!(stamp_at(stamp_micros(&a).unwrap()).unwrap(), a);
+        assert_eq!(stamp_at(123456).as_deref(), Some("1970-01-01_00-00-00.123456Z"));
+        assert!(stamp_micros("../1970-01-01_00-00-00.123456Z").is_none());
+    }
 
     #[test]
     fn round_trips_in_utc() {

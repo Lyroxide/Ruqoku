@@ -29,15 +29,60 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsx::{self, Committer};
 use crate::save_queue::{Content, Folder, WriteError};
-use crate::util;
+use crate::timestamp;
 
 /// Housekeeping run after an operation's content is in place.
 pub type Tidy = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingSource {
+    Required,
+    Skip,
+    EmptyDocument,
+}
+
+impl MissingSource {
+    fn apply(self, from: &Path, to: &Path, c: &dyn Committer) -> io::Result<()> {
+        match fsx::move_file(from, to, c) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !from.try_exists()? => match self {
+                Self::Required => Err(e),
+                Self::Skip => Ok(()),
+                Self::EmptyDocument => fsx::create_empty(to),
+            },
+            result => result,
+        }
+    }
+}
+
 pub enum OpStep {
-    Write { path: PathBuf, folder: Folder, content: Content },
-    Remove { path: PathBuf },
-    RemoveDir { path: PathBuf },
+    Write {
+        path: PathBuf,
+        folder: Folder,
+        content: Content,
+        new: bool,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        missing: MissingSource,
+    },
+    MoveDirectory {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    MakeDir {
+        path: PathBuf,
+    },
+    RemoveEmpty {
+        path: PathBuf,
+    },
+    Remove {
+        path: PathBuf,
+    },
+    RemoveDir {
+        path: PathBuf,
+    },
     /// Housekeeping once the content is in place, such as pruning old
     /// automatic snapshots. It is not recorded: recovery skips it,
     /// and its failure is logged, not reported.
@@ -48,7 +93,12 @@ impl OpStep {
     /// The file or folder the step changes.
     pub fn path(&self) -> Option<&Path> {
         match self {
-            OpStep::Write { path, .. } | OpStep::Remove { path } | OpStep::RemoveDir { path } => Some(path),
+            OpStep::Write { path, .. }
+            | OpStep::Remove { path }
+            | OpStep::RemoveDir { path }
+            | OpStep::MakeDir { path }
+            | OpStep::RemoveEmpty { path } => Some(path),
+            OpStep::Move { to, .. } | OpStep::MoveDirectory { to, .. } => Some(to),
             OpStep::Tidy(_) => None,
         }
     }
@@ -61,6 +111,7 @@ pub struct Operation {
     items: Vec<String>,
     root: Option<PathBuf>,
     steps: Vec<OpStep>,
+    carried: Vec<(PathBuf, PathBuf)>,
     committed: bool,
 }
 
@@ -79,7 +130,15 @@ impl Operation {
 
     /// Steps kept in order, with no record.
     pub fn ordered(name: &'static str) -> Operation {
-        Operation { id: util::new_ulid(), name, items: Vec::new(), root: None, steps: Vec::new(), committed: false }
+        Operation {
+            id: timestamp::file_stamp(),
+            name,
+            items: Vec::new(),
+            root: None,
+            steps: Vec::new(),
+            carried: Vec::new(),
+            committed: false,
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -94,7 +153,46 @@ impl Operation {
     }
 
     pub fn write(&mut self, path: PathBuf, folder: Folder, content: Content) {
-        self.steps.push(OpStep::Write { path, folder, content });
+        self.steps.push(OpStep::Write { path, folder, content, new: false });
+    }
+
+    /// Never replace a file that appeared after a tree name was allocated.
+    pub(crate) fn create_file(&mut self, path: PathBuf, content: Content) {
+        assert!(self.root.is_some());
+        self.steps.push(OpStep::Write { path, folder: Folder::Item { create: true }, content, new: true });
+    }
+
+    pub(crate) fn move_file(&mut self, from: PathBuf, to: PathBuf, missing: MissingSource) {
+        if from != to {
+            self.steps.push(OpStep::Move { from, to, missing });
+        }
+    }
+
+    /// One filesystem rename carries the entire directory. Only the save
+    /// queue needs the individual paths of its open and pending documents.
+    pub(crate) fn move_directory(&mut self, from: PathBuf, to: PathBuf, carried: Vec<(PathBuf, PathBuf)>) {
+        self.steps.push(OpStep::MoveDirectory { from, to });
+        self.carried.extend(carried);
+    }
+
+    pub(crate) fn moves(&self) -> impl DoubleEndedIterator<Item = (&Path, &Path)> {
+        self.steps
+            .iter()
+            .filter_map(|s| match s {
+                OpStep::Move { from, to, .. } | OpStep::MoveDirectory { from, to } => {
+                    Some((from.as_path(), to.as_path()))
+                }
+                _ => None,
+            })
+            .chain(self.carried.iter().map(|(a, b)| (a.as_path(), b.as_path())))
+    }
+
+    pub(crate) fn make_dir(&mut self, path: PathBuf) {
+        self.steps.push(OpStep::MakeDir { path });
+    }
+
+    pub(crate) fn remove_empty(&mut self, path: PathBuf) {
+        self.steps.push(OpStep::RemoveEmpty { path });
     }
 
     pub fn remove(&mut self, path: PathBuf) {
@@ -144,6 +242,11 @@ impl Operation {
     pub fn touches(&self, p: &Path) -> bool {
         self.steps.iter().any(|s| match s {
             OpStep::RemoveDir { path } => p.starts_with(path),
+            // A move carries pending edits along; it doesn't supersede them.
+            OpStep::Move { .. }
+            | OpStep::MoveDirectory { .. }
+            | OpStep::MakeDir { .. }
+            | OpStep::RemoveEmpty { .. } => false,
             s => s.path() == Some(p),
         })
     }
@@ -156,24 +259,98 @@ impl Operation {
         staged_path(target, &self.id)
     }
 
+    fn validate(&self, root: &Path) -> Result<(), WriteError> {
+        let dirs = journal_dir(root);
+        for path in self.paths().chain(self.moves().map(|(src, _)| src)).chain([dirs.as_path()]) {
+            if fsx::redirected_in(root, path)
+                || relative(root, path).and_then(|name| resolve(root, &name)).as_deref() != Some(path)
+            {
+                return Err(WriteError::Redirected);
+            }
+        }
+        let mut destinations = std::collections::HashSet::new();
+        let mut writes = std::collections::HashSet::new();
+        for step in &self.steps {
+            let to = match step {
+                OpStep::Write { path, new, .. } => {
+                    writes.insert(path);
+                    if !new {
+                        continue;
+                    }
+                    path
+                }
+                OpStep::Move { from, to, missing } => {
+                    if !writes.contains(from) {
+                        match fs::symlink_metadata(from) {
+                            Ok(m) if m.is_file() => {}
+                            Err(e) if *missing != MissingSource::Required && e.kind() == io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                            _ => return Err(io::Error::other(format!("not a file: {}", from.display())).into()),
+                        }
+                    }
+                    to
+                }
+                OpStep::MoveDirectory { from, to } => {
+                    if !fs::symlink_metadata(from)?.is_dir() || to.starts_with(from) {
+                        return Err(io::Error::other(format!("invalid folder move: {}", from.display())).into());
+                    }
+                    to
+                }
+                _ => continue,
+            };
+            let same_entry = || match step {
+                OpStep::Move { from, .. } | OpStep::MoveDirectory { from, .. } => fsx::case_alias(from, to),
+                _ => false,
+            };
+            if !destinations.insert(to) || (to.try_exists()? && !same_entry()) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.display().to_string()).into());
+            }
+        }
+        Ok(())
+    }
+
     fn record(&self, phase: Phase) -> Option<Record> {
         let root = self.root.as_ref()?;
         let steps = self
             .steps
             .iter()
             .filter_map(|s| match s {
-                OpStep::Write { path, folder, .. } => Some(RecordStep::Write {
+                OpStep::Write { path, folder, new, .. } => Some(RecordStep::Write {
                     file: relative(root, path)?,
-                    creates: matches!(folder, Folder::Item { create: true } | Folder::InItem)
+                    new: *new,
+                    creates: (folder.creates() && !fsx::parent_dir(path).is_dir())
                         .then(|| path.parent().and_then(|d| relative(root, d)))
                         .flatten(),
                 }),
                 OpStep::Remove { path } => Some(RecordStep::Remove { file: relative(root, path)? }),
                 OpStep::RemoveDir { path } => Some(RecordStep::RemoveDir { dir: relative(root, path)? }),
+                OpStep::Move { from, to, missing } => {
+                    Some(RecordStep::Move { from: relative(root, from)?, to: relative(root, to)?, missing: *missing })
+                }
+                OpStep::MoveDirectory { from, to } => {
+                    Some(RecordStep::MoveDirectory { from: relative(root, from)?, to: relative(root, to)? })
+                }
+                OpStep::MakeDir { path } => Some(RecordStep::MakeDir { dir: relative(root, path)? }),
+                OpStep::RemoveEmpty { path } => Some(RecordStep::RemoveEmpty { dir: relative(root, path)? }),
                 OpStep::Tidy(_) => None,
             })
             .collect();
-        Some(Record { id: self.id.clone(), op: self.name.to_string(), items: self.items.clone(), phase, steps })
+        let mut dirs = Vec::new();
+        if matches!(phase, Phase::Prepare) {
+            for step in &self.steps {
+                let OpStep::Write { path, folder, .. } = step else { continue };
+                if folder.creates() {
+                    for p in path.ancestors().skip(1).take_while(|p| *p != root && !p.exists()) {
+                        if let Some(dir) = relative(root, p) {
+                            dirs.push(dir);
+                        }
+                    }
+                }
+            }
+            dirs.sort_unstable();
+            dirs.dedup();
+        }
+        Some(Record { id: self.id.clone(), op: self.name.to_string(), items: self.items.clone(), phase, steps, dirs })
     }
 }
 
@@ -186,7 +363,7 @@ fn staged_path(target: &Path, op: &str) -> PathBuf {
     target.with_file_name(format!(".{name}.{op}.next"))
 }
 
-fn relative(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn relative(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<String> = rel
         .components()
@@ -225,6 +402,8 @@ enum Phase {
 enum RecordStep {
     Write {
         file: String,
+        #[serde(default)]
+        new: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         creates: Option<String>,
     },
@@ -232,6 +411,21 @@ enum RecordStep {
         file: String,
     },
     RemoveDir {
+        dir: String,
+    },
+    Move {
+        from: String,
+        to: String,
+        missing: MissingSource,
+    },
+    MoveDirectory {
+        from: String,
+        to: String,
+    },
+    MakeDir {
+        dir: String,
+    },
+    RemoveEmpty {
         dir: String,
     },
 }
@@ -243,6 +437,8 @@ struct Record {
     items: Vec<String>,
     phase: Phase,
     steps: Vec<RecordStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dirs: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -264,13 +460,15 @@ pub(crate) fn run(
     };
     let journaled = op.root.is_some();
     if journaled && !op.committed {
+        let root = op.root.as_deref().expect("journaled");
+        op.validate(root).map_err(OpError::Failed)?;
         let record = op.record_path().expect("a journaled operation has a record");
         step(&mut point)?;
         write_record(&record, &op.record(Phase::Prepare).expect("journaled"), c).map_err(OpError::Failed)?;
         let mut staged: Vec<PathBuf> = Vec::new();
         let mut created: Vec<PathBuf> = Vec::new();
         for s in &op.steps {
-            let OpStep::Write { path, folder, content } = s else { continue };
+            let OpStep::Write { path, folder, content, .. } = s else { continue };
             step(&mut point)?;
             let r = (|| -> Result<(), WriteError> {
                 let dir = ensure_folder(path, *folder)?;
@@ -301,16 +499,18 @@ pub(crate) fn run(
         step(&mut point)?;
         let s = &op.steps[i];
         let r: Result<(), WriteError> = match s {
-            OpStep::Write { path, folder, content } => {
+            OpStep::Write { path, folder, content, new } => {
                 if journaled {
                     let staged = op.staged(path);
-                    if staged.exists() {
-                        let bytes = fs::read(&staged).ok();
-                        fsx::commit_staged(&staged, path).map_err(WriteError::from).map(|()| {
-                            written.push((path.clone(), bytes));
-                        })
-                    } else {
-                        Ok(())
+                    match fs::symlink_metadata(&staged) {
+                        // On a retry this step may already have committed.
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                        Err(e) => Err(e.into()),
+                        Ok(m) if !m.is_file() || fsx::is_redirection(&staged) => Err(WriteError::Redirected),
+                        Ok(_) => fs::read(&staged)
+                            .and_then(|bytes| publish(&staged, path, *new, c).map(|()| bytes))
+                            .map(|bytes| written.push((path.clone(), Some(bytes))))
+                            .map_err(WriteError::from),
                     }
                 } else {
                     let bytes = content.bytes();
@@ -323,6 +523,10 @@ pub(crate) fn run(
                 fsx::remove_durable(path).map_err(WriteError::from).map(|()| written.push((path.clone(), None)))
             }
             OpStep::RemoveDir { path } => fsx::remove_dir_durable(path).map_err(WriteError::from),
+            OpStep::Move { from, to, missing } => missing.apply(from, to, c).map_err(WriteError::from),
+            OpStep::MoveDirectory { from, to } => fsx::move_directory(from, to, c).map_err(WriteError::from),
+            OpStep::MakeDir { path } => fsx::create_dir_durable(path).map_err(WriteError::from),
+            OpStep::RemoveEmpty { path } => fsx::remove_empty(path).map_err(WriteError::from),
             OpStep::Tidy(f) => {
                 if let Err(e) = f() {
                     tracing::warn!(op = op.name, error = %e, "housekeeping after an operation failed");
@@ -330,13 +534,33 @@ pub(crate) fn run(
                 Ok(())
             }
         };
-        r.map_err(OpError::Failed)?;
+        r.map_err(|e| {
+            OpError::Failed(match (e, s.path()) {
+                (WriteError::Io { kind, message }, Some(path)) => {
+                    let target = match s {
+                        OpStep::Move { from, .. } | OpStep::MoveDirectory { from, .. } => {
+                            format!("{} -> {}", from.display(), path.display())
+                        }
+                        _ => path.display().to_string(),
+                    };
+                    WriteError::Io {
+                        kind,
+                        message: format!("{} ({}/{}): {target}: {message}", op.name, i + 1, op.steps.len()),
+                    }
+                }
+                (e, _) => e,
+            })
+        })?;
     }
     if let Some(record) = op.record_path() {
         step(&mut point)?;
         fsx::remove_durable(&record).map_err(|e| OpError::Failed(e.into()))?;
     }
     Ok(())
+}
+
+fn publish(staged: &Path, target: &Path, new: bool, c: &dyn Committer) -> io::Result<()> {
+    if new { fsx::move_file(staged, target, c) } else { fsx::commit_staged(staged, target) }
 }
 
 fn ensure_folder(path: &Path, folder: Folder) -> Result<Option<PathBuf>, WriteError> {
@@ -380,15 +604,34 @@ pub enum RecoveryOutcome {
 /// Finishes or rolls back the operations a crash interrupted. Runs
 /// on open, before the items are read. Records are handled oldest first.
 pub fn recover(root: &Path) -> Vec<Recovered> {
+    recover_checked(root).unwrap_or_default()
+}
+
+pub(crate) fn recover_checked(root: &Path) -> io::Result<Vec<Recovered>> {
     let dir = journal_dir(root);
-    let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
-    let mut names: Vec<PathBuf> =
-        rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    if fsx::redirected_in(root, &dir) {
+        return Err(io::Error::other("the project journal is a link"));
+    }
+    let rd = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in rd {
+        let path = entry?.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            names.push(path);
+        }
+    }
     names.sort();
     let mut out = Vec::new();
     for path in names {
-        let record: Option<Record> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let Some(record) = record else {
+        if fsx::is_redirection(&path) {
+            return Err(io::Error::other("the operation record is a link"));
+        }
+        let record: Option<Record> = serde_json::from_slice(&fs::read(&path)?).ok();
+        let Some(record) = record.filter(|r| !r.id.is_empty() && !r.id.contains(['/', '\\', ':'])) else {
             let _ = fsx::commit_staged(&path, &path.with_extension("unreadable"));
             tracing::warn!("an operation record could not be read and was set aside");
             out.push(Recovered { op: String::new(), outcome: RecoveryOutcome::Unreadable });
@@ -400,51 +643,97 @@ pub fn recover(root: &Path) -> Vec<Recovered> {
                 RecoveryOutcome::RolledBack
             }
             Phase::Commit => {
-                if let Err(e) = finish(root, &record) {
-                    tracing::warn!(op = %record.op, error = %e, "an interrupted operation could not be finished");
-                    continue;
-                }
+                // Never load a half-moved tree. The record stays for a retry.
+                finish(root, &record)?;
                 RecoveryOutcome::Completed
             }
         };
         tracing::info!(op = %record.op, ?outcome, "an interrupted operation was recovered");
-        let _ = fsx::remove_durable(&path);
+        fsx::remove_durable(&path)?;
         out.push(Recovered { op: record.op, outcome });
     }
-    out
+    Ok(out)
 }
 
 fn roll_back(root: &Path, r: &Record) {
     let mut created = Vec::new();
     for s in &r.steps {
-        let RecordStep::Write { file, creates } = s else { continue };
-        let Some(target) = resolve(root, file) else { continue };
+        let RecordStep::Write { file, creates, .. } = s else { continue };
+        let Some(target) = resolve(root, file).filter(|p| !through_link(root, p)) else { continue };
         let _ = fsx::remove_durable(&staged_path(&target, &r.id));
         created.extend(creates.as_deref().and_then(|d| resolve(root, d)));
     }
+    created.extend(r.dirs.iter().rev().filter_map(|dir| resolve(root, dir)));
     for dir in created {
-        let _ = fs::remove_dir(dir);
+        if !fsx::redirected_in(root, &dir) {
+            let _ = fs::remove_dir(dir);
+        }
     }
 }
 
 fn finish(root: &Path, r: &Record) -> io::Result<()> {
+    // A link substituted during a crash must block the whole replay.
+    // Skipping just the destination could then delete the only source.
+    let checked = |rel: &str| -> io::Result<Option<PathBuf>> {
+        let path = resolve(root, rel);
+        if path.as_ref().is_some_and(|p| fsx::redirected_in(root, p)) {
+            return Err(io::Error::other(format!("link in an interrupted operation: {rel}")));
+        }
+        Ok(path)
+    };
     for s in &r.steps {
+        let in_step = |e: io::Error| {
+            let context = match s {
+                RecordStep::Write { file, .. } => format!("write {file}"),
+                RecordStep::Move { from, to, .. } | RecordStep::MoveDirectory { from, to } => {
+                    format!("move {from} -> {to}")
+                }
+                RecordStep::Remove { file: path }
+                | RecordStep::RemoveDir { dir: path }
+                | RecordStep::RemoveEmpty { dir: path } => format!("remove {path}"),
+                RecordStep::MakeDir { dir } => format!("create {dir}"),
+            };
+            io::Error::new(e.kind(), format!("{}: {context}: {e}", r.op))
+        };
         match s {
-            RecordStep::Write { file, .. } => {
-                let Some(target) = resolve(root, file).filter(|t| !through_link(root, t)) else { continue };
+            RecordStep::Write { file, new, .. } => {
+                let Some(target) = checked(file)? else { continue };
                 let staged = staged_path(&target, &r.id);
-                if staged.exists() {
-                    fsx::commit_staged(&staged, &target)?;
+                if fsx::is_redirection(&staged) {
+                    return Err(in_step(io::Error::other("a staged project file is a link")));
+                }
+                if staged.try_exists().map_err(in_step)? {
+                    publish(&staged, &target, *new, &fsx::Real).map_err(in_step)?;
                 }
             }
             RecordStep::Remove { file } => {
-                if let Some(p) = resolve(root, file).filter(|p| !through_link(root, p)) {
-                    fsx::remove_durable(&p)?;
+                if let Some(p) = checked(file)? {
+                    fsx::remove_durable(&p).map_err(in_step)?;
                 }
             }
             RecordStep::RemoveDir { dir } => {
-                if let Some(p) = resolve(root, dir).filter(|p| !through_link(root, p)) {
-                    fsx::remove_dir_durable(&p)?;
+                if let Some(p) = checked(dir)? {
+                    fsx::remove_dir_durable(&p).map_err(in_step)?;
+                }
+            }
+            RecordStep::Move { from, to, missing } => {
+                if let (Some(from), Some(to)) = (checked(from)?, checked(to)?) {
+                    missing.apply(&from, &to, &fsx::Real).map_err(in_step)?;
+                }
+            }
+            RecordStep::MoveDirectory { from, to } => {
+                if let (Some(from), Some(to)) = (checked(from)?, checked(to)?) {
+                    fsx::move_directory(&from, &to, &fsx::Real).map_err(in_step)?;
+                }
+            }
+            RecordStep::MakeDir { dir } => {
+                if let Some(p) = checked(dir)? {
+                    fsx::create_dir_durable(&p).map_err(in_step)?;
+                }
+            }
+            RecordStep::RemoveEmpty { dir } => {
+                if let Some(p) = checked(dir)? {
+                    fsx::remove_empty(&p).map_err(in_step)?;
                 }
             }
         }
@@ -567,6 +856,76 @@ mod tests {
         assert!(!d.path().join("items/B").exists());
         run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
         assert_eq!(state(d.path()).1.as_deref(), Some("tail\n"));
+    }
+
+    #[test]
+    fn a_new_destination_appearing_during_commit_is_never_overwritten() {
+        let d = setup();
+        let target = d.path().join("Scene.txt");
+        let mut op = Operation::journaled(d.path(), "new_scene");
+        op.create_file(target.clone(), bytes("mine"));
+        // Prepare record, stage the new file, commit record, then stop
+        // immediately before publishing the file.
+        assert!(matches!(run(&mut op, &CrashAt::new(3), &mut vec![]), Err(OpError::Crashed)));
+        assert!(op.committed());
+        fs::write(&target, "outside").unwrap();
+        let Err(OpError::Failed(WriteError::Io { kind, message })) = run(&mut op, &fsx::Real, &mut vec![]) else {
+            panic!("a collision must stop the running operation");
+        };
+        assert_eq!(kind, io::ErrorKind::AlreadyExists);
+        assert!(message.contains("new_scene (1/1)") && message.contains("Scene.txt"), "{message}");
+        let err = recover_checked(d.path()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("write Scene.txt"), "{err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "outside");
+        assert!(op.record_path().unwrap().is_file());
+        let other = d.path().join("Other.txt");
+        fs::rename(&target, &other).unwrap();
+        assert_eq!(recover_checked(d.path()).unwrap()[0].outcome, RecoveryOutcome::Completed);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "outside");
+    }
+
+    #[test]
+    fn a_missing_source_does_not_publish_a_phantom_move() {
+        let d = setup();
+        let mut op = Operation::journaled(d.path(), "move_scene");
+        op.move_file(d.path().join("Missing.txt"), d.path().join("Scene.txt"), MissingSource::Required);
+        op.write(d.path().join("project.toml"), Folder::Existing, bytes("new index"));
+        assert!(matches!(run(&mut op, &fsx::Real, &mut vec![]), Err(OpError::Failed(_))));
+        assert!(!op.committed() && !op.record_path().unwrap().exists());
+        assert!(!d.path().join("project.toml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_and_moving_without_exclusive_rename_preserves_collisions_and_replays_links() {
+        let d = setup();
+        let root = d.path();
+        let folder = root.join("items/A");
+        let moved = root.join("October");
+        let file = root.join("Page.txt");
+        let mut op = Operation::journaled(root, "new_and_rename");
+        op.create_file(file.clone(), bytes("new"));
+        op.move_directory(folder.clone(), moved.clone(), vec![]);
+        run(&mut op, &fsx::NoExclusiveRename, &mut vec![]).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(fs::read(moved.join("text.txt")).unwrap(), b"head\ntail\n");
+        assert!(!folder.exists());
+        let other = root.join("Occupied.txt");
+        fs::write(&other, b"someone else").unwrap();
+        let e = fsx::move_file(&file, &other, &fsx::NoExclusiveRename).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&other).unwrap(), b"someone else");
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        let other = root.join("Other.txt");
+        let mut op = Operation::journaled(root, "rename");
+        op.move_file(file.clone(), other.clone(), MissingSource::Required);
+        assert!(matches!(run(&mut op, &CrashAt::new(2), &mut vec![]), Err(OpError::Crashed)));
+        fs::hard_link(&file, &other).unwrap();
+        recover_checked(root).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"new");
+        assert!(!file.exists());
     }
 
     #[test]

@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::{COLLECTIONS, MANIFEST, Project};
+use super::{MANIFEST, Project};
 use crate::fsx;
 use crate::i18n::Lang;
+use crate::journal::{self, OpStep, Operation};
 use crate::save_queue::SaveQueue;
 use crate::timestamp::{Day, Timestamp};
 use crate::util;
@@ -78,16 +79,31 @@ impl BackupError {
 }
 
 // Copies of a project have the same manifest ID. They must not prune each other's archives.
-fn project_key(root: &Path, id: &str) -> String {
+pub(super) fn project_key(root: &Path, id: &str) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(root.as_os_str().as_encoded_bytes()).update(&[0]).update(id.as_bytes());
     hash.finalize().to_hex()[..24].to_string()
 }
 
+fn bound_key(root: &Path, id: &str) -> String {
+    let key = project_key(root, id);
+    let alias = root.join(".ruqoku/backup-key");
+    if !fsx::redirected_in(root, &alias)
+        && let Ok(s) = fs::read_to_string(alias)
+        && let Some((expected, old)) = s.trim().split_once('\n')
+        && expected == key
+        && old.len() == 24
+        && old.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return old.into();
+    }
+    key
+}
+
 impl Source {
     pub fn new(project: &Project) -> Self {
         let root = project.root().canonicalize().unwrap_or_else(|_| project.root().to_owned());
-        let key = project_key(&root, &project.manifest().id);
+        let key = bound_key(&root, &project.manifest().id);
         Self { root, key, queue: project.queue().clone() }
     }
 
@@ -142,31 +158,16 @@ impl Source {
         {
             return Ok(Saved { path: archive.path, cleanup_error: None });
         }
-        let files = inventory(&self.root)?;
-        let (manifest, _, _) =
-            Project::read_and_verify_manifest(&self.root, Lang::En).map_err(|_| BackupError::Manifest)?;
-        let roots = [&manifest.manuscript, &manifest.research, &manifest.trash];
-        if project_key(&self.root, &manifest.id) != self.key
-            || roots.iter().any(|id| !self.root.join("items").join(id.as_str()).join("item.toml").is_file())
-        {
-            return Err(BackupError::Manifest);
-        }
-
-        let name = format!(
-            "ruqoku-{}-{:02}{:02}{:02}-{}.zip",
-            now.date(),
-            now.hour(),
-            now.minute(),
-            now.second(),
-            util::new_ulid()
-        );
+        let files = inventory(&self.root, &self.key)?;
+        let base = format!("ruqoku-{}-{:02}{:02}{:02}", now.date(), now.hour(), now.minute(), now.second());
+        let name = super::naming::Names::default().file(&base, ".zip", |n| super::naming::occupied(&dir.join(n)));
         let path = dir.join(&name);
         let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
         let marker = format!("Ruqoku {} {name}", self.key);
         write_zip(temp.as_file_mut(), &self.root, &files, &marker)?;
         fsx::full_flush(temp.as_file())?;
         verify(temp.reopen()?, &files)?;
-        if files != inventory(&self.root)? || !enabled() || self.queue.saved_revision() != Some(revision) {
+        if files != inventory(&self.root, &self.key)? || !enabled() || self.queue.saved_revision() != Some(revision) {
             return Err(BackupError::Changed);
         }
 
@@ -184,16 +185,134 @@ struct Entry {
     modified: SystemTime,
 }
 
-fn inventory(root: &Path) -> Result<Vec<Entry>, BackupError> {
+/// Capture every original file the conversion will move, remove or rewrite.
+/// Unrelated files and skipped links are not read and stay where they were.
+fn conversion_files(root: &Path, op: &Operation) -> Result<Vec<Entry>, BackupError> {
     let mut files = Vec::new();
-    for name in [MANIFEST, COLLECTIONS, ".gitignore", "items", "memo-images", "history"] {
+    for step in op.steps() {
+        let path = match step {
+            OpStep::Move { from, .. } => from,
+            OpStep::Remove { path } | OpStep::Write { path, new: false, .. } => path,
+            _ => continue,
+        };
+        if fsx::redirected_in(root, path) {
+            return Err(BackupError::Unsafe(path.clone()));
+        }
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Err(BackupError::Unsafe(path.clone())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(step, OpStep::Write { .. }) => continue,
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display())).into()),
+        };
+        let name = journal::relative(root, path).ok_or_else(|| BackupError::Unsafe(path.clone()))?;
+        if name.contains([':', '\\']) {
+            return Err(BackupError::Unsafe(path.clone()));
+        }
+        collect(root, name, meta, &mut files)?;
+    }
+    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    files.dedup_by(|a, b| a.name == b.name);
+    Ok(files)
+}
+
+const ORIGINAL: &str = "Ruqoku before conversion";
+
+fn matches_original(path: &Path, root: &Path, files: &[Entry]) -> Result<bool, BackupError> {
+    let mut zip = ZipArchive::new(BufReader::new(File::open(path)?))?;
+    if zip.comment() != ORIGINAL.as_bytes() || zip.len() != files.len() {
+        return Ok(false);
+    }
+    for entry in files {
+        let mut archived = zip.by_name(&entry.name)?;
+        let original = root.join(&entry.name);
+        if archived.size() != entry.length || fsx::redirected_in(root, &original) {
+            return Ok(false);
+        }
+        let mut a = blake3::Hasher::new();
+        let mut b = blake3::Hasher::new();
+        io::copy(&mut archived, &mut a)?;
+        io::copy(&mut File::open(original)?, &mut b)?;
+        if a.finalize() != b.finalize() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn before_conversion(root: &Path, op: &Operation) -> Result<(), BackupError> {
+    let dir = root.join(".ruqoku");
+    if fsx::redirected_in(root, &dir) {
+        return Err(BackupError::Unsafe(dir));
+    }
+    fsx::create_dir_durable(&dir)?;
+    let files = conversion_files(root, op)?;
+    let mut names = super::naming::Names::default();
+    let path = loop {
+        let name = names.file("before-conversion", ".zip", |_| false);
+        let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break path,
+            Err(e) => return Err(e.into()),
+            Ok(m)
+                if m.is_file()
+                    && !fsx::is_redirection(&path)
+                    && matches_original(&path, root, &files).unwrap_or(false) =>
+            {
+                return Ok(());
+            }
+            _ => {}
+        }
+    };
+    let temp = fsx::temp_path(&path);
+    let mut file = File::create_new(&temp)?;
+    let result = (|| {
+        write_zip(&mut file, root, &files, ORIGINAL)?;
+        fsx::full_flush(&file)?;
+        drop(file);
+        verify(File::open(&temp)?, &files)?;
+        if files != conversion_files(root, op)? {
+            return Err(BackupError::Changed);
+        }
+        fsx::move_file(&temp, &path, &fsx::Real)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+fn inventory(root: &Path, key: &str) -> Result<Vec<Entry>, BackupError> {
+    let mut files = Vec::new();
+    let path = root.join(MANIFEST);
+    if fsx::is_redirection(&path) {
+        return Err(BackupError::Unsafe(path));
+    }
+    let index = super::storage::parse(root, &fs::read(path)?, Lang::En).map_err(|_| BackupError::Manifest)?;
+    let m = &index.manifest;
+    if bound_key(root, &m.id) != key {
+        return Err(BackupError::Manifest);
+    }
+    for id in [&m.manuscript, &m.research, &m.trash] {
+        if !index.items.get(id).is_some_and(|it| it.kind == super::ItemKind::Root) {
+            return Err(BackupError::Manifest);
+        }
+    }
+    let mut names = vec![MANIFEST, ".gitignore", super::DATA];
+    for item in index.items.values().filter(|i| i.kind == super::ItemKind::Root) {
+        names.push(index.files[&item.id].path.file_name().and_then(|n| n.to_str()).ok_or(BackupError::Manifest)?);
+    }
+    for name in names {
         let path = root.join(name);
+        if fsx::redirected_in(root, &path) {
+            return Err(BackupError::Unsafe(path));
+        }
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !matches!(name, MANIFEST | "items") => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(name, ".gitignore" | super::DATA) => continue,
             Err(e) => return Err(e.into()),
         };
-        if meta.is_dir() != matches!(name, "items" | "memo-images" | "history") {
+        if meta.is_dir() == matches!(name, MANIFEST | ".gitignore") {
             return Err(BackupError::Unsafe(path));
         }
         collect(root, name.to_owned(), meta, &mut files)?;
@@ -211,6 +330,7 @@ fn collect(root: &Path, name: String, meta: fs::Metadata, files: &mut Vec<Entry>
         files.push(Entry { name, length: meta.len(), modified: meta.modified()? });
         return Ok(());
     }
+    files.push(Entry { name: format!("{name}/"), length: 0, modified: meta.modified()? });
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let leaf = entry.file_name();
@@ -249,8 +369,12 @@ fn write_zip(dest: &mut File, root: &Path, files: &[Entry], marker: &str) -> Res
             .compression_method(method)
             .last_modified_time(date)
             .large_file(entry.length >= u32::MAX as u64);
+        if entry.name.ends_with('/') {
+            zip.add_directory(&entry.name, options)?;
+            continue;
+        }
         zip.start_file(&entry.name, options)?;
-        if fsx::is_redirection(&path) {
+        if fsx::redirected_in(root, &path) {
             return Err(BackupError::Unsafe(path));
         }
         if io::copy(&mut File::open(path)?, &mut zip)? != entry.length {
@@ -278,8 +402,7 @@ fn verify(file: File, files: &[Entry]) -> Result<(), BackupError> {
 
 struct Archive {
     path: PathBuf,
-    // The random part of a ULID does not order two writes in the same millisecond.
-    order: (u64, SystemTime),
+    order: (SystemTime, u64),
 }
 
 // An existing ZIP is also the daily receipt on reopening. Check its data
@@ -296,20 +419,21 @@ fn archives(dir: &Path, key: &str, day: Option<Day>) -> io::Result<Vec<Archive>>
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let Some(stem) = name.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".zip")) else { continue };
-        let Some(created) = stem.rsplit_once('-').and_then(|(_, id)| util::ulid_millis(id)) else { continue };
+        let ordinal =
+            stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).and_then(|(_, n)| n.parse().ok()).unwrap_or(1);
         let marker = format!("Ruqoku {key} {name}");
         let Ok(mut zip) = ZipArchive::new(BufReader::new(File::open(&path)?)) else { continue };
         if zip.comment() != marker.as_bytes() {
             continue;
         }
         if day.is_some()
-            && (zip.by_name(MANIFEST).is_err()
+            && ((zip.by_name(MANIFEST).is_err() && zip.by_name(super::LEGACY_MANIFEST).is_err())
                 || !(0..zip.len())
                     .all(|i| zip.by_index(i).is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())))
         {
             continue;
         }
-        found.push(Archive { path, order: (created, entry.metadata()?.modified()?) });
+        found.push(Archive { path, order: (entry.metadata()?.modified()?, ordinal) });
         if day.is_some() {
             break;
         }
@@ -357,8 +481,13 @@ mod tests {
         p.save_plain(&chapter, TextKind::Notes, "あらすじ");
         let snap = p.take_snapshot(&chapter, &doc, SnapshotKind::Manual, "before", None);
         p.queue().flush(Duration::from_secs(5)).unwrap();
-        for file in ["memo-images/写真.jpg", "history/2026-11.jsonl", ".ruqoku/cache/a", ".git/index", "items/.a.next"]
-        {
+        for file in [
+            ".ruqoku/data/memo-images/写真.jpg",
+            ".ruqoku/data/history/2026-11.jsonl",
+            ".ruqoku/cache/a",
+            ".git/index",
+            "原稿/.a.next",
+        ] {
             let path = p.root().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"data").unwrap();
@@ -369,9 +498,9 @@ mod tests {
         let mut zip = ZipArchive::new(File::open(result.path).unwrap()).unwrap();
         let copy = temp.path().join("copy");
         zip.extract(&copy).unwrap();
-        assert_eq!(fs::read(copy.join("memo-images/写真.jpg")).unwrap(), b"data");
-        assert!(copy.join("history/2026-11.jsonl").exists());
-        for name in [".git", ".ruqoku", "items/.a.next"] {
+        assert_eq!(fs::read(copy.join(".ruqoku/data/memo-images/写真.jpg")).unwrap(), b"data");
+        assert!(copy.join(".ruqoku/data/history/2026-11.jsonl").exists());
+        for name in [".git", ".ruqoku/cache", ".ruqoku/workspace.json", "原稿/.a.next"] {
             assert!(!copy.join(name).exists());
         }
         let reopened = Project::open_unlocked(&copy, Lang::Ja).unwrap();
@@ -387,8 +516,8 @@ mod tests {
         let source = Source::new(&p);
         let first = source.write(&settings).unwrap().path;
         let dir = first.parent().unwrap();
-        let other = dir.join(format!("ruqoku-2025-01-01-000000-{}.zip", util::new_ulid()));
-        let personal = dir.join(format!("ruqoku-personal-{}.zip", util::new_ulid()));
+        let other = dir.join(format!("ruqoku-2025-01-01-000000-{}.zip", crate::timestamp::file_stamp()));
+        let personal = dir.join(format!("ruqoku-personal-{}.zip", crate::timestamp::file_stamp()));
         fs::copy(&first, &personal).unwrap();
         fs::write(&other, b"not an archive").unwrap();
         let second = source.write(&settings).unwrap().path;
@@ -477,22 +606,22 @@ mod tests {
             .unwrap();
         assert!(current.cleanup_error.is_none() && !old.exists());
         let mut zip = ZipArchive::new(File::open(current.path).unwrap()).unwrap();
-        let notes = zip.by_name(&format!("items/{}/notes.txt", id.as_str())).unwrap();
+        let notes = zip.by_name(&format!(".ruqoku/data/attachments/{}/notes.txt", id.as_str())).unwrap();
         assert_eq!(io::read_to_string(notes).unwrap(), "新しいメモ");
     }
 
     #[test]
     fn backup_verification_rejects_damaged_file_contents() {
         let (_temp, p, mut settings) = sample();
-        fs::create_dir_all(p.root().join("memo-images")).unwrap();
-        fs::write(p.root().join("memo-images/a.png"), b"unique-payload").unwrap();
+        fs::create_dir_all(p.root().join(".ruqoku/data/memo-images")).unwrap();
+        fs::write(p.root().join(".ruqoku/data/memo-images/a.png"), b"unique-payload").unwrap();
         settings.schedule = Schedule::Daily;
         let path = Source::new(&p).write(&settings).unwrap().path;
         let mut bytes = fs::read(&path).unwrap();
         let start = bytes.windows(14).position(|w| w == b"unique-payload").unwrap();
         bytes[start] ^= 1;
         fs::write(&path, bytes).unwrap();
-        assert!(verify(File::open(&path).unwrap(), &inventory(p.root()).unwrap()).is_err());
+        assert!(verify(File::open(&path).unwrap(), &inventory(p.root(), Source::new(&p).key()).unwrap()).is_err());
         let retry = Source::new(&p).write(&settings).unwrap();
         assert_ne!(retry.path, path, "a damaged ZIP doesn't count as today's backup");
     }
@@ -501,7 +630,7 @@ mod tests {
     fn backup_does_not_follow_links_or_archive_itself() {
         let (temp, p, settings) = sample();
         let source = Source::new(&p);
-        assert!(matches!(source.check_folder(&p.root().join("items")), Err(BackupError::InsideProject)));
+        assert!(matches!(source.check_folder(&p.root().join("原稿")), Err(BackupError::InsideProject)));
         assert!(source.check_folder(&temp.path().join("absent")).is_err());
         #[cfg(unix)]
         {
@@ -510,7 +639,7 @@ mod tests {
             symlink(p.root(), &alias).unwrap();
             assert!(matches!(source.check_folder(&alias), Err(BackupError::InsideProject)));
             let good = source.write(&settings).unwrap().path;
-            symlink(temp.path(), p.root().join("items/escape")).unwrap();
+            symlink(temp.path(), p.root().join("原稿/escape")).unwrap();
             assert!(matches!(source.write(&settings), Err(BackupError::Unsafe(_))));
             assert!(good.exists());
         }

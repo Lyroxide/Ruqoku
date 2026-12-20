@@ -1,6 +1,0 @@
-id = "trash"
-kind = "root"
-title = "ごみ箱"
-order = "t"
-created = 2026-12-20T12:21:10Z
-include_in_export = true

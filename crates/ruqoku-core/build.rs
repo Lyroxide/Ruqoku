@@ -30,8 +30,9 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         let name = name.to_string_lossy();
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap();
-        if rel.components().count() == 1
-            && matches!(name.as_ref(), ".ruqoku" | "history" | "recovery" | ".gitignore")
+        if (rel.components().count() == 1 && name == ".gitignore")
+            || (dir == root.join(".ruqoku") && name != "data")
+            || rel == Path::new(".ruqoku/data/history")
         {
             continue;
         }

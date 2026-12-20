@@ -82,9 +82,10 @@ impl Workspace {
                 let q = self.queue(cx);
                 if keep_mine {
                     q.keep_mine(&path)
-                } else {
-                    q.use_theirs(&path);
+                } else if q.use_theirs(&path) {
                     self.project.update(cx, |m, _| m.look_again(path));
+                } else {
+                    self.notices.update(cx, |n, cx| n.error(cx.t("save.tree_conflict"), cx));
                 }
             }
         }
@@ -273,8 +274,7 @@ impl Workspace {
         if path == p.root().join(MANIFEST) {
             return p.manifest().title.clone();
         }
-        let item = path.strip_prefix(p.root().join("items")).ok().and_then(|rel| rel.iter().next());
-        item.and_then(|n| ItemId::parse(&n.to_string_lossy()))
+        p.item_for_path(path)
             .and_then(|id| p.item(&id).map(|it| display_title(it, cx.lang())))
             .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
     }

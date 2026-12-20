@@ -12,7 +12,6 @@ use crate::edit::Change;
 use crate::project::ItemId;
 use crate::text;
 use crate::timestamp::{self, Day, Timestamp};
-use crate::util;
 use crate::writing_history::Segment;
 
 /// Active writing time counts gaps up to two minutes between edits.
@@ -521,7 +520,7 @@ impl SessionLedger {
     /// A session opened at `now_unix` on history day `day`.
     pub fn new(day: Day, now_unix: i64) -> Self {
         SessionLedger {
-            session_id: util::new_ulid(),
+            session_id: format!("session-{}", crate::timestamp::file_stamp()),
             day,
             session: Tally::default(),
             day_net: DualCount::ZERO,
@@ -630,7 +629,7 @@ impl SessionLedger {
 
     /// Restarts the session at `now_unix` on history day `day`.
     pub fn reset(&mut self, day: Day, now_unix: i64) {
-        self.session_id = util::new_ulid();
+        self.session_id = format!("session-{}", crate::timestamp::file_stamp());
         if day != self.day {
             self.day_net = DualCount::ZERO;
         }

@@ -287,7 +287,7 @@ Press **Esc** or click outside the box to cancel.
 | **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | A teal line, with no highlight |
 
 - A revision note or foreshadowing note is softly highlighted and underlined until it is resolved or paid off. The anchors follow your text as you edit or undo.
-- Notes are saved beside the document in `comments.toml` and never modify `text.txt`. Only revision notes can go into a text export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
+- Notes are saved in `comments.toml` under `.ruqoku/data/attachments/` and never modify the document’s text file. Only revision notes can go into a text export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
 
 ### The Comments tab
 

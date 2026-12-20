@@ -1,8 +1,0 @@
-id = "chapter-1"
-kind = "folder"
-title = "十一月の測量"
-parent = "manuscript"
-order = "V"
-created = 2026-12-20T12:21:10Z
-include_in_export = true
-indent_assist = "default"

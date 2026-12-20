@@ -1200,16 +1200,22 @@ mod tests {
         };
 
         let set_created = |id: &ItemId, val: Option<&str>| {
-            let path = dir.join("items").join(id).join("item.toml");
+            let path = dir.join(crate::project::MANIFEST);
             let text = std::fs::read_to_string(&path).unwrap();
-            let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+            let mut index: toml_edit::DocumentMut = text.parse().unwrap();
+            let doc = index["items"]
+                .as_array_of_tables_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| t["id"].as_str() == Some(id.as_str()))
+                .unwrap();
             match val {
                 Some(s) => doc["created"] = toml_edit::value(s),
                 None => {
                     doc.remove("created");
                 }
             }
-            std::fs::write(&path, doc.to_string()).unwrap();
+            std::fs::write(&path, index.to_string()).unwrap();
         };
         set_created(&id_late, Some("2026-05-01T00:00:00Z"));
         set_created(&id_early, Some("2025-01-01T00:00:00Z"));
