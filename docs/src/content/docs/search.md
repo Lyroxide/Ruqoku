@@ -9,7 +9,7 @@ Ruqoku has two ways to look for text. The find bar searches the text in front of
 
 Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens at the top of the active pane. A selection of up to 1,024 characters in one document fills the search field. Each paragraph break counts as one character. For a longer passage, paste it into the field.
 
-As you type, Ruqoku highlights every match and selects the first one after the caret. The bar shows where you are:
+As you type, Ruqoku highlights every match and selects the first one after the caret. The current match has light text on dark amber on light paper, or dark text on gold on dark paper. If the match is in a ruby reading, the highlight appears on the reading itself. The bar shows where you are:
 
 - **3 / 17** means the selected match is the third of 17.
 - **17 found** gives the total when the selection is not on a match.

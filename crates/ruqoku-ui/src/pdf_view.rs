@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
     Point, Render, RenderImage, Role, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, canvas, div, fill, img, point, prelude::*, px, rgb, size,
+    Window, canvas, div, fill, img, outline, point, prelude::*, px, rgb,
 };
 
 use ruqoku_core::pdf::{self, Document, Layer, PdfError};
@@ -35,6 +35,70 @@ use crate::widgets::{self, IconButton};
 const GAP: f32 = 16.0;
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM_RANGE: (f32, f32) = (0.5, 4.0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Highlight {
+    Selection,
+    Current,
+    Other,
+}
+
+impl Highlight {
+    // A PDF is already rasterized. Keep the tint light over the ink
+    // and distinguish the current match by its edge instead.
+    fn tint(self, accent: Hsla) -> Hsla {
+        let amber: Hsla = rgb(0xFFA000).into();
+        match self {
+            Self::Selection => accent.opacity(0.30),
+            Self::Current => amber.opacity(0.25),
+            Self::Other => amber.opacity(0.16),
+        }
+    }
+}
+
+// Join adjacent boxes along a line or column. Outlining individual glyphs
+// would put a border through the middle of a word.
+fn same_run(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let x = a.right().min(b.right()) - a.left().max(b.left());
+    let y = a.bottom().min(b.bottom()) - a.top().max(b.top());
+    // Allow a quarter-cell gap at any zoom. Require most of the larger
+    // cross section to overlap so a wrapped line can't join a long run.
+    let aligned =
+        |across: Pixels, along: Pixels, a: Pixels, b: Pixels| across >= a.max(b) * 0.7 && along >= -a.min(b) * 0.25;
+    aligned(y, x, a.size.height, b.size.height) || aligned(x, y, a.size.width, b.size.width)
+}
+
+#[test]
+fn pdf_match_frames_follow_horizontal_and_vertical_runs() {
+    for zoom in [ZOOM_RANGE.0, 1., ZOOM_RANGE.1] {
+        let cell = |x, y, em| {
+            let side = px(em * zoom);
+            Bounds::new(point(px(x * zoom), px(y * zoom)), gpui_kit::size(side, side))
+        };
+        let first = cell(0., 0., 10.);
+        let right = cell(10., 0., 10.);
+        let below = cell(0., 10., 10.);
+        assert!(same_run(first, right));
+        assert!(same_run(first, below));
+        assert!(same_run(first, cell(11.5, 1., 8.)));
+        assert!(same_run(first, cell(1., 11.5, 8.)));
+        assert!(!same_run(first, cell(10., 10., 10.)));
+        assert!(!same_run(first, cell(20., 0., 10.)));
+        assert!(!same_run(first.union(&right), below));
+        assert!(!same_run(first.union(&below), right));
+    }
+}
+
+#[test]
+fn pdf_tints_keep_black_and_white_print_legible() {
+    use crate::theme::{contrast, over};
+    let black = rgb(0).into();
+    let white = rgb(0xFFFFFF).into();
+    for kind in [Highlight::Current, Highlight::Other] {
+        let tint = kind.tint(black);
+        assert!(contrast(over(tint, black), over(tint, white)) >= 7.0);
+    }
+}
 
 /// Logical pixels in the scrollable sheet. The final top is the bottom
 /// of the sheet, including the margin after the last page.
@@ -558,7 +622,7 @@ impl PdfView {
         self.scroll_to(x - l.viewport.width.as_f32() / 2.0, y - l.viewport.height.as_f32() / 3.0);
     }
 
-    fn highlights(&self, index: usize, layer: &Layer, cx: &App) -> Vec<(Bounds<Pixels>, Hsla)> {
+    fn highlights(&self, index: usize, layer: &Layer) -> Vec<(Bounds<Pixels>, Highlight)> {
         let selected = self.selection.as_ref().filter(|r| (r.start.0..=r.end.0).contains(&index));
         let (matches, current) = self.matches().unwrap_or_default();
         if selected.is_none() && matches.is_empty() {
@@ -568,30 +632,33 @@ impl PdfView {
             Some(Ok(t)) => t.pages[index].start,
             _ => 0,
         };
-        let c = chrome(cx);
         let (width, height) = (self.layout.width, self.layout.height(index));
         let mut i = matches.partition_point(|r| r.end <= start);
-        let mut rects = Vec::new();
+        let mut rects: Vec<(Bounds<Pixels>, Highlight)> = Vec::new();
         for g in &layer.glyphs {
             let at = start + g.range.start;
             while matches.get(i).is_some_and(|r| r.end <= at) {
                 i += 1;
             }
-            // These quads go over the ink, not behind the text as in the editor.
-            let color = if selected.is_some_and(|r| r.start < (index, g.range.end) && r.end > (index, g.range.start)) {
-                c.accent.opacity(0.30)
+            let kind = if selected.is_some_and(|r| r.start < (index, g.range.end) && r.end > (index, g.range.start)) {
+                Highlight::Selection
             } else if matches.get(i).is_some_and(|r| r.start < start + g.range.end) {
-                c.warning.opacity(if Some(i) == current { 0.48 } else { 0.22 })
+                if Some(i) == current { Highlight::Current } else { Highlight::Other }
             } else {
                 continue;
             };
-            rects.push((
-                Bounds::new(
-                    point(px(g.left * width), px(g.top * height)),
-                    size(px((g.right - g.left) * width), px((g.bottom - g.top) * height)),
-                ),
-                color,
-            ));
+            let rect = Bounds::from_corners(
+                point(px(g.left * width), px(g.top * height)),
+                point(px(g.right * width), px(g.bottom * height)),
+            );
+            if let Some((last, prev)) = rects.last_mut()
+                && *prev == kind
+                && same_run(*last, rect)
+            {
+                *last = last.union(&rect);
+            } else {
+                rects.push((rect, kind));
+            }
         }
         rects
     }
@@ -695,7 +762,7 @@ impl PdfView {
             let key = if rendered.is_some() { "pdf.page_error" } else { "pane.loading" };
             return page.flex().items_center().justify_center().ui_body().text_color(rgb(0x555555)).child(cx.t(key));
         };
-        let highlights = self.highlights(index, layer, cx);
+        let highlights = self.highlights(index, layer);
         page.when(!layer.glyphs.is_empty(), |d| d.cursor_text())
             .child(
                 img(image.clone())
@@ -704,12 +771,22 @@ impl PdfView {
                     .object_fit(gpui_kit::ObjectFit::Fill),
             )
             .when(!highlights.is_empty(), |d| {
+                let accent = chrome(cx).accent;
+                // One edge stays visible whichever paper the PDF uses.
+                let edge = ruqoku_editor::colors::find_colors(false, true).fill;
+                let gold = ruqoku_editor::colors::find_colors(true, true).fill;
                 d.child(
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            for (rect, color) in &highlights {
-                                window.paint_quad(fill(Bounds::new(bounds.origin + rect.origin, rect.size), *color));
+                            for (rect, kind) in &highlights {
+                                let rect = Bounds::new(bounds.origin + rect.origin, rect.size);
+                                if *kind == Highlight::Current {
+                                    let solid = gpui_kit::BorderStyle::Solid;
+                                    window.paint_quad(outline(rect.dilate(px(2.0)), edge, solid).corner_radii(px(2.0)));
+                                    window.paint_quad(outline(rect.dilate(px(1.0)), gold, solid));
+                                }
+                                window.paint_quad(fill(rect, kind.tint(accent)));
                             }
                         },
                     )

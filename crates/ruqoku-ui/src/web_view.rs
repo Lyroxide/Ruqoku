@@ -9,10 +9,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::base::{RangeHighlight, RenderedText, TextView, TextViewState};
+use gpui_kit::base::{RenderedText, TextView, TextViewState};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource,
@@ -222,6 +223,11 @@ impl WebView {
         let notes = cx.new(|cx| TextareaState::new(window, cx));
         let subs = vec![
             widgets::placeholder(&notes, "inspector.notes_hint", window, cx),
+            cx.observe_global::<Theme>(|this: &mut Self, cx| {
+                if this.find.is_some() {
+                    this.highlight_matches(cx);
+                }
+            }),
             cx.subscribe(&notes, |this: &mut Self, _, ev: &InputEvent, cx| {
                 if let InputEvent::Change = ev {
                     this.save_notes(cx);
@@ -487,6 +493,20 @@ impl WebView {
     /// The matches of the query in the shown text, and the current one.
     pub fn matches(&self) -> Option<(&[Range<usize>], Option<usize>)> {
         self.find.as_ref().map(|b| (b.matches.as_slice(), b.current))
+    }
+
+    // A theme change recolours the matches without scrolling back to one.
+    fn highlight_matches(&self, cx: &mut Context<Self>) {
+        let Some(text) = self.text() else { return };
+        let Some((matches, current)) = self.matches() else {
+            text.update(cx, |t, cx| t.clear_range_highlights(cx));
+            return;
+        };
+        let c = chrome(cx);
+        let highlights = matches.iter().enumerate().map(|(i, r)| c.reading_highlight(r.clone(), Some(i) == current));
+        if let Err(e) = text.update(cx, |t, cx| t.set_range_highlights(highlights, cx)) {
+            tracing::warn!(error = ?e, "find matches could not be shown");
+        }
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -793,30 +813,12 @@ impl FindTarget for WebView {
     }
 
     fn paint_matches(&mut self, cx: &mut Context<Self>) {
+        self.highlight_matches(cx);
         let Some(text) = self.text() else { return };
-        let Some(bar) = &self.find else {
-            text.update(cx, |t, cx| t.clear_range_highlights(cx));
-            return;
-        };
-        let c = chrome(cx);
-        let (mut all, mut current) = (c.warning, c.warning);
-        all.a = 0.3;
-        current.a = 0.75;
-        let highlights: Vec<RangeHighlight> = bar
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(i, r)| RangeHighlight::new(r.clone(), if Some(i) == bar.current { current } else { all }))
-            .collect();
-        let at = bar.current.and_then(|i| bar.matches.get(i)).cloned();
-        text.update(cx, |t, cx| {
-            if let Err(e) = t.set_range_highlights(highlights, cx) {
-                tracing::warn!(error = ?e, "find matches could not be shown");
-            }
-            if let Some(at) = at {
-                let _ = t.reveal_range(at, cx);
-            }
-        });
+        let Some((matches, Some(i))) = self.matches() else { return };
+        if let Some(at) = matches.get(i) {
+            let _ = text.update(cx, |t, cx| t.reveal_range(at.clone(), cx));
+        }
     }
 }
 

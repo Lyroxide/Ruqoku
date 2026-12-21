@@ -233,11 +233,12 @@ impl<'a> Walk<'a> {
                 }
                 None => self.inline_children(i, to),
             },
-            "strong" | "b" => to.wrap("<strong>", "</strong>", |to| self.inline_children(i, to)),
+            // TextView paints <mark> over Find's fill but keeps Find's ink.
+            // Preserve the emphasis without competing for the background.
+            "strong" | "b" | "mark" => to.wrap("<strong>", "</strong>", |to| self.inline_children(i, to)),
             "em" | "i" => to.wrap("<em>", "</em>", |to| self.inline_children(i, to)),
             "del" | "s" => to.wrap("<del>", "</del>", |to| self.inline_children(i, to)),
             "u" => to.wrap("<u>", "</u>", |to| self.inline_children(i, to)),
-            "mark" => to.wrap("<mark>", "</mark>", |to| self.inline_children(i, to)),
             "code" | "kbd" | "samp" | "pre" => {
                 let mut code = String::new();
                 self.raw_text(i, &mut code);
@@ -513,7 +514,7 @@ mod tests {
     fn emphasis_is_written_as_tags_that_need_no_flanking_space() {
         assert_eq!(
             md("<p><b>「羅生門」</b>は<em>短編</em>。<s>x</s><u>y</u><mark>z</mark></p>"),
-            "<strong>「羅生門」</strong>は<em>短編</em>。<del>x</del><u>y</u><mark>z</mark>"
+            "<strong>「羅生門」</strong>は<em>短編</em>。<del>x</del><u>y</u><strong>z</strong>"
         );
         assert_eq!(md("<p>a <strong>b </strong>c</p>"), "a <strong>b</strong> c");
         assert_eq!(md("<p>a<em> </em>b</p>"), "a b", "empty emphasis leaves its space");

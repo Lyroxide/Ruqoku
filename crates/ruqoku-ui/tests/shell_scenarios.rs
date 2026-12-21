@@ -75,6 +75,16 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 ruqoku_ui::theme::apply(None, cx);
                 let c = chrome(cx);
                 let t = cx.theme();
+                let current = c.reading_highlight(0..1, true);
+                let other = c.reading_highlight(1..2, false);
+                for mark in [&current, &other] {
+                    let fill = mark.background();
+                    assert_eq!(fill.a, 1.0);
+                    let ratio = contrast(mark.foreground().unwrap(), fill);
+                    assert!(ratio >= 7.0, "{theme:?}: text on {mark:?} is {ratio:.2}:1");
+                }
+                assert!(contrast(current.background(), other.background()) >= 3.0, "{theme:?}: current vs other");
+                assert!(contrast(current.background(), c.bg) >= 3.0, "{theme:?}: current vs page");
                 if theme == ThemeChoice::Dark {
                     assert_eq!(c.reading_style().selection(), t.selection);
                     for ground in [c.bg, c.sidebar, c.card, t.popover] {
@@ -14873,7 +14883,8 @@ fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppConte
 #[gpui::test]
 fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let _web = fake_web(cx);
+    let web = fake_web(cx);
+    web.serve(PAGE, "text/html; charset=utf-8", story_page("<p>ある<mark>下人</mark>の話。</p>"));
     let id = win.add_page(cx, PAGE);
     win.open_item(cx, &id);
     win.focus_pane(cx, 0);
@@ -14884,6 +14895,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     win.type_text(cx, "下人");
     win.settle(cx);
     let text = win.page_text(cx, 0);
+    assert!(text.contains("ある下人の話。"), "author highlights stay searchable: {text}");
     let expected: Vec<std::ops::Range<usize>> = text.match_indices("下人").map(|(i, s)| i..i + s.len()).collect();
     assert!(expected.len() >= 4, "{text}");
     let at = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.matches().map(|(m, c)| (m.to_vec(), c)));
@@ -14894,6 +14906,23 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     assert_eq!(at(cx).unwrap().1, Some(0), "Shift+Enter to the one before");
     win.press(cx, "shift-enter");
     assert_eq!(at(cx).unwrap().1, Some(expected.len() - 1), "round to the last");
+    // The last hit is inside <mark>. Check the painted background, not
+    // just the requested colours: inline styles can paint over Find.
+    cx.executor().advance_clock(Duration::from_millis(300));
+    win.with(cx, |w, cx| {
+        use ruqoku_ui::theme::{chrome, contrast, over};
+        frame(w, cx);
+        let hit = chrome(cx).reading_highlight(expected.last().unwrap().clone(), true);
+        let quads = w.painted_quads();
+        let i = quads.iter().position(|q| q.background.as_solid() == Some(hit.background())).expect("current fill");
+        let center = quads[i].bounds.center();
+        let bg = quads[i + 1..]
+            .iter()
+            .filter(|q| q.bounds.contains(&center))
+            .filter_map(|q| q.background.as_solid())
+            .fold(hit.background(), |bg, fill| over(fill, bg));
+        assert!(contrast(hit.foreground().unwrap(), bg) >= 7.0, "Find on <mark> against {bg:?}");
+    });
     win.press(cx, "f3");
     assert_eq!(at(cx).unwrap().1, Some(0), "F3 goes on past the last");
     win.press(cx, "f3 shift-f3");
@@ -14907,6 +14936,26 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     assert!(zoomed > 1.2, "{zoomed}");
     win.press(cx, "ctrl-0");
     assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_saved_page_link_opens_from_the_keyboard(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    // The kit's window root handles Tab when the focused view doesn't.
+    win.with(cx, |w, cx| {
+        w.replace_root(cx, |w, cx| gpui_kit::base::Root::new(win.ws.clone(), w, cx));
+    });
+    let _web = fake_web(cx);
+    let id = win.add_page(cx, PAGE);
+    win.open_item(cx, &id);
+    win.settle(cx);
+    let view = win.web_view(cx, 0);
+    let body = view.read_with(cx, |v, cx| v.text().unwrap().read(cx).focus_handle().clone());
+    win.with(cx, |w, cx| body.focus(w, cx));
+    win.press(cx, "tab");
+    win.press_focused_button(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://www.aozora.gr.jp/cards/000879/"));
     win.close(cx);
 }
 

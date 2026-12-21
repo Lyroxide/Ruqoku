@@ -115,6 +115,8 @@ Typing `>` in the title bar's search field opens the same palette. Press **Ctrl+
 3. Press **Ctrl+F** (**Command+F** on macOS) to search the entire guide, then click a result or press **Enter** to open the top match.
 4. Press **Esc** to clear a search, and **Esc** again to close the guide. **F1** and **Back** close it immediately.
 
+To follow a link in a topic, press **Tab** or **Shift+Tab** until the link is outlined, then press **Enter**.
+
 The built-in guide matches your interface language and works completely offline. You can also open it from **Help > User guide**, or via **User guide** at the bottom left of the start screen.
 
 ## Start your own project

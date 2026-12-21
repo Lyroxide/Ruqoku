@@ -13,7 +13,7 @@ use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::BoundaryStyle;
 use ruqoku_core::warnings;
-use ruqoku_text::layout::{PGlyph, ParagraphLayout};
+use ruqoku_text::layout::{GlyphKind, Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
 use super::element::{Draw, Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
@@ -491,6 +491,7 @@ impl EditorView {
         }
         self.refresh_find(cx);
         let current_match = self.current_match(cx);
+        let selected_base = self.find.as_ref().zip(current_match).is_some_and(|(f, i)| f.matches[i].ruby.is_none());
         let lit = match look.as_ref().map(|l| l.dimming) {
             None | Some(Dimming::None) => None,
             Some(Dimming::Paragraph) => Some(Lit::Paragraph),
@@ -529,23 +530,12 @@ impl EditorView {
         let mut f = Frame {
             bg: paper,
             ink: ink_c,
-            secondary: secondary_c,
             selection: if dark {
                 crate::colors::dark_selection(to_hsla(accent), ink_c)
             } else {
                 to_hsla(accent).opacity(0.22)
             },
             warning: if dark { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
-            found: {
-                let mut h: Hsla = rgb(if dark { 0xC9A227 } else { 0xF2C94C }).into();
-                h.a = if dark { 0.35 } else { 0.5 };
-                h
-            },
-            found_current: {
-                let mut h: Hsla = rgb(if dark { 0xE0782F } else { 0xF2994A }).into();
-                h.a = if dark { 0.55 } else { 0.6 };
-                h
-            },
             inserted: rgb(if dark { 0x3FB950 } else { 0x1A7F37 }).into(),
             deleted: rgb(if dark { 0xF85149 } else { 0xCF222E }).into(),
             draws: Vec::new(),
@@ -626,6 +616,15 @@ impl EditorView {
             paras.extend((0..end).filter(|&k| comments[k].end.para >= lo));
         }
         let mut link_spans: Vec<Range<usize>> = Vec::new();
+        let active = crate::colors::find_colors(dark, true);
+        let other = crate::colors::find_colors(dark, false);
+        let mut active_quads = Vec::new();
+        let mut matches = Vec::new();
+        let normal_ink = |glyph: &PGlyph, color| match glyph.kind {
+            GlyphKind::Tofu(_) => secondary_c,
+            GlyphKind::Emoji(_) => ink_c,
+            _ => color,
+        };
         for row in vis {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
@@ -643,7 +642,7 @@ impl EditorView {
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
                         let color = if lit.is_some() { dim_c } else { ink_c };
-                        emit_glyphs(&mut f, &l, pb + g.band_before(src), |_| color, &ctx, cx);
+                        emit_glyphs(&mut f, &l, pb + g.band_before(src), |g| normal_ink(g, color), &ctx, cx);
                     }
                     continue;
                 }
@@ -652,19 +651,6 @@ impl EditorView {
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
             let names = (underline_names && self.comp_at(src, i).is_none()).then(|| self.names_in(row, src, cx));
             let comp = self.comp_at(src, i);
-            let caret_para = (src, i) == (h.src, h.pos.para);
-            let ink_of = |glyph: &PGlyph| {
-                let cluster = l.clusters.get(glyph.cluster as usize);
-                let lit = match &lit {
-                    None => true,
-                    Some(_) if !caret_para => false,
-                    Some(Lit::Paragraph) => true,
-                    Some(Lit::Line(n)) => cluster.is_none_or(|c| c.line == *n),
-                    Some(Lit::Text(r)) => cluster.is_none_or(|c| r.contains(&(c.start as usize))),
-                };
-                if lit { ink_c } else { dim_c }
-            };
-            emit_glyphs(&mut f, &l, pb, ink_of, &ctx, cx);
             if show_invisibles || show_fullwidth_spaces {
                 let mut faint = secondary_c;
                 faint.a = if dark { 0.45 } else { 0.42 };
@@ -672,56 +658,12 @@ impl EditorView {
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
             }
-            let break_rect = || {
+            let break_rect = |height: f32| {
                 let last = l.line_count() - 1;
                 let ext = l.lines.get(last).map(|x| x.extent).unwrap_or(0.0);
-                let b0 = pb + last as f32 * pitch;
-                g.rect(ext, ext + g.style.size * 0.5, b0, b0 + pitch, scroll)
+                let end = pb + (last + 1) as f32 * pitch;
+                g.rect(ext, ext + g.style.size * 0.5, end - height, end, scroll)
             };
-            if let Some(fd) = &self.find
-                && comp.is_none()
-            {
-                let ms = &fd.matches;
-                let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
-                if fd.query.matcher.multiline()
-                    && let Some(prev) = ms[..k].iter().rposition(|m| m.ruby.is_none())
-                    && ms[prev].end.src == src
-                    && ms[prev].end.pos.para >= i
-                {
-                    k = prev;
-                }
-                while let Some(m) = ms.get(k)
-                    && m.start.src == src
-                    && m.start.pos.para <= i
-                {
-                    if m.end.pos.para < i {
-                        k += 1;
-                        continue;
-                    }
-                    let color = if current_match == Some(k) { f.found_current } else { f.found };
-                    match m.ruby {
-                        None => {
-                            let start = if m.start.pos.para == i { m.start.pos.off } else { 0 };
-                            let end =
-                                if m.end.pos.para == i { m.end.pos.off } else { self.rows.row(row).para.text.len() };
-                            for (line, i0, i1) in l.range_rects(start..end) {
-                                let b0 = pb + line as f32 * pitch;
-                                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), color));
-                            }
-                            if i < m.end.pos.para {
-                                f.quads.push((break_rect(), color));
-                            }
-                        }
-                        Some(span) => {
-                            for rb in l.rubies.iter().filter(|rb| rb.span == span) {
-                                let r = g.rect(rb.inline0, rb.inline1, pb + rb.block0, pb + rb.block1, scroll);
-                                f.quads.push((r, color));
-                            }
-                        }
-                    }
-                    k += 1;
-                }
-            }
             let active_comments: &[usize] =
                 vis_comments.iter().find(|(s, _)| *s == src).map_or(&[], |(_, v)| v.as_slice());
             if let Some(found) = &names {
@@ -814,7 +756,77 @@ impl EditorView {
                     }
                 }
             }
-            if self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
+            matches.clear();
+            if let Some(fd) = &self.find
+                && comp.is_none()
+            {
+                let ms = &fd.matches;
+                let mut k = ms.partition_point(|m| m.start < DocPos::new(src, Pos::new(i, 0)));
+                if fd.query.matcher.multiline()
+                    && let Some(prev) = ms[..k].iter().rposition(|m| m.ruby.is_none())
+                    && ms[prev].end.src == src
+                    && ms[prev].end.pos.para >= i
+                {
+                    k = prev;
+                }
+                while let Some(m) = ms.get(k)
+                    && m.start.src == src
+                    && m.start.pos.para <= i
+                {
+                    if m.end.pos.para < i {
+                        k += 1;
+                        continue;
+                    }
+                    let current = current_match == Some(k);
+                    let (quads, color) =
+                        if current { (&mut active_quads, active.fill) } else { (&mut f.quads, other.fill) };
+                    let start = if m.start.pos.para == i { m.start.pos.off } else { 0 };
+                    let end = if m.end.pos.para == i { m.end.pos.off } else { self.rows.row(row).para.text.len() };
+                    mark_cells(&mut matches, &l, start..end, m.ruby.is_some(), current);
+                    match m.ruby {
+                        None => {
+                            for (line, i0, i1) in l.range_rects(start..end) {
+                                let (a, b) = l.line_em(line);
+                                quads.push((g.rect(i0, i1, pb + a, pb + b, scroll), color));
+                            }
+                            if i < m.end.pos.para {
+                                quads.push((break_rect(l.size), color));
+                            }
+                        }
+                        Some(span) => {
+                            for rb in l.rubies.iter().filter(|rb| rb.span == span) {
+                                let r = g.rect(rb.inline0, rb.inline1, pb + rb.block0, pb + rb.block1, scroll);
+                                quads.push((r, color));
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            let caret_para = (src, i) == (h.src, h.pos.para);
+            let ink_of = |glyph: &PGlyph| {
+                if let Some(cell) = matches.get(glyph.cluster as usize) {
+                    let hit = match glyph.layer {
+                        Layer::Base => cell.base,
+                        Layer::Ruby => cell.ruby,
+                        Layer::Mark => None,
+                    };
+                    if let Some(current) = hit {
+                        return if current { active.ink } else { other.ink };
+                    }
+                }
+                let cluster = l.clusters.get(glyph.cluster as usize);
+                let lit = match &lit {
+                    None => true,
+                    Some(_) if !caret_para => false,
+                    Some(Lit::Paragraph) => true,
+                    Some(Lit::Line(n)) => cluster.is_none_or(|c| c.line == *n),
+                    Some(Lit::Text(r)) => cluster.is_none_or(|c| r.contains(&(c.start as usize))),
+                };
+                normal_ink(glyph, if lit { ink_c } else { dim_c })
+            };
+            emit_glyphs(&mut f, &l, pb, ink_of, &ctx, cx);
+            if !selected_base && self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
                 let r = self.range_in(src, cx);
                 if i >= r.start.para && i <= r.end.para {
                     let a = if i == r.start.para { r.start.off } else { 0 };
@@ -824,7 +836,7 @@ impl EditorView {
                         f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), f.selection));
                     }
                     if i < r.end.para || src < self.sel.end().src {
-                        f.quads.push((break_rect(), f.selection));
+                        f.quads.push((break_rect(pitch), f.selection));
                     }
                 }
             }
@@ -865,6 +877,9 @@ impl EditorView {
                 }
             }
         }
+        // Adjacent digit matches can share a horizontal-in-vertical cell.
+        // The current match wins, just as it does for the glyphs.
+        f.quads.extend(active_quads);
         if self.focus.is_focused(window)
             && (self.blink_on || self.composing.is_some())
             && let Some(c) = caret
@@ -908,6 +923,37 @@ impl EditorView {
                 }
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MatchCell {
+    base: Option<bool>,
+    ruby: Option<bool>,
+}
+
+fn mark_cells(cells: &mut Vec<MatchCell>, l: &ParagraphLayout, range: Range<usize>, ruby: bool, current: bool) {
+    let clusters = &l.clusters;
+    let mut a = clusters.partition_point(|c| c.end as usize <= range.start);
+    let mut b = clusters.partition_point(|c| (c.start as usize) < range.end);
+    if a >= b {
+        return;
+    }
+    // A horizontal-in-vertical number shares one highlight rectangle.
+    let same_cell = |i: usize| {
+        let (x, y) = (&clusters[i - 1], &clusters[i]);
+        x.tcy.is_some() && y.tcy.is_some() && x.line == y.line && x.inline0 == y.inline0
+    };
+    while a > 0 && same_cell(a) {
+        a -= 1;
+    }
+    while b < clusters.len() && same_cell(b) {
+        b += 1;
+    }
+    cells.resize(clusters.len(), MatchCell::default());
+    for cell in &mut cells[a..b] {
+        let hit = if ruby { &mut cell.ruby } else { &mut cell.base };
+        *hit = Some(current || *hit == Some(true));
     }
 }
 

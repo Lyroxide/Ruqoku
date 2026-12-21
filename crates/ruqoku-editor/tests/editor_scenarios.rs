@@ -1209,6 +1209,76 @@ fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+    use ruqoku_editor::colors::find_colors;
+
+    setup(cx);
+    let doc = model(cx, "海｜空《海》", plain_assists());
+    let mut query = Query::new("海");
+    query.opts.include_ruby = true;
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        let ed = open(cx, std::slice::from_ref(&doc), mode);
+        for dark in [false, true] {
+            cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+            ed.view.update(cx, |v, cx| v.set_find(None, cx));
+            let original = glyph_ink(cx, &ed);
+            let matcher = Matcher::new(&query).unwrap();
+            ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
+            for current in [0, 1] {
+                ed.view.update(cx, |v, cx| v.select_match(current, cx));
+                let ink = glyph_ink(cx, &ed);
+                assert_eq!(ink.len(), 3);
+                assert_eq!(ink[0].1, find_colors(dark, current == 0).ink);
+                assert_eq!(ink[1].1, original[1].1, "a ruby hit leaves the base alone");
+                assert_eq!(ink[2].1, find_colors(dark, current == 1).ink);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut TestAppContext) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+    use ruqoku_editor::colors::find_colors;
+
+    setup(cx);
+    cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(false));
+    let active = find_colors(false, true);
+    for (digits, needle) in [("12", "1"), ("12", "2"), ("11", "1")] {
+        let doc = model(cx, digits, plain_assists());
+        let ed = open(cx, &[doc], WritingMode::Vertical);
+        let matcher = Matcher::new(&Query::new(needle)).unwrap();
+        ed.view.update(cx, |v, cx| {
+            v.set_find(Some(FindQuery { matcher, within: None }), cx);
+            v.select_match(0, cx);
+        });
+        let ink = glyph_ink(cx, &ed);
+        assert_eq!(ink.len(), 2);
+        assert!(ink.iter().all(|(_, color)| *color == active.ink), "{needle} in {digits}");
+        let fills = ed.with(cx, |w, _| {
+            let k = w.scale_factor();
+            w.painted_quads()
+                .iter()
+                .filter(|q| {
+                    let size = q.bounds.size;
+                    size.width.0 > 4.0 * k && size.width.0 < SIZE.0 * k && size.height.0 > 4.0 * k
+                })
+                .filter_map(|q| q.background.as_solid())
+                .collect::<Vec<_>>()
+        });
+        let mut expected = Vec::new();
+        if digits == "11" {
+            expected.push(find_colors(false, false).fill);
+        }
+        expected.push(active.fill);
+        assert_eq!(fills, expected, "no selection tint over {needle} in {digits}");
+    }
+}
+
+#[gpui::test]
 fn find_tracks_splits_undo_and_reordered_sources(cx: &mut TestAppContext) {
     use ruqoku_core::search::{Matcher, Query};
     use ruqoku_editor::FindQuery;

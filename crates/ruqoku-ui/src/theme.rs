@@ -260,6 +260,13 @@ impl Chrome {
         readable(self.accent_text, &[over(self.panel_wash(), self.sidebar)], self.dark)
     }
 
+    /// Reverse the ink for the current match. Both fills are opaque so
+    /// links and inline code read as clearly as the surrounding prose.
+    pub fn reading_highlight(&self, range: std::ops::Range<usize>, current: bool) -> gpui_kit::base::RangeHighlight {
+        let colors = ruqoku_editor::colors::find_colors(self.dark, current);
+        gpui_kit::base::RangeHighlight::new(range, colors.fill).with_foreground(colors.ink)
+    }
+
     /// Inline code has its own highlight, independent of fenced code blocks.
     pub fn reading_style(&self) -> gpui_kit::base::TextViewStyle {
         gpui_kit::base::TextViewStyle::default()

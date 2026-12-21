@@ -38,7 +38,7 @@ ruqoku-text = { path = "crates/ruqoku-text" }
 ruqoku-editor = { path = "crates/ruqoku-editor" }
 ruqoku-ui = { path = "crates/ruqoku-ui" }
 
-gpui-kit = "=1.0.0"
+gpui-kit = "=1.1.0"
 async-channel = "2.5"
 url = "2.5"
 harfrust = "0.16"

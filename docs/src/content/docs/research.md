@@ -94,7 +94,7 @@ Open the PDF in a [second pane](../panes/) to keep your draft in view. Pages fit
 
 - Click the arrows or press **Page Up** or **Page Down** to change pages. To jump, type a page number in the header and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
 - Use **Ctrl++** and **Ctrl+-** to zoom. **Fit width** or **Ctrl+0** resets the zoom. Each pane has its own page and zoom while it's open.
-- Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F** to find a passage, **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
+- Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F** to find a passage. A two-tone outline marks the current match. Press **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
 - Record a page number and a quotation in an inspector memo. **Open in system viewer** opens the project copy in your usual PDF app.
 
 Find and copy use the text stored in the PDF. If **取材** ends one line or vertical column and **旅行** starts the next, search for **取材旅行**. Ruqoku joins wrapped lines on the same page, keeping a space between English words. On complex pages the order and spacing can differ from the printed page.
@@ -153,11 +153,11 @@ Open the web page item. The header shows the page's title, its address and when 
 - **Capture again** fetches the page again, as described below.
 - **Copy URL** copies the address.
 
-The text is set in a reading column. Press **Ctrl++** and **Ctrl+-** to change the text size, and **Ctrl+0** to reset it. The status bar shows the page's length and the text size.
+The text is set in a reading column. Text highlighted by the page's author appears in bold. Press **Ctrl++** and **Ctrl+-** to change the text size, and **Ctrl+0** to reset it. The status bar shows the page's length and the text size.
 
-Press **Ctrl+F** to find text on the page. Press **Enter** or **F3** for the next match and **Shift+Enter** or **Shift+F3** for the previous one. On macOS, **Command+G** and **Command+Shift+G** also work. Press **Esc** to close the find bar.
+Press **Ctrl+F** to find text on the page. The current match stands out from the other highlights: light text on dark amber in the light theme, dark text on gold in the dark theme. Press **Enter** or **F3** for the next match and **Shift+Enter** or **Shift+F3** for the previous one. On macOS, **Command+G** and **Command+Shift+G** also work. Press **Esc** to close the find bar.
 
-Click a link to open it in your web browser. Ruqoku opens only `http` and `https` links.
+Click a link to open it in your web browser, or move to it with **Tab** or **Shift+Tab** and press **Enter**. Ruqoku opens only `http` and `https` links.
 
 A saved copy loads nothing from the internet. Its pictures come from the project folder, and the page is checked again each time you open it.
 

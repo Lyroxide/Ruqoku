@@ -1,4 +1,21 @@
-use gpui_kit::Hsla;
+use gpui_kit::{Hsla, rgb};
+
+#[derive(Clone, Copy)]
+pub struct FindColors {
+    pub ink: Hsla,
+    pub fill: Hsla,
+}
+
+/// Fixed pairs keep the match legible even on custom paper or coloured links.
+pub fn find_colors(dark: bool, current: bool) -> FindColors {
+    let (ink, fill) = match (dark, current) {
+        (true, true) => (0x272420, 0xFFCB64),
+        (true, false) => (0xE9E3D8, 0x554220),
+        (false, true) => (0xFBF9F4, 0x793500),
+        (false, false) => (0x2A2722, 0xFFD879),
+    };
+    FindColors { ink: rgb(ink).into(), fill: rgb(fill).into() }
+}
 
 /// The WCAG 2.1 contrast ratio of two opaque colours, from 1 to 21.
 pub fn contrast(a: Hsla, b: Hsla) -> f32 {

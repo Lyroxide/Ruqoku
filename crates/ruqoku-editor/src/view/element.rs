@@ -39,8 +39,8 @@ pub(super) enum Draw {
     /// `font: None`: the face is not loaded for painting yet, so it is placed but not painted.
     Glyph { origin: Point<Pixels>, font: Option<FontId>, glyph: u32, size: f32, color: Hsla },
     Svg { bounds: Bounds<Pixels>, key: SharedString, data: Arc<[u8]>, color: Hsla },
-    EmojiText { bounds: Bounds<Pixels>, size: f32, text: SharedString },
-    Tofu { bounds: Bounds<Pixels>, ch: char },
+    EmojiText { bounds: Bounds<Pixels>, size: f32, text: SharedString, color: Hsla },
+    Tofu { bounds: Bounds<Pixels>, ch: char, color: Hsla },
 }
 
 pub(super) struct Stroke {
@@ -55,11 +55,8 @@ pub(super) struct Frame {
     /// The editor's background, or with a look the paper.
     pub bg: Option<(Bounds<Pixels>, Hsla)>,
     pub ink: Hsla,
-    pub secondary: Hsla,
     pub selection: Hsla,
     pub warning: Hsla,
-    pub found: Hsla,
-    pub found_current: Hsla,
     pub inserted: Hsla,
     pub deleted: Hsla,
     pub draws: Vec<Draw>,
@@ -131,6 +128,7 @@ pub(super) fn emit_glyphs(
                     bounds: b,
                     size: g.size,
                     text: SharedString::from(cluster.to_string()),
+                    color: color(g),
                 });
             }
             GlyphKind::Tofu(ch) => {
@@ -141,7 +139,7 @@ pub(super) fn emit_glyphs(
                     pb + g.block + g.size * 0.92,
                     scroll,
                 );
-                f.draws.push(Draw::Tofu { bounds: b, ch: *ch });
+                f.draws.push(Draw::Tofu { bounds: b, ch: *ch, color: color(g) });
             }
         }
     }
@@ -255,11 +253,11 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
-                    Draw::EmojiText { bounds, size, text } => {
+                    Draw::EmojiText { bounds, size, text, color } => {
                         let run = TextRun {
                             len: text.len(),
                             font: font(config::emoji_family()),
-                            color: f.ink,
+                            color: *color,
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -269,14 +267,14 @@ impl Element for EditorElement {
                         let origin = point(bounds.left() + (bounds.size.width - w) / 2.0, bounds.top());
                         let _ = line.paint(origin, bounds.size.height, TextAlign::Left, None, window, cx);
                     }
-                    Draw::Tofu { bounds, ch } => {
-                        window.paint_quad(outline(*bounds, f.secondary, gpui_kit::BorderStyle::Solid));
+                    Draw::Tofu { bounds, ch, color } => {
+                        window.paint_quad(outline(*bounds, *color, gpui_kit::BorderStyle::Solid));
                         let hex = SharedString::from(format!("{:04X}", *ch as u32));
                         let fs = (bounds.size.width.as_f32() / 3.2).max(5.0);
                         let run = TextRun {
                             len: hex.len(),
                             font: font(".SystemUIFont"),
-                            color: f.secondary,
+                            color: *color,
                             background_color: None,
                             underline: None,
                             strikethrough: None,
