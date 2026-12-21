@@ -39,15 +39,21 @@ The new item goes directly after the document you are writing in, or after the s
 
 ## Start from a document template
 
-**Character sheet**, **Location sheet** and **Episode beat sheet** use Japanese headings in both the preview and the new document, even when the menus are in English. Your own templates keep the text you saved.
+You can assign a default template to any folder so that every new document inside it starts with headings or prompts already filled in.
 
-**New document from template…** starts with the destination folder's sheet selected. If the sheet is missing, new documents start blank and **Details** flags the missing template. Choose another sheet or **Inherit** to replace that setting.
+1. Select a folder (including a top-level folder) and open **Inspector > Details > New document defaults**.
+2. Choose a template. **Inherit** uses the nearest parent folder's setting; **Blank** stops inheritance. The folder's [character target](../targets/) is configured independently.
 
-Right-click a folder or document and choose **New child document** to create inside it instead of after it. In **Inspector > Details > New document defaults**, choose a sheet for a folder or top-level folder. **Inherit** uses the nearest parent setting. **Blank** stops inheritance. The [target](../targets/) is independent of the sheet.
+**Ctrl+N**, new cards (including **Enter** in Cards) and new name pages all use the destination folder's defaults. **Enter** in the tree still opens the selected row. To create a document inside a folder or document instead of after it, right-click it and choose **New child document**. To preview templates or pick a different one just once, choose **File > New document from template…** (it opens with the destination folder's template preselected). Template headings are ordinary text and count toward the document's length.
 
-**Ctrl+N**, new cards (including **Enter** in Cards) and new name pages use the destination folder's defaults. **Enter** in the tree still opens the selection. **File > New document from template…** previews a sheet and overrides the default for one document. Its headings are ordinary text that counts toward the document length.
+To create your own template, choose **File > Save document as template…**. It saves the text, synopsis, notes, icon, target and planning fields inside this project (a folder must have text of its own). Choose an existing template to replace it, or enter a new name first to rename or duplicate one. Built-in templates can only be duplicated, and their English and Japanese names are reserved. You can press **Enter** to confirm a replacement or deletion.
 
-Choose **File > Save document as template…** to keep the text, synopsis, notes, icon, target and planning fields in this project. A folder must have text of its own. Choose an existing template to replace it. To rename or duplicate a sheet, enter a new name before choosing the operation. Built-ins can only be duplicated. Their English and Japanese names are reserved. Press **Enter** to confirm replacement or deletion. Deleting a custom sheet resets its folder bindings to Blank and clears tree undo history. Existing documents never change. Imports, copies, moves and splits do not apply folder defaults.
+A few details to keep in mind:
+
+- Built-in templates (**Character sheet**, **Location sheet** and **Episode beat sheet**) use Japanese headings in both the preview and new documents, even when the menus are in English. Custom templates keep whatever text you saved.
+- If a folder points to a missing template, new documents start blank and **Details** flags it so you can pick another template or **Inherit**.
+- Deleting a custom template resets any folders using it to **Blank** and clears tree undo history. Existing documents are never changed.
+- Imports, duplicates, moves and splits don't apply folder defaults.
 
 ## Open an item
 

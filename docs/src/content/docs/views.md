@@ -44,14 +44,6 @@ The Continuous view shows every document in a folder or a selection as one text,
 
 In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
 
-## Filter Cards or Outline
-
-Click **Filter** in the pane header or press **Ctrl+F**. Type part of a title, synopsis, label, status, keyword or custom field value. The filter ignores case and character width. It also checks fields you aren't showing, but not the document text.
-
-**Enter** returns to the matches. The filter stays in this pane when you switch between Cards and Outline for the same items. Press **Esc** in the field or close the bar to clear it. Opening a different folder or collection, leaving these views or adding a card also clears it.
-
-Outline shows the parents of matching rows, even in collapsed folders. Only matches count towards the filter result and **Select all**. Totals still cover the whole folder or collection. Cards keep their Freeform positions. Clear the filter before dragging or reordering items.
-
 ## Plan scenes in Cards
 
 Cards show the items inside a folder as index cards, in tree order. Use them to draft synopses and to see the shape of a chapter.
@@ -222,6 +214,14 @@ Right-click a row for **Open row**, **Open in other pane**, **Expand** or **Coll
 ### Totals
 
 The last line of the table shows the number of items, how many are selected, the total characters, the total target and the overall progress. Number fields of your own show their sums. For targets, see [Targets and statistics](../targets/).
+
+## Filter Cards or Outline
+
+In Cards or Outline, click **Filter** in the pane header or press **Ctrl+F** to narrow down the visible items. Type part of a title, synopsis, label, status, keyword or custom field value. Matching ignores case and character width, and searches hidden fields too (though not document prose).
+
+Press **Enter** to return to the matches. The filter stays active if you switch between Cards and Outline for the same items in that pane. Press **Esc** in the field or close the filter bar to clear it; opening another folder or collection, leaving these views, or adding a card also clears it.
+
+In Outline, parent rows stay visible whenever a nested row matches, even inside collapsed folders. Match counts and **Select all** cover only matching rows, while the summary totals still cover the whole folder or collection. Cards keep their Freeform positions. Clear the filter before dragging or reordering items.
 
 ## Open selections in another pane
 

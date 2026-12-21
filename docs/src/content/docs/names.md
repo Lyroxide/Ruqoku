@@ -165,17 +165,17 @@ Click **Add ruby** or press **Enter** to apply the checked changes. **Esc** or *
 
 ## Make a name page from your text
 
-New name pages use the destination folder's [document template and target](../project-tree/). In a new Web novel, **登場人物** starts each page with a character sheet and **世界観** with a location sheet. Until you edit a built-in sheet, the name card omits its headings. Add a synopsis to control what the card shows.
-
 Select a name in the text, within one paragraph, and choose **Edit > Add name page from selection**. The command is also in the text's right-click menu and in the command palette.
 
-Ruqoku makes a page titled with the selected text, without its ruby, in the folder marked for names. When ruby lies over the whole selection, its reading becomes the page's title reading, with the **《》** button on. Spaces around the selection are left out.
+Ruqoku creates a new page in the folder marked for names, titled with the selected text (without ruby or surrounding spaces). If ruby spans the whole selection, its reading becomes the page's **Title reading** with **《》** turned on.
 
-- When several folders are marked, click a folder in the list or press **Enter** to choose the highlighted one. Type to narrow the list.
-- When no folder is marked, Ruqoku says so and how to mark one.
-- When the selection already is a name, Ruqoku says which page it belongs to instead of making another. The notice has an **Open** button for that page.
+- When several folders are marked, click a folder in the list or press **Enter** to pick the highlighted one (type to filter).
+- When no folder is marked, Ruqoku tells you how to mark one.
+- When the selection is already a name, Ruqoku names the existing page instead of creating a duplicate, with an **Open** button in the notice.
 
-A notice says what was made, with an **Open** button that opens the new page in the next pane. The name is underlined in your text at once. With the tree focused, **Ctrl+Z** moves the new page to the **Trash**.
+A notice confirms the new page with an **Open** button to show it in the next pane, and the name is underlined in your text right away. With the tree focused, **Ctrl+Z** moves the new page to **Trash**.
+
+New name pages inherit the destination folder's [document template and target](../project-tree/). In a new **Web novel** project, **登場人物** starts each page with a character sheet and **世界観** with a location sheet. Until you edit a built-in sheet, the name card omits its headings—add a synopsis whenever you want custom summary text on the card.
 
 ## How names are saved
 
