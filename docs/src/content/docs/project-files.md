@@ -33,6 +33,8 @@ The folders and documents in the tree are the folders and files you see on disk.
 
 Choose **File > Open project** (**Ctrl+O**) and select the folder or `project.toml`. You can also use **Open with** in your file manager to open that file in Ruqoku. Your prose lives in the `.txt` files, not in the project index. Right-click an item and choose **Show in file manager** to go straight to it.
 
+To open several projects together, select more than one in the file picker where supported, or pass their paths on the command line, for example `ruqoku "Book 1" "Book 2/project.toml"`. Each project folder opens in its own window.
+
 **Opening an older project:** Close it on any other computer and copy the entire folder somewhere safe. Open the folder or its old `project.ruqoku` file. On the first normal open, Ruqoku makes and verifies a ZIP of the files it will change, then converts the project automatically. Settings, collections and item information go into `project.toml`. Older versions of Ruqoku cannot open the converted project.
 
 Large projects can take a while. If you close the window while it says **Backing up and converting the project…**, Ruqoku finishes the conversion before closing.
@@ -141,8 +143,9 @@ Don't rewrite a Shift_JIS file this way, because the placeholder characters repl
 | `data/attachments/<key>/` | An item's `synopsis.txt`, `notes.txt`, `comments.toml`, snapshots and offline web pages (`page.html` and `assets/`). The key is the item's `id` in `project.toml`. Empty notes and synopses have no file. |
 | `data/memo-images/` | Pictures used in memos, the cover and the editor backdrop. |
 | `data/history/` | One writing history file per month. |
+| `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
 | `before-conversion.zip` | Original files from an older project, saved before conversion. If the name was taken, look for a numbered copy such as `before-conversion (2).zip`. This local copy isn't included in scheduled backups. |
-| `workspace.json` | The window, panes, carets, expanded folders, inspector and last import and export settings. |
+| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
 | `files.json`, `backup-key` and `cache/` | Local file information for detecting renames, the previous backup association after conversion, and thumbnails. |
 

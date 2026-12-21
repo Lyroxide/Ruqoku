@@ -221,6 +221,7 @@ struct PendingCollection {
 pub enum SettingsEvent {
     Close,
     AppSettingsChanged,
+    ProjectRenamed,
     Notice(String, bool),
 }
 
@@ -290,6 +291,7 @@ pub struct AppFiles {
     pub queue: Arc<SaveQueue>,
     pub settings: SettingsFile,
     pub keymap: PathBuf,
+    pub recent: PathBuf,
 }
 
 pub enum SettingsFile {
@@ -307,7 +309,8 @@ impl AppFiles {
                 SettingsFile::Unreadable { path: settings, error: e.to_string().trim_end().to_string() }
             }
         };
-        (AppFiles { queue: Arc::new(SaveQueue::new()), settings, keymap }, values)
+        let recent = ruqoku_core::recent::RecentList::path();
+        (AppFiles { queue: Arc::new(SaveQueue::new()), settings, keymap, recent }, values)
     }
 }
 
@@ -549,6 +552,9 @@ impl SettingsPage {
             ProjectField::Author => m.author = v,
             ProjectField::Separator => m.separator_line = v,
         });
+        if matches!(field, ProjectField::Title) {
+            cx.emit(SettingsEvent::ProjectRenamed);
+        }
     }
 
     fn update_project_targets(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProjectTargets)) {

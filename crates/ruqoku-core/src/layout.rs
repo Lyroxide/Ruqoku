@@ -101,9 +101,9 @@ impl<T> Node<T> {
         }
     }
 
-    fn leaves_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Node<T>>) {
+    fn leaves_mut<'a>(&'a mut self, out: &mut Vec<&'a mut T>) {
         match self {
-            Node::Pane(_) => out.push(self),
+            Node::Pane(t) => out.push(t),
             Node::Split { first, second, .. } => {
                 first.leaves_mut(out);
                 second.leaves_mut(out);
@@ -220,6 +220,14 @@ impl<T> Layout<T> {
         out
     }
 
+    pub fn panes_mut(&mut self) -> Vec<&mut T> {
+        let mut out = Vec::new();
+        if let Some(root) = &mut self.root {
+            root.leaves_mut(&mut out);
+        }
+        out
+    }
+
     pub fn get(&self, i: usize) -> Option<&T> {
         self.panes().get(i).copied()
     }
@@ -256,8 +264,7 @@ impl<T> Layout<T> {
             let target = if from < to { to - 1 } else { to };
             return self.split_at(target, edge, pane).ok();
         }
-        let mut leaves = Vec::new();
-        self.root.as_mut()?.leaves_mut(&mut leaves);
+        let mut leaves = self.panes_mut();
         let [a, b] = leaves.get_disjoint_mut([from, to]).ok()?;
         std::mem::swap(*a, *b);
         Some(to)

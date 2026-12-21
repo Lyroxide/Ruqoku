@@ -1,7 +1,9 @@
 mod conflicts;
+mod detached;
 mod documents;
 mod find;
 mod focus_mode;
+mod layouts;
 mod links;
 mod names;
 mod render;
@@ -61,6 +63,7 @@ pub enum WorkspaceEvent {
     OpenFocusPresets,
     BackupDue,
     Close,
+    Quit,
 }
 
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
@@ -146,6 +149,7 @@ pub struct Workspace {
     inspect_source: InspectSource,
     inspect_result: Option<ItemId>,
     layout: Layout<Slot>,
+    detached: Vec<detached::Detached>,
     tile_preview: Option<tiling::Tile>,
     active: usize,
     recovery: Vec<(RecoveredText, Entity<DiffView>)>,
@@ -195,7 +199,11 @@ impl Workspace {
         let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, window, cx));
         let this = cx.weak_entity();
         tree.update(cx, |t, _| {
-            t.set_panes(Rc::new(move |cx: &App| this.upgrade().map(|ws| ws.read(cx).pane_titles(cx)).unwrap_or_default()))
+            t.set_panes(Rc::new(move |cx: &App| {
+                let Some(ws) = this.upgrade() else { return Default::default() };
+                let ws = ws.read(cx);
+                (ws.pane_titles(cx), ws.can_add_pane())
+            }))
         });
         let tab = state.inspector_tab.unwrap_or_default();
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, window, cx));
@@ -206,6 +214,7 @@ impl Workspace {
         let collections_focus = collections.read(cx).focus_handle(cx);
         let mut backup_warning = None;
         let subs = vec![
+            Self::watch_windows(window, cx),
             crate::search::track_history(&project, &title_search, false, cx),
             cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
                 match ev {
@@ -242,7 +251,7 @@ impl Workspace {
                 InspectorEvent::AddComment(item) => ws.add_comment_for(item, window, cx),
                 InspectorEvent::OpenInOther { item, range } => ws.open_beside(item, range.clone(), window, cx),
                 InspectorEvent::Select { item, range } => ws.select_text(item, range.clone(), window, cx),
-                InspectorEvent::Follow(target) => ws.follow_link(ws.active, target, window, cx),
+                InspectorEvent::Follow(target) => ws.follow_link(Some(ws.active), target, window, cx),
             }),
             cx.subscribe_in(&notices, window, |ws: &mut Self, _, ev: &NoticeEvent, window, cx| match ev {
                 NoticeEvent::Show(j) => ws.jump(j.clone(), window, cx),
@@ -337,6 +346,7 @@ impl Workspace {
             inspect_source: InspectSource::Pane,
             inspect_result: None,
             layout,
+            detached: Vec::new(),
             tile_preview: None,
             active: 0,
             recovery: Vec::new(),
@@ -359,7 +369,7 @@ impl Workspace {
             reported: HashSet::new(),
             rescued: HashMap::new(),
             resizing: false,
-            restoring: true,
+            restoring: false,
             window_save: None,
             copying: None,
             focus_mode: None,
@@ -367,18 +377,23 @@ impl Workspace {
             _subs: subs,
         };
         ws.poll_background_state(cx);
-        ws.active = ws.state.active_pane.min(ws.layout.count() - 1);
-        for (i, s) in saved.panes().iter().enumerate() {
-            if let Some(pane) = ws.pane_at(i) {
-                pane.update(cx, |p, cx| p.restore(s, window, cx));
-            }
-        }
-        ws.restoring = false;
+        ws.restore_panes(&saved, ws.state.active_pane, window, cx);
+        let detached = std::mem::take(&mut ws.state.detached);
+        ws.restore_detached(detached, window, cx);
         ws.activated(window, cx);
         ws.restore_focus(window, cx);
         ws.load_report(cx);
         ws.offer_recovered(window, cx);
         ws
+    }
+
+    fn restore_panes(&mut self, saved: &Layout<PaneState>, active: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.restoring = true;
+        self.active = active.min(self.layout.count() - 1);
+        for (slot, state) in self.layout.panes().into_iter().zip(saved.panes()) {
+            slot.pane.update(cx, |p, cx| p.restore(state, window, cx));
+        }
+        self.restoring = false;
     }
 
     fn load_report(&mut self, cx: &mut Context<Self>) {
@@ -429,6 +444,7 @@ impl Workspace {
                     let v = ws.project.read(cx).queue().version();
                     if v != ws.save_seen {
                         ws.save_seen = v;
+                        ws.refresh_window_status(cx);
                         cx.notify();
                     }
                     ws.check_outside(cx);
@@ -523,27 +539,27 @@ impl Workspace {
         self.layout.panes().iter().map(|s| s.pane.clone()).collect()
     }
 
+    fn can_add_pane(&self) -> bool {
+        self.layout.count() + self.detached.len() < MAX_PANES
+    }
+
     pub fn pane_titles(&self, cx: &App) -> Vec<String> {
-        let lang = cx.lang();
         let p = self.project.read(cx).project();
-        let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang));
-        self.layout
-            .panes()
-            .iter()
-            .map(|s| {
-                let pane = s.pane.read(cx);
-                match pane.pane_subject() {
-                    None => None,
-                    Some(Subject::Collection(col)) => collection_name(&col, p, lang),
-                    Some(Subject::Items(items)) => match items.as_slice() {
-                        [] => None,
-                        [one] => title(one),
-                        many => Some(lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))])),
-                    },
-                }
-                .unwrap_or_else(|| lang.t("tree.pane_empty"))
-            })
-            .collect()
+        self.layout.panes().iter().map(|s| Self::pane_title(s.pane.read(cx), p, cx)).collect()
+    }
+
+    fn pane_title(pane: &Pane, p: &Project, cx: &App) -> String {
+        let lang = cx.lang();
+        match pane.pane_subject() {
+            None => None,
+            Some(Subject::Collection(col)) => collection_name(&col, p, lang),
+            Some(Subject::Items(items)) => match items.as_slice() {
+                [] => None,
+                [one] => p.item(one).map(|it| display_title(it, lang)),
+                many => Some(lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))])),
+            },
+        }
+        .unwrap_or_else(|| lang.t("tree.pane_empty"))
     }
 
     fn pane_at(&self, i: usize) -> Option<Entity<Pane>> {
@@ -577,7 +593,28 @@ impl Workspace {
     }
 
     fn on_pane_event(&mut self, pane: &Entity<Pane>, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.layout.panes().iter().position(|s| s.pane == *pane) else { return };
+        let index = self.layout.panes().iter().position(|s| s.pane == *pane);
+        if index.is_none() {
+            let Some(handle) = self.pane_window(pane, cx) else { return };
+            match ev {
+                PaneEvent::Changed if pane.read(cx).view_kind().is_none() => {
+                    return self.close_pane_window(handle, window, cx);
+                }
+                PaneEvent::Changed => return self.save_state(cx),
+                PaneEvent::ToggleWindow => return self.return_pane(handle, window, cx),
+                PaneEvent::Close => return self.close_pane_window(handle, window, cx),
+                PaneEvent::OpenAlone(id) | PaneEvent::OpenInOther(id) => {
+                    return self.open_from_sidebar(id, false, true, window, cx);
+                }
+                PaneEvent::Follow(target) => return self.follow_link(None, target, window, cx),
+                // Only project-wide settings and explicit tree selections
+                // cross windows. Focus and navigation stay local.
+                PaneEvent::CardsLayoutChanged(_) | PaneEvent::ToggleCardField(_)
+                | PaneEvent::OutlineConfigChanged(_) | PaneEvent::SelectInTree(_) => {}
+                _ => return,
+            }
+        }
+        let i = index.unwrap_or(self.active);
         match ev {
             PaneEvent::Activated => {
                 self.inspect_source = InspectSource::Pane;
@@ -613,6 +650,7 @@ impl Workspace {
             }
             PaneEvent::SplitRight => self.split(i, layout::Dir::Right, window, cx),
             PaneEvent::SplitDown => self.split(i, layout::Dir::Down, window, cx),
+            PaneEvent::ToggleWindow => self.move_to_window(i, window, cx),
             PaneEvent::Close => self.close_pane(i, window, cx),
             PaneEvent::Dropped(items) => {
                 self.active = i;
@@ -637,11 +675,11 @@ impl Workspace {
             PaneEvent::OpenInOther(id) => {
                 self.open_in_other_pane(i, id, window, cx);
             }
-            PaneEvent::Follow(target) => self.follow_link(i, target, window, cx),
+            PaneEvent::Follow(target) => self.follow_link(Some(i), target, window, cx),
             PaneEvent::CardsLayoutChanged(layout) => {
                 let clamped = layout.clamped();
                 self.state.cards = clamped;
-                for p in self.panes() {
+                for p in self.all_panes(cx) {
                     p.update(cx, |p, cx| p.set_cards_layout(clamped, cx));
                 }
                 self.save_state(cx);
@@ -653,7 +691,7 @@ impl Workspace {
             PaneEvent::OutlineConfigChanged(config) => {
                 let clean = config.sanitized_for(&self.project.read(cx).project().manifest().custom_fields);
                 self.state.outline = clean.clone();
-                for p in self.panes() {
+                for p in self.all_panes(cx) {
                     p.update(cx, |p, cx| p.set_outline_config(clean.clone(), cx));
                 }
                 self.save_state(cx);
@@ -684,8 +722,9 @@ impl Workspace {
 
     fn activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (n, active) = (self.layout.count(), self.active);
+        let can_split = self.can_add_pane();
         for (k, pane) in self.panes().into_iter().enumerate() {
-            pane.update(cx, |p, cx| p.arrange(n > 1 && k == active, n < MAX_PANES, n > 1, cx));
+            pane.update(cx, |p, cx| p.arrange(n > 1 && k == active, can_split, n > 1, cx));
         }
         self.sync_focus_look(window, cx);
         let item = self.active_pane().read(cx).item().cloned();
@@ -898,7 +937,7 @@ impl Workspace {
         let n = self.layout.count();
         match (0..n).map(|k| (self.active + k) % n).find(|&i| !self.is_locked(i, cx)) {
             Some(i) => Some(i),
-            None if n < MAX_PANES => Some(self.split_keeping_focus(window, cx)),
+            None if self.can_add_pane() => Some(self.split_keeping_focus(window, cx)),
             None => {
                 let msg = cx.t("pane.all_locked");
                 self.notices.update(cx, |n, cx| n.text(msg, cx));
@@ -911,7 +950,7 @@ impl Workspace {
         let n = self.layout.count();
         match (1..n).map(|k| (self.active + k) % n).find(|&i| !self.is_locked(i, cx)) {
             Some(i) => Some(i),
-            None if n < MAX_PANES => Some(self.split_keeping_focus(window, cx)),
+            None if self.can_add_pane() => Some(self.split_keeping_focus(window, cx)),
             None => self.unlocked_pane(window, cx),
         }
     }
@@ -967,7 +1006,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
-        if self.layout.count() >= MAX_PANES {
+        if !self.can_add_pane() {
             return None;
         }
         let slot = make_slot(&self.project, &self.notices, state, &self.state, window, cx);
@@ -980,7 +1019,7 @@ impl Workspace {
     }
 
     fn split(&mut self, i: usize, edge: layout::Dir, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.count() >= MAX_PANES {
+        if !self.can_add_pane() {
             self.notices.update(cx, |n, cx| n.text(cx.t("pane.full_split"), cx));
             return;
         }
@@ -1058,6 +1097,7 @@ impl Workspace {
         for pane in self.panes() {
             pane.update(cx, |p, cx| p.commit_composition(window, cx));
         }
+        self.commit_detached(cx);
     }
 
     /// Turns the active pane's picture a quarter turn.
@@ -1264,8 +1304,9 @@ impl Workspace {
         let i = match target {
             crate::tree::PaneTarget::Existing(i) if i < self.layout.count() => i,
             crate::tree::PaneTarget::Existing(_) => return,
+            crate::tree::PaneTarget::NewWindow => return self.open_in_window(items, window, cx),
             crate::tree::PaneTarget::New => {
-                if self.layout.count() >= MAX_PANES {
+                if !self.can_add_pane() {
                     return;
                 }
                 self.split(self.active, layout::Dir::Right, window, cx);
@@ -1286,7 +1327,7 @@ impl Workspace {
     }
 
     fn sync_card_face(&mut self, cx: &mut Context<Self>) {
-        for pane in self.panes() {
+        for pane in self.all_panes(cx) {
             pane.update(cx, |p, cx| p.set_card_face(&self.state.card_face, cx));
         }
         self.save_state(cx);
@@ -1295,13 +1336,19 @@ impl Workspace {
     pub fn save_state(&mut self, cx: &mut Context<Self>) {
         let app: &App = cx;
         self.state.layout = Some(self.layout.map_ref(|s| s.pane.read(app).state(app)));
+        self.state.detached = self.detached_layouts(cx, false);
         self.state.active_pane = self.active;
         self.state.expanded = self.tree.read(cx).expanded();
         self.state.inspector_tab = Some(self.inspector.read(cx).tab());
         let p = self.project.read(cx).project();
         self.state.views.retain(|id, _| p.item(id).is_some());
         self.project.read(cx).project().save_workspace_state(&self.state);
-        let shown: HashSet<ItemId> = self.panes().iter().flat_map(|p| p.read(cx).shown_items()).collect();
+        // Don't evict a pane's documents between removing its old view and
+        // the OS giving us its new window. Attachment calls save_state again.
+        if self.detached.iter().any(detached::Detached::opening) {
+            return;
+        }
+        let shown: HashSet<ItemId> = self.all_panes(cx).iter().flat_map(|p| p.read(cx).shown_items()).collect();
         self.project.update(cx, |p, cx| p.retain_docs(&shown, cx));
     }
 
@@ -1319,6 +1366,10 @@ impl Workspace {
             return;
         }
         self.state.window = Some(now);
+        self.schedule_window_save(cx);
+    }
+
+    fn schedule_window_save(&mut self, cx: &mut Context<Self>) {
         self.window_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| ws.save_state(cx));
@@ -1516,6 +1567,10 @@ impl Workspace {
     }
 
     fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind.is_layout() && self.project.read(cx).saved_layouts().is_none() {
+            self.notices.update(cx, |n, cx| n.error(cx.t("layout.unreadable"), cx));
+            return;
+        }
         self.drop_new_link(cx);
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);
@@ -1591,6 +1646,7 @@ impl Workspace {
                         }
                     }
                 }
+                FinderEvent::Layout(name) => ws.layout_chosen(kind, name, window, cx),
                 FinderEvent::Insert(name) => ws.insert_name(name, window, cx),
                 FinderEvent::Chosen(id) if kind == FinderKind::Illustrations => ws.insert_illustration(id, cx),
                 FinderEvent::Chosen(folder) => ws.make_name_page(folder, window, cx),
@@ -1686,12 +1742,19 @@ impl Workspace {
     fn save_now(&mut self, _: &SaveNow, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
         self.save_state(cx);
+        self.confirm_save(cx.t("save.saved"), cx);
+    }
+
+    fn confirm_save(&self, saved: String, cx: &mut Context<Self>) {
         let flush = self.flush(Duration::from_secs(3), cx);
         cx.spawn(async move |this, cx| {
             let r = flush.await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                // A conflict holds the write but doesn't fail the flush.
+                // Its actions stay in the status bar until resolved.
                 ws.notices.update(cx, |n, cx| match r {
-                    Ok(()) => n.text(cx.t("save.saved"), cx),
+                    Ok(()) if !ws.queue(cx).conflicts().is_empty() => n.text(cx.t("save.conflict"), cx),
+                    Ok(()) => n.text(saved, cx),
                     Err(f) => n.error(failure_text(&f, cx.lang()), cx),
                 })
             });
@@ -1699,7 +1762,14 @@ impl Workspace {
         .detach();
     }
 
+    /// These can start after another book's Quit prompt opens, before
+    /// there's a submission for the save queue to report.
+    pub(crate) fn has_deferred_writes(&self) -> bool {
+        !self.snapshot_batch.is_ready() || self.window_save.as_ref().is_some_and(|task| !task.is_ready())
+    }
+
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
+        self.window_save = None;
         self.commit_compositions(window, cx);
         // A capture would write after the last flush.
         self.project.update(cx, |p, cx| {

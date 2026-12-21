@@ -31,6 +31,9 @@ use crate::widgets;
 pub enum FinderKind {
     Items,
     Commands,
+    SaveLayout,
+    ApplyLayout,
+    DeleteLayout,
     /// The project's names, to write one at the caret.
     Names,
     /// The folders marked for names, to make a name page in one.
@@ -39,6 +42,12 @@ pub enum FinderKind {
     LinkTargets,
     /// Project pictures to place between paragraphs.
     Illustrations,
+}
+
+impl FinderKind {
+    pub(crate) fn is_layout(self) -> bool {
+        matches!(self, Self::SaveLayout | Self::ApplyLayout | Self::DeleteLayout)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +59,7 @@ pub enum FinderEvent {
     },
     /// Run a command by its action name.
     Run(&'static str),
+    Layout(String),
     Insert(Name),
     /// An item chosen from those listed, for what the list was opened for.
     Chosen(ItemId),
@@ -63,6 +73,8 @@ enum Target {
     Item(ItemId),
     Line { item: ItemId, range: Range<Pos>, highlight: Range<usize> },
     Command(&'static str),
+    Layout(String),
+    NewLayout,
     Name(Name),
     Chosen(ItemId),
     Link(LinkTarget),
@@ -79,6 +91,12 @@ struct Entry {
     keys: Option<Keys>,
     /// A label plus extra terms, only for commands and notes.
     search: Option<String>,
+}
+
+impl Entry {
+    fn layout(name: &str, detail: String, target: Target) -> Self {
+        Self { label: name.to_owned(), detail, target, note: String::new(), keys: None, search: None }
+    }
 }
 
 const ROW: f32 = widgets::LIST_ROW;
@@ -116,6 +134,8 @@ impl Finder {
         let placeholder = match kind {
             FinderKind::Items => "finder.items",
             FinderKind::Commands => "finder.commands",
+            FinderKind::SaveLayout => "layout.name",
+            FinderKind::ApplyLayout | FinderKind::DeleteLayout => "layout.filter",
             FinderKind::Names => "finder.names",
             FinderKind::NameFolders => "finder.name_folders",
             FinderKind::LinkTargets => "finder.link_targets",
@@ -225,7 +245,7 @@ impl Finder {
 
     fn filter(&mut self, cx: &mut Context<Self>) {
         self.lines = None;
-        while self.entries.last().is_some_and(|e| matches!(e.target, Target::Line { .. })) {
+        while self.entries.last().is_some_and(|e| matches!(e.target, Target::Line { .. } | Target::NewLayout)) {
             self.entries.pop();
         }
         let q = self.input.read(cx).value().to_string();
@@ -244,6 +264,17 @@ impl Finder {
                 })
                 .collect()
         };
+        // Layout names are exact, even when fuzzy matching folds two
+        // names together. Enter on a new name must not replace a match.
+        let name = q.trim();
+        if !name.is_empty() && (self.kind.is_layout() || self.kind == FinderKind::Commands) {
+            if let Some(row) = self.shown.iter().position(|(i, _)| self.entries[*i].label == name) {
+                self.shown[..=row].rotate_right(1);
+            } else if self.kind == FinderKind::SaveLayout {
+                self.entries.push(Entry::layout(name, cx.t("sheet.save"), Target::NewLayout));
+                self.shown.insert(0, (self.entries.len() - 1, Vec::new()));
+            }
+        }
         self.query = q;
         if self.kind == FinderKind::Items && !self.query.trim().is_empty() {
             self.find_lines(cx);
@@ -322,6 +353,8 @@ impl Finder {
                 cx.emit(FinderEvent::Open { item: item.clone(), range: Some(range.clone()), other_pane })
             }
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
+            Target::Layout(name) => cx.emit(FinderEvent::Layout(name.clone())),
+            Target::NewLayout => cx.emit(FinderEvent::Layout(self.entries[*i].label.clone())),
             Target::Name(n) => cx.emit(FinderEvent::Insert(n.clone())),
             Target::Chosen(id) => cx.emit(FinderEvent::Chosen(id.clone())),
             Target::Link(t) => cx.emit(FinderEvent::Link(t.clone())),
@@ -411,7 +444,20 @@ fn line_entries(batch: Vec<(String, search::TextSource)>, matcher: &Matcher, lim
 fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameIndex, cx: &mut App) -> Vec<Entry> {
     match kind {
         FinderKind::Items => item_entries(project, cx.lang(), cx),
-        FinderKind::Commands => command_entries(cx.lang(), cx),
+        FinderKind::Commands | FinderKind::SaveLayout | FinderKind::ApplyLayout | FinderKind::DeleteLayout => {
+            let mut entries = if kind == FinderKind::Commands { command_entries(cx.lang(), cx) } else { Vec::new() };
+            let detail = cx.t(match kind {
+                FinderKind::SaveLayout => "sheet.update",
+                FinderKind::DeleteLayout => "sheet.delete",
+                _ => "layout.apply",
+            });
+            if let Some(layouts) = project.read(cx).saved_layouts() {
+                entries.extend(
+                    layouts.keys().map(|name| Entry::layout(name, detail.clone(), Target::Layout(name.clone()))),
+                );
+            }
+            entries
+        }
         FinderKind::Names => name_entries(project, names, cx.lang(), cx),
         FinderKind::NameFolders => folder_entries(project, cx.lang(), cx),
         FinderKind::LinkTargets => link_entries(project, cx.lang(), cx),
@@ -552,6 +598,9 @@ impl Render for Finder {
         let list_label = cx.t(match self.kind {
             FinderKind::Items => "cmd.quick_open",
             FinderKind::Commands => "cmd.command_palette",
+            FinderKind::SaveLayout => "cmd.save_layout",
+            FinderKind::ApplyLayout => "cmd.apply_layout",
+            FinderKind::DeleteLayout => "cmd.delete_layout",
             FinderKind::Names => "cmd.insert_name",
             FinderKind::NameFolders => "cmd.add_name_page",
             FinderKind::LinkTargets => "cmd.add_link",
@@ -561,7 +610,7 @@ impl Render for Finder {
             div()
                 .id("finder-list")
                 .role(Role::ListBox)
-                .aria_label(list_label)
+                .aria_label(list_label.clone())
                 .px_3()
                 .py_2()
                 .ui_body()
@@ -570,6 +619,8 @@ impl Render for Finder {
                     "search.searching"
                 } else if self.kind == FinderKind::Illustrations && self.entries.is_empty() {
                     "illustration.no_images"
+                } else if self.kind.is_layout() && self.entries.is_empty() {
+                    "layout.none"
                 } else {
                     "finder.nothing"
                 }))
@@ -579,7 +630,7 @@ impl Render for Finder {
             div()
                 .id("finder-list")
                 .role(Role::ListBox)
-                .aria_label(list_label)
+                .aria_label(list_label.clone())
                 .h(px(h))
                 .child(
                     uniform_list(
@@ -613,8 +664,11 @@ impl Render for Finder {
             .rounded(px(10.0))
             .shadow_lg()
             .ui_body()
+            .when(self.kind.is_layout(), |d| {
+                d.child(div().px_2().pt_1().ui_small().text_color(c.muted).child(list_label))
+            })
             .child(Input::new(&self.input).small())
-            .child(list);
+            .when(self.kind != FinderKind::SaveLayout || !self.shown.is_empty(), |d| d.child(list));
         widgets::modal(
             "finder-backdrop",
             widgets::MODAL_TOP,

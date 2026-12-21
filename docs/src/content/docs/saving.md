@@ -58,9 +58,11 @@ Ruqoku saves everything before it closes a project or quits. If a file still can
 - **Close without saving** gives up the changes that could not be saved and closes.
 - **Cancel** keeps the project open.
 
+When you quit with several projects open, answer any save or backup prompt already open in its own window first. New prompts name the project and appear in the active window. Ruqoku waits for all decisions before closing any window. For example, if you choose **Close without saving** for Book 1 and then **Cancel** for Book 2, Book 1 still has its unsaved changes. Files and backups already written stay on disk.
+
 ## A project open somewhere else
 
-Only one Ruqoku window edits a project at a time. While a project is open, Ruqoku keeps a lock file in it, `.ruqoku/lock`, which names the computer, the program's process and the time. Closing the project removes the lock.
+A project has one main window. Its [separate panes](../panes/) share the same edits and saves. Opening the same project folder or its `project.toml` again brings that main window forward. While the project is open, Ruqoku keeps a lock file in it, `.ruqoku/lock`. It records the computer name, process ID, an identifier unique to this run and the time. Closing the project removes the lock.
 
 | Message | What it means |
 |---|---|
@@ -86,6 +88,8 @@ A project is a folder of plain files, so other programs can change them: a text 
 - **Compare** opens **Changed outside Ruqoku:** and the item's title, with **Mine (this window)** and **Theirs (on disk)** side by side. Choose **Keep mine** or **Use theirs** there. **Close** or **Esc** leaves the choice for later.
 
 For a document's text, the version you give up is kept as an automatic snapshot named **Before resolving a conflict**. You can get it back from [Snapshots and compare](../snapshots/). For a synopsis, notes or any other file, nothing is kept, so copy out what you need before you choose.
+
+If another program changed `.ruqoku/data/layouts.json`, Ruqoku asks which version to keep when you save or delete a [named layout](../panes/). **Keep mine** and **Use theirs** apply to the whole set of saved layouts, not to the manuscript or the panes currently on screen.
 
 If `project.toml` changed while you were splitting, merging or importing documents, **Use theirs** could discard unsaved text along with the tree changes. In that case Ruqoku leaves the conflict open. Copy the outside `project.toml` somewhere safe, then choose **Keep mine** to save the documents and the tree together.
 
@@ -142,7 +146,7 @@ Snapshots and recovered text live inside the project. To keep a copy outside it,
 2. Set **Automatic backups** to **On close** or **Daily**. Choose a folder outside the project. Use another drive to protect against drive failure.
 3. Set **Backups to keep**. Ruqoku keeps the latest 7 by default.
 
-- **On close** saves the project and makes a ZIP when you close it, switch projects or quit.
+- **On close** saves the project and makes a ZIP when you close it or quit. Opening or switching to another project's window doesn't trigger a backup. While Quit waits for another project, moving or resizing a window doesn't create another ZIP, but editing the project does.
 - **Daily** makes one ZIP after the first successful save of project content each local day. Notes and project settings count. Moving the window doesn't. You can keep writing. If the project changes during the copy, Ruqoku tries again once the changes are saved. Reopening the project doesn't make another copy that day. Choose **On close** instead to include your last edit of the day.
 
 Ruqoku checks the new ZIP before deleting older backups of this project in the same folder. Turning backups off or choosing a different folder leaves existing copies in place. If you move the project, set up backups again. Nothing runs while Ruqoku is closed.

@@ -151,7 +151,7 @@ impl Notices {
 }
 
 impl Render for Notices {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let show = cx.t("notice.show");
         let dismiss = cx.t("notice.dismiss");
@@ -163,7 +163,7 @@ impl Render for Notices {
             .flex()
             .flex_col()
             .gap_2()
-            .w(px(360.0))
+            .w(px(360.0).min(window.viewport_size().width - px(32.0)))
             .occlude()
             .on_mouse_move(cx.listener(|n, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button.is_none() && !cx.has_active_drag() {

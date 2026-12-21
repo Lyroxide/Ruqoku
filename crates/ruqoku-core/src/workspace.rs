@@ -1,9 +1,7 @@
-//! Machine-local workspace state (`.ruqoku/workspace.json`): the window, the
-//! sidebars, the panes and where each left off, restored when the project
-//! reopens.
-//! The project writes it through its save queue.
+//! The last session (`.ruqoku/workspace.json`) and the layouts the writer
+//! saved by name (`.ruqoku/data/layouts.json`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -11,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::collections::{CollectionRef, Subject};
 use crate::export::{self, Profile};
 use crate::import;
-use crate::layout::Layout;
+use crate::layout::{Layout, MAX_PANES};
 use crate::project::{ItemId, WritingMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -23,7 +21,7 @@ pub struct CaretState {
     pub scroll: f32,
 }
 
-/// The project window's place on screen, in logical pixels. For a
+/// A window's place on screen, in logical pixels. For a
 /// maximised window, the place it returns to when it is restored.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
@@ -34,8 +32,9 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
-/// The smallest window, in logical pixels.
+/// Minimum sizes of the project window and a single pane, in logical pixels.
 pub const MIN_WINDOW: (f32, f32) = (960.0, 600.0);
+pub const MIN_PANE_WINDOW: (f32, f32) = (360.0, 280.0);
 
 const MIN_VISIBLE_TITLE_BAR_WIDTH: f32 = 100.0;
 const MIN_VISIBLE_TITLE_BAR_HEIGHT: f32 = 40.0;
@@ -44,10 +43,14 @@ impl WindowState {
     /// The state as it can be applied: at least the minimum size.
     /// None when a value is not a number, as in a file edited by hand.
     pub fn sanitized(self) -> Option<WindowState> {
+        self.sanitized_for(MIN_WINDOW)
+    }
+
+    pub fn sanitized_for(self, minimum: (f32, f32)) -> Option<WindowState> {
         let numbers = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
         numbers.then(|| WindowState {
-            width: self.width.max(MIN_WINDOW.0),
-            height: self.height.max(MIN_WINDOW.1),
+            width: self.width.max(minimum.0),
+            height: self.height.max(minimum.1),
             ..self
         })
     }
@@ -92,6 +95,7 @@ pub struct PaneState {
     pub mode: Option<WritingMode>,
     pub zoom: f32,
     /// Caret and scroll per document, in this pane.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub carets: HashMap<ItemId, CaretState>,
     /// The pane ignores requests from the tree to open something.
     #[serde(skip_serializing_if = "is_false")]
@@ -187,6 +191,71 @@ pub enum ViewKind {
     Outline,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarTab {
+    #[default]
+    Tree,
+    Collections,
+    Search,
+}
+
+pub type SavedLayouts = BTreeMap<String, SavedLayout>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedLayout {
+    /// The main window, then one window per detached pane.
+    #[serde(deserialize_with = "read_windows")]
+    pub windows: Vec<WindowLayout>,
+    pub tree_visible: bool,
+    pub tree_width: f32,
+    pub sidebar: SidebarTab,
+    pub inspector_visible: bool,
+    pub inspector_width: f32,
+    pub inspector_tab: InspectorTab,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowLayout {
+    #[serde(deserialize_with = "read_layout")]
+    pub layout: Layout<PaneState>,
+    pub active_pane: usize,
+    /// Only detached windows move when applying a named layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<WindowState>,
+}
+
+impl WindowLayout {
+    pub fn detached(pane: PaneState, bounds: Option<WindowState>) -> Self {
+        Self { layout: Layout::single(pane), active_pane: 0, bounds }
+    }
+}
+
+fn read_windows<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<WindowLayout>, D::Error> {
+    let windows = Vec::<WindowLayout>::deserialize(d)?;
+    if let Some((main, rest)) = windows.split_first()
+        && main.layout.count() + rest.len() <= MAX_PANES
+        && rest.iter().all(|w| w.layout.count() == 1)
+    {
+        return Ok(windows);
+    }
+    Err(serde::de::Error::custom("unsupported window layout"))
+}
+
+fn read_detached<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<WindowLayout>, D::Error> {
+    let serde_json::Value::Array(entries) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
+    Ok(entries
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<WindowLayout>(v).ok())
+        .filter(|w| w.layout.count() == 1)
+        .take(MAX_PANES - 1)
+        .collect())
+}
+
+fn read_layout<'de, D: Deserializer<'de>>(d: D) -> Result<Layout<PaneState>, D::Error> {
+    Layout::deserialize(d)?.sanitized().ok_or_else(|| serde::de::Error::custom("empty pane layout"))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceState {
@@ -200,6 +269,8 @@ pub struct WorkspaceState {
     /// The active pane's number in reading order.
     pub active_pane: usize,
     pub window: Option<WindowState>,
+    #[serde(deserialize_with = "read_detached", skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<WindowLayout>,
     /// The profile shared by Copy for posting and Export in this project.
     /// One this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none")]
@@ -291,6 +362,7 @@ impl Default for WorkspaceState {
             layout: None,
             active_pane: 0,
             window: None,
+            detached: Vec::new(),
             last_profile: None,
             last_export: None,
             last_import: None,
@@ -336,6 +408,22 @@ impl WorkspaceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_session_skips_bad_windows_without_losing_the_main_pane() {
+        let pane = PaneState { item: Some(ItemId::generate()), ..Default::default() };
+        let main = Layout::single(pane.clone());
+        let session = WorkspaceState { layout: Some(main.clone()), ..Default::default() };
+        let mut data = serde_json::to_value(&session).unwrap();
+        assert!(data.get("detached").is_none(), "old single-window representation");
+        let good = WindowLayout::detached(pane, None);
+        let mut split = good.clone();
+        split.layout.split_at(0, crate::layout::Dir::Down, PaneState::default()).unwrap();
+        data["detached"] = serde_json::json!([null, {"layout": null}, split, good]);
+        let restored = serde_json::from_value::<WorkspaceState>(data).unwrap();
+        assert_eq!(restored.layout(), Some(main));
+        assert_eq!(restored.detached, [good]);
+    }
 
     #[test]
     fn round_trip() {

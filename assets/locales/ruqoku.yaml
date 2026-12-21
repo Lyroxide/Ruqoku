@@ -196,7 +196,7 @@ format.indent_done.one: {en: "Indented {n} paragraph", ja: "{n}段落を字下�
 
 # Application
 app.name: {en: "Ruqoku", ja: "鏤刻"}
-app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.toml] | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.toml] | --version | --check-assets"}
+app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.toml]... | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.toml]... | --version | --check-assets"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
 app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
 about.version: {en: "Version {version}", ja: "バージョン {version}"}
@@ -238,6 +238,7 @@ start.recent: {en: "Recent projects", ja: "最近のプロジェクト"}
 start.none: {en: "No recent projects", ja: "最近開いたプロジェクトはありません"}
 start.new: {en: "New project", ja: "新規プロジェクト"}
 start.open: {en: "Open project", ja: "プロジェクトを開く"}
+open.window_failed: {en: "Could not open a new project window.", ja: "新しいプロジェクトウィンドウを開けませんでした。"}
 start.sample: {en: "Try the sample", ja: "サンプルを試す"}
 start.actions: {en: "Options for {title}", ja: "「{title}」の操作"}
 start.yesterday: {en: "Yesterday", ja: "昨日"}
@@ -257,6 +258,7 @@ new.error_failed: {en: "Could not create the project: {error}", ja: "プロジ�
 
 # Opening and closing
 open.not_a_project: {en: "This is not a Ruqoku project", ja: "鏤刻のプロジェクトではありません"}
+open.already_open: {en: "{title} is already open in another window.", ja: "『{title}』は別のウィンドウですでに開いています。"}
 open.newer: {en: "This project was saved by a newer version of Ruqoku ({version}) and cannot be opened by this one", ja: "このプロジェクトは新しいバージョンの鏤刻（{version}）で保存されているため、開けません"}
 open.locked: {en: "This project is already open in Ruqoku on {host} (process {pid}, since {time})", ja: "このプロジェクトは既に{host}の鏤刻で開かれています（プロセス{pid}、{time}から）"}
 open.locked_other: {en: "This project appears to be open on another computer, {host}, since {time}", ja: "このプロジェクトは別のコンピューター（{host}）で{time}から開かれているようです"}
@@ -275,6 +277,9 @@ load.repairs_saved: {en: "The repairs were saved", ja: "修復を保存しまし
 rescan.repaired: {en: "Some files changed outside Ruqoku need attention.", ja: "鏤刻の外で変更されたファイルに、確認が必要なものがあります。"}
 project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
+quit.project_prompt: {en: "{title}: {message}", ja: "『{title}』：{message}"}
+quit.pending_close: {en: "Waiting for {title} to finish closing before quitting.", ja: "『{title}』を閉じる処理が終わるまで、アプリの終了を待っています。"}
+quit.conflict_window: {en: "Resolve the file conflict in {title} before closing.", ja: "閉じる前に『{title}』でファイルの競合を解決してください。"}
 quit.save_copy: {en: "Save a copy…", ja: "コピーを保存…"}
 quit.discard: {en: "Close without saving", ja: "保存せずに閉じる"}
 backup.title: {en: "Backups for this project", ja: "このプロジェクトのバックアップ"}
@@ -329,7 +334,10 @@ pane.move: {en: "Move pane", ja: "ペインを移動"}
 pane.open_new: {en: "New pane", ja: "新しいペイン"}
 pane.open_here: {en: "Open here", ja: "ここで開く"}
 pane.full: {en: "Four-pane limit", ja: "最大4ペイン"}
-pane.full_split: {en: "There can be four panes at most. Close one to split again.", ja: "ペインは4つまでです。分割するには、どれかを閉じてください。"}
+pane.full_split: {en: "There can be four panes across all windows. Close one to add another.", ja: "ペインはすべてのウィンドウ合わせて4つまでです。追加するには、どれかを閉じてください。"}
+pane.window_failed: {en: "Could not open a new window. The pane is in the main window.", ja: "新しいウィンドウを開けなかったため、メインウィンドウにペインを表示しました。"}
+pane.cannot_move: {en: "Open an item in this pane before moving it to a new window.", ja: "新しいウィンドウに移すには、まずこのペインで項目を開いてください。"}
+pane.main_only: {en: "Return this pane to the main window to use this command.", ja: "このコマンドを使うには、ペインをメインウィンドウに戻してください。"}
 pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
@@ -825,7 +833,13 @@ cmd.rotate_image_left: {en: "Rotate image left", ja: "画像を左に回転"}
 cmd.rotate_image_right: {en: "Rotate image right", ja: "画像を右に回転"}
 cmd.split_right: {en: "Split pane right", ja: "ペインを右に分割"}
 cmd.close_pane: {en: "Close pane", ja: "ペインを閉じる"}
+cmd.move_pane_to_window: {en: "Move pane to new window", ja: "ペインを新しいウィンドウに移す"}
+cmd.return_pane_to_main: {en: "Return to main window", ja: "メインウィンドウに戻す"}
+cmd.bring_all_panes_back: {en: "Bring all panes back", ja: "すべてのペインをメインウィンドウに戻す"}
 cmd.split_down: {en: "Split pane down", ja: "ペインを下に分割"}
+cmd.save_layout: {en: "Save workspace layout…", ja: "画面レイアウトを保存…"}
+cmd.apply_layout: {en: "Apply workspace layout…", ja: "画面レイアウトを適用…"}
+cmd.delete_layout: {en: "Delete workspace layout…", ja: "画面レイアウトを削除…"}
 cmd.focus_pane_left: {en: "Focus pane to the left", ja: "左のペインへ移動"}
 cmd.focus_pane_right: {en: "Focus pane to the right", ja: "右のペインへ移動"}
 cmd.focus_pane_up: {en: "Focus pane above", ja: "上のペインへ移動"}
@@ -948,6 +962,15 @@ finder.nothing: {en: "No matches", ja: "見つかりません"}
 finder.name_folders: {en: "Choose the folder for the name page…", ja: "名前のページを作るフォルダを選択…"}
 finder.link_targets: {en: "Link to a document or to foreshadowing…", ja: "リンク先の文書や伏線を探す…"}
 finder.names: {en: "Type a reading or part of a name…", ja: "読みか名前の一部を入力…"}
+layout.name: {en: "Layout name", ja: "レイアウト名"}
+layout.filter: {en: "Filter layouts…", ja: "レイアウトを絞り込む…"}
+layout.none: {en: "No layouts saved in this project", ja: "このプロジェクトに保存されたレイアウトはありません"}
+layout.apply: {en: "Apply layout", ja: "レイアウトを適用"}
+layout.replace_confirm: {en: "Replace “{name}” with the current layout?", ja: "現在の画面レイアウトで「{name}」を上書きしますか？"}
+layout.delete_confirm: {en: "Delete the layout “{name}”?", ja: "レイアウト「{name}」を削除しますか？"}
+layout.saved: {en: "Saved layout “{name}”", ja: "レイアウト「{name}」を保存しました"}
+layout.deleted: {en: "Deleted layout “{name}”", ja: "レイアウト「{name}」を削除しました"}
+layout.unreadable: {en: "Could not read this project’s layouts. Check .ruqoku/data/layouts.json before reopening the project.", ja: "レイアウトを読み込めませんでした。.ruqoku/data/layouts.json を確認してプロジェクトを開き直してください。"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
 recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
 recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
@@ -1013,6 +1036,7 @@ names.none: {en: "This project has no names yet. Right-click the folder that hol
 tree.open_in: {en: "Open in", ja: "ペインで開く"}
 tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}
 tree.open_in_new_pane: {en: "New pane", ja: "新しいペイン"}
+tree.open_in_new_window: {en: "New window", ja: "新しいウィンドウ"}
 tree.pane_empty: {en: "empty", ja: "空"}
 tree.duplicate: {en: "Duplicate", ja: "複製"}
 tree.copy_title: {en: "{title} (copy)", ja: "{title}のコピー"}

@@ -195,6 +195,15 @@ const PROJECT_ITEMS: &[Entry] = &[
 ];
 
 const WINDOW_ITEMS: &[Entry] = &[
+    cmd("cmd.save_layout", || Box::new(SaveLayout)),
+    cmd("cmd.apply_layout", || Box::new(ApplyLayout)),
+    cmd("cmd.delete_layout", || Box::new(DeleteLayout)),
+    Entry::Separator,
+    cmd("cmd.move_pane_to_window", || Box::new(MovePaneToWindow)),
+    #[cfg(target_os = "macos")]
+    cmd("cmd.return_pane_to_main", || Box::new(ReturnPaneToMain)),
+    cmd("cmd.bring_all_panes_back", || Box::new(BringAllPanesBack)),
+    Entry::Separator,
     cmd("cmd.focus_pane_left", || Box::new(FocusPaneLeft)),
     cmd("cmd.focus_pane_right", || Box::new(FocusPaneRight)),
     cmd("cmd.focus_pane_up", || Box::new(FocusPaneUp)),
@@ -256,9 +265,12 @@ pub fn install(cx: &mut App) {
     cx.set_menus(build_native_menus(cx));
 }
 
-/// The projects the native Open Recent menu lists: those of the recent list
-/// whose folders existed when it was last set.
-struct RecentMenu(Vec<RecentProject>);
+/// All windows share the same list, including changes not yet on disk.
+/// The native menu only shows projects that still exist.
+pub(crate) struct RecentMenu {
+    all: RecentList,
+    shown: Vec<RecentProject>,
+}
 
 impl Global for RecentMenu {}
 
@@ -267,8 +279,27 @@ impl Global for RecentMenu {}
 /// so the other rebuilds don't touch the disk.
 pub fn set_recent(recent: &RecentList, cx: &mut App) {
     let shown = recent.projects.iter().filter(|p| RecentList::exists(p)).cloned().collect();
-    cx.set_global(RecentMenu(shown));
+    cx.set_global(RecentMenu { all: recent.clone(), shown });
     install(cx);
+}
+
+pub(crate) fn recent(cx: &App) -> RecentList {
+    cx.try_global::<RecentMenu>().map(|r| r.all.clone()).unwrap_or_default()
+}
+
+pub(crate) fn update_recent(cx: &mut App, change: impl FnOnce(&mut RecentList)) {
+    let mut list = recent(cx);
+    change(&mut list);
+    if cx.try_global::<RecentMenu>().is_some_and(|r| r.all == list) {
+        return;
+    }
+    if let Some(files) = cx.try_global::<crate::settings_page::AppFiles>() {
+        match list.bytes() {
+            Ok(bytes) => files.queue.write_now(&files.recent, ruqoku_core::save_queue::Folder::Create, bytes),
+            Err(error) => tracing::warn!(%error, "could not save recent projects"),
+        }
+    }
+    set_recent(&list, cx);
 }
 
 fn build_native_entries(entries: &[Entry], cx: &App) -> Vec<MenuItem> {
@@ -299,7 +330,7 @@ fn build_native_entries(entries: &[Entry], cx: &App) -> Vec<MenuItem> {
 }
 
 fn recent_native_items(cx: &App) -> Vec<MenuItem> {
-    let shown = cx.try_global::<RecentMenu>().map_or(&[][..], |r| &r.0);
+    let shown = cx.try_global::<RecentMenu>().map_or(&[][..], |r| &r.shown);
     let mut out: Vec<MenuItem> =
         shown.iter().map(|p| MenuItem::action(p.title.clone(), OpenRecentProject { path: p.path.clone() })).collect();
     if out.is_empty() {
@@ -594,7 +625,7 @@ mod popup {
                 }
                 Entry::Recent => {
                     menu = menu.submenu(lang.t("menu.open_recent"), window, cx, |mut sub, _, cx| {
-                        let recent = RecentList::load();
+                        let recent = super::recent(cx);
                         let mut count = 0;
                         for p in recent.projects {
                             if RecentList::exists(&p) {

@@ -21,7 +21,6 @@ use ruqoku_core::collections::CollectionKind;
 use ruqoku_core::i18n;
 use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
-use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::project::{
     DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, NewPdf, NewReference, Nudge, Outcome, Place, Project,
     StoreError, TemplateDefault, display_title,
@@ -55,6 +54,7 @@ pub enum TreeCommand {
 pub enum PaneTarget {
     Existing(usize),
     New,
+    NewWindow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +71,7 @@ pub enum TreeEvent {
     CreatedCollection(String),
 }
 
-pub type PaneList = Rc<dyn Fn(&App) -> Vec<String>>;
+pub type PaneList = Rc<dyn Fn(&App) -> (Vec<String>, bool)>;
 
 pub(crate) enum References {
     Images {
@@ -1673,13 +1673,40 @@ fn context_menu(
                     .on_click(emit(TreeEvent::Run(TreeCommand::DeletePermanently, targets.clone()))),
             );
     }
+    let (panes, can_add) = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
+    let menu = if !panes.is_empty() && targets.iter().any(|t| p.opens_in_pane(t)) {
+        let (tree3, ids3) = (tree.clone(), targets.clone());
+        let new_pane = lang.t("tree.open_in_new_pane");
+        let new_window = lang.t("tree.open_in_new_window");
+        let labels: Vec<String> = panes
+            .iter()
+            .enumerate()
+            .map(|(i, title)| lang.t_args("tree.open_in_pane", &[("n", &(i + 1).to_string()), ("title", title)]))
+            .collect();
+        menu.submenu(lang.t("tree.open_in"), window, cx, move |m, _, _| {
+            let open = |target: PaneTarget| {
+                let items = ids3.clone();
+                act(&tree3, move |_, _, cx| cx.emit(TreeEvent::OpenIn { items: items.clone(), target }))
+            };
+            let mut m = m;
+            for (i, label) in labels.iter().enumerate() {
+                m = m.item(PopupMenuItem::new(label.clone()).on_click(open(PaneTarget::Existing(i))));
+            }
+            m.separator()
+                .item(PopupMenuItem::new(new_pane.clone()).disabled(!can_add).on_click(open(PaneTarget::New)))
+                .item(PopupMenuItem::new(new_window.clone()).disabled(!can_add).on_click(open(PaneTarget::NewWindow)))
+        })
+        .separator()
+    } else {
+        menu
+    };
+    let p = project.read(cx).project();
     let one = targets.len() == 1;
     let root = targets.iter().any(|t| p.item(t).is_some_and(|i| i.kind == ItemKind::Root));
     let texts: Vec<ItemId> = targets.iter().filter(|t| p.is_document(t)).cloned().collect();
     let all_kind = |k: ItemKind| targets.iter().all(|t| p.item(t).is_some_and(|i| i.kind == k));
     let duplicate = p.duplicate_plan(&targets).err().map(|e| lang.t(e.key()));
     let merge = p.merge_plan(&targets).err().map(|e| lang.t(e.key()));
-    let opens = targets.iter().any(|t| p.opens_in_pane(t));
     // References have no manuscript text to read in a view or send off.
     let viewed: Vec<ItemId> = targets
         .iter()
@@ -1693,7 +1720,6 @@ fn context_menu(
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
     let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
     let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
-    let panes: Vec<String> = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
     let dir = p.item_path(id);
     let collectible: Vec<ItemId> = targets.iter().filter(|t| p.is_collectible(t)).cloned().collect();
     let manuals: Vec<(String, String, Option<gpui_kit::Hsla>)> = p
@@ -1878,29 +1904,6 @@ fn context_menu(
                 .disabled(!has_episodes)
                 .on_click(emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, targets.clone()))),
         );
-    }
-    if opens && !panes.is_empty() {
-        let (tree3, ids3) = (tree.clone(), targets.clone());
-        let new_pane = (panes.len() < MAX_PANES).then(|| lang.t("tree.open_in_new_pane"));
-        let labels: Vec<String> = panes
-            .iter()
-            .enumerate()
-            .map(|(i, title)| lang.t_args("tree.open_in_pane", &[("n", &(i + 1).to_string()), ("title", title)]))
-            .collect();
-        menu = menu.submenu(lang.t("tree.open_in"), window, cx, move |m, _, _| {
-            let open = |target: PaneTarget| {
-                let items = ids3.clone();
-                act(&tree3, move |_, _, cx| cx.emit(TreeEvent::OpenIn { items: items.clone(), target }))
-            };
-            let mut m = m;
-            for (i, label) in labels.iter().enumerate() {
-                m = m.item(PopupMenuItem::new(label.clone()).on_click(open(PaneTarget::Existing(i))));
-            }
-            if let Some(n) = &new_pane {
-                m = m.separator().item(PopupMenuItem::new(n.clone()).on_click(open(PaneTarget::New)));
-            }
-            m
-        });
     }
     if !viewed.is_empty() {
         menu = menu

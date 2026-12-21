@@ -49,7 +49,7 @@ The project settings are in the project's `project.toml` file. See [The project 
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Reopen last project on launch** | Opens the most recent project when Ruqoku starts, if its folder still exists. Off, Ruqoku starts on the start screen. | On |
+| **Reopen last project on launch** | Reopens only the most recently opened project, even if several were open. If the folder is missing or this is off, Ruqoku shows the start screen. | On |
 
 ### Snapshots
 
@@ -72,7 +72,7 @@ These settings apply to the open project on this computer. See [Saving and recov
 
 ### Discord Rich Presence
 
-Open a project to preview what others would see before you share it. These choices apply to every project on this computer.
+Open a project to preview what others would see before you share it. These choices apply to every project on this computer. With several projects open, Discord shows progress for the one you're working in, including when you use a separate pane.
 
 | Setting | What it does | Default |
 |---|---|---|
@@ -81,7 +81,7 @@ Open a project to preview what others would see before you share it. These choic
 
 Start the Discord desktop app and sign in. **Waiting for Discord** changes to **Shared with Discord** when Discord accepts the activity. If others can't see it, check your activity privacy settings in Discord. The browser version alone doesn't work.
 
-The bar moves as you write or delete text, not as time passes. Hover over the logo to see the percentage. A document or session target doesn't change the bar. Close the project or turn sharing off to clear the activity. See [Privacy](../privacy/) for what gets shared.
+The bar moves as you write or delete text, not as time passes. Hover over the logo to see the percentage. A document or session target doesn't change the bar. Close all projects or turn sharing off to clear the activity. See [Privacy](../privacy/) for what gets shared.
 
 ### About
 

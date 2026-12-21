@@ -492,6 +492,7 @@ impl State {
     }
 
     fn submit_op(&mut self, mut op: Operation) {
+        self.generation += 1;
         for (p, j) in &self.jobs {
             if op.touches(p) {
                 op.inherit_folder(p, j.folder);
@@ -963,6 +964,12 @@ impl SaveQueue {
     /// A counter that changes whenever the status may have changed.
     pub fn version(&self) -> u64 {
         self.shared.state().version
+    }
+
+    /// Identifies the last submitted write or file operation. Unlike
+    /// `version`, a background retry doesn't invalidate a user decision.
+    pub fn submission_generation(&self) -> u64 {
+        self.shared.state().generation
     }
 
     /// The current revision, only while nothing is pending or held.

@@ -47,6 +47,87 @@ fn reopen(p: &Project) -> Project {
 }
 
 #[test]
+fn named_layouts_are_independent_of_the_last_session() {
+    use crate::layout::{Dir, Layout};
+    use crate::workspace::{InspectorTab, PaneState, SavedLayout, SidebarTab, ViewKind, WindowLayout};
+
+    let (_dir, p) = new_project(Template::Blank);
+    assert!(p.load_layouts().unwrap().is_empty());
+    let mut layout = Layout::single(PaneState { zoom: 1.25, ..Default::default() });
+    let board = PaneState {
+        view: Some(ViewKind::Cards),
+        subject: vec![p.manifest().manuscript.clone()],
+        locked: true,
+        ..Default::default()
+    };
+    layout.split_at(0, Dir::Down, board).unwrap();
+    layout.set_ratio(&[], 0.7);
+    let saved = SavedLayout {
+        windows: vec![
+            WindowLayout { layout, active_pane: 1, bounds: None },
+            WindowLayout::detached(PaneState { zoom: 1.5, ..Default::default() }, None),
+        ],
+        tree_visible: false,
+        tree_width: 320.0,
+        sidebar: SidebarTab::Collections,
+        inspector_visible: true,
+        inspector_width: 345.0,
+        inspector_tab: InspectorTab::Comments,
+    };
+    let layouts = SavedLayouts::from([("推敲 / 2".into(), saved)]);
+    let session = WorkspaceState { layout: Some(Layout::single(PaneState::default())), ..Default::default() };
+    p.save_layouts(&layouts);
+    p.save_workspace_state(&session);
+    let p = reopen(&p);
+    assert_eq!(p.load_layouts().unwrap(), layouts);
+    assert_eq!(WorkspaceState::load(&p.workspace_path()), session);
+
+    let mut data = serde_json::to_value(&layouts).unwrap();
+    let windows = data["推敲 / 2"]["windows"].as_array_mut().unwrap();
+    windows.push(windows[0].clone());
+    fs::write(p.layouts_path(), serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(p.load_layouts().is_err(), "don't discard unsupported splits in a detached window");
+    let mut data = serde_json::to_value(&layouts).unwrap();
+    let windows = data["推敲 / 2"]["windows"].as_array_mut().unwrap();
+    windows.push(windows[1].clone());
+    windows.push(windows[1].clone());
+    assert!(serde_json::from_value::<SavedLayouts>(data).is_err(), "the pane limit is project-wide");
+    let mut data = serde_json::to_value(&layouts).unwrap();
+    data["推敲 / 2"]["windows"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<SavedLayouts>(data).is_err(), "a layout always has a main window");
+    let mut data = serde_json::to_value(&layouts).unwrap();
+    data["推敲 / 2"]["windows"][0]["layout"] = serde_json::Value::Null;
+    fs::write(p.layouts_path(), serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(p.load_layouts().is_err(), "an unreadable library isn't an empty one");
+}
+
+#[test]
+fn named_layouts_hold_the_first_write_after_an_external_change() {
+    for (initial, external) in [(None, Some("{ }")), (Some("{}"), Some("{  }")), (Some("{}"), None)] {
+        let (_dir, p) = new_project(Template::Blank);
+        let path = p.layouts_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if let Some(initial) = initial {
+            fs::write(&path, initial).unwrap();
+        }
+        let layouts = p.load_layouts().unwrap();
+        if let Some(external) = external {
+            fs::write(&path, external).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        p.save_layouts(&layouts);
+        flush(&p);
+        assert_eq!(p.queue().conflicts(), [path.clone()]);
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), external);
+        p.queue().keep_mine(&path);
+        flush(&p);
+        assert!(p.queue().conflicts().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+    }
+}
+
+#[test]
 fn template_labels_follow_the_ui_but_sheet_text_stays_japanese() {
     let (_dir, mut p) = new_project(Template::WebNovel);
     for (key, heading) in [("character", "プロフィール"), ("location", "概要"), ("beats", "導入")] {

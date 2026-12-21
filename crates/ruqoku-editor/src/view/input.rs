@@ -99,14 +99,16 @@ impl EditorView {
     /// frame, so the platform must place the input method's panel again.
     /// Windows places it only when told, or else leaves it where the
     /// composition began; macOS asks the editor for its place again.
-    pub(super) fn ime_anchor_moved(&mut self, origin: Point<Pixels>, focused: bool, cx: &App) -> bool {
+    pub(super) fn ime_anchor_moved(&mut self, origin: Point<Pixels>, scale: f32, focused: bool, cx: &App) -> bool {
         if !focused {
             self.ime_anchor = None;
             return false;
         }
         let h = self.sel.head;
         let caret = self.rect_for_pos(h.src, h.pos, self.layout_offset(h.src, h.pos), cx);
-        let anchor = (origin, caret, self.composing.as_ref().map(|c| c.comp.clone()));
+        // Crossing displays can change device coordinates without moving
+        // the caret by a single logical pixel.
+        let anchor = (scale, origin, caret, self.composing.as_ref().map(|c| c.comp.clone()));
         self.ime_anchor.replace(anchor.clone()) != Some(anchor)
     }
 }

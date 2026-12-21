@@ -1,13 +1,14 @@
+mod windows;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::WindowExt;
 use gpui_kit::{
-    App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowDecorations, WindowOptions, div, prelude::*,
-    px, size,
+    App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    PathPromptOptions, PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowBounds,
+    WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
 
 use ruqoku_core::i18n::Lang;
@@ -16,11 +17,10 @@ use ruqoku_core::lock::LockError;
 use ruqoku_core::project::backup::Schedule;
 use ruqoku_core::project::{LEGACY_MANIFEST, ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
-use ruqoku_core::save_queue::{Failure, SaveStatus};
+use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
-use ruqoku_core::workspace::{MIN_WINDOW, WorkspaceState};
-use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
+use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
@@ -33,27 +33,31 @@ use crate::start::{StartEvent, StartScreen};
 use crate::theme;
 use crate::widgets;
 use crate::workspace::{Workspace, WorkspaceEvent};
+pub(crate) use windows::refresh_active;
+use windows::{Approval, Launch, ProjectPath};
 
 enum Screen {
     Start(Entity<StartScreen>),
     Project(Entity<Workspace>),
 }
 
-type Then = Box<dyn FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>)>;
+enum Close {
+    Project,
+    Window,
+    Quit { send: async_channel::Sender<Approval>, checked: Option<ProjectRevision> },
+}
 
 enum ProjectTask {
-    Converting { then: Option<Then> },
-    Saving(Then),
-    BackingUp,
+    Converting { then: Option<Close> },
+    Saving(Close),
+    BackingUp(Close),
 }
 
 pub struct RuqokuApp {
     screen: Screen,
-    discord: crate::discord::Discord,
     settings: Option<Entity<SettingsPage>>,
     guide: Option<Entity<crate::guide::Guide>>,
     focus: FocusHandle,
-    discard_ok: bool,
     task: Option<ProjectTask>,
     placed: Option<PathBuf>,
     _subs: Vec<Subscription>,
@@ -73,25 +77,24 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
     menus::install(cx);
 }
 
-fn project_to_reopen(recent: &RecentList, cx: &App) -> Option<PathBuf> {
-    if !cx.global::<EditorConfig>().settings().reopen_last {
+fn project_to_reopen(recent: &RecentList, reopen_last: bool) -> Option<PathBuf> {
+    if !reopen_last {
         return None;
     }
     recent.projects.first().filter(|p| RecentList::exists(p)).map(|p| p.path.clone())
 }
 
 impl RuqokuApp {
-    fn new(reopen: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(reopen: Option<ProjectPath>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        windows::register(window, cx);
         let start = cx.new(StartScreen::new);
         let mut app = RuqokuApp {
             screen: Screen::Start(start.clone()),
-            discord: crate::discord::Discord::default(),
             settings: None,
             guide: None,
             focus: cx.focus_handle(),
-            discard_ok: false,
             task: None,
-            placed: reopen.as_deref().and_then(Project::resolve),
+            placed: reopen.as_ref().map(|p| p.root.clone()),
             _subs: Vec::new(),
             screen_subs: Vec::new(),
         };
@@ -99,11 +102,8 @@ impl RuqokuApp {
         app.sync_project(window, cx);
         app._subs.push(cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)));
         app._subs.push(cx.observe_global_in::<EditorConfig>(window, |app, window, cx| app.sync_project(window, cx)));
-        app._subs.push(cx.observe_global_in::<fonts_ui::SystemCatalogue>(window, |app, _, cx| {
-            app.flush_font_notices(cx);
-        }));
-        if let Some(p) = reopen {
-            app.open_path(&p, false, window, cx);
+        if let Some(path) = reopen {
+            app.open_here(path, false, window, cx);
         }
         app
     }
@@ -128,14 +128,10 @@ impl RuqokuApp {
 
     fn sync_project(&mut self, window: &mut Window, cx: &mut App) {
         let name = cx.t("app.name");
-        let (title, project) = match &self.screen {
-            Screen::Start(_) => (name, None),
-            Screen::Project(ws) => {
-                let ws = ws.read(cx);
-                (format!("{} — {name}", ws.title(cx)), Some(ws.project().clone()))
-            }
+        let title = match &self.screen {
+            Screen::Start(_) => name,
+            Screen::Project(ws) => format!("{} — {name}", ws.read(cx).title(cx)),
         };
-        self.discord.follow(project.as_ref(), cx);
         if window.window_title() != title {
             window.set_window_title(&title);
         }
@@ -149,7 +145,7 @@ impl RuqokuApp {
             window,
             |this: &mut Self, _, ev: &StartEvent, window, cx| match ev {
                 StartEvent::Created(p) => {
-                    this.open_path(p, false, window, cx);
+                    this.open_path(p, window, cx);
                     // Only the first open of a template selects its first
                     // page. Reopening a project must preserve empty panes.
                     if let Some(ws) = this.workspace() {
@@ -159,13 +155,15 @@ impl RuqokuApp {
                         }
                     }
                 }
-                StartEvent::Open(p) => this.open_path(p, false, window, cx),
+                StartEvent::Open(p) => this.open_path(p, window, cx),
                 StartEvent::OpenDialog => this.open_project(&OpenProject, window, cx),
             },
         ));
     }
 
-    fn watch_project(&mut self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
+    fn watch_project(&mut self, ws: &Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        windows::set_root(window, Some(root), cx);
+        refresh_active(cx);
         self.screen_subs.clear();
         self.screen_subs.push(cx.subscribe_in(
             ws,
@@ -175,12 +173,13 @@ impl RuqokuApp {
                 WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
                 WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
                 WorkspaceEvent::BackupDue => {
-                    if this.task.is_none() {
+                    if this.task.is_none() && !windows::quitting(cx) {
                         let model = ws.read(cx).project().clone();
                         model.update(cx, |p, cx| p.start_daily_backup(cx));
                     }
                 }
                 WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
+                WorkspaceEvent::Quit => this.quit(&Quit, window, cx),
             },
         ));
     }
@@ -193,117 +192,128 @@ impl RuqokuApp {
     }
 
     fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
+        if windows::quitting(cx) {
+            return;
+        }
         let prompt = Some(cx.t("start.open").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(p) = v.pop()
-            {
-                let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&p, false, window, cx));
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    for path in paths {
+                        app.open_path(&path, window, cx);
+                    }
+                });
             }
         })
         .detach();
     }
 
-    fn open_path(&mut self, path: &Path, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = cx.lang();
-        let Some(root) = Project::resolve(path) else {
-            self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx);
-            return;
-        };
-        if self.workspace().is_some() || matches!(self.task, Some(ProjectTask::Converting { .. })) {
-            if self.workspace().is_some_and(|ws| ws.read(cx).root(cx) == root) {
-                return;
-            }
-            self.flush_then(
-                move |app, window, cx| {
-                    app.show_start(window, cx);
-                    app.open_path(&root, force, window, cx);
-                },
-                window,
-                cx,
-            );
+    fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if windows::quitting(cx) {
             return;
         }
-        if root.join(LEGACY_MANIFEST).is_file() {
+        let Some(path) = Project::resolve(path).map(ProjectPath::new) else {
+            self.show_message(PromptLevel::Warning, cx.t("open.not_a_project"), None, window, cx);
+            return;
+        };
+        if windows::focus_existing(&path.root, cx) {
+            return;
+        }
+        if windows::occupied(window, cx) {
+            windows::launch(Launch::Project(path), cx);
+        } else {
+            self.open_here(path, false, window, cx);
+        }
+    }
+
+    fn open_here(&mut self, path: ProjectPath, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = cx.lang();
+        if path.folder.join(LEGACY_MANIFEST).is_file() {
+            windows::set_root(window, Some(path.root.clone()), cx);
             // Backing up and verifying a large project can take much longer
             // than an ordinary open. Keep the window responsive throughout.
             self.task = Some(ProjectTask::Converting { then: None });
             self.focus.focus(window, cx);
             cx.notify();
             let open = cx.background_spawn(async move {
-                let project = Project::open(&root, force, lang);
-                (root, project)
+                let project = Project::open(&path.folder, force, lang);
+                (path, project)
             });
             cx.spawn_in(window, async move |this, cx| {
-                let (root, project) = open.await;
+                let (path, project) = open.await;
                 let _ = this.update_in(cx, |app, window, cx| {
                     let Some(ProjectTask::Converting { then }) = app.task.take() else { return };
                     cx.notify();
-                    if let Some(then) = then {
+                    if matches!(then, Some(Close::Window)) {
                         drop(project);
-                        then(app, window, cx);
+                        app.finish_close(false, false, window, cx);
                     } else {
                         if project.is_err() {
                             app.restore_focus(window, cx);
                         }
-                        app.finish_open(root, project, window, cx);
+                        app.finish_open(path, project, window, cx);
+                        if let Some(then) = then
+                            && app.workspace().is_some()
+                        {
+                            app.flush_then(then, window, cx);
+                        }
                     }
                 });
             })
             .detach();
             return;
         }
-        let project = Project::open(&root, force, lang);
-        self.finish_open(root, project, window, cx);
+        let project = Project::open(&path.folder, force, lang);
+        self.finish_open(path, project, window, cx);
     }
 
     fn finish_open(
         &mut self,
-        root: PathBuf,
+        path: ProjectPath,
         project: Result<Project, OpenError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let lang = cx.lang();
+        if !matches!(project, Ok(_) | Err(OpenError::Locked(LockError::OtherHost(_)))) {
+            windows::set_root(window, None, cx);
+        }
         match project {
             Ok(project) => {
                 let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
-                if self.placed.take().as_ref() != Some(&root)
+                if self.placed.take().as_ref() != Some(&path.root)
                     && let Some(s) = ws.read(cx).window_state()
                 {
                     placement::restore_size(s, window, cx);
                 }
                 let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
-                let mut recent = RecentList::load();
-                recent.touch(&root, &title, chars);
-                menus::set_recent(&recent, cx);
-                cx.background_spawn(async move {
-                    let _ = recent.save();
-                })
-                .detach();
-                self.watch_project(&ws, window, cx);
+                menus::update_recent(cx, |recent| recent.touch(&path.folder, &title, chars));
+                self.watch_project(&ws, path.root, window, cx);
                 self.screen = Screen::Project(ws);
                 self.guide = None;
                 self.settings = None;
                 self.sync_project(window, cx);
-                self.flush_font_notices(cx);
                 cx.notify();
             }
             Err(OpenError::Locked(LockError::OtherHost(info))) => {
+                windows::set_root(window, Some(path.root.clone()), cx);
                 let msg = lang.t_args(
                     "open.locked_other",
                     &[("host", &info.host), ("time", &lang.format_timestamp(info.time))],
                 );
                 let detail = lang.t("open.locked_other_detail");
                 let confirmed = widgets::confirm(&msg, Some(&detail), "open.anyway", window, cx);
-                let root = root.clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    if confirmed.await {
-                        let _ = this
-                            .update_in(cx, |app: &mut RuqokuApp, window, cx| app.open_path(&root, true, window, cx));
-                    }
+                    let open = confirmed.await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        if open && !windows::quitting(cx) {
+                            app.open_here(path, true, window, cx);
+                        } else {
+                            windows::set_root(window, None, cx);
+                        }
+                    });
                 })
                 .detach();
             }
@@ -375,31 +385,68 @@ impl RuqokuApp {
         drop(window.prompt(level, &msg, detail.as_deref(), &[ok], cx));
     }
 
-    fn flush_then(
-        &mut self,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    fn window_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        self.show_message(PromptLevel::Critical, cx.t("open.window_failed"), None, window, cx);
+    }
+
+    // A compositor can refuse to raise a background window. Keep Quit
+    // decisions visible, even when requested from another book's pane.
+    fn close_prompt(
+        &self,
+        level: PromptLevel,
+        key: &'static str,
+        detail: &str,
+        buttons: &[PromptButton],
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        cx: &mut App,
+    ) -> impl Future<Output = Option<usize>> + use<> {
+        let mut message = cx.t(key);
+        let mut host = None;
+        if windows::quitting(cx) {
+            host = cx.active_window().filter(|h| *h != window.window_handle());
+            if let Some(ws) = self.workspace()
+                && (host.is_some() || windows::has_other_main(window, cx))
+            {
+                let title = ws.read(cx).title(cx);
+                message = cx.lang().t_args("quit.project_prompt", &[("title", &title), ("message", &message)]);
+            }
+        }
+        let ask = |w: &mut Window, cx: &mut App| w.prompt(level, &message, Some(detail), buttons, cx);
+        let rx = host.and_then(|h| h.update(cx, |_, w, cx| ask(w, cx)).ok()).unwrap_or_else(|| {
+            window.activate_window();
+            ask(window, cx)
+        });
+        async move { rx.await.ok() }
+    }
+
+    fn pending_close(&mut self) -> Option<&mut Close> {
+        match self.task.as_mut()? {
+            ProjectTask::Converting { then } => then.as_mut(),
+            ProjectTask::Saving(then) | ProjectTask::BackingUp(then) => Some(then),
+        }
+    }
+
+    fn flush_then(&mut self, then: Close, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ProjectTask::Converting { then: next }) = &mut self.task {
-            *next = Some(Box::new(then));
+            if next.is_none() {
+                *next = Some(then);
+            }
             return;
         }
-        let Some(ws) = self.workspace().cloned() else { return then(self, window, cx) };
         if self.task.is_some() {
             return;
         }
         if let Some(page) = self.settings.clone() {
             page.update(cx, |p, cx| p.commit_pending(window, cx));
         }
-        if self.discard_ok {
-            return then(self, window, cx);
-        }
-        self.task = Some(ProjectTask::Saving(Box::new(then)));
+        let Some(ws) = self.workspace().cloned() else { return self.approve(then, false, window, cx) };
+        self.task = Some(ProjectTask::Saving(then));
         let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
+        let generation = ws.read(cx).queue(cx).submission_generation();
         cx.spawn_in(window, async move |this, cx| {
             let r = flush.await;
-            let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| app.flushed(&ws, r, window, cx));
+            let _ = this.update_in(cx, |app, window, cx| app.flushed(&ws, generation, r, window, cx));
         })
         .detach();
     }
@@ -407,32 +454,47 @@ impl RuqokuApp {
     fn flushed(
         &mut self,
         ws: &Entity<Workspace>,
+        generation: u64,
         r: Result<(), Vec<Failure>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ProjectTask::Saving(then)) = self.task.take() else { return };
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
+        let queue = ws.read(cx).queue(cx);
+        // A failed write can mask a separate conflict in the status bar.
+        // Discarding the failed write must never discard that conflict.
+        if let Some(path) = queue.conflicts().into_iter().next() {
+            windows::activate(window, &ws.read(cx).title(cx), "quit.conflict_window", cx);
+            self.guide = None;
+            self.settings = None;
+            let notices = ws.update(cx, |w, cx| {
+                w.open_compare(path, window, cx);
+                w.notices().clone()
+            });
+            notices.update(cx, |n, cx| n.error(cx.t("save.conflict"), cx));
+            cx.notify();
+            return;
+        }
         match r {
-            Ok(()) => match ws.read(cx).queue(cx).status() {
-                SaveStatus::Saved => self.backup_then(ws, then, window, cx),
-                SaveStatus::Conflict(path) => {
-                    self.guide = None;
-                    self.settings = None;
-                    let notices = ws.update(cx, |w, cx| {
-                        w.open_compare(path, window, cx);
-                        w.notices().clone()
-                    });
-                    notices.update(cx, |n, cx| n.error(cx.t("save.conflict"), cx));
-                    cx.notify();
-                }
-                _ => self.flush_then(then, window, cx),
-            },
-            Err(failures) => self.ask_failing(ws, &failures, then, window, cx),
+            Ok(()) if queue.status() == SaveStatus::Saved => self.backup_then(ws, then, window, cx),
+            Err(failures) if queue.submission_generation() == generation => {
+                self.ask_failing(ws, &failures, then, window, cx);
+            }
+            _ => self.flush_then(then, window, cx),
         }
     }
 
-    fn backup_then(&mut self, ws: &Entity<Workspace>, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+    fn backup_then(&mut self, ws: &Entity<Workspace>, then: Close, window: &mut Window, cx: &mut Context<Self>) {
+        let queue = ws.read(cx).queue(cx);
+        let revision = queue.saved_revision();
+        // A late resize needs another session flush, not a second archive
+        // of the same project or a second decision to skip its backup.
+        if let Close::Quit { checked: Some(checked), .. } = &then
+            && revision == Some(*checked)
+        {
+            return self.approve(then, false, window, cx);
+        }
         let model = ws.read(cx).project().read(cx);
         let source = &model.backups;
         let settings = &cx.global::<EditorConfig>().settings().backups;
@@ -441,13 +503,11 @@ impl RuqokuApp {
             Schedule::OnClose => true,
             Schedule::Daily => model.daily_due(true, cx).is_some(),
         }) else {
-            return then(self, window, cx);
+            return self.approve(then, false, window, cx);
         };
         let (source, config) = (source.clone(), config.clone());
         let folder = source.directory(&config.folder);
-        let queue = ws.read(cx).queue(cx);
-        let revision = queue.saved_revision();
-        self.task = Some(ProjectTask::BackingUp);
+        self.task = Some(ProjectTask::BackingUp(then));
         self.focus.focus(window, cx);
         cx.notify();
         let work = cx.background_spawn(async move { source.write(&config) });
@@ -456,37 +516,49 @@ impl RuqokuApp {
             let decision = match work.await {
                 Ok(saved) => {
                     if let Some(error) = saved.cleanup_error {
-                        let Ok(rx) = this.update_in(cx, |_, window, cx| {
+                        let Ok(rx) = this.update_in(cx, |app, window, cx| {
                             let detail = format!("{}\n{error}", folder.display());
                             let ok = PromptButton::ok(cx.t("common.ok"));
-                            window.prompt(PromptLevel::Warning, &cx.t("backup.cleanup"), Some(&detail), &[ok], cx)
-                        }) else { return };
+                            app.close_prompt(PromptLevel::Warning, "backup.cleanup", &detail, &[ok], window, cx)
+                        }) else {
+                            return;
+                        };
                         let _ = rx.await;
                     }
                     Decision::Close
                 }
                 Err(error) => {
-                    let Ok(rx) = this.update_in(cx, |_, window, cx| {
+                    let Ok(rx) = this.update_in(cx, |app, window, cx| {
                         let detail = format!("{}\n{}", folder.display(), error.message(cx.lang()));
                         let buttons = [
                             PromptButton::new(cx.t("backup.retry")),
                             PromptButton::new(cx.t("backup.skip")),
                             PromptButton::cancel(cx.t("common.cancel")),
                         ];
-                        window.prompt(PromptLevel::Warning, &cx.t("backup.failed"), Some(&detail), &buttons, cx)
-                    }) else { return };
+                        app.close_prompt(PromptLevel::Warning, "backup.failed", &detail, &buttons, window, cx)
+                    }) else {
+                        return;
+                    };
                     match rx.await {
-                        Ok(0) => Decision::Retry,
-                        Ok(1) => Decision::Close,
+                        Some(0) => Decision::Retry,
+                        Some(1) => Decision::Close,
                         _ => Decision::Cancel,
                     }
                 }
             };
             let _ = this.update_in(cx, |app, window, cx| {
-                app.task = None;
+                let Some(ProjectTask::BackingUp(then)) = app.task.take() else { return };
                 cx.notify();
+                // The main window was busy, but an editor on another screen
+                // could still have started a composition during the backup.
+                if let Some(ws) = app.workspace() {
+                    ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
+                }
                 match decision {
-                    Decision::Close if revision.is_some() && queue.saved_revision() == revision => then(app, window, cx),
+                    Decision::Close if revision.is_some() && queue.saved_revision() == revision => {
+                        app.restore_focus(window, cx);
+                        app.approve(then, false, window, cx);
+                    }
                     Decision::Close | Decision::Retry => app.flush_then(then, window, cx),
                     Decision::Cancel => app.restore_focus(window, cx),
                 }
@@ -499,12 +571,11 @@ impl RuqokuApp {
         &mut self,
         ws: &Entity<Workspace>,
         failures: &[Failure],
-        then: Then,
+        then: Close,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let lang = cx.lang();
-        let msg = lang.t("quit.failing");
         let detail = failures
             .iter()
             .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
@@ -515,33 +586,80 @@ impl RuqokuApp {
             PromptButton::new(lang.t("quit.discard")),
             PromptButton::cancel(lang.t("common.cancel")),
         ];
-        let rx = window.prompt(PromptLevel::Critical, &msg, Some(&detail), &answers, cx);
+        let rx = self.close_prompt(PromptLevel::Critical, "quit.failing", &detail, &answers, window, cx);
+        // The prompt is modal in just one window. Keep the decision
+        // pending in the project that owns the failed write.
+        self.task = Some(ProjectTask::Saving(then));
         let ws = ws.clone();
-        cx.spawn_in(window, async move |this, cx| match rx.await {
-            Ok(0) => {
-                let _ = ws.update_in(cx, |w, window, cx| w.save_copy_elsewhere(window, cx));
-            }
-            Ok(1) => {
-                let _ = this.update_in(cx, |app: &mut RuqokuApp, window, cx| {
-                    ws.read(cx).queue(cx).discard_failing();
-                    app.discard_ok = true;
-                    then(app, window, cx);
-                });
-            }
-            _ => {}
+        let queue = ws.read(cx).queue(cx);
+        let generation = queue.submission_generation();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = rx.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                let Some(ProjectTask::Saving(then)) = app.task.take() else { return };
+                match answer {
+                    Some(0) => ws.update(cx, |w, cx| w.save_copy_elsewhere(window, cx)),
+                    Some(1) => {
+                        // A newer edit in another window wasn't part of
+                        // the warning, even if it was to the same file.
+                        ws.update(cx, |w, cx| w.commit_compositions(window, cx));
+                        if queue.submission_generation() == generation && queue.conflicts().is_empty() {
+                            app.approve(then, true, window, cx);
+                        } else {
+                            app.flush_then(then, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
         })
         .detach();
     }
 
-    fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspace().cloned() {
-            let (root, title, chars) = ws.update(cx, |w, cx| (w.root(cx), w.title(cx), w.manuscript_chars(cx)));
-            let mut recent = RecentList::load();
-            recent.update_count(&root, &title, chars);
-            let _ = recent.save();
-            menus::set_recent(&recent, cx);
+    fn approve(&mut self, then: Close, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match then {
+            Close::Quit { send, .. } => {
+                let queue = self.workspace().map(|ws| ws.read(cx).queue(cx));
+                let generation = queue.as_ref().map_or(0, |q| q.submission_generation());
+                let checked = if discard { None } else { queue.and_then(|q| q.saved_revision()) };
+                let _ = send.try_send(Approval { generation, discard, checked });
+            }
+            Close::Project => self.finish_close(!windows::has_other_main(window, cx), discard, window, cx),
+            Close::Window => self.finish_close(false, discard, window, cx),
         }
-        self.discard_ok = false;
+    }
+
+    fn still_ready(&self, approval: Approval, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(page) = &self.settings {
+            page.update(cx, |p, cx| p.commit_pending(window, cx));
+        }
+        let Some(ws) = self.workspace() else { return true };
+        ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
+        if ws.read(cx).has_deferred_writes() {
+            return false;
+        }
+        let queue = ws.read(cx).queue(cx);
+        queue.submission_generation() == approval.generation
+            && if approval.discard { queue.conflicts().is_empty() } else { queue.status() == SaveStatus::Saved }
+    }
+
+    fn finish_close(&mut self, show_start: bool, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspace().cloned() {
+            let (root, title, chars) = ws.update(cx, |w, cx| {
+                if discard {
+                    w.queue(cx).discard_failing();
+                }
+                w.close_detached(cx);
+                (w.root(cx), w.title(cx), w.manuscript_chars(cx))
+            });
+            menus::update_recent(cx, |recent| recent.update_count(&root, &title, chars));
+        }
+        if !show_start {
+            window.remove_window();
+            return;
+        }
+        windows::set_root(window, None, cx);
+        refresh_active(cx);
         let start = cx.new(StartScreen::new);
         self.watch_start(&start, window, cx);
         self.screen = Screen::Start(start);
@@ -552,13 +670,13 @@ impl RuqokuApp {
     }
 
     fn close_project(&mut self, _: &CloseProject, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace().is_some() {
-            self.flush_then(|app, window, cx| app.show_start(window, cx), window, cx);
+        if self.workspace().is_some() && !windows::quitting(cx) {
+            self.flush_then(Close::Project, window, cx);
         }
     }
 
-    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_then(|_, _, cx| cx.quit(), window, cx);
+    fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        windows::quit(cx);
     }
 
     /// The title bar's close button: the same as the compositor's close
@@ -572,26 +690,34 @@ impl RuqokuApp {
     /// Window close request: refused until the writes are flushed, after
     /// which the window closes itself.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.task.is_none() && (self.workspace().is_none() || self.discard_ok) {
+        if windows::quitting(cx) {
+            return false;
+        }
+        if self.task.is_none() && self.workspace().is_none() {
             return true;
         }
-        self.flush_then(|_, window, _| window.remove_window(), window, cx);
+        self.flush_then(Close::Window, window, cx);
         false
     }
 
     fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_then(
-            |app, window, cx| {
-                if app.workspace().is_some() || app.settings.is_some() || app.guide.is_some() {
-                    app.show_start(window, cx);
-                }
-                if let Screen::Start(s) = &app.screen {
-                    s.update(cx, |s, cx| s.show_new_form(window, cx));
-                }
-            },
-            window,
-            cx,
-        );
+        if windows::quitting(cx) {
+            return;
+        }
+        if windows::occupied(window, cx) {
+            windows::launch(Launch::New, cx);
+        } else {
+            self.show_new_form(window, cx);
+        }
+    }
+
+    fn show_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide = None;
+        self.settings = None;
+        if let Screen::Start(s) = &self.screen {
+            s.update(cx, |s, cx| s.show_new_form(window, cx));
+        }
+        cx.notify();
     }
 
     fn open_settings_at(&mut self, category: Option<Category>, window: &mut Window, cx: &mut Context<Self>) {
@@ -625,6 +751,13 @@ impl RuqokuApp {
                     theme::apply(Some(window), cx);
                     menus::install(cx);
                     cx.notify();
+                }
+                SettingsEvent::ProjectRenamed => {
+                    this.sync_project(window, cx);
+                    if let Some(ws) = this.workspace() {
+                        let (root, title) = (ws.read(cx).root(cx), ws.read(cx).title(cx));
+                        menus::update_recent(cx, |recent| recent.update_count(&root, &title, None));
+                    }
                 }
                 SettingsEvent::Notice(msg, is_error) => {
                     if let Some(ws) = this.workspace().cloned() {
@@ -666,7 +799,7 @@ impl RuqokuApp {
     }
 
     fn open_recent(&mut self, a: &OpenRecentProject, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path(&a.path, false, window, cx);
+        self.open_path(&a.path, window, cx);
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -719,7 +852,7 @@ impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = match self.task {
             Some(ProjectTask::Converting { .. }) => Some("open.converting"),
-            Some(ProjectTask::BackingUp) => Some("backup.working"),
+            Some(ProjectTask::BackingUp(_)) => Some("backup.working"),
             _ => None,
         };
         if let Some(message) = progress {
@@ -893,16 +1026,13 @@ fn register_interface_cjk(cx: &mut App) {
     }
 }
 
-fn install_keymap(cx: &mut App) {
+fn load_keymap(platform: ruqoku_core::keymap::Platform) -> Keymap {
     let (overrides, unreadable) = Overrides::load();
-    let mut resolved = Keymap::new(keymap::platform(cx), &overrides);
+    let mut resolved = Keymap::new(platform, &overrides);
     if let Some(p) = unreadable {
         resolved.report(p);
     }
-    keymap::install(resolved, cx);
-    for p in cx.global::<ActiveKeymap>().keymap().problems() {
-        tracing::warn!(problem = %p, "a key binding was not applied");
-    }
+    resolved
 }
 
 gpui_kit::assets::icon_assets!(
@@ -1051,13 +1181,28 @@ fn local_file_url(s: &str) -> Option<PathBuf> {
     url.to_file_path().ok()
 }
 
-pub fn run(project: Option<PathBuf>) {
+pub(crate) fn window_options(bounds: WindowBounds, min: (f32, f32)) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(min.0), px(min.1))),
+        app_id: Some("ruqoku".into()),
+        // A tiling compositor can grant a server frame and draw nothing,
+        // leaving the title bar without buttons. Draw our own on Linux.
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+        ..gpui_kit::component::TitleBar::window_options()
+    }
+}
+
+pub fn run(projects: impl IntoIterator<Item = PathBuf>) {
     let app = gpui_kit::application().with_assets(AppAssets);
     // Finder can send the document before the window exists, or to an
     // already running app. Use the same lock and save path as File > Open.
     let (send, opens) = async_channel::unbounded();
+    for path in projects {
+        let _ = send.try_send(path);
+    }
     app.on_open_urls(move |urls| {
-        if let Some(path) = urls.iter().find_map(|s| local_file_url(s)) {
+        for path in urls.iter().filter_map(|s| local_file_url(s)) {
             let _ = send.try_send(path);
         }
     });
@@ -1103,88 +1248,39 @@ pub fn run(project: Option<PathBuf>) {
         })
         .detach();
         register_interface_cjk(cx);
-        install_keymap(cx);
-        let recent = RecentList::load();
-        menus::set_recent(&recent, cx);
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);
         crate::motion::follow_system(cx);
-        let reopen = project.or_else(|| opens.try_recv().ok()).or_else(|| project_to_reopen(&recent, cx));
-        let saved = reopen
-            .as_deref()
-            .and_then(Project::resolve)
-            .and_then(|root| WorkspaceState::load(&WorkspaceState::path_in(&root)).window);
-        let options = WindowOptions {
-            window_bounds: Some(placement::opening_bounds(saved, cx)),
-            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
-            app_id: Some("ruqoku".into()),
-            // The window draws its own frame and buttons on Linux. Asked for
-            // the compositor's instead, a tiling one such as Hyprland grants
-            // that and draws nothing, and GPUI Kit's title bar then draws no
-            // buttons either.
-            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
-            ..gpui_kit::component::TitleBar::window_options()
-        };
-        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| RuqokuApp::new(reopen, window, cx));
-            let v = view.clone();
-            window.on_window_should_close(cx, move |window, cx| v.update(cx, |app, cx| app.should_close(window, cx)));
-            view
-        });
+        let platform = keymap::platform(cx);
+        let reopen_last = opens.is_empty() && cx.global::<EditorConfig>().settings().reopen_last;
+        windows::install(cx);
         cx.spawn(async move |cx| {
-            match opening.await {
-                Ok((handle, view)) => {
-                    let _ = handle.update(cx, |_, window, _| {
-                        tracing::info!(decorations = ?window.window_decorations(), "window opened");
-                    });
-                    // A modal lives outside the app's focus subtree. Quitting
-                    // from it must still resolve conflicts and flush edits.
-                    let weak = view.downgrade();
-                    let closing = weak.clone();
-                    cx.update(|cx| {
-                        cx.on_action(move |_: &Quit, cx| {
-                            let weak = weak.clone();
-                            cx.defer(move |cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    window.close_all_dialogs(cx);
-                                    let _ = weak.update(cx, |app, cx| app.quit(&Quit, window, cx));
-                                });
-                            });
-                        });
-                        // The title bar's close button sends its action from
-                        // the focus, which can be outside the app's subtree
-                        // too, so it must still close the window from there.
-                        cx.on_action(move |_: &CloseWindow, cx| {
-                            let closing = closing.clone();
-                            cx.defer(move |cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    window.close_all_dialogs(cx);
-                                    let _ = closing.update(cx, |app, cx| app.close_window(&CloseWindow, window, cx));
-                                });
-                            });
-                        });
-                    });
-                    while let Ok(path) = opens.recv().await {
-                        let opened = handle.update(cx, |_, window, cx| {
-                            window.activate_window();
-                            view.update(cx, |app, cx| app.open_path(&path, false, window, cx));
-                        });
-                        if opened.is_err() {
-                            break;
-                        }
-                    }
+            // Let the platform process startup events, including the input
+            // method connection, before restored editors request focus.
+            let (keys, recent, reopen) = cx
+                .background_spawn(async move {
+                    let keys = load_keymap(platform);
+                    let recent = RecentList::load();
+                    let reopen = project_to_reopen(&recent, reopen_last);
+                    (keys, recent, reopen)
+                })
+                .await;
+            cx.update(|cx| {
+                keymap::install(keys, cx);
+                for p in cx.global::<ActiveKeymap>().keymap().problems() {
+                    tracing::warn!(problem = %p, "a key binding was not applied");
                 }
-                Err(e) => {
-                    tracing::error!(error = %e, "could not open the window");
-                    cx.update(|cx| cx.quit());
+                menus::set_recent(&recent, cx);
+                match opens.try_recv().ok().or(reopen) {
+                    Some(path) => windows::open_external(path, cx),
+                    None => windows::launch(Launch::Start, cx),
                 }
-            }
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
+            });
+            // Opening a file is an application request, even after the
+            // original window has been closed.
+            while let Ok(path) = opens.recv().await {
+                cx.update(|cx| windows::open_external(path, cx));
             }
         })
         .detach();
@@ -1196,6 +1292,7 @@ pub fn run(project: Option<PathBuf>) {
 mod tests {
     use super::*;
     use gpui_kit::assets::IconName;
+    use ruqoku_core::workspace::WorkspaceState;
 
     #[test]
     fn desktop_open_only_accepts_local_files_and_decodes_the_name() {
@@ -1339,7 +1436,7 @@ mod tests {
         let window = cx.open_window(size(px(1000.), px(800.)), move |window, cx| {
             let mut app = RuqokuApp::new(None, window, cx);
             let ws = cx.new(|cx| Workspace::new(project, window, cx));
-            app.watch_project(&ws, window, cx);
+            app.watch_project(&ws, root.canonicalize().unwrap(), window, cx);
             app.screen = Screen::Project(ws);
             app
         });
@@ -1374,23 +1471,113 @@ trash = "trash"
         let window = cx.open_window(size(px(1000.), px(800.)), |w, cx| RuqokuApp::new(None, w, cx));
         window
             .update(cx, |app, w, cx| {
-                app.open_path(&legacy, false, w, cx);
+                app.open_path(&legacy, w, cx);
                 assert!(matches!(app.task, Some(ProjectTask::Converting { then: None })));
+                app.open_path(root, w, cx);
                 assert!(!app.should_close(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
         assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert!(cx.update(|cx| cx.windows().is_empty()), "the duplicate open did not start another conversion");
         assert!(root.join(".ruqoku/before-conversion.zip").is_file());
         assert!(root.join(ruqoku_core::project::MANIFEST).is_file());
         assert!(!legacy.exists());
         assert!(Project::open(root, false, Lang::En).is_ok(), "the worker released the project lock");
     }
 
+    fn detached_editor(
+        main: gpui_kit::WindowHandle<RuqokuApp>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (gpui_kit::AnyWindowHandle, Entity<crate::pane::Pane>) {
+        use crate::tree::{PaneTarget, TreeEvent};
+        use ruqoku_core::project::{ItemKind, Place};
+
+        let ws = main.update(cx, |app, _, _| app.workspace().unwrap().clone()).unwrap();
+        let (tree, project) = ws.read_with(cx, |ws, _| (ws.tree().clone(), ws.project().clone()));
+        let id = project.update(cx, |m, cx| {
+            let parent = m.project().manifest().manuscript.clone();
+            m.command(cx, |p| p.create_item(ItemKind::Text, "A", Place::LastIn(parent)).unwrap())
+        });
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenIn { items: vec![id], target: PaneTarget::NewWindow }));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| ws.detached_panes(cx).pop().unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn detached_quit_waits_for_saves_and_cancel_keeps_both_windows_usable(cx: &mut gpui_kit::TestAppContext) {
+        use ruqoku_core::save_queue::Folder;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (main, _) = backup_window(&temp, Schedule::Off, cx);
+        let (child, pane) = detached_editor(main, cx);
+        let (queue, root) = main.update(cx, |app, _, cx| {
+            let ws = app.workspace().unwrap().read(cx);
+            (ws.queue(cx), ws.root(cx))
+        }).unwrap();
+        let path = root.join(".ruqoku/absent/pending");
+        queue.write_now(&path, Folder::Existing, b"edited".to_vec());
+        child.update(cx, |_, w, cx| {
+            w.activate_window();
+            w.draw(cx).clear(cx);
+            w.dispatch_action(Box::new(Quit), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        child.update(cx, |_, w, cx| w.dispatch_action(Box::new(Quit), cx)).unwrap();
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "one decision covers both quit requests");
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        assert!(main.update(cx, |app, _, _| app.workspace().is_some()).unwrap());
+        child.update(cx, |_, w, cx| w.dispatch_action(Box::new(Find), cx)).unwrap();
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |p, _| p.find_open()));
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        main.update(cx, |app, w, cx| assert!(!app.should_close(w, cx))).unwrap();
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "save status after retry: {:?}", queue.status());
+        assert_eq!(std::fs::read(path).unwrap(), b"edited");
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn detached_edit_after_a_failure_is_not_discarded_by_the_old_prompt(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::EntityInputHandler;
+        use ruqoku_core::save_queue::Folder;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (main, _) = backup_window(&temp, Schedule::Off, cx);
+        let (child, pane) = detached_editor(main, cx);
+        let editor = pane.read_with(cx, |p, _| p.editor().unwrap().clone());
+        let path = main.update(cx, |app, w, cx| {
+            let ws = app.workspace().unwrap().read(cx);
+            let failed = ws.root(cx).join(".ruqoku/absent/pending");
+            ws.queue(cx).write_now(&failed, Folder::Existing, b"failed".to_vec());
+            let path = ws.project().read(cx).project().text_path(pane.read(cx).item().unwrap());
+            assert!(!app.should_close(w, cx));
+            path
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        child.update(cx, |_, w, cx| {
+            editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "雪", None, w, cx));
+        }).unwrap();
+        cx.simulate_prompt_answer("Close without saving");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(path).unwrap().trim(), "雪");
+        assert!(cx.has_pending_prompt(), "the original failure still needs a decision");
+        cx.simulate_prompt_answer("Close without saving");
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+    }
+
     #[gpui_kit::test]
     fn failed_backup_can_cancel_then_retry_close_once(cx: &mut gpui_kit::TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let (window, dir) = backup_window(&temp, Schedule::OnClose, cx);
+        let (child, _) = detached_editor(window, cx);
         let close = |cx: &mut gpui_kit::TestAppContext| {
             window.update(cx, |app, w, cx| {
                 assert!(!app.should_close(w, cx));
@@ -1403,11 +1590,13 @@ trash = "trash"
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert!(window.update(cx, |app, _, _| app.workspace().is_some()).unwrap());
+        assert!(child.update(cx, |_, _, _| ()).is_ok());
         close(cx);
         std::fs::create_dir(dir.parent().unwrap()).unwrap();
         cx.simulate_prompt_answer("Retry");
         cx.run_until_parked();
         assert!(window.update(cx, |_, _, _| ()).is_err());
+        assert!(child.update(cx, |_, _, _| ()).is_err());
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
     }
 

@@ -51,7 +51,7 @@ When you turn sharing on, Ruqoku passes an activity to the Discord desktop app o
 
 - The activity includes the manuscript character count, its target if set, and the public address of the Ruqoku logo on GitHub. Discord fetches the logo. Ruqoku never uploads the cover from Collections.
 - The project title is included only if you also turn on **Include the project title**. Ruqoku doesn't share your text, document titles, notes, file paths or author name.
-- Ruqoku updates the activity as the count changes. Closing the project, quitting Ruqoku or switching sharing off clears it.
+- Ruqoku shares one project at a time. Switching to another project's main window or separate pane switches the shared progress to that project. Closing all projects, quitting Ruqoku or switching sharing off clears it.
 
 ## Links that open in your browser
 

@@ -161,13 +161,7 @@ pub(crate) fn paste_passage(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SidebarTab {
-    #[default]
-    Tree,
-    Collections,
-    Search,
-}
+pub use ruqoku_core::workspace::SidebarTab;
 
 /// What of an item the fields look in ([`TextSource::new`]), with an open
 /// document as it is now.

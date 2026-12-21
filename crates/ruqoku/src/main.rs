@@ -80,9 +80,9 @@ fn main() -> ExitCode {
         Some(s) if cfg!(target_os = "macos") && s.starts_with("-psn_") => None,
         _ => arg,
     };
-    let project = path.map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
+    let projects = path.into_iter().chain(args).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
     init_logging();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
-    ruqoku_ui::run(project);
+    ruqoku_ui::run(projects);
     ExitCode::SUCCESS
 }

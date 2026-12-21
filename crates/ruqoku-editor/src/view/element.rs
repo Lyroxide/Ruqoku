@@ -210,8 +210,13 @@ impl Element for EditorElement {
         let (f, hitbox) = state;
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
-        let focused = focus.is_focused(window);
-        if self.view.update(cx, |v, cx| v.ime_anchor_moved(bounds.origin, focused, cx)) {
+        // Each window keeps its own focused editor. A candidate panel can
+        // take activation while the editor still owns the preedit.
+        let focused = focus.is_focused(window)
+            && (window.is_window_active()
+                || (self.view.read(cx).is_composing()
+                    && cx.active_window().is_none_or(|active| active == window.window_handle())));
+        if self.view.update(cx, |v, cx| v.ime_anchor_moved(bounds.origin, window.scale_factor(), focused, cx)) {
             window.invalidate_character_coordinates();
         }
         window.set_cursor_style(

@@ -791,6 +791,34 @@ pub fn title_bar_centered(
         .child(div().flex_none().h_full().flex().items_center().pl(px(insets.start_pad)).child(start))
         .child(end_group)
         .child(middle_layer);
+    framed_bar(row)
+}
+
+pub(crate) fn pane_window_bar(
+    title: String,
+    status: impl IntoElement,
+    window: &Window,
+    cx: &App,
+) -> gpui_kit::component::TitleBar {
+    let back = bar_icon("return-pane")
+        .on_click(|_, w, cx| w.dispatch_action(Box::new(crate::actions::ReturnPaneToMain), cx))
+        .icon_key_tip(Glyph::PanelLeftClose, cx.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx);
+    let row = div()
+        .flex_1()
+        .w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(px(title_bar_insets(window).start_pad))
+        .child(back)
+        .child(strong(div().ui_body().flex_1().min_w_0().truncate().child(title)))
+        .child(div().ui_small().max_w(relative(0.4)).min_w_0().pr_2().child(status))
+        .when(cfg!(target_os = "linux"), |d| d.child(WindowControls));
+    framed_bar(row)
+}
+
+fn framed_bar(row: Div) -> gpui_kit::component::TitleBar {
     let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl_0();
     if cfg!(target_os = "linux") {
         bar.window_controls(false).child(row)

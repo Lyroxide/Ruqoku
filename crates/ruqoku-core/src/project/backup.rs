@@ -479,6 +479,7 @@ mod tests {
         let doc = notation::read_document("｜東京《とうきょう》の《《夜》》");
         p.save_text(&chapter, doc.clone(), Vec::new());
         p.save_plain(&chapter, TextKind::Notes, "あらすじ");
+        p.save_layouts(&Default::default());
         let snap = p.take_snapshot(&chapter, &doc, SnapshotKind::Manual, "before", None);
         p.queue().flush(Duration::from_secs(5)).unwrap();
         for file in [
@@ -500,6 +501,7 @@ mod tests {
         zip.extract(&copy).unwrap();
         assert_eq!(fs::read(copy.join(".ruqoku/data/memo-images/写真.jpg")).unwrap(), b"data");
         assert!(copy.join(".ruqoku/data/history/2026-11.jsonl").exists());
+        assert!(copy.join(".ruqoku/data/layouts.json").exists());
         for name in [".git", ".ruqoku/cache", ".ruqoku/workspace.json", "原稿/.a.next"] {
             assert!(!copy.join(name).exists());
         }

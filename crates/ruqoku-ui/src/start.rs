@@ -57,11 +57,12 @@ impl EventEmitter<StartEvent> for StartScreen {}
 
 impl StartScreen {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        StartScreen { recent: RecentList::load(), form: None, focus: cx.focus_handle() }
+        cx.observe_global::<menus::RecentMenu>(Self::reload).detach();
+        StartScreen { recent: menus::recent(cx), form: None, focus: cx.focus_handle() }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.recent = RecentList::load();
+        self.recent = menus::recent(cx);
         cx.notify();
     }
 
@@ -405,7 +406,6 @@ impl StartScreen {
                         .child(lang.format_chars(p.manuscript_chars)),
                 );
             let path = p.path.clone();
-            let weak = cx.entity().downgrade();
             let actions_tip = lang.t_args("start.actions", &[("title", &p.title)]);
             let menu_id = SharedString::from(format!("recent-menu-{}", path.display()));
             let options = widgets::tip(
@@ -416,19 +416,13 @@ impl StartScreen {
                     .dropdown_menu(move |menu, _, _| {
                         let folder = path.clone();
                         let path = path.clone();
-                        let weak = weak.clone();
                         menu.when(exists, |menu| {
                             menu.item(PopupMenuItem::new(lang.t("tree.reveal")).on_click(move |_, _, cx| {
                                 cx.reveal_path(&folder);
                             }))
                         })
                         .item(PopupMenuItem::new(lang.t("start.remove")).on_click(move |_, _, cx| {
-                            let _ = weak.update(cx, |s, cx| {
-                                s.recent.remove(&path);
-                                let _ = s.recent.save();
-                                menus::set_recent(&s.recent, cx);
-                                cx.notify();
-                            });
+                            menus::update_recent(cx, |recent| recent.remove(&path));
                         }))
                     }),
                 actions_tip,

@@ -56,11 +56,10 @@ impl Workspace {
     }
 
     fn composing(&self, cx: &App) -> HashSet<ItemId> {
-        self.layout
-            .panes()
+        self.all_panes(cx)
             .iter()
-            .filter_map(|s| {
-                let e = s.pane.read(cx).editor()?.read(cx);
+            .filter_map(|pane| {
+                let e = pane.read(cx).editor()?.read(cx);
                 e.is_composing().then(|| e.caret_source().read(cx).item().clone())
             })
             .collect()

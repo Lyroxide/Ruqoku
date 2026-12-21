@@ -64,6 +64,7 @@ pub enum PaneEvent {
     ActiveCommentChanged(Option<String>),
     SplitRight,
     SplitDown,
+    ToggleWindow,
     Close,
     Dropped(Vec<ItemId>),
     /// Files from the operating system were dropped on the pane.
@@ -207,6 +208,7 @@ pub struct Pane {
     marked: bool,
     can_split: bool,
     can_close: bool,
+    detached: bool,
     find: Option<find::FindBar>,
     board_filter: Option<board_filter::FilterBar>,
     /// In focus mode, its appearance; the pane then shows only the text.
@@ -313,6 +315,7 @@ impl Pane {
             marked: false,
             can_split: true,
             can_close: false,
+            detached: false,
             find: None,
             board_filter: None,
             look: None,
@@ -646,45 +649,40 @@ impl Pane {
         }
     }
 
-    /// What the layout saves of the pane, and what a split copies.
-    pub fn state(&self, cx: &App) -> PaneState {
-        let mut carets = self.carets.clone();
-        let split = |subject: &Subject| match subject {
-            Subject::Items(ids) => (ids.clone(), None),
-            Subject::Collection(col) => (Vec::new(), Some(col.clone())),
-        };
-        let (item, view, subject, collection, continuous, continuous_caret) = match &self.content {
-            PaneContent::Empty => (None, None, Vec::new(), None, Vec::new(), None),
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => {
-                carets.extend(self.caret(cx));
-                (Some(item.clone()), Some(ViewKind::Editor), vec![item.clone()], None, Vec::new(), None)
-            }
-            PaneContent::Continuous { subject, item, .. } => {
-                let (items, collection) = split(subject);
-                let caret = self.caret(cx).map(|(_, c)| c);
-                (item.clone(), Some(ViewKind::Continuous), items.clone(), collection, items, caret)
-            }
-            PaneContent::Cards { subject, .. } | PaneContent::Outline { subject, .. } => {
-                let (items, collection) = split(subject);
-                (None, self.view_kind(), items, collection, Vec::new(), None)
-            }
+    /// A named layout remembers the view, not the writer's old position.
+    pub(crate) fn layout_state(&self) -> PaneState {
+        let (subject, collection) = match self.pane_subject() {
+            Some(Subject::Items(ids)) => (ids, None),
+            Some(Subject::Collection(col)) => (Vec::new(), Some(col)),
+            None => (Vec::new(), None),
         };
         PaneState {
-            item,
-            view,
+            view: self.view_kind(),
             subject,
             collection,
-            continuous,
-            continuous_caret,
             mode: self.mode,
             zoom: self.zoom,
-            carets,
             locked: self.locked,
             open_in_other: self.open_in_other,
             cards_arrangement: (self.cards_board.arrangement != CardArrangement::Grid)
                 .then_some(self.cards_board.arrangement),
             cards_lanes: (self.cards_board.lanes != LanesConfig::default()).then(|| self.cards_board.lanes.clone()),
+            ..PaneState::default()
         }
+    }
+
+    /// What the last session saves, and what a split copies.
+    pub fn state(&self, cx: &App) -> PaneState {
+        let mut state = self.layout_state();
+        state.item = self.item().cloned();
+        state.carets = self.carets.clone();
+        if self.is_continuous() {
+            state.continuous = state.subject.clone();
+            state.continuous_caret = self.caret(cx).map(|(_, c)| c);
+        } else {
+            state.carets.extend(self.caret(cx));
+        }
+        state
     }
 
     pub fn restore(&mut self, state: &PaneState, window: &mut Window, cx: &mut Context<Self>) {
@@ -1926,6 +1924,15 @@ impl Pane {
         }
     }
 
+    pub(crate) fn set_detached(&mut self) {
+        self.detached = true;
+        self.can_split = false;
+    }
+
+    pub(crate) fn movable(&self) -> bool {
+        !matches!(self.content, PaneContent::Empty | PaneContent::Compare { .. })
+    }
+
     /// Shows the pane in focus mode with `look`, or with none as usual.
     pub fn set_look(&mut self, look: Option<Look>, cx: &mut Context<Self>) {
         if self.look == look {
@@ -2441,7 +2448,7 @@ impl Pane {
                 label.element()
                     .id("pane-title")
                     .debug_selector(|| "pane-title".into())
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
+                    .when(!self.detached, |d| d.on_drag(drag, |d, _, _, cx| cx.new(|_| *d)))
                     .ui_title()
                     // Beside the active pane, the others' titles sit back
                     // with their headers.
@@ -2550,7 +2557,7 @@ impl Pane {
             .min_w(px(20.0))
             .overflow_hidden()
             .ui_body()
-            .child(grip)
+            .when(!self.detached, |d| d.child(grip))
             .when(self.bounds().size.width >= px(NAV_WIDTH), |d| d.child(back).child(forward))
             .child(path)
     }
@@ -2559,6 +2566,8 @@ impl Pane {
         let lang = cx.lang();
         let weak = cx.entity().downgrade();
         let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
+        let detached = self.detached;
+        let movable = self.movable() && (can_split || can_close);
         let labels =
             [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
         // "Open selection in other pane", for the views whose selection can drive another pane.
@@ -2599,6 +2608,17 @@ impl Pane {
                         }
                         None => menu,
                     };
+                    if detached {
+                        return menu
+                            .item(
+                                widgets::menu_item(lang.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx)
+                                    .on_click(emit(PaneEvent::ToggleWindow)),
+                            )
+                            .item(
+                                widgets::menu_item(lang.t("cmd.close_window"), "ruqoku::ClosePane", cx)
+                                    .on_click(emit(PaneEvent::Close)),
+                            );
+                    }
                     menu.item(
                         widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
                             .disabled(!can_split)
@@ -2608,6 +2628,11 @@ impl Pane {
                         widgets::menu_item(labels[1].clone(), "ruqoku::SplitDown", cx)
                             .disabled(!can_split)
                             .on_click(emit(PaneEvent::SplitDown)),
+                    )
+                    .item(
+                        widgets::menu_item(lang.t("cmd.move_pane_to_window"), "ruqoku::MovePaneToWindow", cx)
+                            .disabled(!movable)
+                            .on_click(emit(PaneEvent::ToggleWindow)),
                     )
                     .item(
                         widgets::menu_item(labels[2].clone(), "ruqoku::ToggleLockPane", cx)
@@ -3439,11 +3464,13 @@ impl Pane {
                     Self::open_meant(&at, cx);
                 }
             }))
-            .on_drop(cx.listener(|this, d: &ExternalPaths, window, cx| {
-                this.focus(window, cx);
-                cx.emit(PaneEvent::DroppedFiles(d.paths().to_vec()));
-            }))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(accent));
+            .when(!self.detached, |d| {
+                d.on_drop(cx.listener(|this, d: &ExternalPaths, window, cx| {
+                    this.focus(window, cx);
+                    cx.emit(PaneEvent::DroppedFiles(d.paths().to_vec()));
+                }))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(accent))
+            });
         if self.look.is_some() {
             // The text alone, with the find bar floating over it.
             let Some(editor) = self.editor().cloned() else { return root };
@@ -3620,7 +3647,10 @@ impl Pane {
 
         let Some(editor) = self.editor().cloned() else {
             let p = self.project.read(cx).project();
-            let blank = self.pending.is_empty() && !self.is_continuous() && p.children(&p.manifest().manuscript).is_empty();
+            let blank = !self.detached
+                && self.pending.is_empty()
+                && !self.is_continuous()
+                && p.children(&p.manifest().manuscript).is_empty();
             let message = if !self.pending.is_empty() {
                 lang.t("pane.loading")
             } else if self.is_continuous() {
@@ -3668,6 +3698,7 @@ impl Pane {
         // The writing direction leads the view switch, so the switch keeps
         // its place by the menu in views that have no direction. A rule
         // parts the two, which are alike in shape but not in kind.
+        let in_workspace = !self.detached;
         let header = header.child(title).child(
             div()
                 .flex_none()
@@ -3687,7 +3718,7 @@ impl Pane {
                     )
                 })
                 .when(!narrow, |d| d.child(widgets::group_rule(&chrome(cx)).mx_2()))
-                .when(self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
+                .when(in_workspace && self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
                     d.child(
                         widgets::bar_icon("print-preview")
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::PrintPreview), cx))
@@ -3712,29 +3743,33 @@ impl Pane {
                     widgets::menu_item(lang.t("cmd.add_comment"), "rq_editor::AddComment", cx)
                         .on_click(run_in_editor(&focus, ed::AddComment)),
                 )
-                .item(
-                    widgets::menu_item(lang.t("cmd.add_link"), "ruqoku::AddLink", cx)
-                        .on_click(run_in_editor(&focus, crate::actions::AddLink)),
-                )
-                .item(
-                    widgets::menu_item(lang.t("cmd.insert_illustration"), "ruqoku::InsertIllustration", cx)
-                        .on_click(run_in_editor(&focus, crate::actions::InsertIllustration)),
-                )
-                .item(
-                    widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx)
-                        .on_click(run_in_editor(&focus, crate::actions::OpenComments)),
-                )
+                .when(in_workspace, |menu| {
+                    menu.item(
+                        widgets::menu_item(lang.t("cmd.add_link"), "ruqoku::AddLink", cx)
+                            .on_click(run_in_editor(&focus, crate::actions::AddLink)),
+                    )
+                    .item(
+                        widgets::menu_item(lang.t("cmd.insert_illustration"), "ruqoku::InsertIllustration", cx)
+                            .on_click(run_in_editor(&focus, crate::actions::InsertIllustration)),
+                    )
+                    .item(
+                        widgets::menu_item(lang.t("cmd.open_comments"), "ruqoku::OpenComments", cx)
+                            .on_click(run_in_editor(&focus, crate::actions::OpenComments)),
+                    )
+                })
                 .separator()
                 .item(widgets::menu_item(lang.t("cmd.ruby"), "rq_editor::Ruby", cx).on_click(run_in_editor(&focus, ed::Ruby)))
                 .item(
                     widgets::menu_item(lang.t("cmd.emphasis"), "rq_editor::Emphasis", cx)
                         .on_click(run_in_editor(&focus, ed::Emphasis)),
                 )
-                .item(
-                    widgets::menu_item(lang.t("cmd.add_name_page"), "ruqoku::AddNamePage", cx)
-                        .disabled(!has_sel)
-                        .on_click(run_in_editor(&focus, crate::actions::AddNamePage)),
-                )
+                .when(in_workspace, |menu| {
+                    menu.item(
+                        widgets::menu_item(lang.t("cmd.add_name_page"), "ruqoku::AddNamePage", cx)
+                            .disabled(!has_sel)
+                            .on_click(run_in_editor(&focus, crate::actions::AddNamePage)),
+                    )
+                })
                 .separator()
                 .item(
                     widgets::menu_item(lang.t("cmd.cut"), "rq_editor::Cut", cx)

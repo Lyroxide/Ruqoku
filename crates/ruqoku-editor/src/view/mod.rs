@@ -132,9 +132,9 @@ pub struct EditorView {
     scroll: f32,
     autoscroll: Option<By>,
     composing: Option<Composing>,
-    /// The element's origin, the caret's box and the composition when the
+    /// Display scale, element origin, caret box and composition when the
     /// platform last placed the input method's panel.
-    ime_anchor: Option<(Point<Pixels>, Option<Bounds<Pixels>>, Option<Composition>)>,
+    ime_anchor: Option<(f32, Point<Pixels>, Option<Bounds<Pixels>>, Option<Composition>)>,
     comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
     comp_rows: Vec<usize>,
     layout_key: u64,

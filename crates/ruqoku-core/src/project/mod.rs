@@ -74,7 +74,7 @@ use crate::notation;
 use crate::order;
 use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue};
 use crate::timestamp::Timestamp;
-use crate::workspace::WorkspaceState;
+use crate::workspace::{SavedLayouts, WorkspaceState};
 
 pub const FORMAT: i64 = 2;
 pub const MANIFEST: &str = "project.toml";
@@ -1614,6 +1614,26 @@ impl Project {
 
     pub fn save_workspace_state(&self, state: &WorkspaceState) {
         self.queue.write_now(&self.workspace_path(), Folder::Create, state.to_bytes());
+    }
+
+    pub fn layouts_path(&self) -> PathBuf {
+        self.root.join(DATA).join("layouts.json")
+    }
+
+    pub fn load_layouts(&self) -> io::Result<SavedLayouts> {
+        let path = self.layouts_path();
+        let read = read_item(&self.root, &path, &Arc::downgrade(&self.queue)).map_err(io::Error::other)?;
+        let layouts = match &read {
+            Read::File(None) => SavedLayouts::new(),
+            _ => serde_json::from_slice(&read.bytes()).map_err(io::Error::other)?,
+        };
+        read.note(&path, self.queue.fingerprints());
+        Ok(layouts)
+    }
+
+    pub fn save_layouts(&self, layouts: &SavedLayouts) {
+        let bytes = serde_json::to_vec_pretty(layouts).expect("saved layouts serialise");
+        self.queue.write_now(&self.layouts_path(), Folder::Item { create: true }, bytes);
     }
 
     /// Changes project settings and queues the manifest. The fixed

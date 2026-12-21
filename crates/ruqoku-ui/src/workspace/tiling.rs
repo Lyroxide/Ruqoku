@@ -4,7 +4,7 @@ use gpui_kit::{
     App, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement, ParentElement, Pixels, Point, Styled,
     Window, div, prelude::*, px, relative,
 };
-use ruqoku_core::layout::{Dir, MAX_PANES};
+use ruqoku_core::layout::Dir;
 use ruqoku_core::workspace::PaneState;
 use ruqoku_editor::Translate;
 
@@ -55,7 +55,7 @@ impl Workspace {
         } else {
             Tile::Open(target, edge)
         };
-        if edge.is_some() && panes.len() == MAX_PANES {
+        if edge.is_some() && !self.can_add_pane() {
             return Some(Tile::Full(target));
         }
         Some(tile)

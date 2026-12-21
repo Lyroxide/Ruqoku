@@ -41,7 +41,7 @@ use ruqoku_ui::project::ProjectModel;
 use ruqoku_ui::search::SidebarTab;
 use ruqoku_ui::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
-use ruqoku_ui::tree::{TreeCommand, TreeEvent, TreeView};
+use ruqoku_ui::tree::{PaneTarget, TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
 use ruqoku_ui::workspace::Workspace;
 
@@ -292,6 +292,15 @@ impl Win {
         self.ws.read_with(cx, |ws, _| ws.panes())
     }
 
+    fn detached(&self, cx: &mut TestAppContext) -> Vec<(AnyWindowHandle, Entity<Pane>)> {
+        self.ws.read_with(cx, |ws, cx| ws.detached_panes(cx))
+    }
+
+    fn open_window(&self, cx: &mut TestAppContext, id: &ItemId) -> (AnyWindowHandle, Entity<Pane>) {
+        emit(cx, self, TreeEvent::OpenIn { items: vec![id.clone()], target: PaneTarget::NewWindow });
+        self.detached(cx).pop().expect("a detached pane")
+    }
+
     fn pane(&self, cx: &mut TestAppContext, i: usize) -> Entity<Pane> {
         self.panes(cx).remove(i)
     }
@@ -330,6 +339,20 @@ impl Win {
 
     fn open_item(&self, cx: &mut TestAppContext, id: &ItemId) {
         self.ws(cx, |ws, w, cx| ws.open_in(0, id, true, w, cx));
+    }
+
+    fn choose_finder(&self, cx: &mut TestAppContext, kind: FinderKind, query: &str) {
+        if kind == FinderKind::Commands {
+            self.press(cx, "secondary-shift-p");
+        }
+        let finder = self.ws.read_with(cx, |ws, _| ws.finder().expect("a chooser").clone());
+        self.with(cx, |w, cx| {
+            finder.update(cx, |f, cx| {
+                assert_eq!(f.kind(), kind);
+                f.set_query(query, w, cx);
+            })
+        });
+        self.press(cx, "enter");
     }
 
     fn project(&self, cx: &mut TestAppContext) -> Entity<ProjectModel> {
@@ -438,6 +461,337 @@ fn panes_share_text_but_not_carets(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tree_menu_opens_a_detached_reference_without_replacing_the_draft(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.tree(cx).update(cx, |t, cx| t.select_and_show(&f.b, cx));
+    win.focus_tree(cx);
+    win.press(cx, "shift-f10 down right");
+    win.settle(cx);
+    // Right has already selected Pane 1.
+    win.choose_from_menu(cx, &["New pane", "New window"]);
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a)]);
+    let (_, pane) = win.detached(cx).pop().unwrap();
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn detached_panes_share_edits_but_not_navigation_find_or_zoom(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    win.press(cx, "down down enter end");
+    let doc = win.doc(cx, 0);
+    let (other, pane) = win.open_window(cx, &f.a);
+    let press = |cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str| {
+        cx.update_window(window, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let active = cx.update(|cx| cx.active_window().unwrap());
+        assert_eq!(active, window);
+        press_in(cx, active, keys);
+    };
+    press(cx, other, "home delete secondary-=");
+    assert_eq!(text(cx, &doc), "二三");
+    assert_eq!(win.caret(cx, 0), (0, "二三".len()));
+    assert_eq!(win.pane(cx, 0).read_with(cx, |p, cx| p.state(cx).zoom), 1.0);
+    pane.read_with(cx, |p, cx| {
+        let ed = p.editor().unwrap().read(cx);
+        assert_eq!(ed.source(0), &doc);
+        assert_eq!(ed.selection().head.pos.off, 0);
+        assert!(ed.zoom() > 1.0);
+    });
+    press(cx, other, "secondary-f");
+    assert!(pane.read_with(cx, |p, _| p.find_open()));
+    assert!(!win.pane(cx, 0).read_with(cx, |p, _| p.find_open()));
+    press(cx, other, "escape");
+
+    press(cx, win.window, "secondary-z");
+    assert_eq!(text(cx, &doc), "一二三");
+    win.focus_tree(cx);
+    win.press(cx, "down enter");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    let next = win.doc(cx, 0);
+    press(cx, other, "end backspace");
+    assert_eq!(text(cx, &doc), "一二");
+    assert_eq!(text(cx, &next), "四五");
+    press(cx, other, "secondary-w");
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(cx.update(|cx| cx.windows()), [win.window]);
+    win.close(cx);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap().trim_end(), "一二");
+}
+
+#[gpui::test]
+fn detached_board_can_open_a_selection_in_the_main_window_and_return(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{ReturnPaneToMain, ViewCards, ViewOutline};
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let ms = win.manuscript(cx);
+    let (child, pane) = win.open_window(cx, &ms);
+    let dispatch = |cx: &mut TestAppContext, action: Box<dyn gpui::Action>| {
+        child.update(cx, |_, w, cx| {
+            frame(w, cx);
+            w.dispatch_action(action, cx);
+        }).unwrap();
+        cx.run_until_parked();
+    };
+    dispatch(cx, Box::new(ViewCards));
+    let cards = pane.read_with(cx, |p, _| p.cards().unwrap().clone());
+    cards.update(cx, |v, cx| v.select_only(&f.b, cx));
+    assert_eq!(win.items(cx), [Some(f.a)]);
+    pane.update(cx, |p, cx| p.set_open_in_other(true, cx));
+    cx.run_until_parked();
+    assert_eq!(win.items(cx), [Some(f.b)]);
+    assert!(child.update(cx, |_, w, cx| pane.read(cx).pane_focused(w, cx)).unwrap());
+    dispatch(cx, Box::new(ViewOutline));
+    dispatch(cx, Box::new(ReturnPaneToMain));
+    assert!(win.detached(cx).is_empty());
+    let board = win.pane(cx, 1);
+    assert_eq!(board.read_with(cx, |p, _| p.subject_view()), Some((ms, ViewKind::Outline)));
+    assert!(board.read_with(cx, |p, _| p.open_in_other()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn detached_edits_still_save_after_the_hidden_document_cache_fills(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let (child, _) = win.open_window(cx, &f.a);
+    win.open_item(cx, &f.b);
+    let ms = win.manuscript(cx);
+    let project = win.project(cx);
+    for n in 1..=9 {
+        let id = project.update(cx, |p, cx| {
+            p.command(cx, |p| p.create_item(ItemKind::Text, &format!("C{n}"), Place::LastIn(ms.clone())).unwrap())
+        });
+        win.open_item(cx, &id);
+    }
+    press_in(cx, child, "end backspace");
+    assert_eq!(text(cx, &doc), "一二");
+    let path = text_path(&f, &f.a);
+    let queued = project.read_with(cx, |m, _| m.queue().pending_bytes(&path));
+    let bytes = queued.unwrap_or_else(|| fs::read(&path).unwrap());
+    assert_eq!(std::str::from_utf8(&bytes).unwrap().trim_end(), "一二", "autosave without a manual save");
+    press_in(cx, child, "secondary-s");
+    assert_eq!(fs::read_to_string(path).unwrap().trim_end(), "一二");
+    win.open_item(cx, &f.a);
+    assert_eq!(win.doc(cx, 0), doc, "reopening must reuse the live buffer");
+    win.press(cx, "secondary-z");
+    assert_eq!(text(cx, &doc), "一二三");
+    win.close(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()), "no orphaned native window");
+}
+
+#[gpui::test]
+fn detached_composition_joins_the_project_flush_once(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.b);
+    let (child, pane) = win.open_window(cx, &f.a);
+    let editor = pane.read_with(cx, |p, _| p.editor().unwrap().clone());
+    let compose = |cx: &mut TestAppContext, s: &str| {
+        child.update(cx, |_, w, cx| {
+            editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, s, None, w, cx));
+        }).unwrap();
+        assert!(editor.read_with(cx, |e, _| e.is_composing()));
+    };
+    compose(cx, "あ");
+    win.press(cx, "secondary-s");
+    assert!(!editor.read_with(cx, |e, _| e.is_composing()));
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap().trim_end(), "あ一二三");
+    compose(cx, "い");
+    win.close(cx);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap().trim_end(), "あい一二三");
+    assert_eq!(fs::read_to_string(text_path(&f, &f.b)).unwrap().trim_end(), "四五");
+}
+
+#[gpui::test]
+fn detached_move_restore_and_return_keep_the_view_and_one_owner(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end secondary-=");
+    win.choose_finder(cx, FinderKind::Commands, "Move pane to new window");
+    assert_eq!(win.items(cx), [None]);
+    let (child, pane) = win.detached(cx).pop().unwrap();
+    assert_eq!(pane.read_with(cx, |p, cx| p.caret(cx).unwrap().1.off), 9);
+    press_in(cx, child, "left secondary-shift-t");
+    cx.simulate_window_resize(child, size(px(500.0), px(720.0)));
+    cx.run_until_parked();
+    win.close(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    let saved = WorkspaceState::load(&WorkspaceState::path_in(&f.root));
+    let bounds = saved.detached[0].bounds.unwrap();
+    assert_eq!((bounds.width, bounds.height), (500.0, 720.0));
+
+    let win = open(cx, &f.root);
+    let (child, pane) = win.detached(cx).pop().unwrap();
+    let expected = pane.read_with(cx, |p, cx| p.state(cx));
+    assert_eq!(expected.item.as_ref(), Some(&f.a));
+    assert_eq!(expected.carets[&f.a].off, 6);
+    assert!(expected.zoom > 1.0);
+    assert_eq!(expected.mode, Some(WritingMode::Vertical));
+    child.update(cx, |_, w, cx| {
+        frame(w, cx);
+        w.dispatch_action(Box::new(ruqoku_ui::actions::ReturnPaneToMain), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(win.pane(cx, 0).read_with(cx, |p, cx| p.state(cx)), expected);
+    win.close(cx);
+    assert!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).detached.is_empty());
+}
+
+#[gpui::test]
+fn detached_permanent_deletion_closes_only_the_empty_window(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let (reference, _) = win.open_window(cx, &f.a);
+    let (doomed, _) = win.open_window(cx, &f.b);
+    win.tree(cx).update(cx, |tree, cx| tree.trash(std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    assert_eq!(win.detached(cx).len(), 2, "an item in the trash can still be restored");
+    emit(cx, &win, TreeEvent::Run(TreeCommand::DeletePermanently, vec![f.b]));
+    let delete = cx.update(|cx| cx.t("tree.delete_permanently"));
+    cx.simulate_prompt_answer(&delete);
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| cx.windows().contains(&doomed)));
+    assert_eq!(win.detached(cx).len(), 1);
+    assert_eq!(win.detached(cx)[0].0, reference);
+    assert_eq!(win.items(cx), [Some(f.a)]);
+    win.close(cx);
+    assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).detached.len(), 1);
+}
+
+#[gpui::test]
+fn detached_windows_follow_platform_removal_of_a_child_or_its_owner(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (child, _) = win.open_window(cx, &f.a);
+    child.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(cx.update(|cx| cx.windows()), [win.window]);
+    win.open_window(cx, &f.b);
+    win.with(cx, |w, _| w.remove_window());
+    cx.run_until_parked();
+    assert!(win.detached(cx).is_empty());
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn detached_windows_share_the_four_pane_limit_and_can_always_return(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "secondary-\\ secondary-\\");
+    win.open_window(cx, &f.b);
+    win.press(cx, "secondary-\\");
+    assert_eq!(win.panes(cx).len(), 3);
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::NewWindow });
+    assert_eq!(win.detached(cx).len(), 1);
+    for _ in 0..3 {
+        win.choose_finder(cx, FinderKind::Commands, "Move pane to new window");
+    }
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(win.detached(cx).len(), MAX_PANES - 1);
+    win.choose_finder(cx, FinderKind::Commands, "Bring all panes back");
+    assert_eq!(win.panes(cx).len(), MAX_PANES);
+    assert!(win.items(cx).contains(&Some(f.b)));
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(cx.update(|cx| cx.windows()), [win.window]);
+    win.close(cx);
+    let layout = WorkspaceState::load(&WorkspaceState::path_in(&f.root)).layout().unwrap();
+    assert!(layout.rects().iter().all(|r| r.w == 0.5 && r.h == 0.5));
+}
+
+#[gpui::test]
+fn detached_requests_in_flight_reserve_slots_and_cannot_outlive_a_return(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let tree = win.tree(cx);
+    tree.update(cx, |_, cx| {
+        for _ in 0..5 {
+            cx.emit(TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::NewWindow });
+        }
+    });
+    // Dispatch without running the executor between opening and returning.
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::BringAllPanesBack), cx));
+    cx.run_until_parked();
+    assert_eq!(win.items(cx), [Some(f.a), Some(f.b.clone()), Some(f.b.clone()), Some(f.b)]);
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(cx.update(|cx| cx.windows()), [win.window]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn named_layouts_restore_detached_references_but_not_their_old_carets_or_trash(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let (child, _) = win.open_window(cx, &f.b);
+    press_in(cx, child, "end secondary-=");
+    cx.simulate_window_resize(child, size(px(550.0), px(670.0)));
+    cx.run_until_parked();
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    win.choose_finder(cx, FinderKind::SaveLayout, "Two screens");
+    press_in(cx, child, "backspace");
+    win.press(cx, "end");
+    win.choose_finder(cx, FinderKind::Commands, "Two screens");
+    assert_eq!(win.caret(cx, 0), (0, 9));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2, "replace rather than duplicate the old reference");
+    let (other, pane) = win.detached(cx).pop().unwrap();
+    assert_ne!(other, child);
+    assert_eq!(pane.read_with(cx, |p, cx| p.caret(cx).unwrap().1.off), 0);
+    assert!(pane.read_with(cx, |p, cx| p.state(cx).zoom > 1.0));
+    let doc = pane.read_with(cx, |p, cx| p.editor().unwrap().read(cx).source(0).clone());
+    assert_eq!(text(cx, &doc), "四");
+    press_in(cx, other, "secondary-z secondary-w");
+    assert_eq!(text(cx, &doc), "四五");
+    win.project(cx).update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.b))).unwrap());
+    win.choose_finder(cx, FinderKind::Commands, "Two screens");
+    assert!(win.detached(cx).is_empty());
+    assert!(!cx.has_pending_prompt());
+    win.close(cx);
+    let project = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let saved = project.load_layouts().unwrap();
+    let child = &saved["Two screens"].windows[1];
+    assert_eq!(child.bounds.unwrap().width, 550.0);
+    assert!(child.layout.get(0).unwrap().carets.is_empty());
+}
+
+#[gpui::test]
+fn two_project_windows_undo_and_save_independently(cx: &mut TestAppContext) {
+    let (f, first) = start(cx);
+    first.open_item(cx, &f.a);
+    first.press(cx, "end");
+    first.type_text(cx, "甲");
+
+    let g = fixture();
+    let second = open(cx, &g.root);
+    second.open_item(cx, &g.a);
+    second.press(cx, "end");
+    second.type_text(cx, "乙");
+
+    first.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    first.press(cx, "secondary-z");
+    let (a, b) = (first.doc(cx, 0), second.doc(cx, 0));
+    assert_eq!(text(cx, &a), "一二三");
+    assert_eq!(text(cx, &b), "一二三乙");
+    first.press(cx, "home delete");
+    first.close(cx);
+
+    second.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    second.type_text(cx, "丙");
+    second.close(cx);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap().trim_end(), "二三");
+    assert_eq!(fs::read_to_string(text_path(&g, &g.a)).unwrap().trim_end(), "一二三乙丙");
+}
+
+#[gpui::test]
 fn the_status_bar_shows_the_zoom_only_away_from_100(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -447,6 +801,247 @@ fn the_status_bar_shows_the_zoom_only_away_from_100(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-0");
     assert!(!win.shown(cx, "pane-zoom"), "and stops once reset");
     win.close(cx);
+}
+
+#[gpui::test]
+fn named_layouts_keep_the_current_manuscript_and_restore_the_reference(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.drag(cx, 238.0, &[250.0, 330.0]);
+    win.ws(cx, |ws, w, cx| {
+        ws.show_sidebar(SidebarTab::Collections, w, cx);
+        ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx));
+    });
+    win.focus_pane(cx, 0);
+    win.press(cx, "end secondary-= secondary-\\");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
+    assert_eq!(win.active(cx), 1);
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    win.choose_finder(cx, FinderKind::SaveLayout, "  推敲 / 2  ");
+    assert!(!cx.has_pending_prompt());
+
+    win.press(cx, "secondary-w");
+    win.ws(cx, |ws, w, cx| {
+        ws.show_sidebar(SidebarTab::Tree, w, cx);
+        ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx));
+    });
+    win.double_click(cx, 328.0);
+    win.open_item(cx, &f.b);
+    win.press(cx, "secondary-0");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "reopening uses the session, not the named layout");
+    assert_eq!(win.tree_width(cx), 240.0);
+    let doc = win.doc(cx, 0);
+    win.focus_pane(cx, 0);
+    win.press(cx, "end backspace");
+    assert_eq!(text(cx, &doc), "四");
+    win.choose_finder(cx, FinderKind::Commands, "推敲 / 2");
+    assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())]);
+    assert_eq!(win.active(cx), 0);
+    assert!(win.editor_focused(cx, 0));
+    assert_eq!(win.doc(cx, 0), doc);
+    assert_eq!(win.caret(cx, 0), (0, "四".len()));
+    assert_eq!(win.caret(cx, 1), (0, 0), "no old caret in the saved layout");
+    win.press(cx, "secondary-z");
+    assert_eq!(text(cx, &doc), "四五", "undo crosses the switch");
+    assert!(win.pane(cx, 0).read_with(cx, |p, cx| p.state(cx).zoom > 1.0));
+    assert!(win.pane(cx, 1).read_with(cx, |p, cx| p.is_locked() && p.mode(cx) == Some(WritingMode::Vertical)));
+    assert_eq!(win.tree_width(cx), 330.0);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.inspector().read(cx).tab()), InspectorTab::Comments);
+    assert_eq!(win.inspected(cx), [f.b.clone()]);
+    win.close(cx);
+
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let saved = p.load_layouts().unwrap();
+    let panes = saved["推敲 / 2"].windows[0].layout.panes();
+    assert_eq!(panes[0].subject, [f.a], "applying did not rewrite the preset");
+    assert!(panes.iter().all(|p| p.carets.is_empty()));
+}
+
+#[gpui::test]
+fn named_layouts_keep_the_draft_when_the_only_editor_was_detached(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    win.choose_finder(cx, FinderKind::SaveLayout, "Drafting");
+    win.open_item(cx, &f.b);
+    let doc = win.doc(cx, 0);
+    win.choose_finder(cx, FinderKind::Commands, "Move pane to new window");
+    let (child, _) = win.detached(cx).pop().unwrap();
+    assert_eq!(win.items(cx), [None]);
+    press_in(cx, child, "end backspace");
+    win.choose_finder(cx, FinderKind::Commands, "Drafting");
+    assert!(win.detached(cx).is_empty());
+    assert_eq!(win.items(cx), [Some(f.b)]);
+    assert_eq!(win.doc(cx, 0), doc);
+    assert_eq!(win.caret(cx, 0), (0, "四".len()));
+    win.press(cx, "secondary-z");
+    assert_eq!(text(cx, &doc), "四五");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn named_layouts_find_the_live_caret_in_a_continuous_view_beside_cards(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let manuscript = win.manuscript(cx);
+    win.open_item(cx, &manuscript);
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-shift-l secondary-\\ secondary-2");
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_cards()));
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    win.choose_finder(cx, FinderKind::SaveLayout, "Revising");
+    win.press(cx, "secondary-w secondary-shift-l");
+    win.open_item(cx, &f.b);
+    win.press(cx, "secondary-1");
+    assert_eq!(win.sources(cx, 0), 1);
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.focus_pane(cx, 0);
+    win.press(cx, "end secondary-shift-enter");
+    assert!(win.in_focus_mode(cx));
+    win.choose_finder(cx, FinderKind::Commands, "Revising");
+    assert!(!win.in_focus_mode(cx));
+    assert!(!win.shown(cx, "tree"));
+    assert_eq!(win.active(cx), 0);
+    assert_eq!(win.continuous(cx, 0), [manuscript.clone()]);
+    assert_eq!(win.sources(cx, 0), 2);
+    assert_eq!(win.items(cx), [Some(f.b), None]);
+    assert_eq!(win.caret(cx, 0), (0, "四五".len()));
+    assert!(win.editor_focused(cx, 0));
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_cards() && p.subject() == [manuscript.clone()]));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn named_layouts_confirm_replace_and_delete_but_not_a_similar_name(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let save = |cx: &mut TestAppContext, name| {
+        win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+        win.choose_finder(cx, FinderKind::SaveLayout, name);
+    };
+    let delete = |cx: &mut TestAppContext| {
+        win.choose_finder(cx, FinderKind::Commands, "Delete workspace layout");
+        win.choose_finder(cx, FinderKind::DeleteLayout, "Drafting");
+    };
+    let answer = |cx: &mut TestAppContext, key| {
+        assert!(cx.has_pending_prompt());
+        let label = cx.update(|cx| cx.t(key));
+        cx.simulate_prompt_answer(&label);
+        cx.run_until_parked();
+    };
+    save(cx, "  ");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_some()));
+    win.press(cx, "escape");
+    save(cx, "Drafting");
+    win.press(cx, "secondary-shift-\\");
+    save(cx, "Draft");
+    assert!(!cx.has_pending_prompt());
+    save(cx, "Drafting");
+    answer(cx, "common.cancel");
+    win.choose_finder(cx, FinderKind::Commands, "Apply workspace layout");
+    win.choose_finder(cx, FinderKind::ApplyLayout, "Drafting");
+    assert_eq!(win.panes(cx).len(), 1);
+    win.choose_finder(cx, FinderKind::Commands, "Draft");
+    assert_eq!(win.panes(cx).len(), 2);
+    save(cx, "Drafting");
+    answer(cx, "sheet.update");
+    delete(cx);
+    answer(cx, "common.cancel");
+    win.press(cx, "secondary-w");
+    win.choose_finder(cx, FinderKind::Commands, "Drafting");
+    assert_eq!(win.panes(cx).len(), 2);
+    delete(cx);
+    answer(cx, "sheet.delete");
+    assert_eq!(win.panes(cx).len(), 2, "deleting a preset leaves the window as it is");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.load_layouts().unwrap().into_keys().collect::<Vec<_>>(), ["Draft"]);
+}
+
+#[gpui::test]
+fn named_layouts_leave_missing_references_empty(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "secondary-\\");
+    win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    win.click_on(cx, "menu-bar-name-5"); // Window
+    win.press(cx, "down enter");
+    win.choose_finder(cx, FinderKind::SaveLayout, "Reference");
+    win.press(cx, "secondary-w");
+    let research = win.research(cx);
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.rename(&f.b, "乙")).unwrap();
+        m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), Place::LastIn(research))).unwrap();
+    });
+    win.choose_finder(cx, FinderKind::Commands, "Reference");
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())], "the reference follows a move");
+    win.focus_pane(cx, 1);
+    win.press(cx, "secondary-w");
+    win.project(cx).update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.b))).unwrap());
+    win.choose_finder(cx, FinderKind::Commands, "Reference");
+    assert_eq!(win.items(cx), [Some(f.a), None]);
+    assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_locked()));
+    assert!(!cx.has_pending_prompt());
+    win.close(cx);
+}
+
+#[gpui::test]
+fn named_layouts_use_theirs_reloads_the_library_before_the_next_save(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let path = f.root.join(".ruqoku/data/layouts.json");
+    let save = |win: &Win, name: &str, cx: &mut TestAppContext| {
+        win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+        win.choose_finder(cx, FinderKind::SaveLayout, name);
+        win.flush(cx);
+    };
+    win.open_item(cx, &f.a);
+    save(&win, "External", cx);
+    win.close(cx);
+    let external = fs::read(&path).unwrap();
+    fs::write(&path, "{}").unwrap();
+    let win = open(cx, &f.root);
+    fs::write(&path, &external).unwrap();
+    save(&win, "Mine", cx);
+    let queue = win.ws.read_with(cx, |ws, cx| ws.queue(cx));
+    assert_eq!(queue.conflicts(), [path.clone()]);
+    assert_eq!(fs::read(&path).unwrap(), external);
+    let saved = |name: &str, cx: &mut TestAppContext| cx.update(|cx| cx.t_args("layout.saved", &[("name", name)]));
+    assert!(!win.notice_texts(cx).contains(&saved("Mine", cx)));
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.conflict"))));
+    win.press(cx, "secondary-s");
+    assert!(!win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.saved"))));
+    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path, false, cx));
+    save(&win, "New", cx);
+    assert!(queue.conflicts().is_empty());
+    assert!(win.notice_texts(cx).contains(&saved("New", cx)));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.load_layouts().unwrap().into_keys().collect::<Vec<_>>(), ["External", "New"]);
+}
+
+#[gpui::test]
+fn named_layouts_do_not_overwrite_an_unreadable_file(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = f.root.join(".ruqoku/data/layouts.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "not a layout").unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("layout.unreadable"))));
+    win.close(cx);
+    assert_eq!(fs::read_to_string(path).unwrap(), "not a layout");
 }
 
 #[gpui::test]
@@ -745,6 +1340,13 @@ fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
         assert_eq!(open(at(2500.0, 50.0, 2400.0, 900.0, false)), WindowBounds::Windowed(b(0.0, 90.0, 1920.0, 900.0)));
         assert_eq!(open(at(100.0, 50.0, 300.0, 200.0, false)), WindowBounds::Windowed(b(100.0, 50.0, 960.0, 600.0)));
         assert_eq!(open(at(f32::NAN, 50.0, 1400.0, 900.0, false)), open(None), "a damaged place is not used");
+        let room = Some(b(-1280., 20., 1280., 800.));
+        let pane = |s| placement::pane_bounds(s, room, 0, cx);
+        assert_eq!(pane(None), WindowBounds::Windowed(b(-1000., 40., 720., 760.)));
+        let second = placement::pane_bounds(None, room, 1, cx);
+        assert_eq!(second, WindowBounds::Windowed(b(-965., 60., 720., 760.)));
+        assert_eq!(pane(at(2200.0, 0.0, 500.0, 780.0, false)), WindowBounds::Windowed(b(710.0, 150.0, 500.0, 780.0)));
+        assert_eq!(pane(at(120.0, 0.0, 500.0, 780.0, true)), WindowBounds::Maximized(b(120.0, 0.0, 500.0, 780.0)));
     });
 }
 
@@ -2507,6 +3109,7 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         let entries = [
+            "Open in",
             "New document",
             "New child document",
             "Save document as template…",
@@ -3017,6 +3620,7 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
         let items = menu(cx, &folder);
         assert!(!items.contains("\"Save document as template…\""));
         let entries = [
+            "Open in",
             "New document",
             "New child document",
             "New document from template…",
@@ -11017,6 +11621,7 @@ fn tree_menu_icons_and_portraits_work_in_a_blank_project(cx: &mut TestAppContext
         win.settle(cx);
     };
     let entries = [
+        "Open in",
         "New document",
         "New child document",
         "New document from template…",
@@ -15332,13 +15937,7 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-#[gpui::test]
-fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
-    let (f, win) = start(cx);
-    win.open_item(cx, &f.a);
-    win.settle(cx);
-    win.focus_pane(cx, 0);
-    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+fn open_editor_menu(win: &Win, cx: &mut TestAppContext) {
     let at = win.bounds_of(cx, "pane-editor-body").center();
     win.with(cx, |w, cx| {
         let (position, button) = (at, MouseButton::Right);
@@ -15349,6 +15948,87 @@ fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
         frame(w, cx);
     });
     win.settle(cx);
+}
+
+#[gpui::test]
+fn detached_editor_offers_only_commands_it_can_run(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let check = |view: &Win, in_main: bool, cx: &mut TestAppContext| {
+        gpui_kit::VisualTestContext::from_window(view.window, cx).simulate_accessibility_activation();
+        view.settle(cx);
+        let preview = cx.update(|cx| cx.t("cmd.print_preview"));
+        assert_eq!(view.a11y(cx).contains(&preview), in_main);
+        open_editor_menu(view, cx);
+        let menu = view.a11y(cx);
+        assert!(menu.contains(&cx.update(|cx| cx.t("cmd.add_comment"))));
+        for key in ["cmd.add_link", "cmd.insert_illustration", "cmd.open_comments", "cmd.add_name_page"] {
+            assert_eq!(menu.contains(&cx.update(|cx| cx.t(key))), in_main, "{key}");
+        }
+    };
+    check(&win, true, cx);
+    win.press(cx, "escape");
+    let (window, pane) = win.open_window(cx, &f.a);
+    let child = Win { window, ws: win.ws.clone() };
+    check(&child, false, cx);
+    child.press(cx, "down enter");
+    child.settle(cx);
+    assert!(pane.read_with(cx, |p, cx| p.editor().unwrap().read(cx).comment_popover().is_some()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn project_notices_follow_the_focused_pane_window(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (window, _) = win.open_window(cx, &f.a);
+    let child = Win { window, ws: win.ws.clone() };
+    for view in [&win, &child] {
+        gpui_kit::VisualTestContext::from_window(view.window, cx).simulate_accessibility_activation();
+    }
+    child.with(cx, |w, _| w.activate_window());
+    child.settle(cx);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let hint = "Notice in the active window";
+    notices.update(cx, |n, cx| n.text(hint, cx));
+    assert!(child.a11y(cx).contains(hint));
+    assert!(!win.a11y(cx).contains(hint));
+    win.with(cx, |w, _| w.activate_window());
+    win.settle(cx);
+    assert!(win.a11y(cx).contains(hint));
+    assert!(!child.a11y(cx).contains(hint));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn detached_editor_shortcuts_do_not_act_on_another_document(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.press(cx, "end");
+    let (child, _) = win.open_window(cx, &f.b);
+    for key in ["secondary-l", "secondary-j", "secondary-k", "secondary-shift-s", "f8"] {
+        press_in(cx, child, key);
+        child.update(cx, |_, w, cx| {
+            assert!(!w.notifications(cx).is_empty(), "missing guidance for {key}");
+            w.clear_notifications(cx);
+        }).unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(win.items(cx), [Some(f.a)]);
+    assert_eq!(win.caret(cx, 0), (0, 9));
+    assert_eq!(tree_titles(cx, &win), ["A", "B"]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
+    open_editor_menu(&win, cx);
     win.press(cx, "down enter");
     win.settle(cx);
     assert!(win.shown(cx, "comment-popover"), "the menu's Add note opens the note box");

@@ -573,6 +573,55 @@ fn composition_commit_and_cancel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn composition_stays_in_its_window_across_scale_and_focus_changes(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    cx.simulate_window_scale_factor_change(a.window, 1.0);
+    let activate = |ed: &Ed, cx: &mut TestAppContext| {
+        ed.with(cx, |w, _| w.activate_window());
+        cx.run_until_parked();
+        a.with(cx, frame);
+        b.with(cx, frame);
+    };
+    activate(&a, cx);
+    a.press(cx, "end");
+    let caret = a.caret_rect(cx);
+    activate(&b, cx);
+    b.press(cx, "down");
+    let panel = b.ime(cx, |i, cx| {
+        i.compose_text("にほん", None, cx);
+        i.panel_bounds(cx)
+    });
+    for scale in [1.0, 1.25, 2.0] {
+        cx.simulate_window_scale_factor_change(b.window, scale);
+        b.with(cx, frame);
+        assert_eq!(b.with(cx, |w, _| w.scale_factor()), scale);
+        assert_eq!(a.with(cx, |w, _| w.scale_factor()), 1.0);
+        b.ime(cx, |i, cx| {
+            assert_eq!(i.marked_text_range(cx), Some(1..4));
+            assert_eq!(i.panel_bounds(cx), panel, "the IME anchor uses logical pixels");
+        });
+        assert_eq!(a.ime(cx, |i, cx| i.marked_text_range(cx)), None);
+        assert_eq!(a.caret_rect(cx), caret);
+        assert_eq!(text(cx, &m), "前後");
+    }
+    b.ime(cx, |i, cx| i.commit_text("日本", cx));
+    assert_eq!(text(cx, &m), "前日本後");
+
+    // If the platform didn't cancel the preedit first, blur commits it once.
+    b.ime(cx, |i, cx| i.compose_text("語", None, cx));
+    activate(&a, cx);
+    assert_eq!(b.ime(cx, |i, cx| i.marked_text_range(cx)), None);
+    assert_eq!(text(cx, &m), "前日本語後");
+    a.type_text(cx, "。");
+    activate(&b, cx);
+    assert_eq!(text(cx, &m), "前日本語後。");
+    assert_eq!(b.caret(cx), (0, "前日本語".len()));
+}
+
+#[gpui::test]
 fn composition_over_a_selection_spanning_paragraphs(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "ab\ncd\nef", plain_assists());
@@ -642,11 +691,34 @@ fn the_input_method_panel_clears_vertical_marked_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_input_method_can_own_activation_while_the_editor_still_has_preedit(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後", plain_assists());
+    let ed = open(cx, &[m], WritingMode::Vertical);
+    let next = |cx: &mut TestAppContext| ed.with(cx, |w, cx| {
+        assert!(!w.is_window_active());
+        frame(w, cx);
+        w.simulate_next_frame(cx)
+    });
+    next(cx);
+    ed.ime(cx, |i, cx| i.compose_text("に", None, cx));
+    assert_eq!(next(cx), 1, "place the candidate panel even without window activation");
+    assert_eq!(next(cx), 0, "no repeated placement");
+    ed.ime(cx, |i, cx| i.compose_text("にほん", None, cx));
+    assert_eq!(next(cx), 1, "follow the changing preedit");
+    ed.ime(cx, |i, cx| i.commit_text("日本", cx));
+    cx.simulate_window_scale_factor_change(ed.window, 2.0);
+    assert_eq!(next(cx), 0, "stop placing the panel after commit in an inactive window");
+}
+
+#[gpui::test]
 fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "前後", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     // Asking for the panel's place takes a next-frame callback; count those.
+    ed.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
     let next = |cx: &mut TestAppContext| {
         ed.with(cx, |w, cx| {
             frame(w, cx);
@@ -658,6 +730,9 @@ fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContex
     ed.ime(cx, |i, cx| i.compose_text("に", Some(3..3), cx));
     assert_eq!(next(cx), 1, "composing");
     assert_eq!(next(cx), 0, "nothing moved");
+    cx.simulate_window_scale_factor_change(ed.window, 1.25);
+    assert_eq!(next(cx), 1, "a scale change moved the panel in device pixels");
+    assert_eq!(next(cx), 0, "nothing moved");
     ed.ime(cx, |i, cx| i.compose_text("にほ", Some(6..6), cx));
     assert_eq!(next(cx), 1, "the marked text grew");
     ed.ime(cx, |i, cx| i.commit_text("日本", cx));
@@ -665,6 +740,12 @@ fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContex
     ed.press(cx, "down");
     assert_eq!(next(cx), 1, "the caret moved");
     assert_eq!(next(cx), 0, "nothing moved");
+    let other = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    other.with(cx, |w, _| w.activate_window());
+    cx.run_until_parked();
+    next(cx);
+    cx.simulate_window_scale_factor_change(ed.window, 2.0);
+    assert_eq!(next(cx), 0, "an inactive window must not reposition the active window's panel");
 }
 
 #[gpui::test]

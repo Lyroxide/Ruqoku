@@ -2,13 +2,13 @@
 //! and gets it back when it is reopened.
 //!
 //! GPUI places a window when it opens it, and can resize and maximise it
-//! afterwards but not move it. So a project gets its whole place back when
-//! Ruqoku starts with it ([`opening_bounds`]); one opened later, in the
-//! window already open, gets its size and maximised state ([`restore_size`]).
+//! afterwards but not move it. A project opening in a new window gets its
+//! whole place back ([`opening_bounds`]); one reusing the start screen's
+//! window gets its size and maximised state ([`restore_size`]).
 
 use gpui_kit::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
 
-use ruqoku_core::workspace::{MIN_WINDOW, WindowState};
+use ruqoku_core::workspace::{MIN_PANE_WINDOW, MIN_WINDOW, WindowState};
 
 pub const DEFAULT_SIZE: (f32, f32) = (1280.0, 820.0);
 
@@ -33,8 +33,24 @@ pub fn state_of(window: &Window) -> WindowState {
 /// on a display; otherwise centred on the main display at the project's
 /// size, or at the default size, made to fit the display.
 pub fn opening_bounds(saved: Option<WindowState>, cx: &App) -> WindowBounds {
-    let Some(s) = saved.and_then(WindowState::sanitized) else {
-        return WindowBounds::Windowed(Bounds::centered(None, size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1)), cx));
+    bounds_for(saved, DEFAULT_SIZE, MIN_WINDOW, cx)
+}
+
+pub fn pane_bounds(saved: Option<WindowState>, room: Option<Bounds<Pixels>>, slot: usize, cx: &App) -> WindowBounds {
+    let default = (720.0, 760.0);
+    let (None, Some(room)) = (saved, room) else { return bounds_for(saved, default, MIN_PANE_WINDOW, cx) };
+    let want = size(px(default.0), px(default.1));
+    let mut bounds = Bounds::centered_at(room.center(), want.min(&room.size));
+    // Leave the preceding pane's title bar reachable, if there is room.
+    let offset = px(crate::widgets::BAND * slot as f32);
+    bounds.origin.x += offset.min(room.right() - bounds.right());
+    bounds.origin.y += offset.min(room.bottom() - bounds.bottom());
+    WindowBounds::Windowed(bounds)
+}
+
+fn bounds_for(saved: Option<WindowState>, default: (f32, f32), min: (f32, f32), cx: &App) -> WindowBounds {
+    let Some(s) = saved.and_then(|s| s.sanitized_for(min)) else {
+        return WindowBounds::Windowed(Bounds::centered(None, size(px(default.0), px(default.1)), cx));
     };
     let displays: Vec<_> = cx.displays().iter().map(|d| area(d.bounds())).collect();
     let bounds = if s.is_on(&displays) {

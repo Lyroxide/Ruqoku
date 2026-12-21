@@ -153,15 +153,21 @@ To use a saved template, choose it under **My templates** in **New project**. Ea
 
 ## Open a project
 
-The start screen lists your **Recent projects**, showing each project's title, folder, manuscript character count and date last opened. Hover over a row to see the full path and exact timestamp, and click a row to reopen it.
+The start screen lists your **Recent projects**, showing each project's title, folder, manuscript character count and date last opened. Paths that point to the same folder share one entry, even if you open it through a symbolic link. Hover over a row to see the full path and exact timestamp, and click a row to reopen it.
 
 Click **…** beside an entry to open its folder in your file manager or choose **Remove from list** (which only removes the entry, leaving your files untouched). If a project folder was moved or deleted, its row reads **Folder not found** and only **Remove from list** is available.
 
 To open any other project, click **Open project** or press **Ctrl+O**, then select the project folder or the `project.toml` file inside it. **File > Open recent** lists the same recent projects. See [The project folder](../project-files/) for what lives inside a project.
 
+### Work on several projects
+
+With Book 1 open, use **File > Open project** or **File > Open recent** to open Book 2. It gets its own window, so you can put the books side by side or on different screens. **File > New project** also opens a separate window. Repeat for more books. Ruqoku sets no fixed limit on the number of open projects.
+
+Each project has its own [pane layouts](../panes/), undo history, saves and backups. If you choose a project that's already open, Ruqoku brings its main window forward instead of opening a second copy. If your desktop prevents the switch, look for the window named in the notification.
+
 ## Close the project
 
-1. Choose **File > Close project**, or click **Close project** in the title bar. Ruqoku finishes saving and returns to the start screen, with **鷺坂の白地図** now at the top of **Recent projects**.
-2. To quit the app, press **Ctrl+Q** or choose **File > Quit**.
+1. Choose **File > Close project** or click **Close project** in the title bar. Ruqoku saves that project and closes its separate panes. Other projects stay open. If this is the only main window, it returns to the start screen.
+2. To quit the app, press **Ctrl+Q** or choose **File > Quit**. Ruqoku checks every open project before closing any of them. If you cancel a [save or backup](../saving/) prompt, all the projects stay open.
 
-Next time you launch Ruqoku, it reopens the last project just as you left it—panes, open documents, caret positions and tree state intact. If you prefer opening to the start screen instead, turn off **Settings > General > Reopen last project on launch**. Ruqoku also falls back to the start screen if the last project's folder is no longer there.
+Next time you launch Ruqoku, only the most recently opened project reopens, with its panes, open documents, caret positions and tree state intact. To start on the start screen instead, turn off **Settings > General > Reopen last project on launch**. Ruqoku also shows the start screen if the last project's folder is no longer there.

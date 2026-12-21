@@ -365,15 +365,30 @@ impl Workspace {
         }
     }
 
-    fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn save_indicator(status: &SaveStatus, c: &Chrome, cx: &App) -> impl IntoElement + use<> {
         let lang = cx.lang();
-        let (save_text, save_color, failing) = match self.project.read(cx).queue().status() {
+        let (text, color, failing) = match status {
             SaveStatus::Saved => (lang.t("save.saved"), c.muted, false),
             SaveStatus::Saving => (lang.t("save.saving"), c.muted, false),
             SaveStatus::Failed(f) => (lang.t_args("save.failed", &[("error", &f.error.message(lang))]), c.danger, true),
             SaveStatus::Conflict(_) => (lang.t("save.conflict"), c.warning, false),
         };
-        let conflict = match self.project.read(cx).queue().status() {
+        div()
+            .id("save-status")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .when(failing, |d| widgets::announce(d, Live::Assertive))
+            .text_color(color)
+            .truncate()
+            .child(text)
+    }
+
+    fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let lang = cx.lang();
+        let status = self.project.read(cx).queue().status();
+        let indicator = Self::save_indicator(&status, c, cx);
+        let failing = matches!(status, SaveStatus::Failed(_));
+        let conflict = match status {
             SaveStatus::Conflict(p) => Some(p),
             _ => None,
         };
@@ -396,15 +411,7 @@ impl Workspace {
         let item = pane.read(cx).item().cloned();
         let (readout, zoom) = pane.update(cx, |p, cx| p.status_readout(c, cx));
         let warnings = item.map_or(0, |id| self.project.update(cx, |p, cx| p.warnings(&id, cx)));
-        let mut left = div().flex().items_center().gap_4().child(
-            div()
-                .id("save-status")
-                .role(Role::Status)
-                .aria_label(save_text.clone())
-                .when(failing, |d| widgets::announce(d, Live::Assertive))
-                .text_color(save_color)
-                .child(save_text),
-        );
+        let mut left = div().flex().items_center().gap_4().child(indicator);
         if failing {
             left = left.child(
                 widgets::text_button("save-copy", lang.t("save.copy_elsewhere"))
@@ -582,6 +589,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &SplitRight, window, cx| ws.split(ws.active, layout::Dir::Right, window, cx)))
             .on_action(cx.listener(|ws, _: &SplitDown, window, cx| ws.split(ws.active, layout::Dir::Down, window, cx)))
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_pane(ws.active, window, cx)))
+            .on_action(cx.listener(|ws, _: &MovePaneToWindow, w, cx| ws.move_to_window(ws.active, w, cx)))
+            .on_action(cx.listener(|ws, _: &BringAllPanesBack, w, cx| ws.bring_all_back(w, cx)))
+            .on_action(cx.listener(|ws, _: &SaveLayout, w, cx| ws.open_finder(FinderKind::SaveLayout, w, cx)))
+            .on_action(cx.listener(|ws, _: &ApplyLayout, w, cx| ws.open_finder(FinderKind::ApplyLayout, w, cx)))
+            .on_action(cx.listener(|ws, _: &DeleteLayout, w, cx| ws.open_finder(FinderKind::DeleteLayout, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneLeft, w, cx| ws.focus_neighbour(layout::Dir::Left, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneRight, w, cx| ws.focus_neighbour(layout::Dir::Right, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusPaneUp, w, cx| ws.focus_neighbour(layout::Dir::Up, w, cx)))
@@ -727,7 +739,7 @@ impl Render for Workspace {
                 let from = if focused { c.bg } else { gpui_kit::rgb(crate::focus::preset(cx).paper).into() };
                 d.child(div().absolute().inset_0().bg(from.opacity(remaining)))
             })
-            .child(self.notices.clone())
+            .when(!cx.active_window().is_some_and(|h| self.owns_pane_window(h)), |d| d.child(self.notices.clone()))
             .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))
             .when_some(replace, |d, r| d.child(r))

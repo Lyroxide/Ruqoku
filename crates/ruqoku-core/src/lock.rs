@@ -1,8 +1,10 @@
 //! The single-writer lock.
 
 use std::fs::{self, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use crate::timestamp::Timestamp;
@@ -14,6 +16,9 @@ pub struct LockInfo {
     /// Process start time where the platform provides it, to survive PID reuse.
     #[serde(default)]
     pub start: Option<u64>,
+    /// Shared by all windows of this run, even without an OS start time.
+    #[serde(default)]
+    pub instance: Option<u64>,
     /// When the lock was taken.
     pub time: Timestamp,
 }
@@ -118,8 +123,9 @@ fn holder_alive(info: &LockInfo) -> bool {
 }
 
 fn my_info() -> LockInfo {
+    static INSTANCE: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(()));
     let pid = std::process::id();
-    LockInfo { host: hostname(), pid, start: process_start(pid), time: Timestamp::now() }
+    LockInfo { host: hostname(), pid, start: process_start(pid), instance: Some(*INSTANCE), time: Timestamp::now() }
 }
 
 /// Acquires the lock at `path` (`.ruqoku/lock`). `force` replaces a lock from
@@ -149,7 +155,11 @@ fn acquire_as(
         let Ok(seen) = fs::read(path) else { continue };
         match serde_json::from_slice::<LockInfo>(&seen).ok() {
             Some(other) if other.host == info.host => {
-                if other.pid != info.pid && alive(&other) {
+                // The OS can recycle our own PID after a crash. Only this
+                // run's windows share our instance, including on Windows
+                // and macOS where we don't have a process start time.
+                let held = if other.pid == info.pid { other.instance == info.instance } else { alive(&other) };
+                if held {
                     return Err(LockError::HeldHere(other));
                 }
             }
@@ -221,7 +231,7 @@ mod tests {
         const STALE: u32 = 1;
         for round in 0..40 {
             if round % 2 == 0 {
-                let stale = LockInfo { host: hostname(), pid: STALE, start: None, time: Timestamp::now() };
+                let stale = LockInfo { pid: STALE, start: None, instance: None, ..my_info() };
                 fs::write(&p, serde_json::to_string(&stale).unwrap()).unwrap();
             }
             let barrier = Arc::new(Barrier::new(8));
@@ -229,7 +239,7 @@ mod tests {
                 .map(|i| {
                     let (p, barrier) = (p.clone(), barrier.clone());
                     std::thread::spawn(move || {
-                        let info = LockInfo { host: hostname(), pid: 1000 + i, start: None, time: Timestamp::now() };
+                        let info = LockInfo { pid: 1000 + i, start: None, ..my_info() };
                         barrier.wait();
                         acquire_as(&p, false, info, |o| o.pid != STALE).ok()
                     })
@@ -239,6 +249,33 @@ mod tests {
             assert_eq!(held.len(), 1, "round {round}");
             drop(held);
             assert!(!p.exists(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_second_open_in_this_process_cannot_take_the_live_lock() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("lock");
+        let held = acquire(&path, false).unwrap();
+        for force in [false, true] {
+            assert!(matches!(acquire(&path, force), Err(LockError::HeldHere(info)) if info == held.info));
+        }
+        drop(held);
+        assert!(acquire(&path, false).is_ok());
+    }
+
+    #[test]
+    fn a_reused_pid_can_reclaim_an_earlier_runs_lock_without_a_start_time() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("lock");
+        let current = LockInfo { start: None, ..my_info() };
+        for instance in [None, Some(current.instance.unwrap() ^ 1)] {
+            let stale = LockInfo { instance, ..current.clone() };
+            fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+            let held = acquire_as(&path, false, current.clone(), |_| true).unwrap();
+            assert_eq!(held.info, current);
+            assert!(matches!(acquire_as(&path, true, current.clone(), |_| true), Err(LockError::HeldHere(_))));
+            drop(held);
         }
     }
 

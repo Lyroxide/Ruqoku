@@ -32,6 +32,7 @@ use ruqoku_core::timestamp::{Day, Timestamp};
 use ruqoku_core::warnings;
 use ruqoku_core::watch::{Batch, FolderWatcher};
 use ruqoku_core::web::{self, CaptureError, Captured, Fetch, FetchError, Limits, Response, Skipped, WebUrl};
+use ruqoku_core::workspace::{SavedLayout, SavedLayouts};
 use ruqoku_core::writing_history::{self, Segment, WritingHistory};
 use ruqoku_editor::{DocConfig, DocEvent, DocModel, EditorConfig, EditorPaper, FirstEditWatch, Translate};
 
@@ -150,6 +151,7 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
+    saved_layouts: Option<SavedLayouts>,
     pub(crate) paper: Entity<EditorPaper>,
     backdrop_load: Option<Task<()>>,
     pub(crate) backups: Source,
@@ -295,6 +297,7 @@ impl ProjectModel {
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
             names: Arc::new(NameIndex::build(&project)),
+            saved_layouts: Self::read_layouts(&project),
             backups: Source::new(&project),
             daily_backup: None,
             project,
@@ -386,6 +389,25 @@ impl ProjectModel {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    fn read_layouts(project: &Project) -> Option<SavedLayouts> {
+        project.load_layouts().inspect_err(|e| tracing::warn!(error = %e, "reading layouts")).ok()
+    }
+
+    /// An unreadable file is not an empty list: never write over it.
+    pub(crate) fn saved_layouts(&self) -> Option<&SavedLayouts> {
+        self.saved_layouts.as_ref()
+    }
+
+    pub(crate) fn set_layout(&mut self, name: &str, layout: Option<SavedLayout>) {
+        let Some(layouts) = &mut self.saved_layouts else { return };
+        if let Some(layout) = layout {
+            layouts.insert(name.to_owned(), layout);
+        } else {
+            layouts.remove(name);
+        }
+        self.project.save_layouts(layouts);
     }
 
     pub fn queue(&self) -> &Arc<SaveQueue> {
@@ -1076,9 +1098,14 @@ impl ProjectModel {
         }
     }
 
-    /// Looks at `path` with the next batch, changed or not.
+    /// Take the disk version after "Use theirs". Layouts aren't part of
+    /// the item scanner, so refresh their cached library here.
     pub fn look_again(&mut self, path: std::path::PathBuf) {
-        self.again.paths.insert(path);
+        if path == self.project.layouts_path() {
+            self.saved_layouts = Self::read_layouts(&self.project);
+        } else {
+            self.again.paths.insert(path);
+        }
     }
 
     /// Takes what a scan of a batch found. Items follow at once.

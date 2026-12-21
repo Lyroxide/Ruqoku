@@ -11,6 +11,7 @@ use ruqoku_editor::Translate;
 
 use super::{InspectSource, PendingReplace, Workspace};
 use crate::finder::FinderKind;
+use crate::pane::Pane;
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 use crate::viewer_find::FindTarget;
@@ -23,7 +24,10 @@ struct ReplacementPreview {
 
 impl Workspace {
     pub(super) fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
+        Self::find_in_pane(self.active_pane(), replace, window, cx);
+    }
+
+    pub(super) fn find_in_pane(pane: &Entity<Pane>, replace: bool, window: &mut Window, cx: &mut App) {
         if pane.read(cx).editor().is_some() {
             pane.update(cx, |p, cx| p.open_find(replace, window, cx));
         } else if let Some(page) = pane.read(cx).web_view().cloned() {
@@ -36,7 +40,10 @@ impl Workspace {
     }
 
     pub(super) fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
+        Self::step_in_pane(self.active_pane(), forward, window, cx);
+    }
+
+    pub(super) fn step_in_pane(pane: &Entity<Pane>, forward: bool, window: &mut Window, cx: &mut App) {
         if pane.read(cx).editor().is_some() {
             pane.update(cx, |p, cx| p.find_step(forward, window, cx));
         } else if let Some(page) = pane.read(cx).web_view().cloned() {

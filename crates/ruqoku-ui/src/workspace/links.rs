@@ -104,7 +104,13 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn follow_link(&mut self, source: usize, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn follow_link(
+        &mut self,
+        source: Option<usize>,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let reach = self.project.update(cx, |m, cx| m.reach(target, cx));
         let broken = match reach {
             Reach::Whole => None,
@@ -120,7 +126,14 @@ impl Workspace {
             return;
         }
         let doc = target.doc();
-        let Some(i) = self.open_in_other_pane(source, doc, window, cx) else { return };
+        let i = if let Some(source) = source {
+            let Some(i) = self.open_in_other_pane(source, doc, window, cx) else { return };
+            i
+        } else {
+            let Some(i) = self.unlocked_pane(window, cx) else { return };
+            self.open_in(i, doc, false, window, cx);
+            i
+        };
         if let (Some(note), Some(pane)) = (target.note(), self.pane_at(i)) {
             pane.update(cx, |p, cx| p.go_to_note(doc, note.to_string(), cx));
         }

@@ -1,0 +1,536 @@
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{EntityInputHandler, TestAppContext, px, size};
+use ruqoku_core::fsx::write_atomic;
+use ruqoku_core::i18n::Lang;
+use ruqoku_core::project::backup::{BackupSettings, Schedule, Source};
+use ruqoku_core::project::{ItemKind, MANIFEST, Place, Template, WritingMode};
+use ruqoku_core::recent::RecentList;
+use ruqoku_core::save_queue::{Folder, SaveQueue};
+use ruqoku_core::watch::Batch;
+use ruqoku_editor::keymap;
+use ruqoku_text::FontRegistry;
+use tempfile::TempDir;
+
+use super::*;
+use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject};
+use crate::app::install_interface_font;
+use crate::menus;
+use crate::settings_page::AppFiles;
+use crate::tree::{PaneTarget, TreeEvent};
+
+struct Books {
+    temp: TempDir,
+    one: PathBuf,
+    two: PathBuf,
+}
+
+fn setup(cx: &mut TestAppContext) -> Books {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let make = |name| Project::create(&base, name, Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+    let (one, two) = (make("Book 1"), make("Book 2"));
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        install_interface_font(cx);
+        let (mut files, mut settings) = AppFiles::load(base.join("settings.toml"), base.join("keys.toml"));
+        files.recent = base.join("recent.json");
+        settings.language = Some(Lang::En);
+        cx.set_global(files);
+        cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+        keymap::install_defaults(cx);
+        menus::set_recent(&RecentList::default(), cx);
+        install(cx);
+    });
+    Books { temp, one, two }
+}
+
+fn main_for(path: &Path, cx: &mut TestAppContext) -> Main {
+    cx.update(|cx| cx.global::<Windows>().mains.iter().find(|m| m.root.as_deref() == Some(path)).cloned().unwrap())
+}
+
+fn open_pair(cx: &mut TestAppContext) -> (Books, Main, Main) {
+    let books = setup(cx);
+    cx.update(|cx| {
+        open_external(books.one.clone(), cx);
+        open_external(books.two.clone(), cx);
+    });
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let two = main_for(&books.two, cx);
+    (books, one, two)
+}
+
+impl Main {
+    fn with<T>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut RuqokuApp, &mut Window, &mut Context<RuqokuApp>) -> T,
+    ) -> T {
+        cx.update(|cx| self.update(cx, f).unwrap())
+    }
+
+    fn queue(&self, cx: &mut TestAppContext) -> Arc<SaveQueue> {
+        self.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).queue(cx))
+    }
+
+    fn document(&self, detached: bool, cx: &mut TestAppContext) -> PathBuf {
+        let path = self.with(cx, |app, w, cx| {
+            let ws = app.workspace().unwrap();
+            let project = ws.read(cx).project().clone();
+            let id = project.update(cx, |m, cx| {
+                let parent = m.project().manifest().manuscript.clone();
+                m.command(cx, |p| p.create_item(ItemKind::Text, "Scene", Place::LastIn(parent)).unwrap())
+            });
+            let path = project.read(cx).project().text_path(&id);
+            if detached {
+                let tree = ws.read(cx).tree().clone();
+                tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenIn { items: vec![id], target: PaneTarget::NewWindow }));
+            } else {
+                ws.update(cx, |ws, cx| ws.open_in(0, &id, true, w, cx));
+            }
+            path
+        });
+        cx.run_until_parked();
+        path
+    }
+
+    fn edit(&self, text: &str, composing: bool, cx: &mut TestAppContext) {
+        let (handle, pane) = self.with(cx, |app, w, cx| {
+            let ws = app.workspace().unwrap().read(cx);
+            ws.detached_panes(cx).pop().unwrap_or_else(|| (w.window_handle(), ws.active_pane().clone()))
+        });
+        handle
+            .update(cx, |_, w, cx| {
+                let editor = pane.read(cx).editor().unwrap().clone();
+                editor.update(cx, |e, cx| {
+                    if composing {
+                        e.replace_and_mark_text_in_range(None, text, None, w, cx);
+                    } else {
+                        e.replace_text_in_range(None, text, w, cx);
+                    }
+                });
+            })
+            .unwrap();
+    }
+
+    fn request_quit(&self, cx: &mut TestAppContext) {
+        self.with(cx, |app, w, cx| app.quit(&Quit, w, cx));
+        cx.run_until_parked();
+    }
+
+    fn back_up_on_close(&self, folder: &Path, cx: &mut TestAppContext) -> PathBuf {
+        let source = self.with(cx, |app, _, cx| {
+            let model = app.workspace().unwrap().read(cx).project().read(cx);
+            Source::new(model.project())
+        });
+        cx.update(|cx| {
+            cx.global_mut::<EditorConfig>().update_settings(|s| {
+                s.backups.insert(
+                    source.key().to_owned(),
+                    BackupSettings { folder: folder.to_owned(), schedule: Schedule::OnClose, keep: 7 },
+                );
+            });
+        });
+        source.directory(folder)
+    }
+}
+
+#[gpui_kit::test]
+fn open_dialog_recent_and_desktop_paths_share_one_owner_per_folder(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| {
+        open_external(books.one.clone(), cx);
+        open_external(books.one.join(MANIFEST), cx);
+        assert_eq!(cx.global::<Windows>().opening.len(), 1);
+    });
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let draft = one.document(false, cx);
+    one.edit("甲", false, cx);
+    one.with(cx, |app, w, cx| app.open_project(&OpenProject, w, cx));
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.multiple);
+        Some(vec![books.two.join(MANIFEST), books.two.clone()])
+    });
+    cx.run_until_parked();
+    let two = main_for(&books.two, cx);
+    assert_ne!(one.handle, two.handle);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert!(!cx.has_pending_prompt());
+    let other = two.document(false, cx);
+    two.edit("乙", false, cx);
+
+    let alias = books.two.join("..").join("Book 1").join(MANIFEST);
+    two.with(cx, |app, w, cx| app.open_recent(&OpenRecentProject { path: alias }, w, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(one.handle));
+    #[cfg(unix)]
+    {
+        let link = books.temp.path().join("alias");
+        std::os::unix::fs::symlink(&books.two, &link).unwrap();
+        cx.update(|cx| open_external(link, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(two.handle));
+    }
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert!(!cx.has_pending_prompt());
+    let list = cx.update(|cx| menus::recent(cx));
+    assert_eq!(list.projects.len(), 2);
+    cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
+    assert_eq!(RecentList::load_from(&books.temp.path().join("recent.json")), list);
+    one.request_quit(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_to_string(draft).unwrap().trim(), "甲");
+    assert_eq!(fs::read_to_string(other).unwrap().trim(), "乙");
+    assert!(!books.one.join(".ruqoku/lock").exists());
+    assert!(!books.two.join(".ruqoku/lock").exists());
+}
+
+#[gpui_kit::test]
+fn an_alias_keeps_its_recent_path_but_shares_the_opening_window(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    #[cfg(unix)]
+    let alias = {
+        let path = books.temp.path().join("alias");
+        std::os::unix::fs::symlink(&books.one, &path).unwrap();
+        path
+    };
+    #[cfg(windows)]
+    let alias = books.temp.path().join("Book 1");
+    cx.update(|cx| {
+        menus::update_recent(cx, |recent| recent.touch(&books.one, "Earlier", Some(12)));
+        open_external(alias.join(MANIFEST), cx);
+        open_external(books.one.clone(), cx);
+        assert_eq!(cx.global::<Windows>().opening.len(), 1);
+    });
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    assert_eq!(one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).root(cx)), alias);
+    one.with(cx, |app, w, cx| app.open_path(&books.one, w, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows()), [one.handle]);
+    assert!(!cx.has_pending_prompt());
+    let draft = one.document(false, cx);
+    one.edit("原稿", false, cx);
+    one.request_quit(cx);
+    assert_eq!(fs::read_to_string(draft).unwrap().trim(), "原稿");
+    let recent = cx.update(|cx| menus::recent(cx));
+    assert_eq!(recent.projects.len(), 1);
+    assert_eq!(recent.projects[0].path, alias);
+    assert_eq!(recent.projects[0].manuscript_chars, 2);
+}
+
+#[gpui_kit::test]
+fn repeated_opens_share_a_lock_prompt_and_cancel_releases_the_reservation(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    let lock = books.two.join(".ruqoku/lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let foreign = br#"{"host":"other.example","pid":2,"time":"2026-01-01T00:00:00Z"}"#;
+    write_atomic(&lock, foreign).unwrap();
+    cx.update(|cx| {
+        open_external(books.one.clone(), cx);
+        open_external(books.two.clone(), cx);
+    });
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let two = main_for(&books.two, cx);
+    assert!(cx.has_pending_prompt());
+    one.with(cx, |app, w, cx| app.open_path(&books.two.join(MANIFEST), w, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert!(one.with(cx, |app, _, _| app.workspace().is_some()));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(fs::read(&lock).unwrap(), foreign);
+    two.with(cx, |app, w, cx| app.open_path(&books.two, w, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Open anyway");
+    cx.run_until_parked();
+    assert!(two.with(cx, |app, _, _| app.workspace().is_some()));
+    assert_eq!(main_for(&books.two, cx).handle, two.handle);
+    one.request_quit(cx);
+    assert!(!lock.exists());
+}
+
+#[gpui_kit::test]
+fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let first = one.document(true, cx);
+    let second = two.document(true, cx);
+    one.edit("第一", true, cx);
+    two.edit("第二", false, cx);
+    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert_eq!(fs::read_to_string(first).unwrap().trim(), "第一");
+    assert!(!books.one.join(".ruqoku/lock").exists());
+    assert!(books.two.join(".ruqoku/lock").exists());
+    two.edit("章", false, cx);
+
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let reopened = main_for(&books.one, cx);
+    assert_ne!(one.handle, reopened.handle);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 4);
+    reopened.with(cx, |app, w, cx| assert!(!app.should_close(w, cx)));
+    cx.run_until_parked();
+    two.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows()), [two.handle]);
+    assert!(two.with(cx, |app, _, _| app.workspace().is_none()));
+    assert_eq!(fs::read_to_string(second).unwrap().trim(), "第二章");
+    assert!(!books.two.join(".ruqoku/lock").exists());
+    two.request_quit(cx);
+}
+
+#[gpui_kit::test]
+fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    one.with(cx, |app, w, cx| app.new_project(&NewProject, w, cx));
+    cx.run_until_parked();
+    let form = cx.update(|cx| cx.global::<Windows>().mains.iter().find(|m| m.root.is_none()).cloned().unwrap());
+    assert_ne!(form.handle, one.handle);
+    assert!(one.with(cx, |app, _, _| app.workspace().is_some()));
+    form.with(cx, |app, w, cx| app.open_path(&books.two, w, cx));
+    cx.run_until_parked();
+    assert_eq!(main_for(&books.two, cx).handle, form.handle);
+    // The four-pane budget is per project, not a cap on project windows.
+    let create =
+        |name| Project::create(books.temp.path(), name, Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    for name in ["Book 3", "Book 4", "Book 5"] {
+        cx.update(|cx| open_external(create(name), cx));
+    }
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 5);
+    let pending = create("Book 6");
+    one.with(cx, |app, w, cx| {
+        app.open_path(&pending, w, cx);
+        assert!(!cx.global::<Windows>().opening.is_empty());
+        app.quit(&Quit, w, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(cx.update(|cx| menus::recent(cx).projects.len()), 6);
+    assert!(!pending.join(".ruqoku/lock").exists());
+}
+
+#[gpui_kit::test]
+fn cancel_in_the_second_project_preserves_even_the_first_projects_failed_write(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    one.document(true, cx);
+    two.document(true, cx);
+    let a = books.one.join(".ruqoku/offline/first");
+    let b = books.two.join(".ruqoku/offline/second");
+    let first = one.queue(cx);
+    first.write_now(&a, Folder::Existing, b"one".to_vec());
+    two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
+    let child = two.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).detached_panes(cx)[0].0);
+    child.update(cx, |_, w, _| w.activate_window()).unwrap();
+    two.request_quit(cx);
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 1"));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(child));
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(child));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 4);
+    one.with(cx, |app, w, cx| assert!(!app.should_close(w, cx)));
+    two.request_quit(cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| quitting(cx)));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 4);
+    assert_eq!(first.pending_bytes(&a), Some(b"one".to_vec()));
+    one.request_quit(cx);
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    first.write_now(&a, Folder::Existing, b"newer".to_vec());
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the earlier discard no longer applies to the edited file");
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 1"));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(first.pending_bytes(&a), Some(b"newer".to_vec()));
+    assert_eq!(two.queue(cx).pending_bytes(&b), Some(b"two".to_vec()));
+    fs::create_dir(a.parent().unwrap()).unwrap();
+    fs::create_dir(b.parent().unwrap()).unwrap();
+    one.request_quit(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read(a).unwrap(), b"newer");
+    assert_eq!(fs::read(b).unwrap(), b"two");
+}
+
+#[gpui_kit::test]
+fn a_conflict_stops_quit_even_when_another_write_in_that_book_failed(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let path = two.document(false, cx);
+    let queue = two.queue(cx);
+    queue.flush(Duration::from_secs(5)).unwrap();
+    two.edit("原稿", false, cx);
+    write_atomic(&path, "外の版\n".as_bytes()).unwrap();
+    two.with(cx, |app, _, cx| {
+        let ws = app.workspace().unwrap();
+        let batch = Batch { paths: [path.clone()].into(), everything: false };
+        let scan = ws.read(cx).project().read(cx).project().scanner().scan(&batch);
+        ws.update(cx, |ws, cx| ws.outside_changed(scan, cx));
+    });
+    let other = books.two.join(".ruqoku/offline/other");
+    queue.write_now(&other, Folder::Existing, b"other".to_vec());
+    one.request_quit(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.update(|cx| quitting(cx)));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(two.handle));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
+    two.with(cx, |app, _, cx| {
+        let ws = app.workspace().unwrap();
+        assert!(ws.read(cx).conflict_dialog().is_some());
+        ws.update(cx, |ws, cx| ws.resolve_conflict(path.clone(), true, cx));
+    });
+    fs::create_dir(other.parent().unwrap()).unwrap();
+    two.request_quit(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_to_string(path).unwrap().trim(), "原稿");
+    assert_eq!(fs::read(other).unwrap(), b"other");
+}
+
+#[gpui_kit::test]
+fn a_detached_window_activates_its_book_but_quit_saves_both(cx: &mut TestAppContext) {
+    let (_books, one, two) = open_pair(cx);
+    let a = one.document(true, cx);
+    let b = two.document(false, cx);
+    one.edit("甲", true, cx);
+    two.edit("乙", false, cx);
+    let child = one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).detached_panes(cx)[0].0);
+    two.with(cx, |app, w, cx| {
+        w.activate_window();
+        app.open_project_settings(&OpenProjectSettings, w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.global::<Windows>().front), Some(two.handle));
+    child
+        .update(cx, |_, w, cx| {
+            w.activate_window();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.global::<Windows>().front), Some(one.handle));
+    child.update(cx, |_, w, cx| w.dispatch_action(Box::new(Quit), cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_to_string(a).unwrap().trim(), "甲");
+    assert_eq!(fs::read_to_string(b).unwrap().trim(), "乙");
+}
+
+#[gpui_kit::test]
+fn quit_joins_a_close_prompt_and_cancel_keeps_both_books(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let a = books.one.join(".ruqoku/offline/first");
+    let b = books.two.join(".ruqoku/offline/second");
+    one.queue(cx).write_now(&a, Folder::Existing, b"one".to_vec());
+    two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
+    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    two.with(cx, |_, w, _| w.activate_window());
+    two.request_quit(cx);
+    assert!(cx.update(|cx| quitting(cx)));
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| quitting(cx)));
+    assert_eq!(one.queue(cx).pending_bytes(&a).unwrap(), b"one");
+    assert_eq!(two.queue(cx).pending_bytes(&b).unwrap(), b"two");
+    fs::create_dir(a.parent().unwrap()).unwrap();
+    fs::create_dir(b.parent().unwrap()).unwrap();
+    two.request_quit(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui_kit::test]
+fn quit_waits_for_an_existing_backup_prompt_before_starting_another_book(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let base = books.temp.path().canonicalize().unwrap();
+    let a = one.back_up_on_close(&base, cx);
+    let folder = base.join("offline");
+    let b = two.back_up_on_close(&folder, cx);
+    two.with(cx, |app, w, cx| assert!(!app.should_close(w, cx)));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    one.request_quit(cx);
+    assert!(cx.update(|cx| quitting(cx)));
+    assert!(!a.exists(), "the existing prompt gets the first decision");
+    fs::create_dir(folder).unwrap();
+    cx.simulate_prompt_answer("Retry");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_dir(a).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(b).unwrap().count(), 1);
+}
+
+#[gpui_kit::test]
+fn quit_keeps_late_window_moves_without_repeating_a_backup(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    one.document(true, cx);
+    let child = one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).detached_panes(cx)[0].0);
+    let directory = one.back_up_on_close(&books.temp.path().canonicalize().unwrap(), cx);
+    let queue = one.queue(cx);
+    let b = books.two.join(".ruqoku/offline/second");
+    two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
+    two.request_quit(cx);
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    let generation = queue.submission_generation();
+    cx.simulate_window_resize(child, size(px(560.), px(720.)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    queue.flush(Duration::from_secs(5)).unwrap();
+    assert_ne!(queue.submission_generation(), generation);
+    cx.simulate_window_resize(child, size(px(580.), px(720.)));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    let state = WorkspaceState::load(&WorkspaceState::path_in(&books.one));
+    assert_eq!(state.detached[0].bounds.unwrap().width, 580.);
+}
+
+#[gpui_kit::test]
+fn quit_rechecks_an_earlier_detached_editor_after_another_books_backup_prompt(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let text = one.document(true, cx);
+    let folder = books.temp.path().canonicalize().unwrap().join("absent");
+    let directory = two.back_up_on_close(&folder, cx);
+    one.with(cx, |_, w, _| w.activate_window());
+    one.request_quit(cx);
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(one.handle));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 3);
+    let first = one.back_up_on_close(folder.parent().unwrap(), cx);
+    two.request_quit(cx);
+    assert!(cx.has_pending_prompt());
+    one.edit("雨", true, cx);
+    fs::create_dir(&folder).unwrap();
+    cx.simulate_prompt_answer("Retry");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(fs::read_to_string(text).unwrap().trim(), "雨");
+    assert_eq!(fs::read_dir(first).unwrap().count(), 2, "the new edit needs a new backup");
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+}
