@@ -232,7 +232,7 @@ fn is_thumbnail(path: &Path, max_side: u32) -> bool {
 
 /// The version a thumbnail file of item `id` was made from, when `name` is
 /// one: `<id>-<version>-<side>.png`.
-pub(super) fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
+fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
     let rest = name.strip_suffix(".png")?.strip_prefix(id.as_str())?.strip_prefix('-')?;
     let (version, side) = rest.split_once('-')?;
     let hex = version.len() == 16 && version.bytes().all(|b| b.is_ascii_hexdigit());
@@ -252,7 +252,7 @@ impl Project {
     }
 
     pub fn memo_image(&self, name: &AssetName) -> ImageSource {
-        let dir = self.root.join(if self.legacy { "memo-images" } else { ".ruqoku/data/memo-images" });
+        let dir = self.root.join(super::DATA).join("memo-images");
         ImageSource {
             path: dir.join(name.as_str()),
             linked: false,

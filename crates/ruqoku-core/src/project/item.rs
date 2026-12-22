@@ -43,7 +43,7 @@ impl ItemId {
         ItemId(format!("{prefix}-{number}").into())
     }
 
-    /// `s` as an ID, if it can name an item folder: one plain path component
+    /// `s` as an ID, if it can name an attachment folder: one plain path component
     /// that the loader would read back.
     pub fn parse(s: &str) -> Option<ItemId> {
         plain_name(s).then(|| ItemId(s.into()))
@@ -153,7 +153,7 @@ impl AssetName {
         plain_name(s).then(|| AssetName(s.to_string()))
     }
 
-    /// The name a picture copied into the project is kept under.
+    /// Where a copy is kept for undo when it is replaced by a link.
     pub(super) fn copied(format: ImageFormat) -> AssetName {
         AssetName(format!("asset.{}", format.extension()))
     }
@@ -182,23 +182,17 @@ impl AssetName {
 /// Where an image item's picture is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageRef {
-    /// A copy in the item's own folder.
+    /// A visible project file and its attachment name for undo.
     File(AssetName),
     /// A file outside the project, by its absolute path.
     Link(PathBuf),
 }
 
 impl ImageRef {
-    /// The `[image]` table's reference. A `file` that is not a plain name,
-    /// or a `link` that is not absolute, is none.
+    /// Only linked pictures need a reference besides the visible path.
     fn from_toml(t: &dyn toml_edit::TableLike) -> Option<ImageRef> {
-        match t.get("file") {
-            Some(file) => AssetName::parse(file.as_str()?).map(ImageRef::File),
-            None => {
-                let link = PathBuf::from(t.get("link")?.as_str()?);
-                link.is_absolute().then_some(ImageRef::Link(link))
-            }
-        }
+        let link = PathBuf::from(t.get("link")?.as_str()?);
+        link.is_absolute().then_some(ImageRef::Link(link))
     }
 }
 
@@ -453,8 +447,7 @@ pub struct Item {
     pub title: String,
     pub parent: Option<ItemId>,
     pub order: String,
-    /// Top-level display order after the first reorder. Older projects used
-    /// `order` only among the extra roots, not between those and the fixed ones.
+    /// Explicit display order for reordered roots and personal templates.
     pub(super) root_position: Option<usize>,
     pub root_role: Option<RootRole>,
     /// An optional icon name. A newer app's unknown choice is kept intact.
@@ -688,14 +681,9 @@ impl Item {
                 d.remove("trash");
             }
         }
-        if let Some(r) = &self.image {
+        if let Some(ImageRef::Link(path)) = &self.image {
             let mut tbl = d.get("image").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
-            let (key, other, at) = match r {
-                ImageRef::File(name) => ("file", "link", name.as_str().to_string()),
-                ImageRef::Link(path) => ("link", "file", path.to_string_lossy().into_owned()),
-            };
-            tbl[key] = value(at);
-            tbl.remove(other);
+            tbl["link"] = value(path.to_string_lossy().into_owned());
             d["image"] = TItem::Table(tbl);
         }
         if let Some(w) = &self.webpage {

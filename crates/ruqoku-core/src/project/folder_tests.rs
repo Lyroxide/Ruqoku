@@ -1,119 +1,29 @@
 use super::*;
-use crate::recovery;
 use crate::watch::Batch;
 use std::time::Duration;
-
-const MS: &str = "01MA9PC4VGBEBM6XW4FN2M7Z81";
-const RS: &str = "01MA9PC4VGBEBM6XW4FN2M7Z82";
-const BIN: &str = "01MA9PC4VGBEBM6XW4FN2M7Z83";
-const CH: &str = "01MA9PC4VGBEBM6XW4FN2M7Z84";
-const A: &str = "01MA9PC4VGBEBM6XW4FN2M7Z85";
-const B: &str = "01MA9PC4VGBEBM6XW4FN2M7Z86";
-const PROJECT: &str = "01MA9PC4VGBEBM6XW4FN2M7Z87";
-const NOTE: &str = "01MA9PC4VGBEBM6XW4FN2M7Z88";
-const FIELD: &str = "01ma9pc4vgbebm6xw4fn2m7z89";
-const CHOICE: &str = "01ma9pc4vgbebm6xw4fn2m7z8a";
-const LABEL: &str = "01ma9pc4vgbebm6xw4fn2m7z8b";
 
 fn put(path: PathBuf, bytes: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
 
-fn old_project(root: &Path) {
-    put(
-        root.join(LEGACY_MANIFEST),
-        format!(
-            r##"format = 1
-id = "{PROJECT}"
-title = "夜明け"
-future = "preserve"
-[roots]
-manuscript = "{MS}"
-research = "{RS}"
-trash = "{BIN}"
-
-[[labels]]
-id = "{LABEL}"
-name = "昼"
-color = "#123456"
-
-[[custom_fields]]
-id = "{FIELD}"
-name = "場所"
-type = "choice"
-options = [{{ id = "{CHOICE}", name = "京都" }}]
-"##
-        ),
-    );
-    put(
-        root.join(COLLECTIONS),
-        format!(
-            r#"extension = "preserve"
-[[collection]]
-id = "col-01"
-name = "Favorites"
-type = "manual"
-items = ["{B}", "{A}"]
-
-[[collection]]
-id = "col-02"
-name = "Near"
-type = "rules"
-rules = [{{ field = "location", op = "inside", value = "{CH}" }}, {{ field = "custom:{FIELD}", op = "is", value = "{CHOICE}" }}]
-"#
-        ),
-    );
-    for (id, title, kind, parent, order) in [
-        (MS, "原稿", "root", "", "A"),
-        (RS, "資料", "root", "", "B"),
-        (BIN, "ごみ箱", "root", "", "C"),
-        (CH, "第一章", "folder", MS, "A"),
-        (A, "始まり", "text", CH, "A"),
-        (B, "始まり", "text", CH, "B"),
-    ] {
-        let mut meta = format!("id = \"{id}\"\ntitle = \"{title}\"\nkind = \"{kind}\"\norder = \"{order}\"\n");
-        if !parent.is_empty() {
-            meta.push_str(&format!("parent = \"{parent}\"\n"));
-        }
-        if id == A {
-            meta.push_str(&format!(
-                r#"label = "{LABEL}"
-[custom]
-"{FIELD}" = "{CHOICE}"
-[card."{CH}"]
-x = 12
-y = 4
-links = [{{ to = "{B}", label = "next" }}]
-"#
-            ));
-        }
-        put(root.join("items").join(id).join("item.toml"), meta);
+fn chapter_project(parent: &Path) -> PathBuf {
+    let root = Project::create(parent, "夜明け", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+    let ch = p.create_item(ItemKind::Folder, "第一章", Place::LastIn(p.manifest.manuscript.clone())).unwrap();
+    let a = p.create_item(ItemKind::Text, "始まり", Place::LastIn(ch.clone())).unwrap();
+    let b = p.create_item(ItemKind::Text, "始まり", Place::LastIn(ch.clone())).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::Label(Some("lbl-01".into()))).unwrap();
+    p.change_card_link(ch.as_str(), &a, &b, CardLinkChange::Set("next".into())).unwrap();
+    p.create_collection("Favorites", None, CollectionKind::Manual { items: vec![b.clone(), a.clone()] }).unwrap();
+    p.save_plain(&a, TextKind::Notes, "朝のメモ");
+    for title in ["earlier", "later"] {
+        p.take_snapshot(&a, &Document::from_plain(title), SnapshotKind::Manual, title, None);
     }
-    let dir = root.join("items").join(A);
-    put(dir.join("text.txt"), "｜朝《あさ》\r\n");
-    put(dir.join("notes.txt"), format!("literal key {A}"));
-    put(dir.join("snapshots").join(format!("{A}.txt")), "earlier\n");
-    put(dir.join("snapshots").join(format!("{B}.txt")), "later\n");
-    put(
-        dir.join(COMMENTS_FILE),
-        format!(
-            r#"[[comments]]
-id = "{NOTE}"
-kind = "link"
-target = "{B}"
-body = "see also"
-"#
-        ),
-    );
-    put(root.join("items").join(B).join("text.txt"), "続き\n");
-    put(root.join(".gitignore"), "private/\n.ruqoku/\n");
-    put(root.join("memo-images/picture.png"), [7, 4, 2]);
-    put(root.join("history/2026-01.jsonl"), format!("{{\"session\":\"{A}\"}}\n"));
-    put(root.join(".ruqoku/workspace.json"), format!(r#"{{"expanded":["{CH}"],"carets":{{"{A}":{{"off":2}}}}}}"#));
-    put(root.join(".ruqoku/recovery").join(format!("{A}.text.txt")), "unwritten");
-    put(root.join(".ruqoku/cache/thumbnails").join(format!("{A}-0123456789abcdef-32.png")), "thumbnail");
-    put(root.join("personal.txt"), "unrelated");
+    flush(&p);
+    put(p.text_path(&a), "｜朝《あさ》\r\n");
+    put(p.text_path(&b), "続き\n");
+    root
 }
 
 fn flush(p: &Project) {
@@ -125,304 +35,6 @@ fn chapter(p: &Project) -> (ItemId, ItemId, ItemId) {
     let ch = p.children(&p.manifest.manuscript)[0].clone();
     let ids = p.children(&ch);
     (ch, ids[0].clone(), ids[1].clone())
-}
-
-fn verify_conversion(p: &Project) {
-    let root = p.root();
-    let (ch, a, b) = chapter(p);
-    assert_eq!(p.item_path(&ch), root.join("原稿/第一章"));
-    assert_eq!(p.item_path(&a), root.join("原稿/第一章/始まり.txt"));
-    assert_eq!(p.item_path(&b), root.join("原稿/第一章/始まり (2).txt"));
-    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "｜朝《あさ》\r\n");
-    assert_eq!(fs::read_to_string(p.text_path(&b)).unwrap(), "続き\n");
-    assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), format!("literal key {A}"));
-    let snapshots = p.snapshots(&a);
-    let list = snapshots.list();
-    assert_eq!(list.len(), 2);
-    assert_eq!(snapshots.read(&list[0].id).unwrap().plain_text(), "later");
-    assert!(list.iter().all(|s| crate::timestamp::stamp_micros(s.id.as_str()).is_some()));
-    assert_eq!(p.manual_collection_members("col-01"), [b.clone(), a.clone()]);
-    let it = p.item(&a).unwrap();
-    assert_eq!(it.label.as_deref(), Some("label-昼"));
-    assert_eq!(it.card_boards[ch.as_str()].links[0].to, b);
-    assert_eq!(p.manifest.custom_fields[0].id, "field-場所");
-    assert!(it.custom.contains_key("field-場所"));
-    assert!(fs::read_to_string(p.item_dir(&a).join(COMMENTS_FILE)).unwrap().contains(&format!("target = \"{b}\"")));
-    let raw = fs::read_to_string(root.join(MANIFEST)).unwrap();
-    assert!(raw.starts_with("# Ruqoku project\n"));
-    assert_eq!(raw.matches("# Ruqoku project\n").count(), 1);
-    assert!(raw.contains("future = \"preserve\""));
-    assert!(raw.contains("extension = \"preserve\""));
-    assert!(raw.contains("option-京都") && raw.contains("custom:field-場所"), "{raw}");
-    for old in [MS, RS, BIN, A, B, CH, PROJECT, FIELD, LABEL, CHOICE] {
-        assert!(!raw.contains(old), "{old} remains\n{raw}");
-    }
-    let local = fs::read_to_string(p.workspace_path()).unwrap();
-    assert!(local.contains(ch.as_str()) && local.contains(a.as_str()));
-    assert!(recovery::recovery_dir(root).join(format!("{a}.text.txt")).exists());
-    assert!(root.join(".ruqoku/cache/thumbnails").join(format!("{a}-0123456789abcdef-32.png")).is_file());
-    assert_eq!(fs::read(root.join(DATA).join("memo-images/picture.png")).unwrap(), [7, 4, 2]);
-    assert!(!fs::read_to_string(root.join(DATA).join("history/2026-01.jsonl")).unwrap().contains(A));
-    assert!(fs::read_to_string(root.join(".gitignore")).unwrap().starts_with("private/\n"));
-    for old in [LEGACY_MANIFEST, COLLECTIONS, "items", "memo-images", "history"] {
-        assert!(!root.join(old).exists(), "{old}");
-    }
-}
-
-#[test]
-fn inspect_without_converting_then_convert_on_normal_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let legacy = Project::open_unlocked(root, Lang::Ja).unwrap();
-    let source = backup::Source::new(&legacy);
-    let original = root.join(".ruqoku/before-conversion.zip");
-    assert!(!original.exists());
-    assert!(root.join(LEGACY_MANIFEST).is_file() && !root.join(MANIFEST).exists());
-    drop(legacy);
-    let p = Project::open(&root.join(LEGACY_MANIFEST), false, Lang::Ja).unwrap();
-    verify_conversion(&p);
-    assert_eq!(fs::read_to_string(root.join("personal.txt")).unwrap(), "unrelated");
-    let restored = tempfile::tempdir().unwrap();
-    let mut zip = zip::ZipArchive::new(fs::File::open(&original).unwrap()).unwrap();
-    zip.extract(restored.path()).unwrap();
-    assert!(!restored.path().join("personal.txt").exists());
-    assert!(!restored.path().join(".ruqoku/lock").exists());
-    assert_eq!(
-        fs::read(restored.path().join("items").join(A).join("text.txt")).unwrap(),
-        "｜朝《あさ》\r\n".as_bytes()
-    );
-    assert!(Project::open_unlocked(restored.path(), Lang::Ja).unwrap().legacy);
-    verify_conversion(&Project::open(restored.path(), false, Lang::Ja).unwrap());
-    assert_eq!(source.key(), backup::Source::new(&p).key());
-    let index = fs::read(root.join(MANIFEST)).unwrap();
-    drop(p);
-    let p = Project::open(root, false, Lang::En).unwrap();
-    verify_conversion(&p);
-    assert_eq!(fs::read(root.join(MANIFEST)).unwrap(), index);
-}
-
-#[test]
-fn conversion_preserves_templates_filters_trash_locations_and_cover() {
-    use crate::collections::{CollectionKind, KeywordsRuleOp, RefRuleOp, Rule};
-    const STATUS: &str = "01MA9PC4VGBEBM6XW4FN2M7Z8C";
-    const KEYWORD: &str = "01MA9PC4VGBEBM6XW4FN2M7Z8D";
-    const TEMPLATE: &str = "01MA9PC4VGBEBM6XW4FN2M7Z8E";
-    const DELETED: &str = "01MA9PC4VGBEBM6XW4FN2M7Z8F";
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let manifest = root.join(LEGACY_MANIFEST);
-    let old = fs::read_to_string(&manifest).unwrap();
-    put(
-        manifest,
-        format!(
-            r##"cover = "picture.png"
-{old}
-[[statuses]]
-id = "{STATUS}"
-name = "Draft"
-[[keywords]]
-id = "{KEYWORD}"
-name = "Dawn"
-color = "#123456"
-[[document_templates]]
-id = "{TEMPLATE}"
-title = "Opening"
-kind = "text"
-body = "{STATUS}"
-synopsis = ""
-notes = ""
-status = "{STATUS}"
-keywords = ["{KEYWORD}"]
-"##
-        ),
-    );
-    let folder = root.join("items").join(CH).join("item.toml");
-    let meta = fs::read_to_string(&folder).unwrap();
-    put(folder, format!("document_template = \"{TEMPLATE}\"\n{meta}"));
-    put(
-        root.join("items").join(DELETED).join("item.toml"),
-        format!(
-            r#"id = "{DELETED}"
-title = "Discard"
-kind = "text"
-parent = "{BIN}"
-status = "{STATUS}"
-keywords = ["{KEYWORD}"]
-[trash]
-from_parent = "{CH}"
-"#
-        ),
-    );
-    put(
-        root.join(COLLECTIONS),
-        format!(
-            r#"[[collection]]
-id = "filter"
-name = "Filter"
-type = "rules"
-rules = [
-    {{ field = "names", op = "includes", value = "{A}" }},
-    {{ field = "status", op = "is", value = "{STATUS}" }},
-    {{ field = "keywords", op = "includes", value = "{KEYWORD}" }},
-]
-"#
-        ),
-    );
-    let p = Project::open(root, false, Lang::En).unwrap();
-    let (ch, a, _) = chapter(&p);
-    let template = p.document_defaults(&ch).template;
-    assert_eq!(template.key(), Some("template-Opening"));
-    assert_eq!(p.document_template(template.key().unwrap()).unwrap().body, STATUS, "prose is not an ID");
-    let deleted = p.item(&p.children(&p.manifest.trash)[0]).unwrap();
-    assert_eq!(deleted.trash.as_ref().unwrap().from_parent, ch);
-    assert_eq!(deleted.status.as_deref(), Some("status-Draft"));
-    assert_eq!(deleted.keywords, ["keyword-Dawn"]);
-    let CollectionKind::Rules { rules, .. } = &p.collection("filter").unwrap().kind else { panic!() };
-    assert_eq!(
-        rules,
-        &[
-            Rule::Names { page: a },
-            Rule::Status(RefRuleOp::Is("status-Draft".into())),
-            Rule::Keywords(KeywordsRuleOp::Includes("keyword-Dawn".into())),
-        ]
-    );
-    assert_eq!(p.memo_image(p.manifest.cover.as_ref().unwrap()).read().unwrap(), [7, 4, 2]);
-    let raw = fs::read_to_string(root.join(MANIFEST)).unwrap();
-    assert_eq!(raw.matches(STATUS).count(), 1);
-    for key in [KEYWORD, TEMPLATE, DELETED, CH, A] {
-        assert!(!raw.contains(key), "{key}");
-    }
-}
-
-#[test]
-fn a_backup_failure_leaves_the_legacy_project_untouched_and_retryable() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let obstruction = root.join(".ruqoku/backup-key");
-    fs::create_dir(&obstruction).unwrap();
-    assert!(matches!(Project::open(root, false, Lang::En), Err(OpenError::ConversionBackup(_))));
-    assert!(root.join(LEGACY_MANIFEST).exists());
-    assert!(!root.join(MANIFEST).exists());
-    assert!(!root.join("原稿").exists());
-    assert_eq!(fs::read(root.join("items").join(A).join("text.txt")).unwrap(), "｜朝《あさ》\r\n".as_bytes());
-    fs::remove_dir(obstruction).unwrap();
-    verify_conversion(&Project::open(root, false, Lang::En).unwrap());
-}
-
-#[test]
-fn a_conversion_retry_reuses_only_an_unchanged_backup() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let backup = root.join(".ruqoku/before-conversion.zip");
-    put(backup.clone(), b"not ours");
-    let mut p = Project::open_unlocked(root, Lang::En).unwrap();
-    for _ in 0..2 {
-        assert!(p.convert_legacy(&fsx::CrashAt::new(0)).is_err());
-        assert!(root.join(".ruqoku/before-conversion (2).zip").is_file());
-        assert!(!root.join(".ruqoku/before-conversion (3).zip").exists());
-        assert!(root.join(LEGACY_MANIFEST).is_file());
-    }
-    drop(p);
-    put(root.join("items").join(A).join("text.txt"), "updated");
-    let _p = Project::open(root, false, Lang::En).unwrap();
-    assert_eq!(fs::read(backup).unwrap(), b"not ours");
-    assert!(root.join(".ruqoku/before-conversion (3).zip").is_file());
-}
-
-#[test]
-fn unreadable_legacy_metadata_is_recovered_with_the_original_in_the_backup() {
-    for bad in [None, Some(&b"bad = ["[..]), Some(&[0xff][..])] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        old_project(root);
-        let meta = root.join("items").join(A).join("item.toml");
-        match bad {
-            Some(bytes) => fs::write(&meta, bytes).unwrap(),
-            None => fs::remove_file(&meta).unwrap(),
-        }
-        put(root.join(COLLECTIONS), "bad = [");
-        put(root.join("items/aborted/.item.toml.123.12121212.tmp"), "unfinished");
-        let p = Project::open(root, false, Lang::En).unwrap();
-        assert!(p.repairs().iter().any(|r| r.kind == RepairKind::UnreadableMetadata));
-        assert!(p.repairs().iter().any(|r| r.kind == RepairKind::CollectionsUnreadable));
-        assert!(p.collections().is_empty());
-        let recovered = &p.children(&p.manifest.research)[0];
-        assert_eq!(p.children(recovered).len(), 1);
-        let doc = &p.children(recovered)[0];
-        assert_eq!(fs::read(p.text_path(doc)).unwrap(), "｜朝《あさ》\r\n".as_bytes());
-        assert_eq!(p.snapshots(doc).list().len(), 2);
-        assert!(!root.join("items").exists(), "an abandoned temporary item should not leave an empty v1 tree");
-        assert!(!fs::read_to_string(root.join(MANIFEST)).unwrap().contains("folder-1 (2)"));
-        let file = fs::File::open(root.join(".ruqoku/before-conversion.zip")).unwrap();
-        let mut zip = zip::ZipArchive::new(file).unwrap();
-        assert!(zip.by_name(COLLECTIONS).is_ok());
-        assert_eq!(zip.by_name(&format!("items/{A}/item.toml")).is_ok(), bad.is_some());
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn unrelated_invalid_and_linked_legacy_items_are_left_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let outside = tempfile::tempdir().unwrap();
-    put(outside.path().join("text.txt"), "private");
-    let link = root.join("items/linked");
-    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-    let invalid = root.join("items/not:valid/text.txt");
-    put(invalid.clone(), "untouched");
-    let p = Project::open(root, false, Lang::En).unwrap();
-    assert!(p.repairs().iter().any(|r| r.kind == RepairKind::Redirection));
-    assert!(p.repairs().iter().any(|r| r.kind == RepairKind::InvalidName));
-    assert!(link.is_symlink());
-    assert_eq!(fs::read(invalid).unwrap(), b"untouched");
-    assert_eq!(fs::read(outside.path().join("text.txt")).unwrap(), b"private");
-    assert_eq!(p.children(&p.manifest.manuscript).len(), 1);
-}
-
-#[test]
-fn interrupted_conversion_retries_or_finishes_at_every_step() {
-    let mut outcomes = [false; 2];
-    for n in 0..128 {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        old_project(root);
-        let mut old = Project::open_unlocked(root, Lang::Ja).unwrap();
-        let c = fsx::CrashAt::new(n);
-        let crashed = old.convert_legacy(&c).is_err();
-        drop(old);
-        let p = Project::open(root, false, Lang::Ja).unwrap_or_else(|e| panic!("step {n}: {e}"));
-        verify_conversion(&p);
-        for r in p.repairs() {
-            match r.kind {
-                RepairKind::OperationRolledBack => outcomes[0] = true,
-                RepairKind::OperationCompleted => outcomes[1] = true,
-                _ => panic!("step {n}: {r:?}"),
-            }
-        }
-        assert_eq!(fs::read_dir(journal::journal_dir(root)).unwrap().count(), 0);
-        if !crashed {
-            assert_eq!(outcomes, [true; 2]);
-            return;
-        }
-    }
-    panic!("conversion never completed");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_filesystem_without_exclusive_renames_can_convert_and_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    old_project(dir.path());
-    let mut old = Project::open_unlocked(dir.path(), Lang::Ja).unwrap();
-    old.convert_legacy(&fsx::NoExclusiveRename).unwrap();
-    drop(old);
-    verify_conversion(&Project::open(dir.path(), false, Lang::Ja).unwrap());
 }
 
 #[test]
@@ -446,8 +58,7 @@ fn case_only_renames_do_not_add_a_number() {
 #[test]
 fn rename_reparents_pending_text_and_keeps_references_and_undo() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, b) = chapter(&p);
     p.save_text(&a, Document::from_plain("最新"), vec![]);
@@ -469,8 +80,7 @@ fn rename_reparents_pending_text_and_keeps_references_and_undo() {
 #[test]
 fn a_background_reader_follows_the_item_even_when_the_old_path_is_reused() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, _) = chapter(&p);
     let before = p.body_file(&a);
@@ -588,8 +198,7 @@ fn rescan_all(p: &mut Project) -> Rescan {
 fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
     for reopen in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        old_project(root);
+        let root = &chapter_project(tmp.path());
         let mut p = Project::open(root, false, Lang::Ja).unwrap();
         let (ch, a, b) = chapter(&p);
         let path = p.text_path(&a);
@@ -609,21 +218,24 @@ fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
         assert!(rescan_all(&mut p).tree);
         flush(&p);
         assert_eq!(p.children(&ch), [a.clone(), b.clone()]);
-        assert_eq!(p.manual_collection_members("col-01"), [b, a.clone()]);
-        assert_eq!(p.item(&a).unwrap().label.as_deref(), Some("label-昼"));
-        assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), format!("literal key {A}"));
+        assert_eq!(p.manual_collection_members("col-01"), [b.clone(), a.clone()]);
+        assert_eq!(p.item(&a).unwrap().label.as_deref(), Some("lbl-01"));
+        assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), "朝のメモ");
         assert_eq!(p.snapshots(&a).list().len(), 2);
         assert!(!fs::read_to_string(root.join(MANIFEST)).unwrap().contains("missing = true"));
         drop(p);
-        verify_conversion(&Project::open(root, false, Lang::Ja).unwrap());
+        let p = Project::open(root, false, Lang::Ja).unwrap();
+        assert_eq!(p.children(&ch), [a.clone(), b.clone()]);
+        assert_eq!(p.item(&a).unwrap().card_boards[ch.as_str()].links[0].to, b);
+        assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "｜朝《あさ》\r\n");
+        assert_eq!(p.snapshots(&a).list()[0].title, "later");
     }
 }
 
 #[test]
 fn a_directory_restored_after_a_sync_gap_reclaims_its_items() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, b) = chapter(&p);
     fs::rename(p.item_path(&ch), root.join("temporary")).unwrap();
@@ -640,8 +252,7 @@ fn a_directory_restored_after_a_sync_gap_reclaims_its_items() {
 #[test]
 fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, _) = chapter(&p);
     let outside = root.join("elsewhere.txt");
@@ -659,7 +270,7 @@ fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
     fs::copy(outside, root.join("原稿/Third/始まり.txt")).unwrap();
     let p = Project::open(root, false, Lang::Ja).unwrap();
     assert_eq!(p.text_path(&a), root.join("原稿/Third/始まり.txt"));
-    assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), format!("literal key {A}"));
+    assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), "朝のメモ");
     assert_eq!(p.snapshots(&a).list().len(), 2);
     assert_eq!(p.body_file(&new).read().unwrap().doc.plain_text(), "");
 }
@@ -667,8 +278,7 @@ fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
 #[test]
 fn purging_a_folder_does_not_resurrect_it_or_destroy_unmanaged_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    old_project(root);
+    let root = &chapter_project(tmp.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, _, _) = chapter(&p);
     put(p.item_path(&ch).join(".keep"), "private");
@@ -695,8 +305,7 @@ fn purging_a_folder_does_not_resurrect_it_or_destroy_unmanaged_files() {
 #[test]
 fn opening_cleans_only_ruqoku_temps_and_does_not_follow_links() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    old_project(root);
+    let root = &chapter_project(tmp.path());
     let p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, _) = chapter(&p);
     let folder = p.item_path(&ch);
@@ -727,8 +336,7 @@ fn opening_cleans_only_ruqoku_temps_and_does_not_follow_links() {
 fn an_unreadable_subtree_does_not_block_opening_or_hide_its_siblings() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let p = Project::open(root, false, Lang::Ja).unwrap();
     let (ch, a, b) = chapter(&p);
     let folder = p.item_path(&ch);
@@ -750,8 +358,7 @@ fn an_unreadable_subtree_does_not_block_opening_or_hide_its_siblings() {
 #[test]
 fn a_scan_overtaken_by_an_index_save_requests_a_retry() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
+    let root = &chapter_project(dir.path());
     let mut p = Project::open(root, false, Lang::Ja).unwrap();
     put(root.join("原稿/Extra.txt"), "external");
     let all = Batch { paths: Default::default(), everything: true };
@@ -979,8 +586,7 @@ fn discarding_a_conflicted_rename_does_not_move_the_text() {
 fn interrupted_chapter_rename_moves_all_descendants_or_none() {
     for n in 0..40 {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        old_project(root);
+        let root = &chapter_project(dir.path());
         let p = Project::open(root, false, Lang::Ja).unwrap();
         let (ch, a, b) = chapter(&p);
         put(p.item_path(&ch).join(".keep"), "private");
@@ -993,7 +599,7 @@ fn interrupted_chapter_rename_moves_all_descendants_or_none() {
         it.title = "次の章".into();
         let mut op = Operation::journaled(root, "rename");
         p.tree_steps(&mut op, &changed, &[]);
-        storage::write(&mut op, root.join(MANIFEST), p.index_bytes());
+        op.write(root.join(MANIFEST), Folder::Existing, Content::Bytes(Arc::new(p.index_bytes())));
         let crash = journal::run(&mut op, &fsx::CrashAt::new(n), &mut vec![]).is_err();
         drop(p);
         let p = Project::open(root, false, Lang::Ja).unwrap();
@@ -1013,23 +619,4 @@ fn interrupted_chapter_rename_moves_all_descendants_or_none() {
         }
     }
     panic!("rename never finished");
-}
-
-#[cfg(unix)]
-#[test]
-fn conversion_refuses_redirected_input_and_can_be_retried_safely() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    old_project(root);
-    let outside = tempfile::tempdir().unwrap();
-    let notes = root.join("items").join(A).join("notes.txt");
-    let original = outside.path().join("saved");
-    fs::rename(&notes, &original).unwrap();
-    std::os::unix::fs::symlink(&original, &notes).unwrap();
-    assert!(Project::open(root, false, Lang::En).is_err());
-    assert!(root.join(LEGACY_MANIFEST).exists() && !root.join(MANIFEST).exists());
-    assert!(!root.join("原稿").exists());
-    fs::remove_file(&notes).unwrap();
-    fs::rename(original, notes).unwrap();
-    verify_conversion(&Project::open(root, false, Lang::En).unwrap());
 }

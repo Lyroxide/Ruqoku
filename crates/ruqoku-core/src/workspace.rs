@@ -75,8 +75,7 @@ impl WindowState {
 pub struct PaneState {
     /// The document shown, or in the Continuous view the one holding the caret.
     pub item: Option<ItemId>,
-    /// The view shown in this pane. Absent in older workspace files, which
-    /// infer the view from [`Self::continuous`] and [`Self::item`].
+    /// The view shown in this pane, or none for an empty pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewKind>,
     /// The subject shown in [`Self::view`]: one item or a multi-selection.
@@ -85,10 +84,6 @@ pub struct PaneState {
     /// The collection shown in [`Self::view`], if any.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub collection: Option<CollectionRef>,
-    /// The items the Continuous view stitches together: one container
-    /// or a multi-selection. Empty for the Editor view.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub continuous: Vec<ItemId>,
     /// Caret and scroll position of the Continuous view, when active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuous_caret: Option<CaretState>,
@@ -134,7 +129,6 @@ impl Default for PaneState {
             view: None,
             subject: Vec::new(),
             collection: None,
-            continuous: Vec::new(),
             continuous_caret: None,
             mode: None,
             zoom: 1.0,
@@ -148,37 +142,15 @@ impl Default for PaneState {
 }
 
 impl PaneState {
-    /// Resolves the pane's view and subject, reading both the tagged `(view, subject)`
-    /// fields and the legacy `(continuous, item)` representation seamlessly.
-    pub fn resolved_view(&self) -> Option<(ViewKind, Vec<ItemId>)> {
-        match self.view {
-            Some(kind) => {
-                if !self.subject.is_empty() {
-                    Some((kind, self.subject.clone()))
-                } else if kind == ViewKind::Continuous && !self.continuous.is_empty() {
-                    Some((ViewKind::Continuous, self.continuous.clone()))
-                } else {
-                    self.item.as_ref().map(|id| (kind, vec![id.clone()]))
-                }
-            }
-            None => {
-                if !self.continuous.is_empty() {
-                    Some((ViewKind::Continuous, self.continuous.clone()))
-                } else {
-                    self.item.as_ref().map(|id| (ViewKind::Editor, vec![id.clone()]))
-                }
-            }
-        }
-    }
-
-    /// Resolves the pane's view and native [`Subject`], preferring
-    /// [`Self::collection`] when set and otherwise delegating to [`Self::resolved_view`].
+    /// The view and its subject. The caret's item need not be the subject.
     pub fn resolved_subject(&self) -> Option<(ViewKind, Subject)> {
-        if let Some(col) = &self.collection {
-            Some((self.view.unwrap_or(ViewKind::Continuous), Subject::Collection(col.clone())))
-        } else {
-            self.resolved_view().map(|(kind, items)| (kind, Subject::Items(items)))
-        }
+        let view = self.view?;
+        let subject = match &self.collection {
+            Some(col) => Subject::Collection(col.clone()),
+            None if self.subject.is_empty() => return None,
+            None => Subject::Items(self.subject.clone()),
+        };
+        Some((view, subject))
     }
 }
 
@@ -308,7 +280,6 @@ pub struct WorkspaceState {
 #[serde(rename_all = "snake_case")]
 pub enum InspectorTab {
     #[default]
-    #[serde(alias = "synopsis", alias = "metadata")]
     Details,
     Comments,
     Snapshots,
@@ -411,11 +382,11 @@ mod tests {
 
     #[test]
     fn detached_session_skips_bad_windows_without_losing_the_main_pane() {
-        let pane = PaneState { item: Some(ItemId::generate()), ..Default::default() };
+        let pane = PaneState { view: Some(ViewKind::Editor), subject: vec![ItemId::generate()], ..Default::default() };
         let main = Layout::single(pane.clone());
         let session = WorkspaceState { layout: Some(main.clone()), ..Default::default() };
         let mut data = serde_json::to_value(&session).unwrap();
-        assert!(data.get("detached").is_none(), "old single-window representation");
+        assert!(data.get("detached").is_none());
         let good = WindowLayout::detached(pane, None);
         let mut split = good.clone();
         split.layout.split_at(0, crate::layout::Dir::Down, PaneState::default()).unwrap();
@@ -430,7 +401,12 @@ mod tests {
         let id = ItemId::generate();
         let mut s = WorkspaceState { last_profile: Some(Profile::Narou), ..WorkspaceState::default() };
         s.expanded.push(id.clone());
-        let mut pane = PaneState { item: Some(id.clone()), ..PaneState::default() };
+        let mut pane = PaneState {
+            item: Some(id.clone()),
+            view: Some(ViewKind::Editor),
+            subject: vec![id.clone()],
+            ..PaneState::default()
+        };
         pane.carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
         let mut layout = Layout::single(pane.clone());
         layout.split_at(0, crate::layout::Dir::Down, PaneState::default()).unwrap();
@@ -469,7 +445,13 @@ mod tests {
     #[test]
     fn continuous_panes_and_the_inspector() {
         let (a, b) = (ItemId::generate(), ItemId::generate());
-        let pane = PaneState { item: Some(b.clone()), continuous: vec![a.clone()], ..PaneState::default() };
+        let pane = PaneState {
+            item: Some(b),
+            view: Some(ViewKind::Continuous),
+            subject: vec![a.clone()],
+            ..PaneState::default()
+        };
+        assert_eq!(pane.resolved_subject(), Some((ViewKind::Continuous, Subject::Items(vec![a]))));
         let s = WorkspaceState {
             layout: Some(Layout::single(pane.clone())),
             inspector_tab: Some(InspectorTab::Snapshots),
@@ -529,15 +511,9 @@ mod tests {
     }
 
     #[test]
-    fn cards_pane_state_and_resolved_view() {
+    fn cards_pane_state_and_subject() {
         let (a, b) = (ItemId::generate(), ItemId::generate());
-        assert_eq!(PaneState::default().resolved_view(), None);
-
-        let legacy_editor = PaneState { item: Some(a.clone()), ..PaneState::default() };
-        assert_eq!(legacy_editor.resolved_view(), Some((ViewKind::Editor, vec![a.clone()])));
-
-        let legacy_cont = PaneState { item: Some(b.clone()), continuous: vec![a.clone()], ..PaneState::default() };
-        assert_eq!(legacy_cont.resolved_view(), Some((ViewKind::Continuous, vec![a.clone()])));
+        assert_eq!(PaneState::default().resolved_subject(), None);
 
         let cards_pane = PaneState {
             view: Some(ViewKind::Cards),
@@ -545,7 +521,7 @@ mod tests {
             open_in_other: true,
             ..PaneState::default()
         };
-        assert_eq!(cards_pane.resolved_view(), Some((ViewKind::Cards, vec![a.clone(), b.clone()])));
+        assert_eq!(cards_pane.resolved_subject(), Some((ViewKind::Cards, Subject::Items(vec![a.clone(), b]))));
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&cards_pane).unwrap()).unwrap();
         assert_eq!(back, cards_pane);
         assert!(back.open_in_other);
@@ -553,7 +529,7 @@ mod tests {
         let future: PaneState =
             serde_json::from_str(&format!(r#"{{"view": "timeline", "subject": ["{a}"]}}"#)).unwrap();
         assert_eq!(future.view, None);
-        assert_eq!(future.resolved_view(), None);
+        assert_eq!(future.resolved_subject(), None);
 
         let def_ws = WorkspaceState::default();
         assert!(!String::from_utf8(def_ws.to_bytes()).unwrap().contains("\"cards\""));
@@ -592,7 +568,7 @@ mod tests {
 
         let a = ItemId::generate();
         let pane = PaneState { view: Some(ViewKind::Outline), subject: vec![a.clone()], ..PaneState::default() };
-        assert_eq!(pane.resolved_view(), Some((ViewKind::Outline, vec![a.clone()])));
+        assert_eq!(pane.resolved_subject(), Some((ViewKind::Outline, Subject::Items(vec![a]))));
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&pane).unwrap()).unwrap();
         assert_eq!(back, pane);
 
@@ -659,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn collection_pane_state_round_trip_and_legacy() {
+    fn collection_pane_state_round_trip() {
         let col_pane = PaneState {
             view: Some(ViewKind::Cards),
             collection: Some(CollectionRef::User("col-01".into())),
@@ -674,6 +650,7 @@ mod tests {
         assert_eq!(back, col_pane);
 
         let recent_pane = PaneState {
+            view: Some(ViewKind::Continuous),
             collection: Some(CollectionRef::RecentlyEdited),
             ..PaneState::default()
         };
@@ -695,11 +672,6 @@ mod tests {
         );
         let back_search: PaneState = serde_json::from_str(&serde_json::to_string(&search_pane).unwrap()).unwrap();
         assert_eq!(back_search, search_pane);
-
-        let a = ItemId::generate();
-        let legacy: PaneState = serde_json::from_str(&format!(r#"{{"item": "{a}"}}"#)).unwrap();
-        assert_eq!(legacy.collection, None);
-        assert_eq!(legacy.resolved_subject(), Some((ViewKind::Editor, Subject::Items(vec![a]))));
 
         let future: PaneState = serde_json::from_str(r#"{"view": "cards", "collection": "smart_magic"}"#).unwrap();
         assert_eq!(future.collection, None);

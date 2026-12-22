@@ -15,7 +15,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::backup::Schedule;
-use ruqoku_core::project::{LEGACY_MANIFEST, ManifestError, OpenError, Project};
+use ruqoku_core::project::{ManifestError, OpenError, Project};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
@@ -48,7 +48,6 @@ enum Close {
 }
 
 enum ProjectTask {
-    Converting { then: Option<Close> },
     Saving(Close),
     BackingUp(Close),
 }
@@ -229,53 +228,7 @@ impl RuqokuApp {
 
     fn open_here(&mut self, path: ProjectPath, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        if path.folder.join(LEGACY_MANIFEST).is_file() {
-            windows::set_root(window, Some(path.root.clone()), cx);
-            // Backing up and verifying a large project can take much longer
-            // than an ordinary open. Keep the window responsive throughout.
-            self.task = Some(ProjectTask::Converting { then: None });
-            self.focus.focus(window, cx);
-            cx.notify();
-            let open = cx.background_spawn(async move {
-                let project = Project::open(&path.folder, force, lang);
-                (path, project)
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let (path, project) = open.await;
-                let _ = this.update_in(cx, |app, window, cx| {
-                    let Some(ProjectTask::Converting { then }) = app.task.take() else { return };
-                    cx.notify();
-                    if matches!(then, Some(Close::Window)) {
-                        drop(project);
-                        app.finish_close(false, false, window, cx);
-                    } else {
-                        if project.is_err() {
-                            app.restore_focus(window, cx);
-                        }
-                        app.finish_open(path, project, window, cx);
-                        if let Some(then) = then
-                            && app.workspace().is_some()
-                        {
-                            app.flush_then(then, window, cx);
-                        }
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
         let project = Project::open(&path.folder, force, lang);
-        self.finish_open(path, project, window, cx);
-    }
-
-    fn finish_open(
-        &mut self,
-        path: ProjectPath,
-        project: Result<Project, OpenError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let lang = cx.lang();
         if !matches!(project, Ok(_) | Err(OpenError::Locked(LockError::OtherHost(_)))) {
             windows::set_root(window, None, cx);
         }
@@ -354,15 +307,6 @@ impl RuqokuApp {
                 };
                 self.show_message(PromptLevel::Critical, lang.t(key), Some(e.to_string()), window, cx);
             }
-            Err(OpenError::ConversionBackup(e)) => {
-                self.show_message(
-                    PromptLevel::Critical,
-                    lang.t("open.backup_failed"),
-                    Some(e.message(lang)),
-                    window,
-                    cx,
-                );
-            }
             Err(e) => self.show_message(
                 PromptLevel::Critical,
                 lang.t_args("open.failed", &[("error", &e.to_string())]),
@@ -422,18 +366,11 @@ impl RuqokuApp {
 
     fn pending_close(&mut self) -> Option<&mut Close> {
         match self.task.as_mut()? {
-            ProjectTask::Converting { then } => then.as_mut(),
             ProjectTask::Saving(then) | ProjectTask::BackingUp(then) => Some(then),
         }
     }
 
     fn flush_then(&mut self, then: Close, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ProjectTask::Converting { then: next }) = &mut self.task {
-            if next.is_none() {
-                *next = Some(then);
-            }
-            return;
-        }
         if self.task.is_some() {
             return;
         }
@@ -693,7 +630,7 @@ impl RuqokuApp {
         if windows::quitting(cx) {
             return false;
         }
-        if self.task.is_none() && self.workspace().is_none() {
+        if self.workspace().is_none() {
             return true;
         }
         self.flush_then(Close::Window, window, cx);
@@ -850,12 +787,7 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let progress = match self.task {
-            Some(ProjectTask::Converting { .. }) => Some("open.converting"),
-            Some(ProjectTask::BackingUp(_)) => Some("backup.working"),
-            _ => None,
-        };
-        if let Some(message) = progress {
+        if matches!(self.task, Some(ProjectTask::BackingUp(_))) {
             let c = theme::chrome(cx);
             return div()
                 .track_focus(&self.focus)
@@ -866,7 +798,7 @@ impl Render for RuqokuApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(cx.t(message));
+                .child(cx.t("backup.working"));
         }
         let (screen, content) = match (&self.guide, &self.settings, &self.screen) {
             (Some(g), _, _) => (g.entity_id(), g.clone().into_any_element()),
@@ -1296,10 +1228,10 @@ mod tests {
 
     #[test]
     fn desktop_open_only_accepts_local_files_and_decodes_the_name() {
-        let path = std::env::temp_dir().join("原稿 #1").join("project.ruqoku");
+        let path = std::env::temp_dir().join("原稿 #1").join("project.toml");
         let url = url::Url::from_file_path(&path).unwrap();
         assert_eq!(local_file_url(url.as_str()), Some(path));
-        for input in ["https://example.org/project.ruqoku", "file://remote/share/project.ruqoku", "file:///a#b"] {
+        for input in ["https://example.org/project.toml", "file://remote/share/project.toml", "file:///a#b"] {
             assert_eq!(local_file_url(input), None);
         }
     }
@@ -1442,48 +1374,6 @@ mod tests {
         });
         cx.run_until_parked();
         (window, source.directory(&folder))
-    }
-
-    #[gpui_kit::test]
-    fn closing_while_converting_waits_for_the_verified_backup_and_the_new_index(cx: &mut gpui_kit::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let legacy = root.join(LEGACY_MANIFEST);
-        ruqoku_core::fsx::write_atomic(
-            &legacy,
-            br#"format = 1
-id = "old"
-title = "Novel"
-[roots]
-manuscript = "manuscript"
-research = "research"
-trash = "trash"
-"#,
-        )
-        .unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            install_interface_font(cx);
-            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
-        });
-        let window = cx.open_window(size(px(1000.), px(800.)), |w, cx| RuqokuApp::new(None, w, cx));
-        window
-            .update(cx, |app, w, cx| {
-                app.open_path(&legacy, w, cx);
-                assert!(matches!(app.task, Some(ProjectTask::Converting { then: None })));
-                app.open_path(root, w, cx);
-                assert!(!app.should_close(w, cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(window.update(cx, |_, _, _| ()).is_err());
-        assert!(cx.update(|cx| cx.windows().is_empty()), "the duplicate open did not start another conversion");
-        assert!(root.join(".ruqoku/before-conversion.zip").is_file());
-        assert!(root.join(ruqoku_core::project::MANIFEST).is_file());
-        assert!(!legacy.exists());
-        assert!(Project::open(root, false, Lang::En).is_ok(), "the worker released the project lock");
     }
 
     fn detached_editor(

@@ -14,7 +14,5 @@
     <magic priority="80">
       <match type="string" offset="0" value="# Ruqoku project"/>
     </magic>
-    <glob pattern="project.ruqoku" weight="80"/>
-    <glob pattern="*.ruqoku"/>
   </mime-type>
 </mime-info>

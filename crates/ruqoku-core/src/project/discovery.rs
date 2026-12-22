@@ -80,7 +80,7 @@ impl Disk {
             let mut siblings = HashSet::new();
             for path in paths {
                 let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
-                if name.starts_with('.') || dir == root && matches!(name, MANIFEST | LEGACY_MANIFEST) {
+                if name.starts_with('.') || dir == root && name == MANIFEST {
                     if fsx::write_temp(name) {
                         disk.temps.push(path);
                     }
@@ -239,7 +239,7 @@ impl Project {
     }
 
     pub(super) fn remember_files(&self) {
-        if self._lock.is_none() || self.legacy {
+        if self._lock.is_none() {
             return;
         }
         let cache = self.root.join(CACHE);
@@ -268,7 +268,7 @@ impl Project {
         for r in disk.skipped {
             self.repaired(r);
         }
-        if self.has_unsaved_repairs() || self.legacy {
+        if self.has_unsaved_repairs() {
             return;
         }
         let seen = self.queue.fingerprints().clone();

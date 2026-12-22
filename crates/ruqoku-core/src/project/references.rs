@@ -52,8 +52,6 @@ pub struct PdfSource {
 }
 
 impl PdfSource {
-    pub const FILE_NAME: &str = "asset.pdf";
-
     /// The file given to the system viewer. Never follow a link in a
     /// project, even if the file was replaced while the pane was open.
     pub fn saved_path(&self) -> Result<&Path, PdfError> {

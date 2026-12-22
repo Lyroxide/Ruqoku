@@ -35,12 +35,6 @@ Choose **File > Open project** (**Ctrl+O**) and select the folder or `project.to
 
 To open several projects together, select more than one in the file picker where supported, or pass their paths on the command line, for example `ruqoku "Book 1" "Book 2/project.toml"`. Each project folder opens in its own window.
 
-**Opening an older project:** Close it on any other computer and copy the entire folder somewhere safe. Open the folder or its old `project.ruqoku` file. On the first normal open, Ruqoku makes and verifies a ZIP of the files it will change, then converts the project automatically. Settings, collections and item information go into `project.toml`. Older versions of Ruqoku cannot open the converted project.
-
-Large projects can take a while. If you close the window while it says **Backing up and converting the project…**, Ruqoku finishes the conversion before closing.
-
-If conversion stops partway through, leave `.ruqoku/` in place and reopen the same folder. Ruqoku rolls back an unfinished preparation or finishes the moves it already committed. To get the original files back separately, extract `.ruqoku/before-conversion.zip` into **another empty folder**, not over the project.
-
 ## Names and folders
 
 - Rename or move a chapter in the tree and its folder and contents follow. Moving an item to **Trash** moves its file into `ごみ箱/`. Reordering siblings changes their order in the index, not the sort order in your file manager.
@@ -109,7 +103,7 @@ target_note = "note-2026-12-15_14-30-00.000000Z"
 | `target` | The ID of a link's document or an illustration's image item. |
 | `target_note` | The ID of the foreshadowing note a link points at, in that document. A link to a whole document has none. |
 
-A file written before notes had kinds reads as revision notes. A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.
+A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.
 
 ## Text notation
 
@@ -147,11 +141,10 @@ Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to 
 | `data/memo-images/` | Pictures used in memos, the cover and the editor backdrop. |
 | `data/history/` | One writing history file per month. |
 | `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
-| `before-conversion.zip` | Original files from an older project, saved before conversion. If the name was taken, look for a numbered copy such as `before-conversion (2).zip`. This local copy isn't included in scheduled backups. |
 | `originals/` | Text files that weren't valid UTF-8, as they were before Ruqoku rewrote them. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
 | `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
-| `files.json`, `backup-key` and `cache/` | Local file information for detecting renames, the previous backup association after conversion, and thumbnails. |
+| `files.json` and `cache/` | Local file information for detecting renames and cached thumbnails. |
 
 In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates memos. Each snapshot has two files in `snapshots/` with the same timestamp: a `.txt` for the text and a `.toml` for its title, time, kind and character count.
 

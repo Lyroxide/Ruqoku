@@ -677,7 +677,6 @@ impl Pane {
         state.item = self.item().cloned();
         state.carets = self.carets.clone();
         if self.is_continuous() {
-            state.continuous = state.subject.clone();
             state.continuous_caret = self.caret(cx).map(|(_, c)| c);
         } else {
             state.carets.extend(self.caret(cx));

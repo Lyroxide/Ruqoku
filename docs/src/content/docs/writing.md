@@ -216,7 +216,7 @@ In **Manuscript**, two typing assists can save you a trip to the symbol palette:
 - Type `...` for `……` or `--` for `――`. A single `…` or `―` stays as you type it. Ruqoku skips shortcuts next to half-width letters or digits, as in `1...2`.
 - Type `え！？本当` and you get `え！？　本当`. The full-width space goes in when you type the next letter or number. Nothing goes between the marks, before a closing bracket or at the end of a paragraph.
 
-Both assists wait for you to confirm an input method conversion. Neither changes pasted text. When you upgrade, turn them on in **Settings > Writing > Typing assists** to use them with your existing settings.
+Both assists wait for you to confirm an input method conversion. Neither changes pasted text. You can turn either one off in **Settings > Writing > Typing assists**.
 
 ### Undo an assist
 

@@ -3,7 +3,7 @@
 //! An [`Operation`] is a list of steps run in order by the save queue's
 //! worker. A journaled operation runs in two phases:
 //!
-//! 1. **Prepare.** A record naming the operation, its items and its steps is
+//! 1. **Prepare.** A record naming the operation and its steps is
 //!    written to `.ruqoku/journal/`. Every file the operation writes is then
 //!    written in full to a staged file beside its target. Nothing the writer
 //!    has is shortened or removed yet.
@@ -15,7 +15,7 @@
 //! destroyed, so a crash can duplicate text but never lose it, and every
 //! commit step can be repeated. A record left by a crash is finished on the next open when it
 //! says the content was complete, and rolled back otherwise ([`recover`]).
-//! The record holds item IDs and step names only, never text.
+//! The record holds paths, never document text.
 //!
 //! An operation without a record only keeps its steps in order: a
 //! snapshot's body is written before its description.
@@ -108,7 +108,6 @@ impl OpStep {
 pub struct Operation {
     id: String,
     name: &'static str,
-    items: Vec<String>,
     root: Option<PathBuf>,
     steps: Vec<OpStep>,
     carried: Vec<(PathBuf, PathBuf)>,
@@ -133,7 +132,6 @@ impl Operation {
         Operation {
             id: timestamp::file_stamp(),
             name,
-            items: Vec::new(),
             root: None,
             steps: Vec::new(),
             carried: Vec::new(),
@@ -143,13 +141,6 @@ impl Operation {
 
     pub fn name(&self) -> &'static str {
         self.name
-    }
-
-    /// Names an item the operation involves, for the record.
-    pub fn involve(&mut self, item: &str) {
-        if !self.items.iter().any(|i| i == item) {
-            self.items.push(item.to_string());
-        }
     }
 
     pub fn write(&mut self, path: PathBuf, folder: Folder, content: Content) {
@@ -315,13 +306,7 @@ impl Operation {
             .steps
             .iter()
             .filter_map(|s| match s {
-                OpStep::Write { path, folder, new, .. } => Some(RecordStep::Write {
-                    file: relative(root, path)?,
-                    new: *new,
-                    creates: (folder.creates() && !fsx::parent_dir(path).is_dir())
-                        .then(|| path.parent().and_then(|d| relative(root, d)))
-                        .flatten(),
-                }),
+                OpStep::Write { path, new, .. } => Some(RecordStep::Write { file: relative(root, path)?, new: *new }),
                 OpStep::Remove { path } => Some(RecordStep::Remove { file: relative(root, path)? }),
                 OpStep::RemoveDir { path } => Some(RecordStep::RemoveDir { dir: relative(root, path)? }),
                 OpStep::Move { from, to, missing } => {
@@ -350,7 +335,7 @@ impl Operation {
             dirs.sort_unstable();
             dirs.dedup();
         }
-        Some(Record { id: self.id.clone(), op: self.name.to_string(), items: self.items.clone(), phase, steps, dirs })
+        Some(Record { id: self.id.clone(), op: self.name.to_string(), phase, steps, dirs })
     }
 }
 
@@ -400,41 +385,19 @@ enum Phase {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 enum RecordStep {
-    Write {
-        file: String,
-        #[serde(default)]
-        new: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        creates: Option<String>,
-    },
-    Remove {
-        file: String,
-    },
-    RemoveDir {
-        dir: String,
-    },
-    Move {
-        from: String,
-        to: String,
-        missing: MissingSource,
-    },
-    MoveDirectory {
-        from: String,
-        to: String,
-    },
-    MakeDir {
-        dir: String,
-    },
-    RemoveEmpty {
-        dir: String,
-    },
+    Write { file: String, new: bool },
+    Remove { file: String },
+    RemoveDir { dir: String },
+    Move { from: String, to: String, missing: MissingSource },
+    MoveDirectory { from: String, to: String },
+    MakeDir { dir: String },
+    RemoveEmpty { dir: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     id: String,
     op: String,
-    items: Vec<String>,
     phase: Phase,
     steps: Vec<RecordStep>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -603,11 +566,7 @@ pub enum RecoveryOutcome {
 
 /// Finishes or rolls back the operations a crash interrupted. Runs
 /// on open, before the items are read. Records are handled oldest first.
-pub fn recover(root: &Path) -> Vec<Recovered> {
-    recover_checked(root).unwrap_or_default()
-}
-
-pub(crate) fn recover_checked(root: &Path) -> io::Result<Vec<Recovered>> {
+pub(crate) fn recover(root: &Path) -> io::Result<Vec<Recovered>> {
     let dir = journal_dir(root);
     if fsx::redirected_in(root, &dir) {
         return Err(io::Error::other("the project journal is a link"));
@@ -656,15 +615,12 @@ pub(crate) fn recover_checked(root: &Path) -> io::Result<Vec<Recovered>> {
 }
 
 fn roll_back(root: &Path, r: &Record) {
-    let mut created = Vec::new();
     for s in &r.steps {
-        let RecordStep::Write { file, creates, .. } = s else { continue };
+        let RecordStep::Write { file, .. } = s else { continue };
         let Some(target) = resolve(root, file).filter(|p| !through_link(root, p)) else { continue };
         let _ = fsx::remove_durable(&staged_path(&target, &r.id));
-        created.extend(creates.as_deref().and_then(|d| resolve(root, d)));
     }
-    created.extend(r.dirs.iter().rev().filter_map(|dir| resolve(root, dir)));
-    for dir in created {
+    for dir in r.dirs.iter().rev().filter_map(|dir| resolve(root, dir)) {
         if !fsx::redirected_in(root, &dir) {
             let _ = fs::remove_dir(dir);
         }
@@ -696,7 +652,7 @@ fn finish(root: &Path, r: &Record) -> io::Result<()> {
             io::Error::new(e.kind(), format!("{}: {context}: {e}", r.op))
         };
         match s {
-            RecordStep::Write { file, new, .. } => {
+            RecordStep::Write { file, new } => {
                 let Some(target) = checked(file)? else { continue };
                 let staged = staged_path(&target, &r.id);
                 if fsx::is_redirection(&staged) {
@@ -763,27 +719,25 @@ mod tests {
 
     fn split_op(root: &Path) -> Operation {
         let mut op = Operation::journaled(root, "split");
-        op.involve("A");
-        op.involve("B");
-        op.write(root.join("items/B/item.toml"), Folder::Item { create: true }, bytes("kind = \"text\"\n"));
-        op.write(root.join("items/B/text.txt"), Folder::Item { create: false }, bytes("tail\n"));
-        op.write(root.join("items/A/text.txt"), Folder::Item { create: false }, bytes("head\n"));
-        op.remove(root.join("items/A/obsolete.txt"));
+        op.write(root.join("Draft/Two/Scene.txt"), Folder::Item { create: true }, bytes("tail\n"));
+        op.write(root.join("project.toml"), Folder::Existing, bytes("new index"));
+        op.write(root.join("Draft/One/Scene.txt"), Folder::Item { create: false }, bytes("head\n"));
+        op.remove(root.join("Draft/One/obsolete.txt"));
         op
     }
 
     fn setup() -> TempDir {
         let d = TempDir::new().unwrap();
-        fs::create_dir_all(d.path().join("items/A")).unwrap();
-        fs::write(d.path().join("items/A/text.txt"), "head\ntail\n").unwrap();
-        fs::write(d.path().join("items/A/obsolete.txt"), "x").unwrap();
+        fs::create_dir_all(d.path().join("Draft/One")).unwrap();
+        fs::write(d.path().join("Draft/One/Scene.txt"), "head\ntail\n").unwrap();
+        fs::write(d.path().join("Draft/One/obsolete.txt"), "x").unwrap();
         d
     }
 
     fn state(root: &Path) -> (Option<String>, Option<String>, bool, Vec<String>) {
         let read = |p: &str| fs::read_to_string(root.join(p)).ok();
         let mut leftovers: Vec<String> = Vec::new();
-        for dir in ["items/A", "items/B", ".ruqoku/journal"] {
+        for dir in ["", "Draft/One", "Draft/Two", ".ruqoku/journal"] {
             if let Ok(rd) = fs::read_dir(root.join(dir)) {
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
@@ -793,7 +747,12 @@ mod tests {
                 }
             }
         }
-        (read("items/A/text.txt"), read("items/B/text.txt"), root.join("items/A/obsolete.txt").exists(), leftovers)
+        (
+            read("Draft/One/Scene.txt"),
+            read("Draft/Two/Scene.txt"),
+            root.join("Draft/One/obsolete.txt").exists(),
+            leftovers,
+        )
     }
 
     #[test]
@@ -820,20 +779,20 @@ mod tests {
             }
             let on_disk = |root: &Path| {
                 let mut all = String::new();
-                for p in ["items/A/text.txt", "items/B/text.txt"] {
+                for p in ["Draft/One/Scene.txt", "Draft/Two/Scene.txt"] {
                     all.push_str(&fs::read_to_string(root.join(p)).unwrap_or_default());
                 }
                 all
             };
             assert!(on_disk(d.path()).contains("tail"), "{k}");
-            let rec = recover(d.path());
+            let rec = recover(d.path()).unwrap();
             let (a, b, obsolete, left) = state(d.path());
             assert!(left.is_empty(), "{k}: {left:?}");
             let before = (a.as_deref(), b.as_deref(), obsolete) == (Some("head\ntail\n"), None, true);
             let after = (a.as_deref(), b.as_deref(), obsolete) == (Some("head\n"), Some("tail\n"), false);
             assert!(before || after, "{k}: {a:?} {b:?} {obsolete}");
             if before {
-                assert!(!d.path().join("items/B").exists(), "{k}: the new item's folder stays");
+                assert!(!d.path().join("Draft/Two").exists(), "{k}: the new item's folder stays");
             }
             let outcome = rec.first().map(|r| r.outcome);
             match k {
@@ -853,7 +812,7 @@ mod tests {
         let (a, b, _, left) = state(d.path());
         assert_eq!((a.as_deref(), b), (Some("head\ntail\n"), None));
         assert!(left.is_empty(), "{left:?}");
-        assert!(!d.path().join("items/B").exists());
+        assert!(!d.path().join("Draft/Two").exists());
         run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
         assert_eq!(state(d.path()).1.as_deref(), Some("tail\n"));
     }
@@ -874,14 +833,14 @@ mod tests {
         };
         assert_eq!(kind, io::ErrorKind::AlreadyExists);
         assert!(message.contains("new_scene (1/1)") && message.contains("Scene.txt"), "{message}");
-        let err = recover_checked(d.path()).unwrap_err();
+        let err = recover(d.path()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(err.to_string().contains("write Scene.txt"), "{err}");
         assert_eq!(fs::read_to_string(&target).unwrap(), "outside");
         assert!(op.record_path().unwrap().is_file());
         let other = d.path().join("Other.txt");
         fs::rename(&target, &other).unwrap();
-        assert_eq!(recover_checked(d.path()).unwrap()[0].outcome, RecoveryOutcome::Completed);
+        assert_eq!(recover(d.path()).unwrap()[0].outcome, RecoveryOutcome::Completed);
         assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&other).unwrap(), "outside");
     }
@@ -902,7 +861,7 @@ mod tests {
     fn publishing_and_moving_without_exclusive_rename_preserves_collisions_and_replays_links() {
         let d = setup();
         let root = d.path();
-        let folder = root.join("items/A");
+        let folder = root.join("Draft/One");
         let moved = root.join("October");
         let file = root.join("Page.txt");
         let mut op = Operation::journaled(root, "new_and_rename");
@@ -910,7 +869,7 @@ mod tests {
         op.move_directory(folder.clone(), moved.clone(), vec![]);
         run(&mut op, &fsx::NoExclusiveRename, &mut vec![]).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"new");
-        assert_eq!(fs::read(moved.join("text.txt")).unwrap(), b"head\ntail\n");
+        assert_eq!(fs::read(moved.join("Scene.txt")).unwrap(), b"head\ntail\n");
         assert!(!folder.exists());
         let other = root.join("Occupied.txt");
         fs::write(&other, b"someone else").unwrap();
@@ -923,7 +882,7 @@ mod tests {
         op.move_file(file.clone(), other.clone(), MissingSource::Required);
         assert!(matches!(run(&mut op, &CrashAt::new(2), &mut vec![]), Err(OpError::Crashed)));
         fs::hard_link(&file, &other).unwrap();
-        recover_checked(root).unwrap();
+        recover(root).unwrap();
         assert_eq!(fs::read(&other).unwrap(), b"new");
         assert!(!file.exists());
     }
@@ -937,11 +896,11 @@ mod tests {
         fs::create_dir_all(&journal).unwrap();
         fs::write(
             journal.join("01.json"),
-            r#"{"id":"x","op":"evil","items":[],"phase":"commit","steps":[{"step":"remove","file":"../outside.txt"}]}"#,
+            r#"{"id":"x","op":"evil","phase":"commit","steps":[{"step":"remove","file":"../outside.txt"}]}"#,
         )
         .unwrap();
         fs::write(journal.join("02.json"), "{not json").unwrap();
-        let r = recover(&d.path().join("p"));
+        let r = recover(&d.path().join("p")).unwrap();
         assert_eq!(r.iter().map(|r| r.outcome).collect::<Vec<_>>(), [RecoveryOutcome::Completed, RecoveryOutcome::Unreadable]);
         assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
         assert!(journal.join("02.unreadable").exists());
@@ -952,18 +911,18 @@ mod tests {
     fn records_are_not_finished_through_a_link() {
         let d = setup();
         let (root, outside) = (d.path().join("p"), d.path().join("outside"));
-        fs::create_dir_all(root.join("items/A")).unwrap();
+        fs::create_dir_all(root.join("Draft/One")).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("kept.txt"), "keep").unwrap();
         fs::write(staged_path(&outside.join("new.txt"), "x"), "planted").unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("items/A/assets")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("Draft/One/assets")).unwrap();
         let journal = journal_dir(&root);
         fs::create_dir_all(&journal).unwrap();
-        let remove = r#"{"step":"remove","file":"items/A/assets/kept.txt"}"#;
-        let write = r#"{"step":"write","file":"items/A/assets/new.txt"}"#;
-        let record = format!(r#"{{"id":"x","op":"evil","items":[],"phase":"commit","steps":[{remove},{write}]}}"#);
+        let remove = r#"{"step":"remove","file":"Draft/One/assets/kept.txt"}"#;
+        let write = r#"{"step":"write","file":"Draft/One/assets/new.txt","new":false}"#;
+        let record = format!(r#"{{"id":"x","op":"evil","phase":"commit","steps":[{remove},{write}]}}"#);
         fs::write(journal.join("01.json"), record).unwrap();
-        recover(&root);
+        recover(&root).unwrap_err();
         assert_eq!(fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep");
         assert!(!outside.join("new.txt").exists());
     }

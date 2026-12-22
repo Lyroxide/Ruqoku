@@ -1,4 +1,4 @@
-//! Names shared by project creation, the tree and conversion of older projects.
+//! Portable file names and stable keys for projects and their items.
 
 use std::collections::HashSet;
 use std::fs;
@@ -17,7 +17,7 @@ pub(super) fn stem(title: &str, fallback: &str) -> String {
     let title = if title.trim_matches(['.', ' ']).is_empty() { fallback } else { title };
     let title = ComposingNormalizer::new_nfc().normalize(title);
     let mut name = util::sanitize_folder_name(&title[..title.floor_char_boundary(MAX_STEM)]);
-    if name.starts_with('.') || legacy_millis(&name).is_some() {
+    if name.starts_with('.') {
         name.insert(0, '_');
     }
     name
@@ -68,7 +68,7 @@ impl Names {
         self.0.insert(folded(name))
     }
 
-    pub(super) fn take_key(&mut self, base: &str) -> String {
+    fn take_key(&mut self, base: &str) -> String {
         if self.reserve(base) {
             return base.to_owned();
         }
@@ -97,23 +97,6 @@ pub(super) fn key<'a>(prefix: &str, name: &str, used: impl IntoIterator<Item = &
         names.reserve(id);
     }
     names.take_key(&format!("{prefix}-{}", stem(name, "untitled")))
-}
-
-/// Version 1 generated 26 Crockford base32 characters. Read the 48-bit
-/// timestamp only after checking the whole name, including the padding bits.
-pub(super) fn legacy_millis(s: &str) -> Option<i64> {
-    const DIGITS: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    if s.len() != 26 || s.as_bytes()[0] > b'7' {
-        return None;
-    }
-    let mut millis = 0;
-    for (i, byte) in s.bytes().enumerate() {
-        let digit = DIGITS.iter().position(|&d| d == byte.to_ascii_uppercase())?;
-        if i < 10 {
-            millis = millis * 32 + digit as i64;
-        }
-    }
-    Some(millis)
 }
 
 #[cfg(test)]
@@ -149,14 +132,5 @@ mod tests {
             assert_eq!(title(kept), kept);
         }
         assert!(same_spelling("か\u{3099}", "が") && !same_spelling("か", "が"));
-    }
-
-    #[test]
-    fn only_legacy_keys_have_creation_times() {
-        assert_eq!(legacy_millis("00000000010000000000000000"), Some(1));
-        assert_eq!(legacy_millis("000000000a0000000000000000"), Some(10));
-        for other in ["First draft", "80000000000000000000000000", "0000000001000000000000000I"] {
-            assert_eq!(legacy_millis(other), None);
-        }
     }
 }

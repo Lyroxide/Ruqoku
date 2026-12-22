@@ -792,18 +792,8 @@ mod tests {
         assert_eq!(comments[0].quote, "いう");
     }
 
-    const BEFORE_KINDS: &str = r#"[[comments]]
-id = "01JF0000000000000000000001"
-start_para = 0
-start_off = 0
-end_para = 0
-end_off = 9
-quote = "鷺坂町"
-body = "ここで伏線を張る"
-created = "2026-12-15T15:00:00Z"
-
-[[comments]]
-id = "01JF0000000000000000000002"
+    const NOTE: &str = r#"[[comments]]
+id = "note-1"
 start_para = 1
 start_off = 0
 end_para = 1
@@ -811,91 +801,51 @@ end_off = 24
 quote = "「まだ間に合う」"
 body = "口調を直す"
 created = "2026-12-15T15:00:00Z"
-resolved = true
 "#;
 
     #[test]
-    fn a_file_from_before_kinds_loads_as_revision_notes_and_is_written_back_unchanged() {
-        let notes = from_toml(BEFORE_KINDS).unwrap();
-        let kinds: Vec<Kind> = notes.iter().map(|c| c.kind.clone()).collect();
-        assert_eq!(kinds, [Kind::Revision { resolved: false }, Kind::Revision { resolved: true }]);
-        assert_eq!(to_toml(&notes), BEFORE_KINDS);
-    }
-
-    fn noted(doc: &Document) -> Vec<Comment> {
+    fn every_kind_is_written_and_read_back() {
+        let doc = &read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
         let t = Timestamp::parse("2026-12-15T15:00:00Z").unwrap();
         let at = |p: usize, a: &str, b: &str| Pos::new(p, a.len())..Pos::new(p, a.len() + b.len());
-        let a = ItemId::parse("01JFDOCA").unwrap();
+        let a = ItemId::parse("scene-1").unwrap();
         let mut setup = Comment::with_timestamp(doc, at(0, "", "鷺坂町"), Kind::FORESHADOWING, "後で回収".into(), t);
         setup.set_done(true);
         let to_doc = Kind::Link(Target::Document(a.clone()));
-        let to_note = Kind::Link(Target::Note { doc: a, note: "01JFNOTE".into() });
-        vec![
+        let to_note = Kind::Link(Target::Note { doc: a, note: "note-1".into() });
+        let notes = vec![
             setup,
             Comment::with_timestamp(doc, at(1, "", "「まだ"), to_doc, String::new(), t),
             Comment::with_timestamp(doc, at(1, "「まだ", "間に合う」"), to_note, "ここで回収".into(), t),
-        ]
-    }
-
-    #[test]
-    fn every_kind_is_written_and_read_back() {
-        let doc = read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
-        let notes = noted(&doc);
+        ];
         let written = to_toml(&notes);
         assert_eq!(from_toml(&written).unwrap(), notes);
         assert!(written.contains("kind = \"foreshadowing\"") && written.contains("kind = \"link\""));
-        assert!(written.contains("target_note = \"01JFNOTE\""));
-    }
-
-    #[test]
-    fn a_version_from_before_kinds_reads_every_kind() {
-        #[derive(Deserialize)]
-        #[allow(dead_code, reason = "only that it parses matters")]
-        struct Before {
-            id: String,
-            start_para: usize,
-            start_off: usize,
-            end_para: usize,
-            end_off: usize,
-            #[serde(default)]
-            quote: String,
-            body: String,
-            created: Timestamp,
-            #[serde(default)]
-            resolved: bool,
-        }
-        #[derive(Deserialize)]
-        struct BeforeFile {
-            comments: Vec<Before>,
-        }
-        let doc = read_document("鷺坂町の石段に立つと、雨上がりの匂いがした。\n「まだ間に合う」");
-        let read: BeforeFile = toml::from_str(&to_toml(&noted(&doc))).unwrap();
-        assert_eq!(read.comments.len(), 3);
-        assert!(read.comments[0].resolved, "a paid-off foreshadowing note reads as a resolved revision note");
+        assert!(written.contains("target_note = \"note-1\""));
     }
 
     #[test]
     fn keys_this_version_does_not_know_survive_a_rewrite() {
-        let src = BEFORE_KINDS.replacen("body = \"口調を直す\"", "body = \"口調を直す\"\ncolour = \"red\"\npriority = 2", 1);
+        let src = format!("{NOTE}colour = \"red\"\npriority = 2");
         let mut notes = from_toml(&src).unwrap();
-        notes[1].body = "語尾を直す".into();
+        notes[0].body = "語尾を直す".into();
         let written = to_toml(&notes);
         assert!(written.contains("colour = \"red\"") && written.contains("priority = 2"), "{written}");
-        assert_eq!(from_toml(&written).unwrap()[1].unknown, notes[1].unknown);
+        assert_eq!(from_toml(&written).unwrap()[0].unknown, notes[0].unknown);
     }
 
     #[test]
     fn a_link_that_names_no_document_reads_as_a_revision_note() {
-        let src = BEFORE_KINDS.replacen("resolved = true", "kind = \"link\"", 1);
-        assert_eq!(from_toml(&src).unwrap()[1].kind, Kind::REVISION);
-        let src = BEFORE_KINDS.replacen("resolved = true", "kind = \"bookmark\"", 1);
-        assert_eq!(from_toml(&src).unwrap()[1].kind, Kind::REVISION, "a kind from a later version");
+        for kind in ["link", "bookmark"] {
+            let src = format!("{NOTE}kind = \"{kind}\"");
+            assert_eq!(from_toml(&src).unwrap()[0].kind, Kind::REVISION);
+        }
     }
 
     #[test]
     fn a_link_has_no_state_to_set() {
         let doc = read_document("あいう");
-        let target = Target::Document(ItemId::parse("01JFDOCA").unwrap());
+        let target = Target::Document(ItemId::parse("scene-1").unwrap());
         let mut link = Comment::new(&doc, Pos::new(0, 0)..Pos::new(0, 3), Kind::Link(target.clone()), String::new());
         assert!(!link.set_done(true));
         assert_eq!((link.done(), link.target()), (None, Some(&target)));
@@ -995,7 +945,7 @@ resolved = true
     fn a_link_follows_an_edit_of_its_phrase() {
         let mut buf = Buffer::new(read_document("鷺坂町に降りた。"), false, Sequence::new());
         let mut history = CommentHistory::default();
-        let target = Kind::Link(Target::Note { doc: ItemId::parse("01JFDOCA").unwrap(), note: "01JFNOTE".into() });
+        let target = Kind::Link(Target::Note { doc: ItemId::parse("scene-1").unwrap(), note: "note-1".into() });
         let phrase = Pos::new(0, 0)..Pos::new(0, "鷺坂町".len());
         let mut notes = vec![Comment::new(buf.doc(), phrase, target.clone(), String::new())];
         let at = Selection::caret(Pos::new(0, 0));

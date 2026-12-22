@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 const RESERVED: &[&str] = &["mark.standard"];
 
-const FILE_EXTENSIONS: &[&str] = &["json", "rs", "ruqoku", "toml", "txt"];
+const FILE_EXTENSIONS: &[&str] = &["json", "rs", "toml", "txt"];
 
 #[test]
 fn every_named_key_exists() {
@@ -45,7 +45,7 @@ fn the_scan_sees_keys_however_they_are_named() {
     for k in ["save.failed", "palette.dark", "template.chapter1", "cmd.split_right"] {
         assert!(found.contains_key(k), "{k}");
     }
-    for k in ["project.toml", "item.toml", "project.ruqoku"] {
+    for k in ["project.toml", "comments.toml", "workspace.json"] {
         assert!(!found.contains_key(k), "{k}");
     }
 }

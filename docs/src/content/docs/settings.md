@@ -188,11 +188,9 @@ These settings change what happens as you type. [Writing Japanese](../writing/) 
 | **Indent new paragraphs (Manuscript)** | On |
 | **Indent new paragraphs (elsewhere)** | Off |
 | **Apply indentation to pasted paragraphs** | Off |
-| **Convert ... to …… and -- to ―― (Manuscript)** | On for new settings |
-| **Insert a full-width space after ！ or ？ (Manuscript)** | On for new settings |
+| **Convert ... to …… and -- to ―― (Manuscript)** | On |
+| **Insert a full-width space after ！ or ？ (Manuscript)** | On |
 | **Tab inserts** | **Full-width space** |
-
-When you upgrade, the two new punctuation assists stay off until you turn them on.
 
 ### Writing checks and tidying
 

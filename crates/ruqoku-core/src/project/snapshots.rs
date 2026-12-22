@@ -13,7 +13,7 @@ use crate::doc::Document;
 use crate::fsx;
 use crate::notation;
 use crate::save_queue::{Content, SaveQueue};
-use crate::timestamp::{Day, Timestamp};
+use crate::timestamp::{Day, Timestamp, file_stamp, stamp_micros};
 use crate::util;
 
 /// A snapshot's timestamp names both its files. Holding one
@@ -22,21 +22,12 @@ use crate::util;
 pub struct SnapshotId(String);
 
 impl SnapshotId {
-    #[cfg(test)]
-    fn generate() -> SnapshotId {
-        Self::next()
-    }
-
     pub(super) fn next() -> SnapshotId {
-        SnapshotId(crate::timestamp::file_stamp())
-    }
-
-    fn micros(s: &str) -> Option<i64> {
-        crate::timestamp::stamp_micros(s).or_else(|| super::naming::legacy_millis(s)?.checked_mul(1000))
+        SnapshotId(file_stamp())
     }
 
     fn parse(s: &str) -> Option<SnapshotId> {
-        Self::micros(s).map(|_| SnapshotId(s.to_string()))
+        stamp_micros(s).map(|_| SnapshotId(s.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -44,7 +35,7 @@ impl SnapshotId {
     }
 
     fn taken(&self) -> Option<Timestamp> {
-        Timestamp::from_unix(Self::micros(&self.0)? / 1_000_000)
+        Timestamp::from_unix(stamp_micros(&self.0)? / 1_000_000)
     }
 }
 
@@ -181,7 +172,7 @@ impl Snapshots {
             let text = if fsx::is_redirection(&desc) { None } else { fs::read_to_string(&desc).ok() };
             out.push(SnapshotInfo::from_toml(id, &text.unwrap_or_default()));
         }
-        out.sort_by_cached_key(|i| std::cmp::Reverse((SnapshotId::micros(&i.id.0), i.id.clone())));
+        out.sort_unstable_by(|a, b| b.id.cmp(&a.id));
         out
     }
 
@@ -227,17 +218,15 @@ mod tests {
         let d = tempfile::TempDir::new().unwrap();
         let s = Snapshots::new(d.path().to_owned(), d.path().to_path_buf(), Weak::new());
         fs::create_dir_all(s.dir()).unwrap();
-        let a = SnapshotInfo::new(SnapshotId::generate(), SnapshotKind::Auto, "", Some(Reason::Split), 12);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        let b = SnapshotInfo::new(SnapshotId::generate(), SnapshotKind::Manual, "書き直し前", None, 30);
+        let a = SnapshotInfo::new(SnapshotId::next(), SnapshotKind::Auto, "", Some(Reason::Split), 12);
+        let b = SnapshotInfo::new(SnapshotId::next(), SnapshotKind::Manual, "書き直し前", None, 30);
         for i in [&a, &b] {
             fs::write(s.body_path(&i.id), "本文\n").unwrap();
             fs::write(s.description_path(&i.id), i.to_toml()).unwrap();
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        let c = SnapshotId::generate();
+        let c = SnapshotId::next();
         fs::write(s.body_path(&c), "x\n").unwrap();
-        fs::write(s.description_path(&SnapshotId::generate()), b.to_toml()).unwrap();
+        fs::write(s.description_path(&SnapshotId::next()), b.to_toml()).unwrap();
         let list = s.list();
         assert_eq!(list.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), [c.clone(), b.id.clone(), a.id.clone()]);
         assert_eq!(list[1], b);
@@ -261,7 +250,7 @@ mod tests {
         let mut autos = Vec::new();
         for k in 0..5 {
             let kind = if k == 0 { SnapshotKind::Manual } else { SnapshotKind::Auto };
-            let i = SnapshotInfo::new(SnapshotId::generate(), kind, "", None, 0);
+            let i = SnapshotInfo::new(SnapshotId::next(), kind, "", None, 0);
             fs::write(s.body_path(&i.id), "x\n").unwrap();
             fs::write(s.description_path(&i.id), i.to_toml()).unwrap();
             if kind == SnapshotKind::Auto {

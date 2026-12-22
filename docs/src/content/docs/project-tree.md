@@ -7,7 +7,7 @@ The tree on the left of the window holds every item in your project: documents, 
 
 ## Top-level folders hold everything else
 
-Every project has these three folders. Built-in templates use their Japanese names even with English menus. Older projects and personal templates keep their saved names.
+Every project has these three folders. Built-in templates use their Japanese names even with English menus. Existing projects and personal templates keep their saved names.
 
 | Folder | What it holds |
 |---|---|

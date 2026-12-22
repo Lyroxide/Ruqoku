@@ -115,7 +115,6 @@ impl Workspace {
         // pane, even if a reference had focus when the layout was saved.
         for (index, state) in saved.layout.panes_mut().into_iter().enumerate() {
             state.item = None;
-            state.continuous.clear();
             state.continuous_caret = None;
             state.carets = live.get_mut(index).map(|p| std::mem::take(&mut p.carets)).unwrap_or_default();
             state.subject.retain(|id| project.opens_in_pane(id) && !project.in_trash(id));

@@ -1434,17 +1434,17 @@ mod timing_tests {
     fn immediate_writes_and_kicks() {
         let (t0, t) = (Instant::now(), timing());
         let mut st = State::default();
-        st.submit(&path("item.toml"), Folder::Existing, Content::Bytes(Arc::new(b"x".to_vec())), true, t0);
+        st.submit(&path("project.toml"), Folder::Existing, Content::Bytes(Arc::new(b"x".to_vec())), true, t0);
         st.submit(&path("text.txt"), Folder::Existing, text("あ"), false, t0);
         let (due, next) = st.take_due(t0, &t);
-        assert_eq!(written(&due), [(path("item.toml"), "x".into())]);
+        assert_eq!(written(&due), [(path("project.toml"), "x".into())]);
         assert_eq!(next, Some(t0 + 40 * MS));
         st.finish(due.into_iter().next().unwrap(), Err(io::Error::other("disk full").into()), t0, &t);
         assert!(st.take_due(t0, &t).0.is_empty());
         st.kick();
         let mut paths: Vec<PathBuf> = st.take_due(t0, &t).0.into_iter().map(|w| w.path).collect();
         paths.sort();
-        assert_eq!(paths, [path("item.toml"), path("text.txt")]);
+        assert_eq!(paths, [path("project.toml"), path("text.txt")]);
     }
 
     #[test]
@@ -1499,10 +1499,10 @@ mod timing_tests {
         let (now, t) = (Instant::now(), timing());
         let mut st = State::default();
         let mut op = Operation::ordered("add_references");
-        op.write(path("items/A/item.toml"), Folder::Item { create: true }, text("item"));
+        op.write(path(".ruqoku/data/attachments/A/comments.toml"), Folder::Item { create: true }, text("comment"));
         st.submit_op(op);
-        let notes = path("items/A/notes.txt");
-        let other = path("items/B/notes.txt");
+        let notes = path(".ruqoku/data/attachments/A/notes.txt");
+        let other = path(".ruqoku/data/attachments/B/notes.txt");
         for p in [&notes, &other] {
             st.submit(p, Folder::Item { create: false }, text("page 3"), false, now);
         }
@@ -1523,15 +1523,15 @@ mod timing_tests {
         let (t0, t) = (Instant::now(), timing());
         let mut st = State::default();
         for (name, folder) in [
-            ("items/A/text.txt", Folder::Item { create: false }),
-            ("project.ruqoku", Folder::Existing),
-            ("items/A/item.toml", Folder::Item { create: true }),
+            ("Draft/Scene.txt", Folder::Item { create: false }),
+            ("project.toml", Folder::Existing),
+            ("Draft/Opening.txt", Folder::Item { create: true }),
         ] {
             st.submit(&path(name), folder, Content::Bytes(Arc::new(Vec::new())), true, t0);
         }
         let due = st.take_due(t0, &t).0;
         assert_eq!(due.len(), 3);
-        assert_eq!(due[0].path, path("items/A/item.toml"));
+        assert_eq!(due[0].path, path("Draft/Opening.txt"));
     }
 }
 
@@ -1686,14 +1686,19 @@ mod tests {
         let q = SaveQueue::with(fast(), Box::new(fsx::Real));
         let state = d.path().join(".ruqoku").join("workspace.json");
         q.write_now(&state, Folder::Create, b"{}".to_vec());
-        let item = d.path().join("items").join("A");
-        q.text_changed(&item.join("text.txt"), Folder::Item { create: false }, notation::read_document("本文"), vec![]);
-        q.write_now(&item.join("item.toml"), Folder::Item { create: true }, b"kind = \"text\"\n".to_vec());
-        q.write_now(&item.join("item.toml"), Folder::Item { create: false }, b"kind = \"folder\"\n".to_vec());
+        let chapter = d.path().join("Draft/Chapter");
+        q.text_changed(
+            &chapter.join("Scene.txt"),
+            Folder::Item { create: false },
+            notation::read_document("本文"),
+            vec![],
+        );
+        q.write_now(&chapter.join("Opening.txt"), Folder::Item { create: true }, b"first".to_vec());
+        q.write_now(&chapter.join("Opening.txt"), Folder::Item { create: false }, b"second".to_vec());
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&state).unwrap(), "{}");
-        assert_eq!(std::fs::read_to_string(item.join("item.toml")).unwrap(), "kind = \"folder\"\n");
-        assert_eq!(std::fs::read_to_string(item.join("text.txt")).unwrap(), "本文\n");
+        assert_eq!(std::fs::read_to_string(chapter.join("Opening.txt")).unwrap(), "second");
+        assert_eq!(std::fs::read_to_string(chapter.join("Scene.txt")).unwrap(), "本文\n");
     }
 
     #[test]
@@ -1847,11 +1852,11 @@ mod tests {
         let d = TempDir::new().unwrap();
         let outside = d.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::create_dir_all(d.path().join("items")).unwrap();
-        std::os::unix::fs::symlink(&outside, d.path().join("items").join("A")).unwrap();
+        let chapter = d.path().join("Chapter");
+        std::os::unix::fs::symlink(&outside, &chapter).unwrap();
         let q = SaveQueue::with(fast(), Box::new(fsx::Real));
         for create in [false, true] {
-            q.write_now(&d.path().join("items").join("A").join("item.toml"), Folder::Item { create }, b"x".to_vec());
+            q.write_now(&chapter.join("Scene.txt"), Folder::Item { create }, b"x".to_vec());
             assert!(q.flush(Duration::from_secs(2)).is_err());
             q.discard_failing();
         }

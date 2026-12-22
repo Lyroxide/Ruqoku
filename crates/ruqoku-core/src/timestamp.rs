@@ -63,7 +63,7 @@ pub(crate) fn file_stamp() -> String {
     stamp_at(next(last)).expect("current UTC time fits in a file name")
 }
 
-pub(crate) fn stamp_at(micros: i64) -> Option<String> {
+fn stamp_at(micros: i64) -> Option<String> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).ok()?.format(FILE_FMT).ok()
 }
 

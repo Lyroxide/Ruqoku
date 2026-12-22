@@ -504,7 +504,6 @@ def main() -> None:
         "item": first_cont_doc_id,
         "view": "continuous",
         "subject": [cont_folder_id],
-        "continuous": [cont_folder_id],
         "mode": "vertical",
         "zoom": 1.0,
         "carets": {},

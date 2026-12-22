@@ -57,14 +57,8 @@ pub(super) fn invalid(s: impl Into<String>) -> ManifestError {
 
 pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, ManifestError> {
     let mut d: DocumentMut = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?.parse()?;
-    let version = d.get("format").and_then(Toml::as_integer);
     let rows = d.remove("items");
-    let mut c = match d.remove("collection_settings") {
-        Some(settings) => {
-            DocumentMut::from(settings.into_table().map_err(|_| invalid("expected [collection_settings]"))?)
-        }
-        None => DocumentMut::new(),
-    };
+    let mut c = DocumentMut::new();
     if let Some(collection) = d.remove("collection") {
         if !collection.is_array_of_tables() {
             return Err(invalid("expected [[collection]]"));
@@ -74,9 +68,6 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
     let collections = CollectionsFile::from_document(c);
     let next_item = d.get("next_item").and_then(Toml::as_integer).unwrap_or(1).max(1) as u64;
     let manifest = Manifest::from_document(d, lang)?;
-    if version != Some(FORMAT) {
-        return Err(invalid("unexpected project index version"));
-    }
     if manifest.manuscript == manifest.research
         || manifest.manuscript == manifest.trash
         || manifest.research == manifest.trash
@@ -99,10 +90,7 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
         let path = path.as_str().ok_or_else(|| invalid(format!("{id}: invalid path")))?;
         let absent = row.remove("missing").and_then(|v| v.as_bool()).unwrap_or(false);
         if path.split('/').any(|s| !naming::portable(s))
-            || path
-                .split('/')
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case(MANIFEST) || s.eq_ignore_ascii_case(LEGACY_MANIFEST))
+            || path.split('/').next().is_some_and(|s| s.eq_ignore_ascii_case(MANIFEST))
             || (!absent && !paths.insert(naming::folded(path)))
         {
             return Err(invalid(format!("{id}: unsafe or duplicate path {path}")));
@@ -190,15 +178,6 @@ fn format_record(root: &Path, it: &Item, loc: &Location, mut row: toml_edit::Tab
     if let Some(t) = loc.modified {
         row["modified"] = t.to_toml();
     }
-    if matches!(it.image, Some(ImageRef::File(_)))
-        && let Some(table) = row.get_mut("image").and_then(Toml::as_table_mut)
-    {
-        // The visible file is the copy. There is no second asset path.
-        table.remove("file");
-        if table.is_empty() {
-            row.remove("image");
-        }
-    }
     let mut d = DocumentMut::new();
     let mut rows = ArrayOfTables::new();
     rows.push(row);
@@ -207,7 +186,7 @@ fn format_record(root: &Path, it: &Item, loc: &Location, mut row: toml_edit::Tab
     d.to_string()
 }
 
-pub(super) fn encode(
+fn encode(
     root: &Path,
     manifest: &Manifest,
     collections: &CollectionsFile,
@@ -217,14 +196,8 @@ pub(super) fn encode(
 ) -> Vec<u8> {
     let mut d = manifest.to_document();
     d["next_item"] = value(next_item as i64);
-    let mut settings = collections.to_document();
-    if let Some(cols) = settings.remove("collection") {
+    if let Some(cols) = collections.to_document().remove("collection") {
         d["collection"] = cols;
-    }
-    if !settings.is_empty() {
-        // Retain unknown top-level settings from a v1 collections file
-        // without mixing them into the project's own namespace.
-        d["collection_settings"] = Toml::Table(settings.into_table());
     }
     manifest::place(d.as_table_mut(), None);
     // File managers can identify our index by content without claiming
@@ -277,7 +250,7 @@ fn extension(item: &Item, directory: bool) -> String {
     .into()
 }
 
-pub(super) fn shortcut(it: &Item) -> Option<Vec<u8>> {
+fn shortcut(it: &Item) -> Option<Vec<u8>> {
     match (&it.image, &it.webpage) {
         (Some(ImageRef::Link(path)), _) => Some(format!("{}\n", path.display()).into_bytes()),
         (_, Some(page)) => Some(format!("[InternetShortcut]\nURL={}\n", page.url.as_ref()?.as_str()).into_bytes()),
@@ -320,7 +293,6 @@ pub(super) fn layout(
     }
     if let Some(roots) = names.get_mut(&None) {
         roots.reserve(MANIFEST);
-        roots.reserve(LEGACY_MANIFEST);
     }
     // A new document must not claim the path (and later the contents)
     // of a sibling which is still arriving from another computer.
@@ -418,19 +390,12 @@ pub(super) fn create(
         fsx::write_atomic(&path, text.as_bytes())?;
     }
     // Publish the index last: a partial creation is not an openable project.
-    let mut index = encode(root, manifest, collections, &ordered, &files, 1);
-    if manifest.from_older_template() {
-        index = legacy::template_keys(index)?;
-    }
+    let index = encode(root, manifest, collections, &ordered, &files, 1);
     fsx::write_atomic(&root.join(MANIFEST), &index)?;
     Ok(())
 }
 
-pub(super) fn write(op: &mut Operation, path: PathBuf, bytes: Vec<u8>) {
-    op.write(path, Folder::Item { create: true }, Content::Bytes(Arc::new(bytes)));
-}
-
-pub(super) fn create_file(op: &mut Operation, path: PathBuf, bytes: Vec<u8>) {
+fn create_file(op: &mut Operation, path: PathBuf, bytes: Vec<u8>) {
     op.create_file(path, Content::Bytes(Arc::new(bytes)));
 }
 
@@ -537,7 +502,6 @@ impl Project {
         let now = Timestamp::now();
         for (id, _) in &changed.items {
             self.touched_items.insert(id.clone());
-            op.involve(id.as_str());
             if let Some(loc) = files.get_mut(id) {
                 loc.modified = Some(now);
             }
@@ -545,7 +509,6 @@ impl Project {
         let mut bodies = HashSet::new();
         for (id, kind, text) in texts {
             self.touched_items.insert(id.clone());
-            op.involve(id.as_str());
             let path = if *kind == TextKind::Body {
                 bodies.insert(id);
                 self.files.get(id).unwrap_or(&files[id]).primary()
@@ -613,7 +576,7 @@ impl Project {
                 if old.is_none() || moved && matches!(before.and_then(|b| b.image.as_ref()), Some(ImageRef::File(_))) {
                     create_file(op, loc.path.clone(), bytes);
                 } else {
-                    write(op, loc.path.clone(), bytes);
+                    op.write(loc.path.clone(), Folder::Item { create: true }, Content::Bytes(Arc::new(bytes)));
                 }
             }
         }

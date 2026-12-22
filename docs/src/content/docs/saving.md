@@ -113,19 +113,17 @@ After a power cut or a forced quit there is no recovered text, because Ruqoku ha
 
 When Ruqoku can open the project despite a problem, it lists what it repaired or skipped under **Some files needed attention when opening the project**. After changes in another program the notice starts with **Some files changed outside Ruqoku need attention**.
 
-If the notice offers **Save repairs**, check the tree before saving the proposed changes. If a sync or a git checkout was only half done, let it finish and open the project again. [Conversion of an older project](../project-files/) saves its repairs automatically after backing up the original files.
+If the notice offers **Save repairs**, check the tree before saving the proposed changes. If a sync or a git checkout was only half done, let it finish and open the project again.
 
 | Repair | What happened |
 |---|---|
-| **Unreadable item information; the item was kept in Recovered** | Ruqoku couldn't read an item's information, for example an older project's `item.toml`. Look for its text in **Recovered**. |
-| **Could not read the old collections** | Conversion continued without the collections. Check the old `collections.toml` in your copy of the project. |
+| **Unreadable item information; the item was kept in Recovered** | An item's `kind` in `project.toml` was missing or unrecognized. Look for its text in **Recovered**. |
 | **An inaccessible file or folder was skipped** | Ruqoku keeps the item's information. Check the permissions and reopen the project. |
 | **An item whose folder was missing was moved to Recovered** | The folder the item was in no longer exists. |
 | **An item in a place it cannot be was moved to Recovered** | For example, a picture inside **Manuscript**. |
 | **A loop in the tree was broken** | Items named each other as their parent. The newest one moved to **Recovered**. |
 | **A missing top-level folder was recreated** | **Manuscript**, **Research** or **Trash** was missing and was made again, empty. |
 | **A top-level folder found inside another item was moved back to the top level** | **Manuscript**, **Research** or **Trash** was placed inside another item. It is shown at the top level again. |
-| **An item's ID did not match its folder** | In an older project, an ID in `item.toml` differs from the folder's name. Ruqoku uses the folder name during conversion. |
 | **A linked folder was skipped** | Ruqoku does not follow symbolic links or junctions in the tree. |
 | **A file or folder with an unsupported name was skipped** | Change the name to one that works across computers and open the project again. |
 | **A document is not valid UTF-8 and opened read-only** | See [The project folder](../project-files/). |
@@ -159,4 +157,4 @@ The ZIP is not encrypted. Keep the hidden `.ruqoku/data/` folder when extracting
 
 1. Open the folder shown under **Backup folder**. Each project has its own folder starting with `Ruqoku-`.
 2. Extract the dated ZIP into a new, empty folder. Don't extract over the original.
-3. Choose **File > Open project** and select the folder containing `project.toml` (or `project.ruqoku` for older backups). Check your latest writing before you use the copy.
+3. Choose **File > Open project** and select the folder containing `project.toml`. Check your latest writing before you use the copy.

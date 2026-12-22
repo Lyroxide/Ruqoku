@@ -26,8 +26,6 @@ Chapter folders and UTF-8 text files mirror the project tree on disk. Your story
 
 Download the file for your system from the [releases page](https://github.com/Lyroxide/Ruqoku/releases).
 
-**Upgrading from 0.1.0?** Close the project everywhere and copy the whole folder first. On first open, 0.1.1 backs up the files it will change and [converts the project in place](https://lyroxide.github.io/Ruqoku/project-files/). Version 0.1.0 cannot open the converted folder.
-
 | System | File |
 |---|---|
 | Windows 10 or 11, x64 | `ruqoku-<version>-windows-x86_64-setup.exe` installs for your user only and needs no administrator rights. The `.zip` runs from wherever you unpack it. |

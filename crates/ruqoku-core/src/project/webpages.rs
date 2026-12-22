@@ -185,7 +185,6 @@ impl Project {
     }
 
     fn copy_steps(&self, op: &mut Operation, id: &ItemId, page: SavedPage) {
-        op.involve(id.as_str());
         let dir = self.item_dir(id);
         let assets = dir.join(ASSETS);
         op.write(dir.join(PAGE), Folder::Item { create: true }, Content::Bytes(Arc::new(page.html.into_bytes())));

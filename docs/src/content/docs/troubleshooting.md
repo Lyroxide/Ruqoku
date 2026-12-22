@@ -31,7 +31,6 @@ If a notice says **Skipped unreadable font file:** and a file name, a file in Ru
 | **Folder not found**, next to a recent project | The folder was moved or renamed. Open it with **File > Open project** (**Ctrl+O**) where it is now. **Remove from list** takes the old entry away. |
 | **This project was saved by a newer version of Ruqoku** | Install the newer version of Ruqoku that the message names. |
 | **The project file could not be read** | `project.toml` is damaged. The details give the line. If you edited the file, fix it in a text editor. Otherwise use your backup. |
-| **Could not back up the old project** | Conversion hasn't started. Check free space and permissions, then open the old project again. |
 | **Another file or folder is in the way** | Move the **destination** named in the message somewhere safe outside the project. Leave the source and `.ruqoku/` in place and reopen the project to finish the interrupted operation. |
 | **Could not finish saving** | Close other programs using the file and check access to the path shown. Reopen the same folder without removing `.ruqoku/`. |
 | **This project is already open in Ruqoku on…** | Another Ruqoku on this computer has it open. Switch to that window. |

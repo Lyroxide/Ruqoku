@@ -76,16 +76,8 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("recovery")
 }
 
-fn legacy_text(root: &Path, path: &Path) -> Option<(ItemId, TextKind)> {
-    let rel = path.strip_prefix(root.join("items")).ok()?;
-    let mut parts = rel.iter();
-    let id = ItemId::parse(&parts.next()?.to_string_lossy())?;
-    let kind = TextKind::from_file_name(parts.next()?.to_str()?)?;
-    parts.next().is_none().then_some((id, kind))
-}
-
 /// Writes the texts among `unsaved` to the project's recovery folder.
-/// Anything else, such as item files, is left to the next open's repairs.
+/// A pending index can name new documents or paths changed by a rename.
 pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     let dir = recovery_dir(root);
     if fsx::redirected_in(root, &dir) {
@@ -104,7 +96,7 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     }
     let mut n = 0;
     for (path, bytes) in unsaved {
-        let Some((id, kind)) = paths.get(path).cloned().or_else(|| legacy_text(root, path)) else { continue };
+        let Some((id, kind)) = paths.get(path) else { continue };
         let target = dir.join(format!("{id}.{}", kind.file_name()));
         if fsx::is_redirection(&target) {
             continue;
@@ -141,7 +133,7 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
     {
         recovery_paths(root, &bytes).into_iter().map(|(path, key)| (key, path)).collect()
     } else {
-        Default::default()
+        return Vec::new();
     };
     let mut out = Vec::new();
     for e in rd.flatten() {
@@ -151,19 +143,13 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
         if fsx::is_redirection(&file) {
             continue;
         }
-        let doc = match paths.get(&(id.clone(), kind)) {
-            Some(path) => path.clone(),
-            None if !manifest.exists() && root.join("items").join(&id).is_dir() => {
-                root.join("items").join(&id).join(kind.file_name())
-            }
-            None => continue,
-        };
-        if fsx::redirected_in(root, &doc) {
+        let Some(doc) = paths.get(&(id.clone(), kind)) else { continue };
+        if fsx::redirected_in(root, doc) {
             continue;
         }
         let Ok(text) = fs::read(&file) else { continue };
-        let on_disk = fs::read(&doc).unwrap_or_default();
-        let newer = modified(&file) > modified(&doc);
+        let on_disk = fs::read(doc).unwrap_or_default();
+        let newer = modified(&file) > modified(doc);
         if newer && text != on_disk {
             let (text, on_disk) = (String::from_utf8_lossy(&text).into_owned(), import::decode(&on_disk).0);
             out.push(RecoveredText { id, kind, file, text, on_disk });
@@ -194,28 +180,39 @@ pub fn discard(r: &RecoveredText) -> io::Result<()> {
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures directly")]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
+    use crate::project::{Project, Template, WritingMode};
+
+    fn example(parent: &Path) -> (Project, ItemId) {
+        let root = Project::create(parent, "Novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
+        let p = Project::open_unlocked(&root, Lang::En).unwrap();
+        let chapter = &p.children(&p.manifest().manuscript)[0];
+        let episode = p.children(chapter)[0].clone();
+        (p, episode)
+    }
 
     #[test]
     fn unsaved_texts_come_back_once() {
         let d = tempfile::TempDir::new().unwrap();
-        let root = d.path();
-        let (a, b) = (ItemId::generate(), ItemId::generate());
-        for id in [&a, &b] {
-            fs::create_dir_all(root.join("items").join(id.as_str())).unwrap();
-        }
-        fs::write(root.join("items").join(a.as_str()).join("text.txt"), "old\n").unwrap();
-        fs::write(root.join("items").join(b.as_str()).join("notes.txt"), "same\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (project, a) = example(d.path());
+        let root = project.root();
+        let body = project.text_path(&a);
+        let notes = project.content_path(&a, TextKind::Notes);
+        fs::create_dir_all(project.item_dir(&a)).unwrap();
+        fs::write(&body, "old\n").unwrap();
+        fs::File::options().write(true).open(&body).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        fs::write(&notes, "same\n").unwrap();
         let unsaved = vec![
-            (root.join("items").join(a.as_str()).join("text.txt"), b"new\n".to_vec()),
-            (root.join("items").join(b.as_str()).join("notes.txt"), b"same\n".to_vec()),
-            (root.join("items").join(a.as_str()).join("item.toml"), b"x".to_vec()),
-            (root.join("items").join(a.as_str()).join("snapshots").join("x.txt"), b"x".to_vec()),
+            (body, b"new\n".to_vec()),
+            (notes, b"same\n".to_vec()),
+            (project.item_dir(&a).join("comments.toml"), b"x".to_vec()),
+            (project.item_dir(&a).join("snapshots/x.txt"), b"x".to_vec()),
         ];
         assert_eq!(write_unsaved(root, &unsaved), 2);
         let p = pending(root);
         assert_eq!(p.len(), 1, "an unchanged text is not offered");
         assert_eq!((p[0].id.clone(), p[0].kind, p[0].text.as_str()), (a.clone(), TextKind::Body, "new\n"));
+        assert_eq!(p[0].on_disk, "old\n");
         assert_eq!(fs::read_dir(recovery_dir(root)).unwrap().count(), 1, "the stale file went");
         discard(&p[0]).unwrap();
         assert!(pending(root).is_empty());
@@ -224,9 +221,8 @@ mod tests {
     #[test]
     fn the_registry_writes_open_projects() {
         let d = tempfile::TempDir::new().unwrap();
-        let root = d.path();
-        let a = ItemId::generate();
-        fs::create_dir_all(root.join("items").join(a.as_str())).unwrap();
+        let (project, a) = example(d.path());
+        let root = project.root();
         let slow = crate::save_queue::Timing {
             idle: std::time::Duration::from_secs(60),
             max: std::time::Duration::from_secs(60),
@@ -236,7 +232,7 @@ mod tests {
         let e = Emergency::new();
         e.register(root, &q);
         q.text_changed(
-            &root.join("items").join(a.as_str()).join("text.txt"),
+            &project.text_path(&a),
             crate::save_queue::Folder::Existing,
             crate::notation::read_document("未保存"),
             vec![],

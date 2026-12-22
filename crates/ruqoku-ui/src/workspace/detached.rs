@@ -50,7 +50,6 @@ impl Detached {
                     for p in saved.layout.panes_mut() {
                         p.item = None;
                         p.carets.clear();
-                        p.continuous.clear();
                         p.continuous_caret = None;
                     }
                 }

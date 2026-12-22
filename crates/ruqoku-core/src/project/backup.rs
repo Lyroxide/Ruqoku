@@ -13,7 +13,6 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use super::{MANIFEST, Project};
 use crate::fsx;
 use crate::i18n::Lang;
-use crate::journal::{self, OpStep, Operation};
 use crate::save_queue::SaveQueue;
 use crate::timestamp::{Day, Timestamp};
 use crate::util;
@@ -79,31 +78,16 @@ impl BackupError {
 }
 
 // Copies of a project have the same manifest ID. They must not prune each other's archives.
-pub(super) fn project_key(root: &Path, id: &str) -> String {
+fn project_key(root: &Path, id: &str) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(root.as_os_str().as_encoded_bytes()).update(&[0]).update(id.as_bytes());
     hash.finalize().to_hex()[..24].to_string()
 }
 
-fn bound_key(root: &Path, id: &str) -> String {
-    let key = project_key(root, id);
-    let alias = root.join(".ruqoku/backup-key");
-    if !fsx::redirected_in(root, &alias)
-        && let Ok(s) = fs::read_to_string(alias)
-        && let Some((expected, old)) = s.trim().split_once('\n')
-        && expected == key
-        && old.len() == 24
-        && old.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return old.into();
-    }
-    key
-}
-
 impl Source {
     pub fn new(project: &Project) -> Self {
         let root = project.root().canonicalize().unwrap_or_else(|_| project.root().to_owned());
-        let key = bound_key(&root, &project.manifest().id);
+        let key = project_key(&root, &project.manifest().id);
         Self { root, key, queue: project.queue().clone() }
     }
 
@@ -185,103 +169,6 @@ struct Entry {
     modified: SystemTime,
 }
 
-/// Capture every original file the conversion will move, remove or rewrite.
-/// Unrelated files and skipped links are not read and stay where they were.
-fn conversion_files(root: &Path, op: &Operation) -> Result<Vec<Entry>, BackupError> {
-    let mut files = Vec::new();
-    for step in op.steps() {
-        let path = match step {
-            OpStep::Move { from, .. } => from,
-            OpStep::Remove { path } | OpStep::Write { path, new: false, .. } => path,
-            _ => continue,
-        };
-        if fsx::redirected_in(root, path) {
-            return Err(BackupError::Unsafe(path.clone()));
-        }
-        let meta = match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_file() => meta,
-            Ok(_) => return Err(BackupError::Unsafe(path.clone())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(step, OpStep::Write { .. }) => continue,
-            Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display())).into()),
-        };
-        let name = journal::relative(root, path).ok_or_else(|| BackupError::Unsafe(path.clone()))?;
-        if name.contains([':', '\\']) {
-            return Err(BackupError::Unsafe(path.clone()));
-        }
-        collect(root, name, meta, &mut files)?;
-    }
-    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    files.dedup_by(|a, b| a.name == b.name);
-    Ok(files)
-}
-
-const ORIGINAL: &str = "Ruqoku before conversion";
-
-fn matches_original(path: &Path, root: &Path, files: &[Entry]) -> Result<bool, BackupError> {
-    let mut zip = ZipArchive::new(BufReader::new(File::open(path)?))?;
-    if zip.comment() != ORIGINAL.as_bytes() || zip.len() != files.len() {
-        return Ok(false);
-    }
-    for entry in files {
-        let mut archived = zip.by_name(&entry.name)?;
-        let original = root.join(&entry.name);
-        if archived.size() != entry.length || fsx::redirected_in(root, &original) {
-            return Ok(false);
-        }
-        let mut a = blake3::Hasher::new();
-        let mut b = blake3::Hasher::new();
-        io::copy(&mut archived, &mut a)?;
-        io::copy(&mut File::open(original)?, &mut b)?;
-        if a.finalize() != b.finalize() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-pub(super) fn before_conversion(root: &Path, op: &Operation) -> Result<(), BackupError> {
-    let dir = root.join(".ruqoku");
-    if fsx::redirected_in(root, &dir) {
-        return Err(BackupError::Unsafe(dir));
-    }
-    fsx::create_dir_durable(&dir)?;
-    let files = conversion_files(root, op)?;
-    let mut names = super::naming::Names::default();
-    let path = loop {
-        let name = names.file("before-conversion", ".zip", |_| false);
-        let path = dir.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => break path,
-            Err(e) => return Err(e.into()),
-            Ok(m)
-                if m.is_file()
-                    && !fsx::is_redirection(&path)
-                    && matches_original(&path, root, &files).unwrap_or(false) =>
-            {
-                return Ok(());
-            }
-            _ => {}
-        }
-    };
-    let temp = fsx::temp_path(&path);
-    let mut file = File::create_new(&temp)?;
-    let result = (|| {
-        write_zip(&mut file, root, &files, ORIGINAL)?;
-        fsx::full_flush(&file)?;
-        drop(file);
-        verify(File::open(&temp)?, &files)?;
-        if files != conversion_files(root, op)? {
-            return Err(BackupError::Changed);
-        }
-        fsx::move_file(&temp, &path, &fsx::Real)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
-
 fn inventory(root: &Path, key: &str) -> Result<Vec<Entry>, BackupError> {
     let mut files = Vec::new();
     let path = root.join(MANIFEST);
@@ -290,7 +177,7 @@ fn inventory(root: &Path, key: &str) -> Result<Vec<Entry>, BackupError> {
     }
     let index = super::storage::parse(root, &fs::read(path)?, Lang::En).map_err(|_| BackupError::Manifest)?;
     let m = &index.manifest;
-    if bound_key(root, &m.id) != key {
+    if project_key(root, &m.id) != key {
         return Err(BackupError::Manifest);
     }
     for id in [&m.manuscript, &m.research, &m.trash] {
@@ -352,7 +239,7 @@ fn write_zip(dest: &mut File, root: &Path, files: &[Entry], marker: &str) -> Res
     for entry in files {
         let path = root.join(&entry.name);
         let method = match path.extension().and_then(|s| s.to_str()) {
-            Some("txt" | "toml" | "ruqoku" | "jsonl" | "html" | "css" | "svg") => CompressionMethod::Deflated,
+            Some("txt" | "toml" | "jsonl" | "html" | "css" | "svg") => CompressionMethod::Deflated,
             _ => CompressionMethod::Stored,
         };
         let modified = time::OffsetDateTime::from(entry.modified).to_offset(offset);
@@ -427,7 +314,7 @@ fn archives(dir: &Path, key: &str, day: Option<Day>) -> io::Result<Vec<Archive>>
             continue;
         }
         if day.is_some()
-            && ((zip.by_name(MANIFEST).is_err() && zip.by_name(super::LEGACY_MANIFEST).is_err())
+            && (zip.by_name(MANIFEST).is_err()
                 || !(0..zip.len())
                     .all(|i| zip.by_index(i).is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())))
         {

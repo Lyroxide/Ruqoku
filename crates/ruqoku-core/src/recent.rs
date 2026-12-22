@@ -1,6 +1,5 @@
 //! The list of recent projects the start screen shows (`recent.json`).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -31,13 +30,7 @@ impl RecentList {
     }
 
     pub fn load_from(path: &Path) -> RecentList {
-        let mut recent: Self =
-            std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        // Older lists can contain both a folder and its resolved path.
-        // Keep the newest entry, including the writer's spelling of it.
-        let mut seen = HashSet::new();
-        recent.projects.retain(|p| seen.insert(p.path.canonicalize().unwrap_or_else(|_| p.path.clone())));
-        recent
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     pub fn load() -> RecentList {
@@ -119,7 +112,6 @@ mod tests {
         let alias = folder;
         let mut recent = RecentList::default();
         recent.touch(&root, "First", Some(18));
-        let old = recent.projects[0].clone();
         recent.touch(&alias, "Second", None);
         assert_eq!(recent.projects.len(), 1);
         assert_eq!(recent.projects[0].manuscript_chars, 18);
@@ -128,10 +120,8 @@ mod tests {
         assert_eq!(recent.projects[0].title, "Revised");
 
         let path = dir.path().join("recent.json");
-        recent.projects.push(old);
         recent.save_to(&path).unwrap();
-        let loaded = RecentList::load_from(&path);
-        assert_eq!(loaded.projects, recent.projects[..1]);
+        assert_eq!(RecentList::load_from(&path), recent);
     }
 
     #[test]

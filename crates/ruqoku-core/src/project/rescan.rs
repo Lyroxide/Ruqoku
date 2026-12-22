@@ -169,13 +169,6 @@ impl Project {
     }
 }
 
-pub(super) fn from_disk(id: &ItemId, text: &str) -> Result<(Item, bool), ()> {
-    let mut it = Item::from_toml(id.clone(), text).map_err(drop)?;
-    let mismatch = it.toml.get("id").and_then(|v| v.as_str()).is_some_and(|written| written != id.as_str());
-    it.memory_only = mismatch;
-    Ok((it, mismatch))
-}
-
 impl Reload {
     fn new(id: ItemId, kind: TextKind, found: Found) -> Reload {
         let bytes = found.bytes.as_deref().unwrap_or_default();

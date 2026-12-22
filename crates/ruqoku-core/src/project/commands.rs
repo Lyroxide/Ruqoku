@@ -1783,7 +1783,6 @@ impl Project {
         let mut op = Operation::journaled(&self.root, name);
         let mut empty = Vec::new();
         for id in &gone {
-            op.involve(id.as_str());
             if let Some(loc) = Arc::make_mut(&mut self.files).remove(id) {
                 op.remove(loc.primary());
                 if loc.directory {

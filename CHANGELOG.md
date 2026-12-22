@@ -2,6 +2,10 @@
 
 All notable changes to Ruqoku. The release workflow takes each release's notes from its section here.
 
+## Unreleased
+
+- **Project format.** Projects and project templates now require the current `project.toml` format. Check the automatic backup folder and schedule on each computer. Existing ZIPs are unchanged.
+
 ## 0.1.1
 
 **Upgrading from 0.1.0?** Close the project on every device and copy the whole folder somewhere safe. **0.1.0 cannot open a converted project.**

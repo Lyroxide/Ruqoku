@@ -267,7 +267,7 @@ mod debounce_tests {
         let mut d = Debounce::default();
         for i in 0..300 {
             let now = t0 + 50 * i * MS;
-            d.event([p(&format!("items/{i}/text.txt"))], false, now);
+            d.event([p(&format!("Draft/Scene {i}.txt"))], false, now);
             assert_eq!(d.take(now, || false), None);
         }
         let last = t0 + 50 * 299 * MS;
@@ -302,14 +302,15 @@ mod debounce_tests {
     fn paths_are_classified() {
         let root = Path::new("/p/novel");
         let git = Some(Path::new("/p/.git"));
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/text.txt")), Seen::Change);
-        assert_eq!(classify(root, git, Path::new("/p/novel/project.ruqoku")), Seen::Change);
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A")), Seen::Change);
+        assert_eq!(classify(root, git, Path::new("/p/novel/Draft/Scene.txt")), Seen::Change);
+        assert_eq!(classify(root, git, Path::new("/p/novel/project.toml")), Seen::Change);
+        assert_eq!(classify(root, git, Path::new("/p/novel/Draft")), Seen::Change);
+        assert_eq!(classify(root, git, Path::new("/p/novel/.ruqoku/data/attachments/A/notes.txt")), Seen::Change);
         assert_eq!(classify(root, git, Path::new("/p/novel/.ruqoku/lock")), Seen::Ignored);
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.text.txt.12.0000abcd.tmp")), Seen::Ignored);
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.item.toml.rename.next")), Seen::Ignored);
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/.asset.pdf.import.next")), Seen::Ignored);
-        assert_eq!(classify(root, git, Path::new("/p/novel/items/A/asset.pdf")), Seen::Change);
+        assert_eq!(classify(root, git, Path::new("/p/novel/Draft/.Scene.txt.12.0000abcd.tmp")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/.project.toml.rename.next")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/Research/.Map.pdf.import.next")), Seen::Ignored);
+        assert_eq!(classify(root, git, Path::new("/p/novel/Research/Map.pdf")), Seen::Change);
         assert_eq!(classify(root, git, Path::new("/p/.git/index.lock")), Seen::Activity);
         assert_eq!(classify(root, None, Path::new("/p/novel/.git/index")), Seen::Activity);
         assert_eq!(classify(root, None, Path::new("/elsewhere")), Seen::Ignored);
@@ -344,11 +345,12 @@ mod tests {
     fn changes_are_seen() {
         let d = TempDir::new().unwrap();
         let root = d.path().canonicalize().unwrap();
-        let items = root.join("items").join("A");
-        fs::create_dir_all(&items).unwrap();
+        let chapter = root.join("Draft/Chapter");
+        fs::create_dir_all(&chapter).unwrap();
+        let scene = chapter.join("Scene.txt");
         let w = FolderWatcher::start(&root).unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        fs::write(items.join("text.txt"), "外から\n").unwrap();
+        fs::write(&scene, "外から\n").unwrap();
         fs::create_dir_all(root.join(".ruqoku")).unwrap();
         fs::write(root.join(".ruqoku").join("workspace.json"), "{}").unwrap();
         let t = Instant::now();
@@ -360,9 +362,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(t.elapsed() >= QUIET - Duration::from_millis(150), "handed over before the folder was quiet");
-        assert!(batch.everything || batch.paths.contains(&items.join("text.txt")), "{batch:?}");
+        assert!(batch.everything || batch.paths.contains(&scene), "{batch:?}");
         assert!(!batch.paths.iter().any(|p| p.starts_with(root.join(".ruqoku"))), "{batch:?}");
-        fs::read(items.join("text.txt")).unwrap();
+        fs::read(scene).unwrap();
         std::thread::sleep(QUIET + Duration::from_millis(500));
         assert_eq!(w.take(), None);
     }

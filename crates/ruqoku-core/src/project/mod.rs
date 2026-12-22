@@ -12,7 +12,6 @@ mod custom;
 mod discovery;
 mod images;
 mod item;
-mod legacy;
 mod manifest;
 mod naming;
 pub(crate) mod originals;
@@ -31,7 +30,7 @@ pub use templates::{
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
 mod tests;
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "tests create v1 fixtures and simulate an external editor")]
+#[allow(clippy::disallowed_methods, reason = "tests simulate an external editor")]
 mod folder_tests;
 
 use std::collections::{HashMap, HashSet};
@@ -80,9 +79,7 @@ use crate::workspace::{SavedLayouts, WorkspaceState};
 
 pub const FORMAT: i64 = 2;
 pub const MANIFEST: &str = "project.toml";
-pub const LEGACY_MANIFEST: &str = "project.ruqoku";
 pub(crate) const DATA: &str = ".ruqoku/data";
-pub const COLLECTIONS: &str = "collections.toml";
 pub const COMMENTS_FILE: &str = "comments.toml";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -115,8 +112,6 @@ pub enum OpenError {
     Locked(#[from] LockError),
     #[error("could not finish the interrupted operation: {0}")]
     Recovery(io::Error),
-    #[error("could not back up the original project: {0}")]
-    ConversionBackup(#[from] backup::BackupError),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -150,11 +145,10 @@ impl ReadError {
     }
 }
 
-/// One repair made while loading. Holds folder names, never titles
-/// or text.
+/// One repair made while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
-    /// The item's folder name: its ID, unless the name cannot be one.
+    /// The item's key, the skipped file name or the interrupted operation.
     pub item: String,
     pub kind: RepairKind,
 }
@@ -162,7 +156,6 @@ pub struct Repair {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepairKind {
     UnreadableMetadata,
-    CollectionsUnreadable,
     UnreadableEntry,
     Redirection,
     /// A file or folder with an unsupported name was skipped.
@@ -172,7 +165,6 @@ pub enum RepairKind {
     Cycle,
     RootRecreated,
     RootParent,
-    IdMismatch,
     InvalidUtf8,
     /// An operation a crash interrupted was finished. `item` names
     /// the operation.
@@ -187,7 +179,6 @@ impl RepairKind {
     pub fn key(&self) -> &'static str {
         match self {
             Self::UnreadableMetadata => "repair.unreadable",
-            Self::CollectionsUnreadable => "repair.collections_unreadable",
             Self::UnreadableEntry => "repair.unreadable_entry",
             Self::Redirection => "repair.redirection",
             Self::InvalidName => "repair.invalid_name",
@@ -196,7 +187,6 @@ impl RepairKind {
             Self::Cycle => "repair.cycle",
             Self::RootRecreated => "repair.root_recreated",
             Self::RootParent => "repair.root_parent",
-            Self::IdMismatch => "repair.id_mismatch",
             Self::InvalidUtf8 => "repair.invalid_utf8",
             Self::OperationCompleted => "repair.operation_completed",
             Self::OperationRolledBack => "repair.operation_rolled_back",
@@ -212,7 +202,6 @@ pub enum Template {
     Sample,
 }
 
-// The order here is also the order of the original Web novel root keys.
 const WEB_NOVEL_ROOTS: [(RootRole, &str, &str); 3] = [
     (RootRole::Characters, "template.characters", "character"),
     (RootRole::World, "template.world", "location"),
@@ -248,10 +237,6 @@ impl TextKind {
             TextKind::Synopsis => "synopsis.txt",
             TextKind::Notes => "notes.txt",
         }
-    }
-
-    pub fn from_file_name(name: &str) -> Option<TextKind> {
-        TextKind::ALL.into_iter().find(|k| k.file_name() == name)
     }
 }
 
@@ -299,7 +284,7 @@ impl std::fmt::Debug for BodyFile {
 }
 
 impl BodyFile {
-    /// Only a folder's optional body or a legacy body may be absent.
+    /// A folder's body is optional. A missing document is a read error.
     pub fn read(&self) -> Result<Body, ReadError> {
         self.contents().map(BodyData::parse)
     }
@@ -497,7 +482,6 @@ pub struct Project {
     missing: storage::Missing,
     live_files: LiveFiles,
     next_item: u64,
-    legacy: bool,
     queue: Arc<SaveQueue>,
     _lock: Option<ProjectLock>,
 }
@@ -613,73 +597,57 @@ impl Project {
         Ok(dir)
     }
 
-    /// Resolve both the current index and a pre-conversion project shortcut.
+    /// Accept a project folder or its index.
     pub fn resolve(path: &Path) -> Option<PathBuf> {
-        let dir = if !path.is_dir() && path.file_name().is_some_and(|n| n == MANIFEST || n == LEGACY_MANIFEST) {
-            path.parent()?
-        } else {
-            path
-        };
-        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-        [MANIFEST, LEGACY_MANIFEST].iter().any(|name| dir.join(name).is_file()).then(|| dir.to_owned())
+        if path.ends_with(MANIFEST) && path.is_file() {
+            return Some(fsx::parent_dir(path).to_owned());
+        }
+        path.join(MANIFEST).is_file().then(|| path.to_owned())
     }
 
-    fn read_index(
-        root: &Path,
-        lang: Lang,
-        seen: &Fingerprints,
-    ) -> Result<(storage::Index, bool, Vec<Repair>), OpenError> {
-        let legacy = !naming::occupied(&root.join(MANIFEST));
-        let file = root.join(if legacy { LEGACY_MANIFEST } else { MANIFEST });
+    fn checked_root(path: &Path, lang: Lang) -> Result<PathBuf, OpenError> {
+        let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
+        let file = root.join(MANIFEST);
         if fsx::is_redirection(&file) || fsx::is_redirection(&root.join(".ruqoku")) {
             return Err(storage::invalid("project metadata is a link").into());
         }
-        let (bytes, meta) = fsx::read_with_meta(&file)?;
-        seen.note_read(&file, Some((&bytes, &meta)));
-        let mut repairs = vec![];
-        let index =
-            if legacy { legacy::read(root, &bytes, lang, &mut repairs)? } else { storage::parse(root, &bytes, lang)? };
-        Ok((index, legacy, repairs))
+        // Check the format before creating a lock, cleaning up or replaying a journal.
+        Manifest::from_toml(&fs::read_to_string(file)?, lang)?;
+        Ok(root)
     }
 
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {
-        let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        // Do not create a lock or replay a journal in an unrelated or newer project.
-        let file = root.join(if naming::occupied(&root.join(MANIFEST)) { MANIFEST } else { LEGACY_MANIFEST });
-        if fsx::is_redirection(&file) || fsx::redirected_in(&root, &root.join(".ruqoku/lock")) {
+        let root = Self::checked_root(path, lang)?;
+        let lock = root.join(".ruqoku/lock");
+        if fsx::redirected_in(&root, &lock) {
             return Err(storage::invalid("project metadata is a link").into());
         }
-        Manifest::from_toml(&fs::read_to_string(&file)?, lang)?;
-        let lock = lock::acquire(&root.join(".ruqoku/lock"), force_lock)?;
+        let lock = lock::acquire(&lock, force_lock)?;
         fsx::clean_stale_temps(&root, false);
         fsx::clean_stale_temps(&root.join(".ruqoku"), true);
-        if file.ends_with(LEGACY_MANIFEST) {
-            fsx::clean_stale_temps(&root.join("items"), true);
-        }
         let mut p = Self::load(root, SaveQueue::new(), lang, Some(lock))?;
-        if p.legacy {
-            p.convert_legacy(&fsx::Real)?;
-        }
         p.discover_on_open()?;
         Ok(p)
     }
 
-    /// Inspection does not convert old projects.
     pub fn open_unlocked(path: &Path, lang: Lang) -> Result<Project, OpenError> {
         Self::open_unlocked_with(path, SaveQueue::new(), lang)
     }
 
     fn open_unlocked_with(path: &Path, queue: SaveQueue, lang: Lang) -> Result<Project, OpenError> {
-        let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
-        Self::load(root, queue, lang, None)
+        Self::load(Self::checked_root(path, lang)?, queue, lang, None)
     }
 
     fn load(root: PathBuf, queue: SaveQueue, lang: Lang, lock: Option<ProjectLock>) -> Result<Project, OpenError> {
-        if fsx::is_redirection(&root.join(".ruqoku")) {
+        let recovered = journal::recover(&root).map_err(OpenError::Recovery)?;
+        let file = root.join(MANIFEST);
+        if fsx::is_redirection(&file) {
             return Err(storage::invalid("project metadata is a link").into());
         }
-        let recovered = journal::recover_checked(&root).map_err(OpenError::Recovery)?;
-        let (index, legacy, mut repairs) = Self::read_index(&root, lang, queue.fingerprints())?;
+        let (bytes, meta) = fsx::read_with_meta(&file)?;
+        let index = storage::parse(&root, &bytes, lang)?;
+        queue.fingerprints().note_read(&file, Some((&bytes, &meta)));
+        let mut repairs = Vec::new();
         for r in recovered {
             let kind = match r.outcome {
                 RecoveryOutcome::Completed => RepairKind::OperationCompleted,
@@ -699,7 +667,6 @@ impl Project {
             missing: index.missing,
             live_files: Arc::default(),
             next_item: index.next_item,
-            legacy,
             children: HashMap::new(),
             repairs,
             recovered: None,
@@ -714,9 +681,7 @@ impl Project {
         };
         p.repair_structure(lang);
         p.rebuild_children();
-        if !legacy {
-            p.fill_missing_paths();
-        }
+        p.fill_missing_paths();
         p.publish_files();
         Ok(p)
     }
@@ -737,11 +702,7 @@ impl Project {
     }
 
     fn repair_structure(&mut self, lang: Lang) {
-        let unreadable: Vec<_> = self
-            .items()
-            .filter(|it| it.memory_only && (!self.legacy || it.toml.is_empty()))
-            .map(|it| it.id.clone())
-            .collect();
+        let unreadable: Vec<_> = self.items().filter(|it| it.memory_only).map(|it| it.id.clone()).collect();
         for id in unreadable {
             let parent = self.recovered_folder(lang);
             self.items.get_mut(&id).unwrap().parent = Some(parent);
@@ -749,36 +710,8 @@ impl Project {
         }
         self.recreate_missing_roots();
         self.detach_root_parents();
-        self.read_legacy_root_roles();
         self.recover_invalid_items(lang);
-        if !self.legacy {
-            self.keep_original_rows();
-        }
-    }
-
-    // Older Web novels identified the extra roots only by their original
-    // order keys. Personal templates rewrote those keys but kept the sheets.
-    fn read_legacy_root_roles(&mut self) {
-        let keys = order::spread(8);
-        let m = &self.manifest;
-        let original = self.items[&m.manuscript].order == keys[0] && self.items[&m.research].order == keys[1];
-        let legacy = self
-            .items
-            .values_mut()
-            .filter(|it| it.kind == ItemKind::Root && it.root_role.is_none() && it.root_position.is_none());
-        for it in legacy {
-            if it.id == m.manuscript || it.id == m.research || it.id == m.trash || it.toml.contains_key("root_role") {
-                continue;
-            }
-            it.root_role = WEB_NOVEL_ROOTS.into_iter().enumerate().find_map(|(i, (role, _, sheet))| {
-                let matches =
-                    if original { it.order == keys[2 + i] } else { it.defaults.template.key() == Some(sheet) };
-                matches.then_some(role)
-            });
-            if it.root_role == Some(RootRole::Characters) && !it.toml.contains_key("portraits") {
-                it.portraits = true;
-            }
-        }
+        self.keep_original_rows();
     }
 
     fn recreate_missing_roots(&mut self) {
@@ -1323,7 +1256,7 @@ impl Project {
 
     /// Supplementary files, independent of moves and renames of the visible entry.
     pub fn item_dir(&self, id: &ItemId) -> PathBuf {
-        self.root.join(if self.legacy { "items" } else { storage::ATTACHMENTS }).join(id)
+        self.root.join(storage::ATTACHMENTS).join(id)
     }
 
     pub fn change_files(&self, id: &ItemId) -> ChangeFiles {
@@ -1353,7 +1286,7 @@ impl Project {
     }
 
     pub fn item_for_path(&self, path: &Path) -> Option<ItemId> {
-        if let Ok(rel) = path.strip_prefix(self.root.join(if self.legacy { "items" } else { storage::ATTACHMENTS })) {
+        if let Ok(rel) = path.strip_prefix(self.root.join(storage::ATTACHMENTS)) {
             return ItemId::parse(rel.iter().next()?.to_str()?).filter(|id| self.items.contains_key(id));
         }
         self.files.iter().find(|(_, l)| l.path == path || l.primary() == path).map(|(id, _)| id.clone())
@@ -1427,7 +1360,7 @@ impl Project {
         BodyFile {
             path: self.text_path(id),
             dir: self.root.clone(),
-            current: (!self.legacy && self.is_document(id)).then(|| (id.clone(), self.live_files.clone())),
+            current: self.is_document(id).then(|| (id.clone(), self.live_files.clone())),
             queue: Arc::downgrade(&self.queue),
             seen: self.queue.fingerprints().clone(),
         }
@@ -1561,7 +1494,6 @@ impl Project {
     pub fn use_recovered(&self, r: &crate::recovery::RecoveredText) -> Text {
         let path = self.content_path(&r.id, r.kind);
         let mut op = Operation::journaled(&self.root, "use_recovered");
-        op.involve(r.id.as_str());
         let text = match r.kind {
             TextKind::Body => {
                 let on_disk = self.body_file(&r.id).read().map(|b| b.doc).unwrap_or_default();

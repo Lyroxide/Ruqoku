@@ -189,10 +189,8 @@ pub enum TabInserts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeLabel {
-    /// The kind icon in the label's colour. Settings from before it read
-    /// "dot", for the mark it replaced.
+    /// The kind icon in the label's colour.
     #[default]
-    #[serde(alias = "dot")]
     Icon,
     /// A tint over the whole row.
     Tint,
@@ -305,10 +303,7 @@ pub struct AssistSettings {
     pub pairs: String,
     pub wrap_selection: bool,
     pub convert_notation: bool,
-    // Existing settings must not silently change how typing behaves.
-    #[serde(default)]
     pub substitute_marks: bool,
-    #[serde(default)]
     pub space_after_marks: bool,
     pub indent_manuscript: bool,
     pub indent_elsewhere: bool,
@@ -349,10 +344,6 @@ impl Default for AssistSettings {
 }
 
 impl AssistSettings {
-    fn legacy() -> Self {
-        Self { substitute_marks: false, space_after_marks: false, ..Self::default() }
-    }
-
     pub fn pair_list(&self) -> Vec<(char, char)> {
         let cs: Vec<char> = self.pairs.chars().filter(|c| !c.is_whitespace()).collect();
         cs.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect()
@@ -429,7 +420,6 @@ pub struct AppSettings {
     pub tcy: Tcy,
     pub standard_mark_vertical: ExplicitMark,
     pub standard_mark_horizontal: ExplicitMark,
-    #[serde(default = "AssistSettings::legacy")]
     pub assists: AssistSettings,
     pub tree_label: TreeLabel,
     pub tree_badge: TreeBadge,
@@ -687,14 +677,14 @@ mod tests {
         assert!(text.contains("focus_preset = \"night\""), "{text}");
         std::fs::write(
             &p,
-            "tree_label = \"dot\"\ntree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
+            "tree_badge = \"target\"\nsnapshot_limit = 0\nday_start_hour = 99\nreading_speed = 10\n[vertical]\nsize = 200.0\n",
         )
         .unwrap();
         let (s4, _) = AppSettings::load_from(&p);
         assert_eq!(s4.vertical.size, 48.0);
         assert_eq!((s4.snapshot_limit, s4.snapshot_daily), (1, false));
         assert_eq!(s4.tree_badge, TreeBadge::Target);
-        assert_eq!(s4.tree_label, TreeLabel::Icon, "the old dot reads as the icon that replaced it");
+        assert_eq!(s4.tree_label, TreeLabel::Icon);
         assert!(s4.notify_target);
         assert_eq!(s4.day_start_hour, DAY_START_HOUR.1);
         assert!(!s4.restart_session_on_day_change);
@@ -705,7 +695,7 @@ mod tests {
         assert_eq!(s4_hi.reading_speed, READING_SPEED.1);
         assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
         assert!(s4.reopen_last);
-        assert!(!s4.discord_presence && !s4.discord_project_title, "older settings share nothing with Discord");
+        assert!(!s4.discord_presence && !s4.discord_project_title, "nothing is shared with Discord by default");
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
         assert_eq!(s4.cards_label, CardLabel::Stripe);
@@ -754,12 +744,7 @@ keep = 3
     }
 
     #[test]
-    fn new_assists_are_opt_in_on_upgrade_and_scoped_to_manuscripts() {
-        for old in ["", "[assists]\nwarn_period = false"] {
-            let a = toml::from_str::<AppSettings>(old).unwrap().assists;
-            assert!(!a.substitute_marks && !a.space_after_marks);
-            assert!(a.checks(true).paired_marks && a.checks(true).spacing);
-        }
+    fn punctuation_assists_default_on_in_manuscripts_only() {
         let a = AssistSettings::default();
         let manuscript = a.config(false, true);
         assert!(manuscript.substitute_marks && manuscript.space_after_marks);

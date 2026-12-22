@@ -19,8 +19,8 @@ use crate::util;
 pub enum ManifestError {
     #[error("{0}")]
     Syntax(#[from] toml_edit::TomlError),
-    #[error("the format version is missing")]
-    MissingFormat,
+    #[error("missing or invalid project format")]
+    InvalidFormat,
     #[error("format {format} written by Ruqoku {written_by}")]
     NewerFormat { format: i64, written_by: String },
     #[error("the {0} root is missing")]
@@ -204,10 +204,6 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    pub(super) fn from_older_template(&self) -> bool {
-        self.toml.get("format").and_then(|v| v.as_integer()) == Some(1)
-    }
-
     pub(super) fn new(title: &str, mode: WritingMode, roots: [ItemId; 3], lang: Lang) -> Manifest {
         const LABELS: [(&str, &str); 6] = [
             ("label.red", "#B8464E"),
@@ -384,9 +380,6 @@ impl Manifest {
         };
         tbl(&mut d, "writing");
         tbl(&mut d, "posting");
-        if let Some(t) = d["posting"].as_table_like_mut() {
-            t.remove("sites");
-        }
         d["writing"]["primary_count"] = value(util::name_of(&self.primary_count));
         d["writing"]["default_mode"] = value(util::name_of(&self.default_mode));
         self.editor.write(&mut d);
@@ -429,10 +422,13 @@ impl Manifest {
         d.remove("items");
         d.remove("collection");
         d.remove("next_item");
-        let format = d.get("format").and_then(|v| v.as_integer()).ok_or(ManifestError::MissingFormat)?;
-        if format > FORMAT {
-            let by = d.get("app_version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-            return Err(ManifestError::NewerFormat { format, written_by: by });
+        match d.get("format").and_then(TItem::as_integer) {
+            Some(FORMAT) => (),
+            Some(format) if format > FORMAT => {
+                let by = d.get("app_version").and_then(TItem::as_str).unwrap_or("?").to_string();
+                return Err(ManifestError::NewerFormat { format, written_by: by });
+            }
+            _ => return Err(ManifestError::InvalidFormat),
         }
         let get = |t: &str, k: &str| d.get(t).and_then(|x| x.get(k));
         let s_of = |v: Option<&TItem>| v.and_then(|x| x.as_str()).map(str::to_string);
@@ -737,8 +733,8 @@ fn read_assists(t: &dyn toml_edit::TableLike) -> Option<AssistSettings> {
         pairs: s("pairs", d.pairs),
         wrap_selection: b("wrap_selection", d.wrap_selection),
         convert_notation: b("convert_notation", d.convert_notation),
-        substitute_marks: b("substitute_marks", false),
-        space_after_marks: b("space_after_marks", false),
+        substitute_marks: b("substitute_marks", d.substitute_marks),
+        space_after_marks: b("space_after_marks", d.space_after_marks),
         indent_manuscript: b("indent_manuscript", d.indent_manuscript),
         indent_elsewhere: b("indent_elsewhere", d.indent_elsewhere),
         indent_suppressing: t.get("indent_suppressing").and_then(|v| v.as_str()).map(str::to_string),
@@ -848,7 +844,7 @@ mod tests {
     #[test]
     fn invalid_editor_values_are_bounded_or_ignored_and_unknown_settings_survive() {
         let text = r##"
-            format = 1
+            format = 2
             [roots]
             manuscript = "m"
             research = "r"
@@ -869,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn project_assists_override_round_trips_and_stays_compatible() {
+    fn project_assists_override_round_trips() {
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
         assert!(m.use_app_assists);
@@ -885,6 +881,8 @@ mod tests {
         m.use_app_assists = false;
         m.assists = Some(AssistSettings {
             bracket_pairing: false,
+            substitute_marks: false,
+            space_after_marks: false,
             pairs: "「」『』".into(),
             indent_manuscript: false,
             indent_elsewhere: true,
@@ -922,20 +920,14 @@ mod tests {
     }
 
     #[test]
-    fn count_basis_round_trips_and_saving_drops_old_site_choices() {
+    fn count_basis_round_trips() {
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let new = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja).to_toml();
         assert!(new.contains("primary_count = \"no_whitespace\""));
         let missing = new.replace("primary_count = \"no_whitespace\"", "");
         assert_eq!(Manifest::from_toml(&missing, Lang::Ja).unwrap().primary_count, crate::count::CountBasis::NoWhitespace);
-        let new = new.replace("no_whitespace", "all");
-        let old = new
-            .replace("keep_explicit_marks = false", "sites = [\"kakuyomu\"]\nkeep_explicit_marks = true\nfuture = 1");
-        assert!(old.contains("primary_count") && old.contains("sites"), "{old}");
-        let m = Manifest::from_toml(&old, Lang::Ja).unwrap();
-        assert!(m.keep_explicit_marks, "the rest of [posting] still reads");
-        let kept = new.replace("keep_explicit_marks = false", "keep_explicit_marks = true\nfuture = 1");
-        assert_eq!(m.to_toml(), kept, "the site choices go and everything else stays");
+        let all = new.replace("no_whitespace", "all");
+        assert_eq!(Manifest::from_toml(&all, Lang::Ja).unwrap().to_toml(), all);
     }
 
     #[test]

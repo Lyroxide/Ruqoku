@@ -145,7 +145,6 @@ status.done: {en: "Done", ja: "完成"}
 
 # Load repairs
 repair.unreadable: {en: "Unreadable item information; the item was kept in Recovered", ja: "項目情報を読めませんでした。項目は「復旧」に保護しました"}
-repair.collections_unreadable: {en: "Could not read the old collections. The project opened without them.", ja: "以前のコレクションを読み込めないため、コレクションなしで開きました。"}
 repair.unreadable_entry: {en: "An inaccessible file or folder was skipped. Its project information was kept.", ja: "アクセスできないファイルまたはフォルダを読み飛ばし、項目情報は保持しました。"}
 repair.redirection: {en: "A linked folder was skipped", ja: "リンクされたフォルダを読み飛ばしました"}
 repair.invalid_name: {en: "A file or folder with an unsupported name was skipped", ja: "使えない名前のファイルやフォルダを読み飛ばしました"}
@@ -154,7 +153,6 @@ repair.parent_cannot_hold: {en: "An item in a place it cannot be was moved to Re
 repair.cycle: {en: "A loop in the tree was broken", ja: "ツリーの循環を解消しました"}
 repair.root_recreated: {en: "A missing top-level folder was recreated", ja: "見つからない最上位フォルダを作り直しました"}
 repair.root_parent: {en: "A top-level folder found inside another item was moved back to the top level", ja: "他の項目の中にあった最上位フォルダを最上位に戻しました"}
-repair.id_mismatch: {en: "An item's ID did not match its folder", ja: "項目のIDがフォルダ名と一致しませんでした"}
 repair.invalid_utf8: {en: "A document is not valid UTF-8 and opened read-only", ja: "UTF-8として読めない文書を読み取り専用で開きました"}
 repair.operation_completed: {en: "An operation interrupted by a crash was completed", ja: "異常終了で中断した操作を完了しました"}
 repair.operation_rolled_back: {en: "An operation interrupted by a crash was undone; nothing was lost", ja: "異常終了で中断した操作を取り消しました。失われたものはありません"}
@@ -257,7 +255,7 @@ new.error_exists: {en: "A folder with this name already exists and is not empty"
 new.error_failed: {en: "Could not create the project: {error}", ja: "プロジェクトを作成できませんでした：{error}"}
 
 # Opening and closing
-open.not_a_project: {en: "This is not a Ruqoku project", ja: "鏤刻のプロジェクトではありません"}
+open.not_a_project: {en: "This is not a Ruqoku project. Choose project.toml or the folder containing it.", ja: "鏤刻のプロジェクトではありません。project.toml またはそれを含むフォルダを選んでください。"}
 open.already_open: {en: "{title} is already open in another window.", ja: "『{title}』は別のウィンドウですでに開いています。"}
 open.newer: {en: "This project was saved by a newer version of Ruqoku ({version}) and cannot be opened by this one", ja: "このプロジェクトは新しいバージョンの鏤刻（{version}）で保存されているため、開けません"}
 open.locked: {en: "This project is already open in Ruqoku on {host} (process {pid}, since {time})", ja: "このプロジェクトは既に{host}の鏤刻で開かれています（プロセス{pid}、{time}から）"}
@@ -267,8 +265,6 @@ open.anyway: {en: "Open anyway", ja: "それでも開く"}
 open.failed: {en: "Could not open the project: {error}", ja: "プロジェクトを開けませんでした：{error}"}
 open.recovery_occupied: {en: "Another file or folder is in the way. Move the destination shown below aside, then reopen the project. Keep .ruqoku in place.", ja: "移動先に別のファイルまたはフォルダがあります。下記の移動先を別の場所に移し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
 open.recovery_failed: {en: "Could not finish saving. Check access to the path below, then reopen the project. Keep .ruqoku in place.", ja: "保存を完了できませんでした。下記のパスへのアクセスを確認し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
-open.backup_failed: {en: "Could not back up the old project. Conversion has not started.", ja: "以前のプロジェクトをバックアップできませんでした。変換は開始していません。"}
-open.converting: {en: "Backing up and converting the project…", ja: "プロジェクトをバックアップして変換しています…"}
 open.corrupt: {en: "The project file could not be read", ja: "プロジェクトファイルを読み込めませんでした"}
 open.lock_busy: {en: "The project could not be locked for editing. Try again in a moment.", ja: "編集用にプロジェクトをロックできませんでした。少し待ってからもう一度お試しください。"}
 load.repaired: {en: "Some files needed attention when opening the project.", ja: "プロジェクトを開くときに、確認が必要なファイルが見つかりました。"}

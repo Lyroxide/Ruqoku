@@ -1055,9 +1055,7 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
-    use crate::project::{
-        COLLECTIONS, CustomFieldType, MANIFEST, MetaChange, Place, StoreError, Template, ValueKind, WritingMode,
-    };
+    use crate::project::{CustomFieldType, MANIFEST, MetaChange, Place, StoreError, Template, ValueKind, WritingMode};
     use crate::targets::DocumentTarget;
     use crate::watch::Batch;
 
@@ -1082,8 +1080,8 @@ mod tests {
 
     #[test]
     fn toml_round_trip_covers_all_rules_and_preserves_unknown_keys() {
-        let id_a = ItemId::parse("01JCG8M3E7A4QX2T9K5W6B8RZD").unwrap();
-        let id_b = ItemId::parse("01JCG8K0Q4AAAAAAAAAAAAAAAA").unwrap();
+        let id_a = ItemId::parse("scene-1").unwrap();
+        let id_b = ItemId::parse("scene-2").unwrap();
         let d1 = day(2026, Month::November, 1);
         let d2 = day(2026, Month::November, 11);
 
@@ -1735,7 +1733,6 @@ query = "x > 1"
             let dir = tempfile::tempdir().unwrap();
             let root =
                 Project::create(dir.path(), "WebNovel", Template::WebNovel, WritingMode::Vertical, lang).unwrap();
-            assert!(!root.join(COLLECTIONS).exists());
             assert!(fs::read_to_string(root.join(MANIFEST)).unwrap().contains("[[collection]]"));
             let mut p = Project::open_unlocked(&root, lang).unwrap();
             assert_eq!(p.collections().len(), 1);
@@ -1771,7 +1768,7 @@ query = "x > 1"
 
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "Blank", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        assert!(!root.join(COLLECTIONS).exists());
+        assert!(!fs::read_to_string(root.join(MANIFEST)).unwrap().contains("[[collection]]"));
         let p = Project::open_unlocked(&root, Lang::En).unwrap();
         assert!(p.collections().is_empty());
     }
