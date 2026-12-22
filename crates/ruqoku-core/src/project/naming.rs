@@ -38,6 +38,20 @@ pub(super) fn project_id(title: &str) -> String {
     format!("{} - {}", stem(title, "Project"), timestamp::file_stamp())
 }
 
+/// A title from a name on disk: `か` and its combining mark, as archives made
+/// on a Mac and some network drives write it, become `が`. A name with nothing
+/// to join is kept as it is, since normalizing would also swap some kanji, such
+/// as U+FA19, for their common forms.
+pub(super) fn title(name: &str) -> String {
+    let joined = ComposingNormalizer::new_nfc().normalize(name);
+    if joined.chars().count() < name.chars().count() { joined.into_owned() } else { name.to_owned() }
+}
+
+pub(super) fn same_spelling(a: &str, b: &str) -> bool {
+    let nfc = ComposingNormalizer::new_nfc();
+    nfc.normalize(a) == nfc.normalize(b)
+}
+
 pub(super) fn folded(name: &str) -> String {
     ComposingNormalizer::new_nfc().normalize(&name.to_uppercase()).into_owned()
 }
@@ -126,6 +140,15 @@ mod tests {
         let long = names.file(&item_stem(ItemKind::Folder, &"章".repeat(1000)), "", |_| false);
         assert!(long.as_str().len() <= MAX_STEM);
         assert!(long.as_str().ends_with('章'));
+    }
+
+    #[test]
+    fn titles_join_marks_and_keep_variant_kanji() {
+        assert_eq!(title("か\u{3099}くや"), "がくや");
+        for kept in ["がくや", "\u{FA19}社", "第一話"] {
+            assert_eq!(title(kept), kept);
+        }
+        assert!(same_spelling("か\u{3099}", "が") && !same_spelling("か", "が"));
     }
 
     #[test]

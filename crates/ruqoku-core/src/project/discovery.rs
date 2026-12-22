@@ -55,6 +55,8 @@ impl Disk {
                 identities.entry(identity).and_modify(|old| *old = None).or_insert(Some(id));
             }
         }
+        // A copy made by another system may spell the names another way.
+        let mut spellings = None;
         let mut dirs = vec![root.to_owned()];
         let mut used = HashSet::new();
         let mut useful = HashSet::new();
@@ -106,7 +108,23 @@ impl Disk {
                     !naming::occupied(old)
                         || naming::folded(&old.to_string_lossy()) == naming::folded(&path.to_string_lossy())
                 });
-                let prior = exact.or(hint).filter(|id| {
+                let respelled = || {
+                    let spellings = spellings.get_or_insert_with(|| {
+                        let mut names = HashMap::new();
+                        for (id, file) in files {
+                            let name = naming::folded(&file.path.to_string_lossy());
+                            names.entry(name).and_modify(|old| *old = None).or_insert(Some(id));
+                        }
+                        names
+                    });
+                    let id = spellings.get(&naming::folded(&path.to_string_lossy())).copied().flatten()?;
+                    // Where both spellings open the same file, the old one
+                    // still finds it.
+                    let old = &files[id].path;
+                    let free = fs::symlink_metadata(old).map_or(true, |meta| fsx::identity(old, &meta) == identity);
+                    free.then_some(id)
+                };
+                let prior = exact.or(hint).or_else(respelled).filter(|id| {
                     let old = &files[*id];
                     old.directory == directory
                         && !used.contains(*id)
@@ -272,7 +290,8 @@ impl Project {
             if !directory && under_manuscript && kind_of(&path) != Some(ItemKind::Text) {
                 continue;
             }
-            let name = if directory { path.file_name() } else { path.file_stem() }.unwrap().to_string_lossy();
+            let name = if directory { path.file_name() } else { path.file_stem() }.unwrap();
+            let name = naming::title(&name.to_string_lossy());
             let id = if let Some(id) = prior {
                 missing.remove(&id);
                 if let Some((item, loc)) = self.missing.remove(&id) {
@@ -288,8 +307,9 @@ impl Project {
                         continue;
                     }
                     let old = loc.primary();
-                    if loc.path.file_name() != path.file_name() {
-                        it.title = name.into_owned();
+                    let file = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if !naming::same_spelling(&file(&loc.path), &file(&path)) {
+                        it.title = name;
                     }
                     it.parent = parent;
                     loc.path = path.clone();

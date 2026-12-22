@@ -812,6 +812,101 @@ fn a_checkout_without_empty_directories_or_local_cache_restores_the_tree() {
     }
 }
 
+/// Copies a project as a Mac archive or network drive does: `が` in a file name
+/// becomes `か` and a combining mark, which is another name to Linux.
+fn copy_decomposed(from: &Path, to: &Path) {
+    let nfd = icu_normalizer::DecomposingNormalizer::new_nfd();
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(&*nfd.normalize(e.file_name().to_str().unwrap()));
+        if e.path().is_dir() {
+            copy_decomposed(&e.path(), &to);
+        } else {
+            fs::write(to, fs::read(e.path()).unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_decomposed_names_keeps_its_order_notes_and_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = Project::create(tmp.path(), "夜", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    let mut p = Project::open(&root, false, Lang::Ja).unwrap();
+    let ms = p.manifest.manuscript.clone();
+    let bin = p.manifest.trash.clone();
+    let chapter = p.create_item(ItemKind::Folder, "がくや", Place::LastIn(ms.clone())).unwrap();
+    let mut kids = Vec::new();
+    for title in ["ざしき", "はな", "ぎんが"] {
+        let id = p.create_item(ItemKind::Text, title, Place::LastIn(chapter.clone())).unwrap();
+        p.save_text(&id, Document::from_plain(title), vec![]);
+        p.save_plain(&id, TextKind::Notes, &format!("{title}のメモ"));
+        kids.push(id);
+    }
+    let gone = p.create_item(ItemKind::Text, "ごみ", Place::LastIn(ms.clone())).unwrap();
+    p.move_to_trash(std::slice::from_ref(&gone)).unwrap();
+    flush(&p);
+    drop(p);
+
+    let copy = tmp.path().join("Copy");
+    copy_decomposed(&root, &copy);
+    // The first open takes the names as they are on disk; the second finds
+    // them in the index.
+    for _ in 0..2 {
+        let p = Project::open(&copy, false, Lang::Ja).unwrap();
+        assert!(p.repairs().is_empty(), "{:?}", p.repairs());
+        assert_eq!(p.children(&ms), std::slice::from_ref(&chapter));
+        assert_eq!(p.children(&chapter), kids);
+        assert_eq!(p.children(&bin), std::slice::from_ref(&gone));
+        for (id, title) in kids.iter().zip(["ざしき", "はな", "ぎんが"]) {
+            assert_eq!(p.item(id).unwrap().title, title);
+            assert_eq!(p.body_file(id).read().unwrap().doc.plain_text(), title);
+            assert_eq!(p.plain_file(id, TextKind::Notes).read().unwrap(), format!("{title}のメモ"));
+        }
+        assert_eq!(p.item(&chapter).unwrap().title, "がくや");
+        assert_eq!(fs::read_dir(&copy).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count(), 4);
+        p.save_text(&kids[0], Document::from_plain("ざしき"), vec![]);
+        flush(&p);
+        assert!(p.queue().conflicts().is_empty());
+        assert_eq!(fs::read_dir(p.item_path(&chapter)).unwrap().count(), 3, "written where it was");
+    }
+
+    // A new file comes in under the name the rest of Ruqoku writes.
+    let mut p = Project::open(&copy, false, Lang::Ja).unwrap();
+    put(p.item_path(&chapter).join("か\u{3099}いろ.txt"), "灯");
+    let batch = Batch { paths: Default::default(), everything: true };
+    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
+    assert!(scan.tree && scan.repairs.is_empty());
+    let new = p.children(&chapter).last().unwrap().clone();
+    assert_eq!(p.item(&new).unwrap().title, "がいろ");
+}
+
+/// Two spellings of one name can be two files on Linux. The indexed one keeps
+/// its place and its notes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_decomposed_twin_does_not_displace_the_indexed_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = Project::create(tmp.path(), "Novel", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+    put(root.join("原稿/がくや.txt"), "mine");
+    let mut p = Project::open(&root, false, Lang::Ja).unwrap();
+    flush(&p);
+    let id = p.children(&p.manifest.manuscript)[0].clone();
+    put(root.join("原稿/か\u{3099}くや.txt"), "another");
+    let batch = Batch { paths: Default::default(), everything: true };
+    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
+    assert!(!scan.tree && scan.removed.is_empty());
+    assert_eq!(p.children(&p.manifest.manuscript), std::slice::from_ref(&id));
+    assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "mine");
+    // Renamed there instead of copied, it is the same document still.
+    fs::remove_file(root.join("原稿/がくや.txt")).unwrap();
+    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
+    assert!(scan.removed.is_empty());
+    assert_eq!(p.children(&p.manifest.manuscript), std::slice::from_ref(&id));
+    assert_eq!(p.item(&id).unwrap().title, "がくや");
+    assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "another");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_outside_case_collision_does_not_displace_the_indexed_file() {

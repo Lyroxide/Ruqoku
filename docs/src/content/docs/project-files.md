@@ -155,7 +155,7 @@ In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates mem
 ## Back up, sync and version control
 
 - **Automatic ZIP backups** include `project.toml`, the tree folders, `.ruqoku/data/` and `.gitignore` when present. They omit temporary files, local window state, Git history and unrelated files at the top level. To make a manual copy, close the project and copy the whole folder, including hidden files.
-- **Sync** the visible folders, `project.toml` and `.ruqoku/data/` together. Close the project and let syncing finish before opening it on another computer.
+- **Sync** the visible folders, `project.toml` and `.ruqoku/data/` together. Close the project and let syncing finish before opening it on another computer. Archives made on a Mac and some network drives store the voicing mark of a kana such as が separately in file names. Ruqoku still matches those files to their notes and places in the tree.
 - **Git:** The supplied `.gitignore` leaves out local state but keeps `.ruqoku/data/`. If you have your own ignore rules, check that this folder is included. Ruqoku waits for Git to finish before reloading changes.
 
 The inspector, outline and collections use the item's own modification time and the times of its body, synopsis and notes. Copying files without preserving timestamps may make them look recently edited.
