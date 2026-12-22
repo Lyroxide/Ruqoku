@@ -56,6 +56,8 @@ pub enum StoreError {
     NotImage,
     #[error("the document is locked")]
     Locked,
+    #[error("the item's file is not valid UTF-8")]
+    NotUtf8,
 }
 
 impl StoreError {
@@ -82,6 +84,7 @@ impl StoreError {
             StoreError::NameTaken => "tree.error.name_taken",
             StoreError::NotImage => "tree.error.not_image",
             StoreError::Locked => "tree.error.locked",
+            StoreError::NotUtf8 => "tree.error.not_utf8",
         }
     }
 }
@@ -523,6 +526,17 @@ impl Project {
         self.read_text(id, kind).map_err(|_| StoreError::TextUnavailable)
     }
 
+    /// Whether a command may put another text in place of an item's own.
+    pub fn can_rewrite(&self, id: &ItemId, kind: TextKind) -> Result<(), StoreError> {
+        if kind == TextKind::Body && self.is_locked(id) {
+            return Err(StoreError::Locked);
+        }
+        if self.is_not_utf8(id, kind) {
+            return Err(StoreError::NotUtf8);
+        }
+        Ok(())
+    }
+
     fn replay(
         &mut self,
         e: Entry,
@@ -542,8 +556,8 @@ impl Project {
                 return Err(StoreError::Changed);
             }
         }
-        if e.texts.iter().any(|t| t.kind == TextKind::Body && self.is_locked(&t.id)) {
-            return Err(StoreError::Locked);
+        for t in &e.texts {
+            self.can_rewrite(&t.id, t.kind)?;
         }
         let ((), changed) = self.transact(|p| {
             for m in &e.members {
@@ -1174,10 +1188,8 @@ impl Project {
         if self.in_trash(id) {
             return Err(StoreError::InTrash);
         }
-        if it.locked {
-            return Err(StoreError::Locked);
-        }
         let kind = it.kind;
+        self.can_rewrite(id, TextKind::Body)?;
         let at = current.clamp(at);
         let (head, tail) = split_at(current, at);
         let (new, changed) = self.transact(|p| p.create_in(kind, title, &Place::After(id.clone())))?;
@@ -1220,8 +1232,10 @@ impl Project {
                 return Err(StoreError::InTrash);
             }
         }
-        if plan.iter().any(|id| self.items[id].locked) {
-            return Err(StoreError::Locked);
+        for id in &plan {
+            for kind in TextKind::ALL {
+                self.can_rewrite(id, kind)?;
+            }
         }
         Ok(plan)
     }
@@ -1827,10 +1841,8 @@ impl Project {
         if !it.kind.has_text() {
             return Err(StoreError::NotText);
         }
-        if it.locked {
-            return Err(StoreError::Locked);
-        }
         let title = it.title.clone();
+        self.can_rewrite(id, TextKind::Body)?;
         let mut op = Operation::journaled(&self.root, "restore_snapshot");
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
@@ -1942,13 +1954,11 @@ impl Project {
             if r.title.is_some() && self.is_fixed_root(&r.id) {
                 return Err(StoreError::FixedRoot);
             }
-            if r.texts.iter().any(|(k, _, _)| *k == TextKind::Body) {
-                if !it.kind.has_text() {
+            for (kind, _, _) in &r.texts {
+                if *kind == TextKind::Body && !it.kind.has_text() {
                     return Err(StoreError::NotText);
                 }
-                if it.locked {
-                    return Err(StoreError::Locked);
-                }
+                self.can_rewrite(&r.id, *kind)?;
             }
         }
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();

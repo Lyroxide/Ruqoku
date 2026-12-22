@@ -1445,6 +1445,62 @@ fn daily_snapshot_is_found_for_its_day() {
     assert!(!p.snapshots(&a).has_daily_on(today.previous_day().unwrap()));
 }
 
+/// What Ruqoku reads from a file of another encoding has placeholders for its
+/// characters, so no command may write it back, not even after a snapshot.
+#[test]
+fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一");
+    let b = written(&mut p, "B", "二");
+    let sjis = encoding_rs::SHIFT_JIS.encode("abc猫が鳴く\r\n犬\r\n").0.into_owned();
+    fs::write(p.text_path(&a), &sjis).unwrap();
+    let read = p.body_file(&a).read().unwrap();
+    assert!(read.invalid_utf8 && p.is_not_utf8(&a, TextKind::Body) && !p.is_not_utf8(&b, TextKind::Body));
+    let refused = Err(StoreError::NotUtf8);
+
+    assert_eq!(p.split(&a, &read.doc, Pos::new(1, 0), "A 2"), refused);
+    assert_eq!(p.restore_snapshot(&a, &read.doc, doc("一")), refused);
+    assert_eq!(p.merge_plan(&[a.clone(), b.clone()]), Err(StoreError::NotUtf8));
+    let body_of_a = Replacement {
+        id: a.clone(),
+        title: None,
+        texts: vec![(TextKind::Body, Text::Body(read.doc.clone()), Text::Body(doc("xyz")))],
+    };
+    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    assert!(p.snapshots(&a).list().is_empty());
+
+    // The refusal follows the file when the title renames it.
+    let title_of_a = Replacement { id: a.clone(), title: Some("甲".into()), texts: vec![] };
+    p.replace_in_project(std::slice::from_ref(&title_of_a)).unwrap();
+    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    flush(&p);
+    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    assert_eq!(fs::read(p.text_path(&a)).unwrap(), sjis, "not a byte was lost");
+
+    // Notes and synopses have no snapshot to go back to.
+    let notes = p.content_path(&b, TextKind::Notes);
+    fs::create_dir_all(notes.parent().unwrap()).unwrap();
+    fs::write(&notes, &sjis).unwrap();
+    let garbled = p.plain_file(&b, TextKind::Notes).read().unwrap();
+    let notes_of_b = Replacement {
+        id: b.clone(),
+        title: None,
+        texts: vec![(TextKind::Notes, Text::Plain(garbled), Text::Plain("xyz".into()))],
+    };
+    assert_eq!(p.replace_in_project(std::slice::from_ref(&notes_of_b)), refused);
+    assert_eq!(fs::read(&notes).unwrap(), sjis);
+
+    // Once converted, or rewritten by the writer, the document is as any other.
+    fs::write(p.text_path(&a), "abc猫\n").unwrap();
+    let read = p.body_file(&a).read().unwrap();
+    p.split(&a, &read.doc, Pos::new(0, 3), "A 2").unwrap();
+    fs::write(p.text_path(&b), &sjis).unwrap();
+    let read = p.body_file(&b).read().unwrap();
+    assert_eq!(p.split(&b, &read.doc, Pos::new(1, 0), "B 2"), refused);
+    p.save_text(&b, read.doc.clone(), vec![]);
+    p.split(&b, &read.doc, Pos::new(1, 0), "B 2").unwrap();
+}
+
 #[test]
 fn replace_in_project_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);

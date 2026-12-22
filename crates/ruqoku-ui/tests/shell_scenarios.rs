@@ -3052,6 +3052,54 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replace_in_project_leaves_a_file_of_another_encoding_alone(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "", "abcと犬");
+    // abcと猫 in Shift_JIS.
+    let sjis = b"abc\x82\xC6\x94\x4C\r\n";
+    let path = text_path(&f, &f.a);
+    fs::write(&path, sjis).unwrap();
+    let win = open(cx, &f.root);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "abc");
+    cx.run_until_parked();
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    cx.run_until_parked();
+    let with = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.with(cx, |w, cx| {
+        with.update(cx, |s, cx| {
+            s.set_value("xyz", w, cx);
+            s.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.press(cx, "enter");
+    let preview = win.ws.read_with(cx, |ws, _| ws.replace_preview().cloned()).expect("a preview");
+    let shown: Vec<ItemId> = preview.read_with(cx, |p, _| p.items().iter().map(|it| it.id.clone()).collect());
+    assert_eq!(shown, std::slice::from_ref(&f.b));
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let why = cx.update(|cx| cx.t_args("replace.not_utf8", &[("n", "1")]));
+    assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == why)), "the preview says what it left out");
+    win.click_popup(cx, "replace-confirm");
+    flush(cx, &win);
+    assert_eq!(fs::read(&path).unwrap(), sjis);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.b)).unwrap(), "xyzと犬\n");
+
+    // Merging would join its placeholders into another document.
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::Merge), cx));
+    cx.run_until_parked();
+    flush(cx, &win);
+    let why = cx.update(|cx| cx.t("tree.error.not_utf8"));
+    let said: Vec<String> = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect());
+    assert!(said.contains(&why), "{said:?}");
+    assert_eq!(fs::read(&path).unwrap(), sjis);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();

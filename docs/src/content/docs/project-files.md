@@ -131,6 +131,7 @@ When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby 
 - Ruqoku writes UTF-8 without a byte-order mark, with line feeds on every system. A document with text ends with a line feed.
 - It also reads Windows and old Mac line endings and a byte-order mark. The next save of that file writes line feeds.
 - A text file that isn't valid UTF-8, such as one saved in Shift_JIS, opens read-only. Bytes that can't be read show as �, and the pane's header shows **Read-only**. Click **Read-only** to see **Rewrite as UTF-8**, which saves the text as it is shown, placeholder characters included, and makes the document editable.
+- While a file isn't valid UTF-8, its document can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone. The file stays as it is until you convert it.
 
 Don't rewrite a Shift_JIS file this way, because the placeholder characters replace your text. Convert it to UTF-8 in another program first, or bring it in with **File > Import text files…**, which reads UTF-8, UTF-16 and Shift_JIS. See [Importing text](../import/).
 

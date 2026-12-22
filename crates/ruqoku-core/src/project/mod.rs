@@ -1363,6 +1363,13 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.locked)
     }
 
+    /// Whether an item's file was read as text of another encoding, such as
+    /// Shift_JIS. What was read has placeholders for its characters, so
+    /// writing that back would destroy the file.
+    pub fn is_not_utf8(&self, id: &ItemId, kind: TextKind) -> bool {
+        self.queue.not_utf8(&self.content_path(id, kind))
+    }
+
     /// Every item can open in a pane except the trash root.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
         *id != self.manifest.trash && self.items.contains_key(id)

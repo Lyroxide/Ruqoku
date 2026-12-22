@@ -206,7 +206,14 @@ enum Seen {
     /// A read failed. A pending replacement must not hide this, and a
     /// rescan must notice even a repair that removes the file.
     Unreadable,
-    Present { len: u64, modified: Option<SystemTime>, hash: [u8; 32] },
+    Present { len: u64, modified: Option<SystemTime>, hash: [u8; 32], utf8: bool },
+}
+
+impl Seen {
+    fn present(bytes: &[u8], len: u64, modified: Option<SystemTime>) -> Seen {
+        let (hash, utf8) = (*blake3::hash(bytes).as_bytes(), std::str::from_utf8(bytes).is_ok());
+        Seen::Present { len, modified, hash, utf8 }
+    }
 }
 
 /// How a file on disk compares with what Ruqoku last saw of it.
@@ -245,9 +252,7 @@ pub struct Found {
 
 fn seen_of(read: Option<(&[u8], &std::fs::Metadata)>) -> Seen {
     match read {
-        Some((bytes, meta)) => {
-            Seen::Present { len: meta.len(), modified: meta.modified().ok(), hash: *blake3::hash(bytes).as_bytes() }
-        }
+        Some((bytes, meta)) => Seen::present(bytes, meta.len(), meta.modified().ok()),
         None => Seen::Absent,
     }
 }
@@ -296,6 +301,11 @@ impl Fingerprints {
         matches!(self.lock().seen.get(path), Some(Seen::Unreadable))
     }
 
+    /// Whether the file held text of another encoding when last seen.
+    fn not_utf8(&self, path: &Path) -> bool {
+        matches!(self.lock().seen.get(path), Some(Seen::Present { utf8: false, .. }))
+    }
+
     /// Notes a file never read as missing, as Ruqoku found it.
     pub fn note_absent_unless_seen(&self, path: &Path) {
         if !self.lock().seen.contains_key(path) {
@@ -310,11 +320,7 @@ impl Fingerprints {
                 if let Some(m) = &meta {
                     self.identify(path, fsx::identity(path, m));
                 }
-                Seen::Present {
-                    len: b.len() as u64,
-                    modified: meta.and_then(|m| m.modified().ok()),
-                    hash: *blake3::hash(b).as_bytes(),
-                }
+                Seen::present(b, b.len() as u64, meta.and_then(|m| m.modified().ok()))
             }
             None => Seen::Absent,
         };
@@ -1000,6 +1006,14 @@ impl SaveQueue {
     /// operation for it is waiting or under way: a read sees its own writes.
     pub fn pending(&self, path: &Path) -> Option<Content> {
         self.shared.state().pending(path)
+    }
+
+    /// Whether `path` was last seen to hold bytes that are not UTF-8, which
+    /// no text read from it can put back. False once a write is waiting:
+    /// that is Ruqoku's own text.
+    pub(crate) fn not_utf8(&self, path: &Path) -> bool {
+        self.pending(path).is_none()
+            && [path, &self.source_path(path)].into_iter().any(|p| self.shared.seen.not_utf8(p))
     }
 
     pub fn failing_paths(&self) -> Vec<PathBuf> {

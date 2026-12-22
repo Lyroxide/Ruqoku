@@ -383,6 +383,7 @@ tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してくださ�
 tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
 tree.error.not_image: {en: "This item is not an image", ja: "この項目は画像ではありません"}
 tree.error.locked: {en: "Unlock the document to change its text", ja: "本文を変えるには文書のロックを解除してください"}
+tree.error.not_utf8: {en: "The document's file is not valid UTF-8, so its text was left alone. Convert the file to UTF-8 first.", ja: "ファイルがUTF-8ではない文書があるため、本文を変更しませんでした。先にファイルをUTF-8へ変換してください。"}
 
 # Images
 image.missing: {en: "The picture's file is missing or cannot be read", ja: "画像のファイルが見つからないか、読み込めません"}
@@ -1438,6 +1439,8 @@ replace.confirm: {en: "Replace", ja: "置換"}
 replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
 replace.locked: {en: "{n} locked documents keep their text", ja: "ロック中の文書{n}件は本文を置換しません"}
 replace.locked.one: {en: "{n} locked document keeps its text", ja: "ロック中の文書{n}件は本文を置換しません"}
+replace.not_utf8: {en: "{n} documents that are not valid UTF-8 keep their text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
+replace.not_utf8.one: {en: "{n} document that is not valid UTF-8 keeps its text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
 replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
 

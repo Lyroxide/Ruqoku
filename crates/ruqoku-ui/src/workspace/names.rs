@@ -4,7 +4,7 @@ use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::name_ruby::{self, PlaceKind, RubyPlace};
 use ruqoku_core::names::Name;
-use ruqoku_core::project::{BodyFile, ItemId, PageNames, Replacement, Text, TextKind, display_title};
+use ruqoku_core::project::{BodyFile, ItemId, PageNames, Replacement, StoreError, Text, TextKind, display_title};
 use ruqoku_core::search::{self, CONTEXT, Field};
 use ruqoku_editor::Translate;
 
@@ -171,7 +171,7 @@ impl Workspace {
             let msg = lang.t_args("search.unreadable", &[("n", &i18n::format_int(failed))]);
             self.notices.update(cx, |n, cx| n.error(msg, cx));
         }
-        let (mut items, mut docs, mut locked) = (Vec::new(), Vec::new(), 0);
+        let (mut items, mut docs, mut locked, mut not_utf8) = (Vec::new(), Vec::new(), 0, 0);
         {
             let p = self.project.read(cx).project();
             for (id, (doc, places)) in found.into_iter().filter_map(|(id, f)| Some((id, f?))) {
@@ -179,9 +179,13 @@ impl Workspace {
                 if places.is_empty() {
                     continue;
                 }
-                if p.is_locked(&id) {
-                    locked += usize::from(missing);
-                    continue;
+                match p.can_rewrite(&id, TextKind::Body) {
+                    Ok(()) => {}
+                    Err(why) => {
+                        let count = if why == StoreError::NotUtf8 { &mut not_utf8 } else { &mut locked };
+                        *count += usize::from(missing);
+                        continue;
+                    }
                 }
                 let Some(title) = p.item(&id).map(|it| display_title(it, lang)) else { continue };
                 let lines = places.iter().map(|pl| ruby_line(&doc, pl, lang)).collect();
@@ -189,10 +193,7 @@ impl Workspace {
                 docs.push((id, doc, places));
             }
         }
-        if locked > 0 {
-            let msg = lang.t_args("replace.locked", &[("n", &i18n::format_int(locked))]);
-            self.notices.update(cx, |n, cx| n.text(msg, cx));
-        }
+        self.say_kept(locked, not_utf8, cx);
         if items.is_empty() {
             self.notices.update(cx, |n, cx| n.text(lang.t("name_ruby.nothing"), cx));
             return;

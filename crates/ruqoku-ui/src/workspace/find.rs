@@ -4,7 +4,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EntityInputHandler, Focusable, 
 
 use ruqoku_core::collections::CollectionRef;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, Replacement, Text, TextKind, display_title};
+use ruqoku_core::project::{ItemId, Replacement, StoreError, Text, TextKind, display_title};
 use ruqoku_core::search::{self as rsearch, Field, Hit, ItemText, Matcher, Query, ReplaceLine, TextSource};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
@@ -243,27 +243,38 @@ impl Workspace {
         let lang = cx.lang();
         let mut items = Vec::with_capacity(read.items.len());
         let mut texts = Vec::with_capacity(read.items.len());
-        // A locked document keeps its text; its title, synopsis and notes
-        // still take their part.
-        let mut locked = 0;
+        // A text that cannot be rewritten is kept; the rest of its item still
+        // takes its part.
+        let (mut locked, mut not_utf8) = (0, 0);
         let p = self.project.read(cx).project();
         for (mut t, mut lines) in read.items {
             let Some(item) = p.item(&t.id) else { continue };
-            if t.body.is_some() && p.is_locked(&t.id) {
-                let count = lines.len();
-                lines.retain(|l| l.field != Field::Text);
-                locked += usize::from(lines.len() != count);
-                t.body = None;
+            let mut unreadable = false;
+            for (kind, field) in
+                [(TextKind::Body, Field::Text), (TextKind::Synopsis, Field::Synopsis), (TextKind::Notes, Field::Notes)]
+            {
+                let Err(why) = p.can_rewrite(&t.id, kind) else { continue };
+                let found = lines.len();
+                lines.retain(|l| l.field != field);
+                if lines.len() != found {
+                    match why {
+                        StoreError::NotUtf8 => unreadable = true,
+                        _ => locked += 1,
+                    }
+                }
+                match kind {
+                    TextKind::Body => t.body = None,
+                    TextKind::Synopsis => t.synopsis.clear(),
+                    TextKind::Notes => t.notes.clear(),
+                }
             }
+            not_utf8 += usize::from(unreadable);
             if !lines.is_empty() {
                 items.push(PreviewItem::whole(t.id.clone(), display_title(item, lang), lines));
                 texts.push(t);
             }
         }
-        if locked > 0 {
-            let msg = lang.t_args("replace.locked", &[("n", &i18n::format_int(locked))]);
-            self.notices.update(cx, |n, cx| n.text(msg, cx));
-        }
+        self.say_kept(locked, not_utf8, cx);
         if read.failed > 0 {
             let msg = lang.t_args("search.unreadable", &[("n", &i18n::format_int(read.failed))]);
             self.notices.update(cx, |n, cx| n.error(msg, cx));
@@ -280,6 +291,16 @@ impl Workspace {
         preview.read(cx).focus_handle(cx).focus(window, cx);
         self.replace = Some(PendingReplace { preview, matcher, fields, with, texts, _sub: sub });
         cx.notify();
+    }
+
+    /// Says how many items a replacement leaves as they are, and why.
+    pub(super) fn say_kept(&mut self, locked: usize, not_utf8: usize, cx: &mut Context<Self>) {
+        for (key, n) in [("replace.locked", locked), ("replace.not_utf8", not_utf8)] {
+            if n > 0 {
+                let msg = cx.t_args(key, &[("n", &i18n::format_int(n))]);
+                self.notices.update(cx, |n, cx| n.text(msg, cx));
+            }
+        }
     }
 
     fn close_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
