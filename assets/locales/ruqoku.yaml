@@ -536,7 +536,9 @@ window.maximize: {en: "Maximize", ja: "最大化"}
 window.restore: {en: "Restore", ja: "元のサイズに戻す"}
 settings.title: {en: "Settings", ja: "設定"}
 settings.close: {en: "Close settings", ja: "設定を閉じる"}
-settings.unreadable: {en: "{path} could not be read, so Ruqoku is using the default settings.", ja: "{path} を読み込めなかったため、既定の設定を使っています。"}
+settings.unreadable: {en: "{path} could not be read in full. Settings that could not be read are at their defaults.", ja: "{path} の一部または全部を読み込めませんでした。読み込めなかった設定は既定値になっています。"}
+settings.unreadable_notice: {en: "Some settings could not be read and are at their defaults.", ja: "一部の設定を読み込めなかったため、既定値を使っています。"}
+settings.unreadable_no_backup: {en: "Some settings could not be read. This project is not being backed up automatically.", ja: "一部の設定を読み込めませんでした。このプロジェクトの自動バックアップは行われていません。"}
 settings.unsaved: {en: "Changes here apply until you quit but are not saved, so the file is not overwritten. To save settings again, fix or remove the file and restart Ruqoku.", ja: "ここでの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。設定を保存できるようにするには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 settings.general: {en: "General", ja: "一般"}
 settings.editor: {en: "Editor", ja: "エディタ"}

@@ -305,12 +305,16 @@ impl AppFiles {
         let settings = match err {
             None => SettingsFile::Writable(settings),
             Some(e) => {
-                tracing::warn!(error = %e, "settings could not be read; using defaults");
+                tracing::warn!(error = %e, "some settings could not be read; using their defaults");
                 SettingsFile::Unreadable { path: settings, error: e.to_string().trim_end().to_string() }
             }
         };
         let recent = ruqoku_core::recent::RecentList::path();
         (AppFiles { queue: Arc::new(SaveQueue::new()), settings, keymap, recent }, values)
+    }
+
+    pub fn settings_unreadable(&self) -> bool {
+        matches!(self.settings, SettingsFile::Unreadable { .. })
     }
 }
 

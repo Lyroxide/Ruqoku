@@ -523,16 +523,37 @@ impl AppSettings {
     }
 
     /// Loads settings; a missing or unreadable file gives the defaults
-    /// (and the error, so it can be reported).
+    /// (and the error, so it can be reported). A value this version does not
+    /// know, as one from a later version, costs only its own setting: the rest
+    /// apply, so scheduled backups go on.
     pub fn load_from(path: &Path) -> (AppSettings, Option<SettingsError>) {
         match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str::<AppSettings>(&s) {
                 Ok(v) => (v.sanitized(), None),
-                Err(e) => (AppSettings::default(), Some(e.into())),
+                Err(e) => (AppSettings::readable_part(&s).sanitized(), Some(e.into())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), None),
             Err(e) => (AppSettings::default(), Some(e.into())),
         }
+    }
+
+    /// The settings of a file in which some are not valid: each that is, and of
+    /// a table that is not, such as the backups, each entry that is.
+    fn readable_part(s: &str) -> AppSettings {
+        use toml::{Table, Value};
+        let Ok(table) = toml::from_str::<Table>(s) else { return AppSettings::default() };
+        let valid =
+            |key: &str, value: Value| Table::from_iter([(key.to_owned(), value)]).try_into::<AppSettings>().is_ok();
+        let mut kept = Table::new();
+        for (key, value) in table {
+            if valid(&key, value.clone()) {
+                kept.insert(key, value);
+            } else if let Value::Table(mut entries) = value {
+                entries.retain(|k, v| valid(&key, Value::Table(Table::from_iter([(k.to_owned(), v.clone())]))));
+                kept.insert(key, Value::Table(entries));
+            }
+        }
+        kept.try_into().unwrap_or_default()
     }
 
     pub fn to_toml(&self) -> Result<String, SettingsError> {
@@ -695,6 +716,41 @@ mod tests {
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());
         assert_eq!(s5, AppSettings::default());
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_read_costs_only_its_own_setting() {
+        use crate::project::backup::Schedule;
+
+        let d = tempfile::TempDir::new().unwrap();
+        let p = d.path().join("settings.toml");
+        std::fs::write(
+            &p,
+            r#"language = "ja"
+accent = "a colour of a later version"
+snapshot_limit = "many"
+reading_speed = 700
+[vertical]
+size = 21.0
+line_spacing = "wide"
+[backups."/novel"]
+folder = "/backup"
+schedule = "on_close"
+keep = 3
+[backups."/other"]
+folder = "/backup"
+schedule = "hourly"
+keep = 3
+"#,
+        )
+        .unwrap();
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_some(), "it is reported all the same");
+        assert_eq!((s.language, s.reading_speed), (Some(Lang::Ja), 700));
+        assert_eq!((s.accent, s.snapshot_limit), (AppSettings::default().accent, AppSettings::default().snapshot_limit));
+        assert_eq!(s.vertical, ModeAppearance { size: 21.0, ..ModeAppearance::default() });
+        assert_eq!(s.backups.keys().collect::<Vec<_>>(), ["/novel"]);
+        assert_eq!((s.backups["/novel"].schedule, s.backups["/novel"].keep), (Schedule::OnClose, 3));
     }
 
     #[test]

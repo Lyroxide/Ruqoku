@@ -5220,6 +5220,38 @@ fn an_unreadable_settings_file_is_kept(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }
 
+#[gpui::test]
+fn settings_that_cannot_be_read_are_reported_in_the_project(cx: &mut TestAppContext) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+    let key = {
+        let p = Project::open_unlocked(&root, Lang::En).unwrap();
+        ruqoku_core::project::backup::Source::new(&p).key().to_string()
+    };
+    let backup = format!("[backups.{key:?}]\nfolder = \"/backup\"\nschedule = \"on_close\"\nkeep = 3\n");
+    for (text, notice) in [
+        ("language = \"en\"\n".to_string(), None),
+        ("language = \"en\"\naccent = \"later\"\n".to_string() + &backup, Some("settings.unreadable_notice")),
+        ("language = \"en\"\naccent = \"later\"\n".into(), Some("settings.unreadable_no_backup")),
+        (backup.clone() + "theme = [", Some("settings.unreadable_no_backup")),
+    ] {
+        let file = dir.path().join("settings.toml");
+        std::fs::write(&file, &text).unwrap();
+        let (files, settings) = AppFiles::load(file, dir.path().join("keymap.toml"));
+        cx.update(|cx| {
+            install(settings, cx);
+            cx.set_global(files);
+        });
+        let win = open(cx, &root);
+        let said: Vec<(String, bool)> = win.ws.read_with(cx, |ws, cx| {
+            ws.notices().read(cx).list().iter().map(|n| (n.text.clone(), n.action.is_some())).collect()
+        });
+        let want: Vec<_> = notice.map(|key| (cx.update(|cx| cx.t(key)), true)).into_iter().collect();
+        assert_eq!(said, want, "{text}");
+        win.close(cx);
+    }
+}
+
 fn stored_names(p: &Project) -> Vec<String> {
     let m = p.manifest();
     let mut names: Vec<String> =

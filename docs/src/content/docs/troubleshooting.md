@@ -53,7 +53,7 @@ The pane's header shows **Read-only** when the document's text file isn't valid 
 
 ## Settings or shortcuts aren't saved
 
-- **Settings** shows that `settings.toml` could not be read. Ruqoku uses the default settings and doesn't overwrite the file. Changes you make apply until you quit. Fix the file in a text editor, or remove it, and restart Ruqoku.
+- A notice says **Some settings could not be read**, and the top of **Settings** shows what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes you make apply until you quit. Fix the file in a text editor, or remove it, and restart Ruqoku.
 - **Settings > Keyboard** says **keymap.toml could not be read**. Fix or remove `keymap.toml` and restart Ruqoku to change shortcuts again.
 
 Both files are in Ruqoku's settings folder. See [The project folder](../project-files/).

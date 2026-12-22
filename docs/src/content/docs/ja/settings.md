@@ -18,7 +18,7 @@ description: 設定画面の開き方と検索方法、全タブ（一般・エ�
 
 ## 設定ファイルの保存場所
 
-アプリ設定は設定フォルダの `settings.toml` に保存されます（Linux：`~/.config/ruqoku/`、macOS：`~/Library/Application Support/Ruqoku/`、Windows：`%APPDATA%\Ruqoku\`）。同じフォルダに `keymap.toml`・`fonts/`・`focus/` も置かれます。`settings.toml` が破損して読めない場合は既定値で起動し、ファイルを上書きしないようその回の変更は保存されません。修正または削除してから再起動してください。
+アプリ設定は設定フォルダの `settings.toml` に保存されます（Linux：`~/.config/ruqoku/`、macOS：`~/Library/Application Support/Ruqoku/`、Windows：`%APPDATA%\Ruqoku\`）。同じフォルダに `keymap.toml`・`fonts/`・`focus/` も置かれます。`settings.toml` に読み込めない設定があると、その設定だけ既定値で起動します（ファイル全体が壊れている場合はすべて既定値）。プロジェクトの画面に、[自動バックアップ](../saving/)が有効かどうかも含めて通知が表示され、設定画面の上部にエラー内容が表示されます。ファイルを上書きしないよう、その回の変更は保存されません。修正または削除してから再起動してください。
 
 プロジェクト設定は各プロジェクトの `project.toml` に保存されます（「[プロジェクトフォルダ](../project-files/)」参照）。
 

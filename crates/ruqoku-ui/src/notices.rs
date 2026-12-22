@@ -40,6 +40,7 @@ pub enum NoticeAction {
     UndoTree,
     /// Open a page beside the text.
     OpenPage(ItemId),
+    OpenSettings,
 }
 
 impl NoticeAction {
@@ -49,6 +50,7 @@ impl NoticeAction {
             NoticeAction::OpenFolder(_) => "export.open_folder",
             NoticeAction::UndoTree => "cmd.undo",
             NoticeAction::OpenPage(_) => "name_page.open",
+            NoticeAction::OpenSettings => "cmd.open_settings",
         }
     }
 }

@@ -31,7 +31,7 @@ The application settings are in `settings.toml` in Ruqoku's settings folder:
 - macOS: `~/Library/Application Support/Ruqoku/`
 - Windows: `%APPDATA%\Ruqoku\`
 
-The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If `settings.toml` can't be read, Ruqoku starts with the defaults and says so at the top of Settings. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
+The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If some of `settings.toml` can't be read, Ruqoku uses the defaults for those settings. A notice in the project window says so, and whether the project's [automatic backups](../saving/) are still on. The top of Settings shows the error. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
 
 The project settings are in the project's `project.toml` file. See [The project folder](../project-files/).
 

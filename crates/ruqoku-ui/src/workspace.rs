@@ -25,6 +25,7 @@ use gpui_kit::{
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::project::backup::Schedule;
 use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
@@ -51,6 +52,7 @@ use crate::posting::Chooser;
 use crate::project::{ProjectEvent, ProjectModel, ReachedTarget};
 use crate::replace_preview::ReplacePreview;
 use crate::search::{SearchPanel, SidebarTab};
+use crate::settings_page::AppFiles;
 use crate::snapshot_prompt::SnapshotPrompt;
 use crate::web_prompt::WebPrompt;
 use crate::stats_popover::{StatsEvent, StatsPopover};
@@ -258,6 +260,7 @@ impl Workspace {
                 NoticeEvent::Action(NoticeAction::SaveRepairs) => ws.save_repairs(cx),
                 NoticeEvent::Action(NoticeAction::OpenFolder(dir)) => cx.open_with_system(dir),
                 NoticeEvent::Action(NoticeAction::OpenPage(id)) => ws.open_beside(id, None, window, cx),
+                NoticeEvent::Action(NoticeAction::OpenSettings) => cx.emit(WorkspaceEvent::OpenSettings),
                 NoticeEvent::Action(NoticeAction::UndoTree) => {
                     if let Some(Err(e)) = ws.project.update(cx, |p, cx| p.undo_tree(false, cx)) {
                         ws.refused(e, cx);
@@ -383,6 +386,7 @@ impl Workspace {
         ws.activated(window, cx);
         ws.restore_focus(window, cx);
         ws.load_report(cx);
+        ws.settings_report(cx);
         ws.offer_recovered(window, cx);
         ws
     }
@@ -408,6 +412,20 @@ impl Workspace {
             .filter(|k| reported.insert(*k))
             .collect();
         self.post_repairs("load.repaired", kinds, cx);
+    }
+
+    /// Settings that could not be read may have held this project's backup
+    /// schedule. Nothing else would show that it no longer runs.
+    fn settings_report(&mut self, cx: &mut Context<Self>) {
+        if !cx.try_global::<AppFiles>().is_some_and(AppFiles::settings_unreadable) {
+            return;
+        }
+        let project = self.project.read(cx).backups.key();
+        let backups = &cx.global::<EditorConfig>().settings().backups;
+        let backed_up = backups.get(project).is_some_and(|b| b.schedule != Schedule::Off);
+        let text = cx.t(if backed_up { "settings.unreadable_notice" } else { "settings.unreadable_no_backup" });
+        let action = Some(NoticeAction::OpenSettings);
+        self.notices.update(cx, |n, cx| n.post_with(text, Vec::new(), true, true, action, cx));
     }
 
     fn rescan_report(&mut self, repairs: &[Repair], cx: &mut Context<Self>) {
