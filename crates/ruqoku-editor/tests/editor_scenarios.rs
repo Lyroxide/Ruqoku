@@ -775,6 +775,35 @@ fn two_views_share_one_document(cx: &mut TestAppContext) {
     assert_eq!(b.caret(cx), (0, 9));
 }
 
+/// The input method's index of paragraph lengths is of the text one view last
+/// asked about, which another program may have replaced since.
+#[gpui::test]
+fn typing_after_the_file_was_replaced_reaches_every_view(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "一\n二", plain_assists());
+    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
+    let b = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    let caret16 = |cx: &mut TestAppContext, ed: &Ed| ed.ime(cx, |i, cx| i.selected_text_range(cx).unwrap().range);
+    b.press(cx, "ctrl-end");
+    assert_eq!(caret16(cx, &b), 3..3);
+
+    let replace = |cx: &mut TestAppContext, text: &str| {
+        m.update(cx, |m, cx| m.reload(notation::read_document(text), false, cx));
+    };
+    replace(cx, "一\n二\n三\n四\n五");
+    a.press(cx, "ctrl-end");
+    a.type_text(cx, "六");
+    assert_eq!(text(cx, &m), "一\n二\n三\n四\n五六");
+    b.press(cx, "ctrl-end");
+    assert_eq!(caret16(cx, &b), 10..10);
+
+    replace(cx, "一二三\n二\n三\n四\n五六");
+    a.press(cx, "ctrl-end");
+    a.type_text(cx, "七");
+    b.press(cx, "ctrl-end");
+    assert_eq!(caret16(cx, &b), 13..13);
+}
+
 #[gpui::test]
 fn another_pane_editing_keeps_the_caret_on_its_text(cx: &mut TestAppContext) {
     setup(cx);

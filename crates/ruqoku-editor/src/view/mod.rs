@@ -424,6 +424,11 @@ impl EditorView {
             return;
         }
         self.sources[src].version = version;
+        // A reset moves the rows on without the index, which then describes an
+        // older text than the one this delta starts from.
+        if self.lens16.as_ref().is_some_and(|(s, v, _)| *s == src && *v != delta.from) {
+            self.lens16 = None;
+        }
         self.restore_comp_rows();
         let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
         for ch in delta.changes() {
