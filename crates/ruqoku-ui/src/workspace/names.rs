@@ -216,7 +216,7 @@ impl Workspace {
     fn apply_name_ruby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.ruby_review.take() else { return };
         self.commit_compositions(window, cx);
-        let (mut reps, mut n) = (Vec::new(), 0);
+        let mut reps = Vec::new();
         for (it, (id, doc, places)) in r.preview.read(cx).items().iter().zip(&r.docs) {
             let ticked: Vec<RubyPlace> = places
                 .iter()
@@ -234,24 +234,17 @@ impl Workspace {
             let mut after = before.clone();
             let given = name_ruby::apply(&mut after, &ticked);
             if given > 0 {
-                n += given;
                 let texts = vec![(TextKind::Body, Text::Body(before), Text::Body(after))];
-                reps.push(Replacement { id: id.clone(), title: None, texts });
+                reps.push((Replacement { id: id.clone(), title: None, texts }, given));
             }
         }
-        if !reps.is_empty() {
-            let result = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.replace_in_project(&reps)));
-            match result {
-                Ok(_) => {
-                    let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
-                    let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
-                    let undo = Some(NoticeAction::UndoTree);
-                    self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), false, false, undo, cx));
-                    self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
-                    self.search.update(cx, |s, cx| s.refresh(cx));
-                }
-                Err(e) => self.refused(e, cx),
-            }
+        if !reps.is_empty()
+            && let Some((n, items)) = self.replace_confirmed(reps, window, cx)
+        {
+            let (n, items) = (i18n::format_int(n), i18n::format_int(items));
+            let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
+            let undo = Some(NoticeAction::UndoTree);
+            self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), false, false, undo, cx));
         }
         self.overlay_closed(true, window, cx);
     }

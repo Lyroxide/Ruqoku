@@ -132,6 +132,7 @@ The notice says how many matches were replaced in how many items.
 - **Replace in project…** is not available while the search runs or when the results were cut short.
 - A [locked document](../project-tree/) keeps its text. Only its title, synopsis and notes are replaced, and a notice says how many locked documents kept their text.
 - Text whose file [isn't valid UTF-8](../project-files/), such as a Shift_JIS file, is left alone too, and a notice says how many documents that was.
+- If another program changes an item while the preview is open, that item is left alone, and a notice says how many there were. Search again to see its new text.
 - Before replacing, Ruqoku takes an automatic snapshot, **Before replacing**, of each document whose text changes.
 - The whole replace is one undo step. Move the keyboard to the tree and press **Ctrl+Z** to put back every title and text it changed.
 

@@ -292,6 +292,36 @@ impl Workspace {
         }
     }
 
+    /// Makes the replacements the writer confirmed in a preview, each with its
+    /// number of changes. Gives how many changes were made in how many items,
+    /// and says how many items were left alone because they were no longer as
+    /// the preview showed them.
+    pub(super) fn replace_confirmed(
+        &mut self,
+        items: Vec<(Replacement, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, usize)> {
+        let (items, counts): (Vec<Replacement>, Vec<usize>) = items.into_iter().unzip();
+        let done = match self.project.update(cx, |m, cx| m.replace(&items, cx)) {
+            Ok(done) => done.items,
+            Err(e) => {
+                self.refused(e, cx);
+                return None;
+            }
+        };
+        let made: Vec<usize> =
+            items.iter().zip(counts).filter(|(r, _)| done.contains(&r.id)).map(|(_, n)| n).collect();
+        let left = items.len() - made.len();
+        if left > 0 {
+            let msg = cx.t_args("replace.changed", &[("n", &i18n::format_int(left))]);
+            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, true, None, cx));
+        }
+        self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
+        self.search.update(cx, |s, cx| s.refresh(cx));
+        (!made.is_empty()).then(|| (made.iter().sum(), made.len()))
+    }
+
     fn close_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.replace.take().is_some() {
             self.search.read(cx).query_input().read(cx).focus_handle(cx).focus(window, cx);
@@ -303,7 +333,7 @@ impl Workspace {
         let Some(r) = self.replace.take() else { return };
         self.commit_compositions(window, cx);
         let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
-        let (mut reps, mut n) = (Vec::new(), 0);
+        let mut reps = Vec::new();
         for mut t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
             if t.body.is_some()
                 && let Some(d) = self.project.read(cx).open_doc(&t.id)
@@ -311,7 +341,6 @@ impl Workspace {
                 t.body = Some(d.read(cx).doc().clone());
             }
             let plan = rsearch::plan_replace(&r.matcher, &t.texts(), &r.fields, &r.with);
-            n += plan.lines.len();
             let mut texts = Vec::new();
             if let (Some(before), Some(after)) = (t.body, plan.body) {
                 texts.push((TextKind::Body, Text::Body(before), Text::Body(after)));
@@ -323,21 +352,16 @@ impl Workspace {
                 texts.push((TextKind::Notes, Text::Plain(t.notes), Text::Plain(after)));
             }
             if plan.title.is_some() || !texts.is_empty() {
-                reps.push(Replacement { id: t.id, title: plan.title, texts });
+                let title = plan.title.map(|after| (t.title, after));
+                reps.push((Replacement { id: t.id, title, texts }, plan.lines.len()));
             }
         }
-        if !reps.is_empty() {
-            let result = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.replace_in_project(&reps)));
-            match result {
-                Ok(_) => {
-                    let (n, items) = (i18n::format_int(n), i18n::format_int(reps.len()));
-                    let msg = cx.t_args("replace.done", &[("n", &n), ("items", &items)]);
-                    self.notices.update(cx, |nt, cx| nt.text(msg, cx));
-                    self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
-                    self.search.update(cx, |s, cx| s.refresh(cx));
-                }
-                Err(e) => self.refused(e, cx),
-            }
+        if !reps.is_empty()
+            && let Some((n, items)) = self.replace_confirmed(reps, window, cx)
+        {
+            let (n, items) = (i18n::format_int(n), i18n::format_int(items));
+            let msg = cx.t_args("replace.done", &[("n", &n), ("items", &items)]);
+            self.notices.update(cx, |nt, cx| nt.text(msg, cx));
         }
         self.search.read(cx).query_input().read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();

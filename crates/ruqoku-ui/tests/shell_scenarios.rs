@@ -3099,6 +3099,48 @@ fn replace_in_project_leaves_a_file_of_another_encoding_alone(cx: &mut TestAppCo
     win.close(cx);
 }
 
+/// A sync tool writes to a closed document while the preview is open.
+#[gpui::test]
+fn replace_in_project_leaves_what_changed_while_its_preview_was_open(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "abcと猫", "abcと犬");
+    let win = open(cx, &f.root);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "abc");
+    cx.run_until_parked();
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    cx.run_until_parked();
+    let with = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.with(cx, |w, cx| {
+        with.update(cx, |s, cx| {
+            s.set_value("xyz", w, cx);
+            s.focus(w, cx);
+        });
+        frame(w, cx);
+    });
+    win.press(cx, "enter");
+    assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_some()));
+    let path = text_path(&f, &f.b);
+    fs::write(&path, "abcと犬\n別の端末で書いた\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    cx.run_until_parked();
+    win.click_popup(cx, "replace-confirm");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "abcと犬\n別の端末で書いた\n");
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "xyzと猫\n");
+    let said: Vec<String> = win
+        .ws
+        .read_with(cx, |ws, _| ws.notices().clone())
+        .read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect());
+    let want = cx.update(|cx| {
+        [cx.t_args("replace.changed", &[("n", "1")]), cx.t_args("replace.done", &[("n", "1"), ("items", "1")])]
+    });
+    assert!(want.iter().all(|w| said.contains(w)), "{said:?}");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
     setup(cx);
@@ -12225,7 +12267,7 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
         title: None,
         texts: vec![(TextKind::Body, Text::Body(before), Text::Body(notation::read_document("一二")))],
     };
-    project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.replace_in_project(&[replaced]))).unwrap();
+    project.update(cx, |m, cx| m.replace(&[replaced], cx)).unwrap();
     let _ = project.update(cx, |m, cx| m.collection_members(&col_ref, cx));
     cx.run_until_parked();
     assert!(

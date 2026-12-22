@@ -41,6 +41,10 @@ fn flush(p: &Project) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
 }
 
+fn replace(p: &mut Project, items: &[Replacement]) -> Result<Outcome, StoreError> {
+    p.replace_in_project(items, &|_, _| None)
+}
+
 fn reopen(p: &Project) -> Project {
     flush(p);
     Project::open_unlocked(p.root(), Lang::En).unwrap()
@@ -1299,9 +1303,9 @@ fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
         title: None,
         texts: vec![(TextKind::Body, Text::Body(doc("一\n二")), Text::Body(doc("一\n三")))],
     };
-    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), Err(StoreError::Locked));
-    let title_of_a = Replacement { id: a.clone(), title: Some("甲".into()), texts: vec![] };
-    p.replace_in_project(std::slice::from_ref(&title_of_a)).unwrap();
+    assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), Err(StoreError::Locked));
+    let title_of_a = Replacement { id: a.clone(), title: Some(("A".into(), "甲".into())), texts: vec![] };
+    replace(&mut p, std::slice::from_ref(&title_of_a)).unwrap();
     assert_eq!(titles(&p, &ms)[0], "甲", "the title is not the text");
     assert_eq!(body(&reopen(&p), &a), "一\n二");
 
@@ -1537,7 +1541,7 @@ fn notes_of_another_encoding_are_read_and_kept_when_rewritten() {
     p.take_reload(&r.texts[0]);
     let after = Text::Plain("鳥のメモ".into());
     let texts = vec![(TextKind::Notes, r.texts[0].text.clone(), after)];
-    p.replace_in_project(&[Replacement { id: a.clone(), title: None, texts }]).unwrap();
+    replace(&mut p, &[Replacement { id: a.clone(), title: None, texts }]).unwrap();
     flush(&p);
     assert_eq!(fs::read_to_string(&path).unwrap(), "鳥のメモ");
     assert_eq!(kept(&p, "notes (2).txt"), sjis("犬のメモ"));
@@ -1564,15 +1568,15 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
         title: None,
         texts: vec![(TextKind::Body, Text::Body(read.doc.clone()), Text::Body(doc("xyz")))],
     };
-    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), refused);
     assert!(p.snapshots(&a).list().is_empty());
 
     // The refusal follows the file when the title renames it.
-    let title_of_a = Replacement { id: a.clone(), title: Some("甲".into()), texts: vec![] };
-    p.replace_in_project(std::slice::from_ref(&title_of_a)).unwrap();
-    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    let title_of_a = Replacement { id: a.clone(), title: Some(("A".into(), "甲".into())), texts: vec![] };
+    replace(&mut p, std::slice::from_ref(&title_of_a)).unwrap();
+    assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), refused);
     flush(&p);
-    assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
+    assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), refused);
     assert_eq!(fs::read(p.text_path(&a)).unwrap(), sjis, "not a byte was lost");
 
     // Once converted, or rewritten by the writer, the document is as any other.
@@ -1586,6 +1590,51 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     p.split(&b, &read.doc, Pos::new(1, 0), "B 2").unwrap();
 }
 
+/// The preview of a replace can stay open while a sync tool writes. What it
+/// shows is then not what is there, and there would be no copy of the newer
+/// text.
+#[test]
+fn replace_in_project_leaves_what_changed_since_the_preview() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let part = |id: &ItemId, kind, seen: Text, after: Text| Replacement {
+        id: id.clone(),
+        title: None,
+        texts: vec![(kind, seen, after)],
+    };
+    let ids: Vec<ItemId> = ["A", "B", "C", "D"].map(|title| written(&mut p, title, "猫")).into();
+    p.save_plain(&ids[1], TextKind::Notes, "猫");
+    flush(&p);
+    let (cat, dog) = (Text::Body(doc("猫")), Text::Body(doc("犬")));
+    let items = [
+        part(&ids[0], TextKind::Body, cat.clone(), dog.clone()),
+        part(&ids[1], TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into())),
+        Replacement { id: ids[2].clone(), title: Some(("C".into(), "C2".into())), texts: vec![] },
+        part(&ids[3], TextKind::Body, cat.clone(), dog.clone()),
+    ];
+    fs::write(p.text_path(&ids[0]), "猫\n別の端末で書いた\n").unwrap();
+    // The word count of a closed document reads the new text on its own.
+    p.body_file(&ids[0]).read().unwrap();
+    fs::write(p.content_path(&ids[1], TextKind::Notes), "猫、別の端末で").unwrap();
+    p.rename(&ids[2], "C3").unwrap();
+
+    let o = replace(&mut p, &items).unwrap();
+    assert_eq!(o.items, [ids[3].clone()]);
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(fs::read_to_string(p.text_path(&ids[0])).unwrap(), "猫\n別の端末で書いた\n");
+    assert_eq!(fs::read_to_string(p.content_path(&ids[1], TextKind::Notes)).unwrap(), "猫、別の端末で");
+    assert_eq!(p.item(&ids[2]).unwrap().title, "C3");
+    assert_eq!(body(&p, &ids[3]), "犬");
+
+    // With nothing left to do there is no step to undo.
+    let step = p.next_undo();
+    assert_eq!(replace(&mut p, &items), Ok(Outcome::default()));
+    assert_eq!(p.next_undo(), step);
+    // A document open in a pane is compared as it is there.
+    let open = |id: &ItemId, _: TextKind| (*id == ids[3]).then(|| cat.clone());
+    assert_eq!(p.replace_in_project(&items[3..], &open).unwrap().items, [ids[3].clone()]);
+}
+
 #[test]
 fn replace_in_project_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1594,12 +1643,13 @@ fn replace_in_project_and_its_undo() {
     p.save_plain(&b, TextKind::Notes, "猫");
     flush(&p);
     let ms = p.manifest().manuscript.clone();
-    let refused = [Replacement { id: ms.clone(), title: Some("x".into()), texts: vec![] }];
-    assert_eq!(p.replace_in_project(&refused), Err(StoreError::FixedRoot));
+    let title = p.item(&ms).unwrap().title.clone();
+    let refused = [Replacement { id: ms.clone(), title: Some((title, "x".into())), texts: vec![] }];
+    assert_eq!(replace(&mut p, &refused), Err(StoreError::FixedRoot));
     let items = [
         Replacement {
             id: a.clone(),
-            title: Some("犬の章".into()),
+            title: Some(("猫の章".into(), "犬の章".into())),
             texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
         },
         Replacement {
@@ -1608,7 +1658,7 @@ fn replace_in_project_and_its_undo() {
             texts: vec![(TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into()))],
         },
     ];
-    let o = p.replace_in_project(&items).unwrap();
+    let o = replace(&mut p, &items).unwrap();
     assert_eq!(o.items, [a.clone(), b.clone()]);
     assert_eq!(titles(&p, &ms), ["犬の章", "B"]);
     let q = reopen(&p);
@@ -1991,7 +2041,7 @@ fn interrupted_replace_in_project_recovers() {
             let items = [
                 Replacement {
                     id: a.clone(),
-                    title: Some("犬の章".into()),
+                    title: Some(("猫の章".into(), "犬の章".into())),
                     texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
                 },
                 Replacement {
@@ -2000,7 +2050,7 @@ fn interrupted_replace_in_project_recovers() {
                     texts: vec![(TextKind::Notes, Text::Plain("猫のメモ".into()), Text::Plain("犬のメモ".into()))],
                 },
             ];
-            p.replace_in_project(&items).unwrap();
+            replace(p, &items).unwrap();
         },
         |n, q, (a, b), _| {
             if body(q, a) == "犬が鳴く" {

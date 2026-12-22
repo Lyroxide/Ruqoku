@@ -160,7 +160,7 @@ Click **Add ruby** or press **Enter** to apply the checked changes. **Esc** or *
 - Ruqoku only adds ruby. A name that already carries other ruby keeps it, and the preview lists the place under **Has other ruby** so you can look at it. A name with emphasis dots is left alone.
 - When two pages give one spelling different readings, Ruqoku leaves that name alone.
 - The ruby goes into open and closed documents alike. The notice that follows has an **Undo** button, which takes the whole change back at once. With the tree focused, **Ctrl+Z** does the same. Ruqoku also keeps a snapshot of each document it changed from before, as **Replace in project** does. See [Find and search](../search/).
-- Locked documents and documents whose file isn't valid UTF-8 keep their text, and a notice says how many.
+- Locked documents and documents whose file isn't valid UTF-8 keep their text, and a notice says how many. So do documents that another program changes while the preview is open.
 - Running the command again finds nothing more to add, apart from the places you left unticked.
 
 ## Make a name page from your text

@@ -1443,6 +1443,8 @@ replace.locked: {en: "{n} locked documents keep their text", ja: "ロック中�
 replace.locked.one: {en: "{n} locked document keeps its text", ja: "ロック中の文書{n}件は本文を置換しません"}
 replace.not_utf8: {en: "{n} documents that are not valid UTF-8 keep their text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
 replace.not_utf8.one: {en: "{n} document that is not valid UTF-8 keeps its text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
+replace.changed: {en: "{n} items changed while the preview was open, so they were left alone. Open the preview again to include them.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
+replace.changed.one: {en: "{n} item changed while the preview was open, so it was left alone. Open the preview again to include it.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
 replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
 

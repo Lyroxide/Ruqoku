@@ -19,7 +19,7 @@ use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
     Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
-    Repair, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
+    Repair, Replacement, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
     display_title,
 };
 use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
@@ -1292,15 +1292,26 @@ impl ProjectModel {
         self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).doc().clone())).collect()
     }
 
+    fn open_bodies(&self, cx: &App) -> impl Fn(&ItemId, TextKind) -> Option<Text> + use<> {
+        let open = self.open_texts(cx);
+        move |id, kind| match kind {
+            TextKind::Body => open.get(id).map(|d| Text::Body(d.clone())),
+            _ => None,
+        }
+    }
+
+    /// Replaces in the items that are still as the writer saw them, which are
+    /// the outcome's, and gives open documents their new texts.
+    pub fn replace(&mut self, items: &[Replacement], cx: &mut Context<Self>) -> Result<Outcome, StoreError> {
+        let current = self.open_bodies(cx);
+        self.command_with_texts(cx, |p| p.replace_in_project(items, &current))
+    }
+
     /// Undoes or redoes the last tree command, comparing texts with the
     /// open documents rather than their files, and gives open documents the
     /// texts it wrote.
     pub fn undo_tree(&mut self, redo: bool, cx: &mut Context<Self>) -> Option<Result<Outcome, StoreError>> {
-        let open = self.open_texts(cx);
-        let current = move |id: &ItemId, kind: TextKind| match kind {
-            TextKind::Body => open.get(id).map(|d| Text::Body(d.clone())),
-            _ => None,
-        };
+        let current = self.open_bodies(cx);
         let r = self.command(cx, |p| if redo { p.redo_with(&current) } else { p.undo_with(&current) });
         if let Some(Ok(o)) = &r {
             self.apply_texts(&o.texts, cx);

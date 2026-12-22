@@ -204,7 +204,7 @@ impl Text {
 }
 
 /// What a command, an undo or a redo did, so that the tree can show it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     /// The item the command was about: for a split, the new document.
     pub subject: Option<ItemId>,
@@ -231,12 +231,12 @@ pub struct MergeInput {
     pub notes: Vec<String>,
 }
 
-/// One item's part in a replace in project: its new title, and each
-/// text it changes, as (kind, text now, text after).
+/// One item's part in a replace in project: its title, as the writer saw it
+/// and after, and each text it changes, as (kind, text seen, text after).
 #[derive(Clone, Debug)]
 pub struct Replacement {
     pub id: ItemId,
-    pub title: Option<String>,
+    pub title: Option<(String, String)>,
     pub texts: Vec<(TextKind, Text, Text)>,
 }
 
@@ -1941,13 +1941,34 @@ impl Project {
         Ok(id)
     }
 
+    fn is_as_seen(&self, r: &Replacement, current: &dyn Fn(&ItemId, TextKind) -> Option<Text>) -> bool {
+        let Some(it) = self.items.get(&r.id) else { return false };
+        r.title.as_ref().is_none_or(|(seen, _)| *seen == it.title)
+            && r.texts
+                .iter()
+                .all(|(kind, seen, _)| self.current_text(&r.id, *kind, current).is_ok_and(|now| now == *seen))
+    }
+
     /// Replace in project: the titles and texts of several items
     /// change at once. An automatic snapshot of every body that changes is
     /// taken first; the whole is one journaled operation
     /// and one step on the tree's undo stack, which puts back every
     /// title and text. Nothing changes when one item cannot take its part.
-    pub fn replace_in_project(&mut self, items: &[Replacement]) -> Result<Outcome, StoreError> {
-        for r in items {
+    ///
+    /// The writer may have looked at the changes for a while before agreeing
+    /// to them. An item that is no longer as they saw it, because of another
+    /// program for example, is left alone and is not in the outcome.
+    /// `current` is as for [`Self::undo_with`].
+    pub fn replace_in_project(
+        &mut self,
+        items: &[Replacement],
+        current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
+    ) -> Result<Outcome, StoreError> {
+        let items: Vec<&Replacement> = items.iter().filter(|r| self.is_as_seen(r, current)).collect();
+        if items.is_empty() {
+            return Ok(Outcome::default());
+        }
+        for r in &items {
             let it = self.items.get(&r.id).ok_or(StoreError::NoSuchItem)?;
             if r.title.is_some() && self.is_fixed_root(&r.id) {
                 return Err(StoreError::FixedRoot);
@@ -1961,8 +1982,8 @@ impl Project {
         }
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
         let ((), changed) = self.transact(|p| {
-            for r in items {
-                if let Some(t) = &r.title {
+            for r in &items {
+                if let Some((_, t)) = &r.title {
                     p.item_mut(&r.id).ok_or(StoreError::NoSuchItem)?.title = t.clone();
                 }
             }
@@ -1979,7 +2000,7 @@ impl Project {
         let texts: Vec<(ItemId, TextKind, Text)> =
             items.iter().flat_map(|r| r.texts.iter().map(|(k, _, after)| (r.id.clone(), *k, after.clone()))).collect();
         let mut ids: Vec<ItemId> = changed.items.iter().map(|(i, _)| i.clone()).collect();
-        for r in items {
+        for r in &items {
             if !ids.contains(&r.id) && (r.title.is_some() || !r.texts.is_empty()) {
                 ids.push(r.id.clone());
             }
