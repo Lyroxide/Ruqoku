@@ -5576,6 +5576,33 @@ fn a_shift_jis_file_shows_its_text_and_rewriting_keeps_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn shift_jis_notes_can_be_edited_and_their_file_is_kept(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = attachments(&f, &f.a).join("notes.txt");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // 猫と犬 in Shift_JIS.
+    let sjis = b"\x94\x4C\x82\xC6\x8C\xA2";
+    fs::write(&path, sjis).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "猫と犬");
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.focus(w, cx));
+        frame(w, cx);
+    });
+    win.press(cx, "end");
+    win.type_text(cx, "X");
+    wait(cx, &win, Duration::from_secs(1));
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "猫と犬X");
+    assert_eq!(fs::read(f.root.join(".ruqoku/originals/notes.txt")).unwrap(), sjis);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::CopyPlainText;
     setup(cx);

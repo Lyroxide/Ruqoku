@@ -184,7 +184,7 @@ impl Reload {
                 let b = super::BodyData::from_file(bytes.to_vec()).parse();
                 (Text::Body(b.doc), b.invalid_utf8)
             }
-            _ => (Text::Plain(notation::normalize_line_endings(&String::from_utf8_lossy(bytes))), false),
+            _ => (Text::Plain(import::decode(bytes).0), false),
         };
         Reload { id, kind, text, invalid_utf8, found }
     }

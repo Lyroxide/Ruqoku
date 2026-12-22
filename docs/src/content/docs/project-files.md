@@ -132,7 +132,8 @@ When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby 
 - It also reads Windows and old Mac line endings and a byte-order mark. The next save of that file writes line feeds.
 - A text file that isn't valid UTF-8, such as one saved in Shift_JIS or UTF-16, opens read-only, and the pane's header shows **Read-only**. Ruqoku works out its encoding as [importing](../import/) does and shows its text. Characters that can't be read show as �.
 - To edit such a document, check that its text reads correctly, click **Read-only** and choose **Rewrite as UTF-8**. This saves the text as it is shown.
-- Until then the file stays as it is. Its document can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone.
+- Until a document is rewritten, its file stays as it is. It can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone.
+- Notes and synopses in another encoding are read the same way. You can edit them at once, and the first edit saves them as UTF-8.
 
 Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to `.ruqoku/originals/`. If the text was read wrongly, open that copy in another editor and save it as UTF-8.
 

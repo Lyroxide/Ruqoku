@@ -243,32 +243,21 @@ impl Workspace {
         let lang = cx.lang();
         let mut items = Vec::with_capacity(read.items.len());
         let mut texts = Vec::with_capacity(read.items.len());
-        // A text that cannot be rewritten is kept; the rest of its item still
+        // A body that cannot be rewritten is kept; the rest of its item still
         // takes its part.
         let (mut locked, mut not_utf8) = (0, 0);
         let p = self.project.read(cx).project();
         for (mut t, mut lines) in read.items {
             let Some(item) = p.item(&t.id) else { continue };
-            let mut unreadable = false;
-            for (kind, field) in
-                [(TextKind::Body, Field::Text), (TextKind::Synopsis, Field::Synopsis), (TextKind::Notes, Field::Notes)]
-            {
-                let Err(why) = p.can_rewrite(&t.id, kind) else { continue };
+            if let Err(why) = p.can_rewrite(&t.id) {
                 let found = lines.len();
-                lines.retain(|l| l.field != field);
+                lines.retain(|l| l.field != Field::Text);
                 if lines.len() != found {
-                    match why {
-                        StoreError::NotUtf8 => unreadable = true,
-                        _ => locked += 1,
-                    }
+                    let count = if why == StoreError::NotUtf8 { &mut not_utf8 } else { &mut locked };
+                    *count += 1;
                 }
-                match kind {
-                    TextKind::Body => t.body = None,
-                    TextKind::Synopsis => t.synopsis.clear(),
-                    TextKind::Notes => t.notes.clear(),
-                }
+                t.body = None;
             }
-            not_utf8 += usize::from(unreadable);
             if !lines.is_empty() {
                 items.push(PreviewItem::whole(t.id.clone(), display_title(item, lang), lines));
                 texts.push(t);

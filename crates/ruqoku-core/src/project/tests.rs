@@ -1511,6 +1511,38 @@ fn a_file_of_another_encoding_is_not_replaced_when_it_cannot_be_kept() {
     assert_eq!(fs::read(originals.join("A.txt")).unwrap(), sjis);
 }
 
+/// The inspector edits notes whatever encoding they were in, and so may a
+/// command: what they were is kept either way.
+#[test]
+fn notes_of_another_encoding_are_read_and_kept_when_rewritten() {
+    let sjis = |s: &str| encoding_rs::SHIFT_JIS.encode(s).0.into_owned();
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "");
+    let path = p.content_path(&a, TextKind::Notes);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, sjis("猫のメモ\r\n")).unwrap();
+    let read = p.plain_file(&a, TextKind::Notes).read().unwrap();
+    assert_eq!(read, "猫のメモ\n");
+    p.save_plain(&a, TextKind::Notes, "猫のメモ、続き");
+    flush(&p);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "猫のメモ、続き");
+    let kept = |p: &Project, name: &str| fs::read(p.root().join(".ruqoku/originals").join(name)).unwrap();
+    assert_eq!(kept(&p, "notes.txt"), sjis("猫のメモ\r\n"));
+
+    // Changed again outside, they come back through a rescan and a command.
+    fs::write(&path, sjis("犬のメモ")).unwrap();
+    let r = p.scanner().scan(&batch(std::slice::from_ref(&path)));
+    let r = p.apply_scan(r, Lang::En);
+    assert_eq!(r.texts[0].text, Text::Plain("犬のメモ".into()));
+    p.take_reload(&r.texts[0]);
+    let after = Text::Plain("鳥のメモ".into());
+    let texts = vec![(TextKind::Notes, r.texts[0].text.clone(), after)];
+    p.replace_in_project(&[Replacement { id: a.clone(), title: None, texts }]).unwrap();
+    flush(&p);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "鳥のメモ");
+    assert_eq!(kept(&p, "notes (2).txt"), sjis("犬のメモ"));
+}
+
 /// A body in another encoding is read-only until the writer has it rewritten,
 /// so no command may do that on the way.
 #[test]
@@ -1521,7 +1553,7 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     let sjis = encoding_rs::SHIFT_JIS.encode("abc猫が鳴く\r\n犬\r\n").0.into_owned();
     fs::write(p.text_path(&a), &sjis).unwrap();
     let read = p.body_file(&a).read().unwrap();
-    assert!(read.invalid_utf8 && p.is_not_utf8(&a, TextKind::Body) && !p.is_not_utf8(&b, TextKind::Body));
+    assert!(read.invalid_utf8 && p.is_not_utf8(&a) && !p.is_not_utf8(&b));
     let refused = Err(StoreError::NotUtf8);
 
     assert_eq!(p.split(&a, &read.doc, Pos::new(1, 0), "A 2"), refused);
@@ -1542,19 +1574,6 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     flush(&p);
     assert_eq!(p.replace_in_project(std::slice::from_ref(&body_of_a)), refused);
     assert_eq!(fs::read(p.text_path(&a)).unwrap(), sjis, "not a byte was lost");
-
-    // Notes and synopses have no snapshot to go back to.
-    let notes = p.content_path(&b, TextKind::Notes);
-    fs::create_dir_all(notes.parent().unwrap()).unwrap();
-    fs::write(&notes, &sjis).unwrap();
-    let garbled = p.plain_file(&b, TextKind::Notes).read().unwrap();
-    let notes_of_b = Replacement {
-        id: b.clone(),
-        title: None,
-        texts: vec![(TextKind::Notes, Text::Plain(garbled), Text::Plain("xyz".into()))],
-    };
-    assert_eq!(p.replace_in_project(std::slice::from_ref(&notes_of_b)), refused);
-    assert_eq!(fs::read(&notes).unwrap(), sjis);
 
     // Once converted, or rewritten by the writer, the document is as any other.
     fs::write(p.text_path(&a), "abc猫\n").unwrap();

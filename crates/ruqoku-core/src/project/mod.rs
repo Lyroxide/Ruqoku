@@ -352,7 +352,8 @@ pub struct PlainFile {
 
 impl PlainFile {
     /// Reads the text; a missing file is empty. Line endings become
-    /// line feeds. Views keep notes and synopses they have read, so what
+    /// line feeds, and a file that is not UTF-8 is decoded as import does it.
+    /// Views keep notes and synopses they have read, so what
     /// another program wrote is not taken here: a rescan takes it and tells
     /// them all.
     pub fn read(&self) -> Result<String, ReadError> {
@@ -360,7 +361,7 @@ impl PlainFile {
         if let Read::File(file) = &read {
             self.seen.note_looked(&self.path, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta)));
         }
-        Ok(notation::normalize_line_endings(&String::from_utf8_lossy(&read.bytes())))
+        Ok(import::decode(&read.bytes()).0)
     }
 }
 
@@ -1372,11 +1373,11 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.locked)
     }
 
-    /// Whether an item's file was read as text of another encoding, such as
-    /// Shift_JIS. A body then stays as it is until the writer, who can see
-    /// how it was read, has it rewritten.
-    pub fn is_not_utf8(&self, id: &ItemId, kind: TextKind) -> bool {
-        self.queue.not_utf8(&self.content_path(id, kind))
+    /// Whether an item's body was read from a file of another encoding, such
+    /// as Shift_JIS. It stays as it is until the writer, who can see how it
+    /// was read, has it rewritten.
+    pub fn is_not_utf8(&self, id: &ItemId) -> bool {
+        self.queue.not_utf8(&self.text_path(id))
     }
 
     /// Every item can open in a pane except the trash root.
@@ -1612,7 +1613,7 @@ impl Project {
         } else {
             self.read_text(id, kind).unwrap_or_else(|_| match kind {
                 TextKind::Body => Text::Body(notation::read_document(&theirs)),
-                _ => Text::Plain(notation::normalize_line_endings(&theirs)),
+                _ => Text::Plain(theirs),
             })
         };
         Some(now)

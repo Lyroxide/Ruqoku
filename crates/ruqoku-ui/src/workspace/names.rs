@@ -179,7 +179,7 @@ impl Workspace {
                 if places.is_empty() {
                     continue;
                 }
-                match p.can_rewrite(&id, TextKind::Body) {
+                match p.can_rewrite(&id) {
                     Ok(()) => {}
                     Err(why) => {
                         let count = if why == StoreError::NotUtf8 { &mut not_utf8 } else { &mut locked };

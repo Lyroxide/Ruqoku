@@ -526,12 +526,12 @@ impl Project {
         self.read_text(id, kind).map_err(|_| StoreError::TextUnavailable)
     }
 
-    /// Whether a command may put another text in place of an item's own.
-    pub fn can_rewrite(&self, id: &ItemId, kind: TextKind) -> Result<(), StoreError> {
-        if kind == TextKind::Body && self.is_locked(id) {
+    /// Whether a command may put another body in place of an item's own.
+    pub fn can_rewrite(&self, id: &ItemId) -> Result<(), StoreError> {
+        if self.is_locked(id) {
             return Err(StoreError::Locked);
         }
-        if self.is_not_utf8(id, kind) {
+        if self.is_not_utf8(id) {
             return Err(StoreError::NotUtf8);
         }
         Ok(())
@@ -556,8 +556,8 @@ impl Project {
                 return Err(StoreError::Changed);
             }
         }
-        for t in &e.texts {
-            self.can_rewrite(&t.id, t.kind)?;
+        for t in e.texts.iter().filter(|t| t.kind == TextKind::Body) {
+            self.can_rewrite(&t.id)?;
         }
         let ((), changed) = self.transact(|p| {
             for m in &e.members {
@@ -1189,7 +1189,7 @@ impl Project {
             return Err(StoreError::InTrash);
         }
         let kind = it.kind;
-        self.can_rewrite(id, TextKind::Body)?;
+        self.can_rewrite(id)?;
         let at = current.clamp(at);
         let (head, tail) = split_at(current, at);
         let (new, changed) = self.transact(|p| p.create_in(kind, title, &Place::After(id.clone())))?;
@@ -1233,9 +1233,7 @@ impl Project {
             }
         }
         for id in &plan {
-            for kind in TextKind::ALL {
-                self.can_rewrite(id, kind)?;
-            }
+            self.can_rewrite(id)?;
         }
         Ok(plan)
     }
@@ -1842,7 +1840,7 @@ impl Project {
             return Err(StoreError::NotText);
         }
         let title = it.title.clone();
-        self.can_rewrite(id, TextKind::Body)?;
+        self.can_rewrite(id)?;
         let mut op = Operation::journaled(&self.root, "restore_snapshot");
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
@@ -1954,11 +1952,11 @@ impl Project {
             if r.title.is_some() && self.is_fixed_root(&r.id) {
                 return Err(StoreError::FixedRoot);
             }
-            for (kind, _, _) in &r.texts {
-                if *kind == TextKind::Body && !it.kind.has_text() {
+            if r.texts.iter().any(|(kind, _, _)| *kind == TextKind::Body) {
+                if !it.kind.has_text() {
                     return Err(StoreError::NotText);
                 }
-                self.can_rewrite(&r.id, *kind)?;
+                self.can_rewrite(&r.id)?;
             }
         }
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
