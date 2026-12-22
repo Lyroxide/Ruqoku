@@ -158,9 +158,9 @@ pub enum Encoding {
     ShiftJis,
 }
 
-/// Decodes a file: a byte order mark decides; otherwise valid
-/// UTF-8 is UTF-8, text with many zero bytes is UTF-16, and the rest is
-/// read as Shift_JIS. Line endings become line feeds.
+/// Decodes a file: a byte order mark decides; otherwise valid UTF-8 is
+/// UTF-8, valid Shift_JIS is Shift_JIS, and the rest is UTF-16 when that gives
+/// Japanese text. Line endings become line feeds.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     let (text, enc) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8)
@@ -176,41 +176,43 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     (notation::normalize_line_endings(&text), enc)
 }
 
+/// Shift_JIS text has no zero bytes and decodes without an error. UTF-16 text
+/// has a zero byte in every line break, and most of its kana are not valid
+/// Shift_JIS. What is neither is a damaged file of one of them: every two bytes
+/// of Shift_JIS read as UTF-16 make some kanji, so only a fair share of other
+/// characters shows that it is UTF-16.
 fn without_bom(bytes: &[u8]) -> (String, Encoding) {
-    let candidates = [
-        (encoding_rs::UTF_16LE, Encoding::Utf16Le),
-        (encoding_rs::UTF_16BE, Encoding::Utf16Be),
-        (encoding_rs::SHIFT_JIS, Encoding::ShiftJis),
-    ];
-    let mut best: Option<(f32, String, Encoding)> = None;
-    for (codec, e) in candidates {
-        if matches!(e, Encoding::Utf16Le | Encoding::Utf16Be) && bytes.len() % 2 != 0 {
-            continue;
-        }
-        let Some(s) = codec.decode_without_bom_handling_and_without_replacement(bytes) else { continue };
-        let score = plausibility(&s);
-        if best.as_ref().is_none_or(|b| score > b.0) {
-            best = Some((score, s.into_owned(), e));
-        }
+    let sjis = encoding_rs::SHIFT_JIS;
+    if !bytes.contains(&0)
+        && let Some(s) = sjis.decode_without_bom_handling_and_without_replacement(bytes)
+    {
+        return (s.into_owned(), Encoding::ShiftJis);
     }
-    match best {
-        Some((_, s, e)) => (s, e),
-        None => (encoding_rs::SHIFT_JIS.decode_without_bom_handling(bytes).0.into_owned(), Encoding::ShiftJis),
-    }
+    [(encoding_rs::UTF_16LE, Encoding::Utf16Le), (encoding_rs::UTF_16BE, Encoding::Utf16Be)]
+        .into_iter()
+        .filter_map(|(codec, e)| {
+            let s = codec.decode_without_bom_handling_and_without_replacement(bytes)?;
+            Some((share_besides_kanji(&s), s, e))
+        })
+        .filter(|(share, ..)| *share >= 0.2)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, s, e)| (s.into_owned(), e))
+        .unwrap_or_else(|| (sjis.decode_without_bom_handling(bytes).0.into_owned(), Encoding::ShiftJis))
 }
 
-fn plausibility(s: &str) -> f32 {
-    let (mut good, mut all) = (0usize, 0usize);
+/// How much of `s` is what Japanese prose has between its kanji: kana,
+/// punctuation, line breaks and ASCII.
+fn share_besides_kanji(s: &str) -> f32 {
+    let (mut found, mut all) = (0usize, 0usize);
     for c in s.chars() {
         all += 1;
         if is_kana(c)
-            || is_kanji(c)
-            || matches!(c, ' '..='~' | '\n' | '\t' | '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '…' | '―' | '‥')
+            || matches!(c, ' '..='~' | '\n' | '\r' | '\t' | '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '…' | '―' | '‥')
         {
-            good += 1;
+            found += 1;
         }
     }
-    if all == 0 { 0.0 } else { good as f32 / all as f32 }
+    if all == 0 { 0.0 } else { found as f32 / all as f32 }
 }
 
 /// Whether import reads a file: one named `.txt`, in any case.
@@ -448,6 +450,41 @@ mod tests {
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(s);
         assert_eq!(decode(&sjis), (s.to_string(), Encoding::ShiftJis));
         assert_eq!(decode(b"a\r\nb\rc").0, "a\nb\nc");
+    }
+
+    /// Two bytes of Shift_JIS nearly always make a kanji in UTF-16, so the
+    /// misreading looks like text too.
+    #[test]
+    fn shift_jis_is_not_taken_for_utf16() {
+        for s in [
+            "\u{3000}吾輩は猫である。名前はまだ無い。",
+            "――はい♪\r\n",
+            "※作中の表記は①、②の順です。\r\n\r\n\u{3000}雨。\r\n",
+            "「ええ」\r\n",
+            "0,0,0,0,0,0,0,0,0,0,雨",
+        ] {
+            let (sjis, _, lossy) = encoding_rs::SHIFT_JIS.encode(s);
+            assert!(!lossy);
+            assert_eq!(decode(&sjis), (s.replace("\r\n", "\n"), Encoding::ShiftJis));
+        }
+        // One damaged byte, or a zero byte, does not make it another encoding.
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("\u{3000}吾輩は猫である。\r\n名前はまだ無い。\r\n");
+        for broken in [&[0xFF, 0xFD][..], &[0, 0][..]] {
+            let (text, enc) = decode(&[&sjis, broken].concat());
+            assert_eq!(enc, Encoding::ShiftJis);
+            assert!(text.starts_with("\u{3000}吾輩は猫である。\n名前はまだ無い。\n"));
+        }
+    }
+
+    #[test]
+    fn utf16_needs_no_byte_order_mark() {
+        for s in ["吾輩は猫である。", "東京都千代田区霞が関一丁目\r\n第一章\r\n雨\r\n", "Chapter 1\r\n雨。"] {
+            let le: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let be: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+            let want = s.replace("\r\n", "\n");
+            assert_eq!(decode(&le), (want.clone(), Encoding::Utf16Le));
+            assert_eq!(decode(&be), (want, Encoding::Utf16Be));
+        }
     }
 
     #[test]
