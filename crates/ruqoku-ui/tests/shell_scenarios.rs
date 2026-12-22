@@ -4784,6 +4784,41 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_search_does_not_hide_notes_changed_outside_from_the_inspector(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = {
+        let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        p.save_plain(&f.a, TextKind::Notes, "最初のメモ");
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.content_path(&f.a, TextKind::Notes)
+    };
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let shown = |cx: &mut TestAppContext| {
+        inspector.read_with(cx, |i, cx| i.notes_input().read(cx).value().to_string())
+    };
+    assert_eq!(shown(cx), "最初のメモ");
+
+    // The search reads the new notes before any rescan does.
+    fs::write(&path, "同期で届いたメモ").unwrap();
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "届いた");
+    cx.run_until_parked();
+    for _ in 0..3 {
+        wait(cx, &win, Duration::from_millis(300));
+    }
+    assert_eq!(shown(cx), "同期で届いたメモ");
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Notes, "同期で届いたメモ、読んだ", cx));
+    flush(cx, &win);
+    assert!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()).is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "同期で届いたメモ、読んだ");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);

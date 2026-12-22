@@ -214,6 +214,14 @@ impl Seen {
         let (hash, utf8) = (*blake3::hash(bytes).as_bytes(), std::str::from_utf8(bytes).is_ok());
         Seen::Present { len, modified, hash, utf8 }
     }
+
+    fn same_content(&self, other: &Seen) -> bool {
+        match (self, other) {
+            (Seen::Absent, Seen::Absent) => true,
+            (Seen::Present { hash: a, .. }, Seen::Present { hash: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// How a file on disk compares with what Ruqoku last saw of it.
@@ -237,6 +245,7 @@ struct Book {
     identities: HashMap<PathBuf, fsx::Identity>,
     noted: HashMap<PathBuf, u64>,
     epoch: u64,
+    changed: HashSet<PathBuf>,
 }
 
 /// A file as found on disk, read without noting it: someone else's
@@ -283,6 +292,31 @@ impl Fingerprints {
             self.identify(path, fsx::identity(path, meta));
         }
         self.set(path, Some(seen_of(read)));
+    }
+
+    /// Notes a file that was read without telling every view what it holds,
+    /// as for a search. Another program's version is left for a rescan to
+    /// take: noted here, it would pass for the text the views still show, and
+    /// the next edit in one of them would go over it.
+    pub(crate) fn note_looked(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
+        let found = seen_of(read);
+        let mut b = self.lock();
+        match b.seen.get_mut(path) {
+            None => {
+                drop(b);
+                self.note_read(path, read);
+            }
+            Some(known) if known.same_content(&found) => *known = found,
+            Some(_) => {
+                b.changed.insert(path.to_path_buf());
+            }
+        }
+    }
+
+    /// The files [`Self::note_looked`] found changed since the last call, for
+    /// a rescan to look at.
+    pub fn take_changed(&self) -> HashSet<PathBuf> {
+        std::mem::take(&mut self.lock().changed)
     }
 
     pub(crate) fn identify(&self, path: &Path, id: fsx::Identity) {

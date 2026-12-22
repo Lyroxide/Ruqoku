@@ -1614,6 +1614,51 @@ fn external_change_is_not_overwritten() {
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "after\n");
 }
 
+/// A search, the Cards or a collection rule reads notes that the inspector may
+/// still show as they were. That must not pass for the writer having seen them.
+#[test]
+fn a_look_at_changed_notes_does_not_let_them_be_overwritten() {
+    use crate::search::{Field, TextSource};
+
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "");
+    let path = p.content_path(&a, TextKind::Notes);
+    let look = |p: &Project| TextSource::new(p, &a, &[Field::Notes], || None).unwrap().read().0.notes;
+    p.save_plain(&a, TextKind::Notes, "最初");
+    flush(&p);
+    fs::write(&path, "同期で届いたメモ").unwrap();
+    assert_eq!(look(&p), "同期で届いたメモ", "the search finds what is there now");
+    p.save_plain(&a, TextKind::Notes, "最初。");
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "同期で届いたメモ");
+    p.resolve_conflict(&a, TextKind::Notes, false);
+
+    // Without an edit in between, the look sends a rescan to the file, even
+    // when no event told of the change.
+    fs::write(&path, "また届いたメモ").unwrap();
+    look(&p);
+    let changed: Vec<PathBuf> = p.queue().fingerprints().take_changed().into_iter().collect();
+    assert_eq!(changed, std::slice::from_ref(&path));
+    let r = rescan(&changed, &mut p);
+    assert_eq!(r.texts[0].text, Text::Plain("また届いたメモ".into()));
+    p.take_reload(&r.texts[0]);
+    look(&p);
+    assert!(p.queue().fingerprints().take_changed().is_empty());
+    p.save_plain(&a, TextKind::Notes, "また届いたメモ、読んだ");
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+
+    // A file that came where there was none is a change too.
+    let synopsis = p.content_path(&a, TextKind::Synopsis);
+    assert_eq!(p.plain_file(&a, TextKind::Synopsis).read().unwrap(), "");
+    fs::write(&synopsis, "届いたあらすじ").unwrap();
+    p.plain_file(&a, TextKind::Synopsis).read().unwrap();
+    p.save_plain(&a, TextKind::Synopsis, "書いたあらすじ");
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), [synopsis]);
+}
+
 #[test]
 fn recovered_text_is_used_after_a_snapshot() {
     let (_dir, mut p) = new_project(Template::Blank);

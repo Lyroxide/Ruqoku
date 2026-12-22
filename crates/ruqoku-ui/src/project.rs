@@ -1063,6 +1063,7 @@ impl ProjectModel {
         if let Some(b) = self.watcher.as_ref().and_then(|w| w.take()) {
             batch.merge(b);
         }
+        batch.paths.extend(self.project.queue().fingerprints().take_changed());
         if batch.paths.is_empty() && !batch.everything {
             return None;
         }

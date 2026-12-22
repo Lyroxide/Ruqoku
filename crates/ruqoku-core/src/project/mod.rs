@@ -347,10 +347,14 @@ pub struct PlainFile {
 
 impl PlainFile {
     /// Reads the text; a missing file is empty. Line endings become
-    /// line feeds.
+    /// line feeds. Views keep notes and synopses they have read, so what
+    /// another program wrote is not taken here: a rescan takes it and tells
+    /// them all.
     pub fn read(&self) -> Result<String, ReadError> {
         let read = read_item(&self.dir, &self.path, &self.queue)?;
-        read.note(&self.path, &self.seen);
+        if let Read::File(file) = &read {
+            self.seen.note_looked(&self.path, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta)));
+        }
         Ok(notation::normalize_line_endings(&String::from_utf8_lossy(&read.bytes())))
     }
 }
