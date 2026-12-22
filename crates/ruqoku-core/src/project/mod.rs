@@ -15,6 +15,7 @@ mod item;
 mod legacy;
 mod manifest;
 mod naming;
+pub(crate) mod originals;
 mod references;
 mod rescan;
 pub mod sample;
@@ -68,6 +69,7 @@ use crate::doc::Document;
 use crate::fsx;
 use crate::history::Sequence;
 use crate::i18n::Lang;
+use crate::import;
 use crate::journal::{self, Operation, RecoveryOutcome};
 use crate::lock::{self, LockError, ProjectLock};
 use crate::notation;
@@ -220,14 +222,10 @@ const WEB_NOVEL_ROOTS: [(RootRole, &str, &str); 3] = [
 #[derive(Clone, Debug)]
 pub struct Body {
     pub doc: Document,
-    /// The file is not valid UTF-8: invalid bytes read as U+FFFD, and the
-    /// document opens read-only.
+    /// The file is not valid UTF-8. Its text is decoded as import does it,
+    /// with U+FFFD for what cannot be read, and the document opens read-only
+    /// until the writer has it rewritten.
     pub invalid_utf8: bool,
-}
-
-fn body_from(bytes: &[u8]) -> Body {
-    let (text, invalid_utf8) = encoding_rs::UTF_8.decode_without_bom_handling(bytes);
-    Body { doc: notation::read_document(&text), invalid_utf8 }
 }
 
 /// The text files of an item.
@@ -275,14 +273,21 @@ pub struct BodyFile {
 /// already has the document, including edits not yet written to disk.
 pub(crate) enum BodyData {
     Document(Document),
-    Notation(Vec<u8>),
+    Notation { text: String, invalid_utf8: bool },
 }
 
 impl BodyData {
+    fn from_file(bytes: Vec<u8>) -> BodyData {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Notation { text, invalid_utf8: false },
+            Err(e) => Self::Notation { text: import::decode(e.as_bytes()).0, invalid_utf8: true },
+        }
+    }
+
     pub(crate) fn parse(self) -> Body {
         match self {
             Self::Document(doc) => Body { doc, invalid_utf8: false },
-            Self::Notation(bytes) => body_from(&bytes),
+            Self::Notation { text, invalid_utf8 } => Body { doc: notation::read_document(&text), invalid_utf8 },
         }
     }
 }
@@ -325,8 +330,8 @@ impl BodyFile {
         };
         Ok(match read {
             Read::Pending(Content::Text { doc, .. }) => BodyData::Document(doc),
-            Read::Pending(c) => BodyData::Notation(c.bytes()),
-            Read::File(file) => BodyData::Notation(file.map(|(bytes, _)| bytes).unwrap_or_default()),
+            Read::Pending(c) => BodyData::from_file(c.bytes()),
+            Read::File(file) => BodyData::from_file(file.map(|(bytes, _)| bytes).unwrap_or_default()),
         })
     }
 
@@ -1368,8 +1373,8 @@ impl Project {
     }
 
     /// Whether an item's file was read as text of another encoding, such as
-    /// Shift_JIS. What was read has placeholders for its characters, so
-    /// writing that back would destroy the file.
+    /// Shift_JIS. A body then stays as it is until the writer, who can see
+    /// how it was read, has it rewritten.
     pub fn is_not_utf8(&self, id: &ItemId, kind: TextKind) -> bool {
         self.queue.not_utf8(&self.content_path(id, kind))
     }
@@ -1587,7 +1592,7 @@ impl Project {
             return None;
         }
         let theirs_bytes = fs::read(&path).unwrap_or_default();
-        let theirs = String::from_utf8_lossy(&theirs_bytes).into_owned();
+        let theirs = import::decode(&theirs_bytes).0;
         let mine_doc = match &mine {
             Content::Text { doc, .. } => doc.clone(),
             c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),

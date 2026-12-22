@@ -49,7 +49,7 @@ If **A file was changed outside Ruqoku** appears often, another program, such as
 
 ## A document opens read-only
 
-The pane's header shows **Read-only** when the document's text file isn't valid UTF-8, such as a file saved in Shift_JIS. Characters that can't be read show as �. [The project folder](../project-files/) explains how to convert it without losing text.
+The pane's header shows **Read-only** when the document's text file isn't valid UTF-8, such as a file saved in Shift_JIS. If the text reads correctly, click **Read-only** and choose **Rewrite as UTF-8** to edit it. Ruqoku keeps a copy of the original file. See [The project folder](../project-files/).
 
 ## Settings or shortcuts aren't saved
 

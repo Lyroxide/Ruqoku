@@ -1204,8 +1204,8 @@ impl TextSource {
         };
         if limit > 0 {
             match self.body.contents()? {
-                Some(BodyData::Notation(bytes)) => {
-                    let _ = saved_lines(&bytes, m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
+                Some(BodyData::Notation { text, .. }) => {
+                    let _ = saved_lines(text.as_bytes(), m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
                 }
                 Some(BodyData::Document(d)) => {
                     let _ = d.paragraphs().iter().enumerate().try_for_each(|(i, p)| visit(i, &p.text));
@@ -1243,7 +1243,7 @@ impl TextSource {
             failed |= text.is_none();
             text
         });
-        let body = saved.as_deref().map(Unparsed::Notation).or_else(|| rendered.as_ref().map(|s| Unparsed::Page(s)));
+        let body = saved.as_ref().map(|s| Unparsed::Notation(s.as_bytes())).or_else(|| rendered.as_ref().map(|s| Unparsed::Page(s)));
         let hits = collect_hits(m, &t.texts(), fields, body, limit);
         (ItemResult { id: t.id, hits }, failed)
     }
@@ -1255,12 +1255,12 @@ impl TextSource {
         (t, failed)
     }
 
-    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<Vec<u8>>, bool) {
+    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<String>, bool) {
         let mut failed = false;
         let mut saved = None;
         let body = match self.body.contents() {
-            Ok(Some(BodyData::Notation(bytes))) if keep_notation => {
-                saved = Some(bytes);
+            Ok(Some(BodyData::Notation { text, .. })) if keep_notation => {
+                saved = Some(text);
                 None
             }
             Ok(Some(data)) => Some(data.parse().doc),

@@ -181,7 +181,7 @@ impl Reload {
         let bytes = found.bytes.as_deref().unwrap_or_default();
         let (text, invalid_utf8) = match kind {
             TextKind::Body => {
-                let b = super::body_from(bytes);
+                let b = super::BodyData::from_file(bytes.to_vec()).parse();
                 (Text::Body(b.doc), b.invalid_utf8)
             }
             _ => (Text::Plain(notation::normalize_line_endings(&String::from_utf8_lossy(bytes))), false),

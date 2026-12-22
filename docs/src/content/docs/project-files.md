@@ -130,10 +130,11 @@ When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby 
 
 - Ruqoku writes UTF-8 without a byte-order mark, with line feeds on every system. A document with text ends with a line feed.
 - It also reads Windows and old Mac line endings and a byte-order mark. The next save of that file writes line feeds.
-- A text file that isn't valid UTF-8, such as one saved in Shift_JIS, opens read-only. Bytes that can't be read show as �, and the pane's header shows **Read-only**. Click **Read-only** to see **Rewrite as UTF-8**, which saves the text as it is shown, placeholder characters included, and makes the document editable.
-- While a file isn't valid UTF-8, its document can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone. The file stays as it is until you convert it.
+- A text file that isn't valid UTF-8, such as one saved in Shift_JIS or UTF-16, opens read-only, and the pane's header shows **Read-only**. Ruqoku works out its encoding as [importing](../import/) does and shows its text. Characters that can't be read show as �.
+- To edit such a document, check that its text reads correctly, click **Read-only** and choose **Rewrite as UTF-8**. This saves the text as it is shown.
+- Until then the file stays as it is. Its document can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone.
 
-Don't rewrite a Shift_JIS file this way, because the placeholder characters replace your text. Convert it to UTF-8 in another program first, or bring it in with **File > Import text files…**, which reads UTF-8, UTF-16 and Shift_JIS. See [Importing text](../import/).
+Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to `.ruqoku/originals/`. If the text was read wrongly, open that copy in another editor and save it as UTF-8.
 
 ## What to keep in .ruqoku
 
@@ -146,6 +147,7 @@ Don't rewrite a Shift_JIS file this way, because the placeholder characters repl
 | `data/history/` | One writing history file per month. |
 | `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
 | `before-conversion.zip` | Original files from an older project, saved before conversion. If the name was taken, look for a numbered copy such as `before-conversion (2).zip`. This local copy isn't included in scheduled backups. |
+| `originals/` | Text files that weren't valid UTF-8, as they were before Ruqoku rewrote them. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
 | `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
 | `files.json`, `backup-key` and `cache/` | Local file information for detecting renames, the previous backup association after conversion, and thumbnails. |

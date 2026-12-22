@@ -158,9 +158,9 @@ pub enum Encoding {
     ShiftJis,
 }
 
-/// Decodes a file: a byte order mark decides; otherwise valid UTF-8 is
-/// UTF-8, valid Shift_JIS is Shift_JIS, and the rest is UTF-16 when that gives
-/// Japanese text. Line endings become line feeds.
+/// Decodes a file: a byte order mark decides; otherwise UTF-8 is UTF-8, even
+/// with a few damaged characters, valid Shift_JIS is Shift_JIS, and the rest is
+/// UTF-16 when that gives Japanese text. Line endings become line feeds.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     let (text, enc) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8)
@@ -170,10 +170,30 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
         (encoding_rs::UTF_16BE.decode_without_bom_handling(rest).0.into_owned(), Encoding::Utf16Be)
     } else if let Ok(s) = std::str::from_utf8(bytes) {
         (s.to_string(), Encoding::Utf8)
+    } else if damaged_utf8(bytes) {
+        (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8)
     } else {
         without_bom(bytes)
     };
     (notation::normalize_line_endings(&text), enc)
+}
+
+/// Whether all but a few bytes are UTF-8, as in a file cut short. Read as
+/// UTF-8, Shift_JIS and UTF-16 give more bad bytes than characters.
+fn damaged_utf8(bytes: &[u8]) -> bool {
+    let (mut good, mut bad) = (0usize, 0usize);
+    for chunk in bytes.utf8_chunks() {
+        good += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        bad += usize::from(!chunk.invalid().is_empty());
+    }
+    good > 3 * bad
+}
+
+/// Whether the bytes are English text with a few that are not. In UTF-16,
+/// Japanese punctuation and line breaks have control characters among theirs.
+fn damaged_ascii(bytes: &[u8]) -> bool {
+    let ascii = bytes.iter().filter(|b| b.is_ascii()).count();
+    ascii > 3 * (bytes.len() - ascii) && bytes.iter().all(|b| !b.is_ascii_control() || matches!(b, b'\t' | b'\n' | b'\r'))
 }
 
 /// Shift_JIS text has no zero bytes and decodes without an error. UTF-16 text
@@ -187,6 +207,9 @@ fn without_bom(bytes: &[u8]) -> (String, Encoding) {
         && let Some(s) = sjis.decode_without_bom_handling_and_without_replacement(bytes)
     {
         return (s.into_owned(), Encoding::ShiftJis);
+    }
+    if damaged_ascii(bytes) {
+        return (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8);
     }
     [(encoding_rs::UTF_16LE, Encoding::Utf16Le), (encoding_rs::UTF_16BE, Encoding::Utf16Be)]
         .into_iter()
@@ -474,6 +497,16 @@ mod tests {
             assert_eq!(enc, Encoding::ShiftJis);
             assert!(text.starts_with("\u{3000}吾輩は猫である。\n名前はまだ無い。\n"));
         }
+    }
+
+    /// Cut in the middle of a character, UTF-8 can be valid Shift_JIS.
+    #[test]
+    fn damaged_utf8_is_not_taken_for_shift_jis() {
+        let whole = "あああああ";
+        let cut = &whole.as_bytes()[..whole.len() - 1];
+        assert!(encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(cut).is_some());
+        assert_eq!(decode(cut), ("ああああ\u{FFFD}".into(), Encoding::Utf8));
+        assert_eq!(decode(b"abc\xffdef\n"), ("abc\u{FFFD}def\n".into(), Encoding::Utf8));
     }
 
     #[test]

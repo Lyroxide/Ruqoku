@@ -27,8 +27,10 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::doc::Document;
 use crate::fsx::{self, Committer};
 use crate::i18n::Lang;
+use crate::import;
 use crate::journal::{self, OpError, OpStep, Operation};
 use crate::notation;
+use crate::project::originals;
 use crate::timestamp::{Day, Timestamp};
 
 /// Timing of the queue.
@@ -338,6 +340,11 @@ impl Fingerprints {
     /// Whether the file held text of another encoding when last seen.
     fn not_utf8(&self, path: &Path) -> bool {
         matches!(self.lock().seen.get(path), Some(Seen::Present { utf8: false, .. }))
+    }
+
+    /// Whether the file is known to hold UTF-8, or not to exist.
+    fn is_utf8(&self, path: &Path) -> bool {
+        matches!(self.lock().seen.get(path), Some(Seen::Absent | Seen::Present { utf8: true, .. }))
     }
 
     /// Notes a file never read as missing, as Ruqoku found it.
@@ -1264,6 +1271,8 @@ fn worker(s: Arc<Shared>) {
                 let mut written = Vec::new();
                 let r = if s.root.get().is_some_and(|root| op.paths().any(|p| fsx::redirected_in(root, p))) {
                     Err(OpError::Failed(WriteError::Redirected))
+                } else if let Err(e) = keep_replaced(&op, &s) {
+                    Err(OpError::Failed(e))
                 } else {
                     journal::run(&mut op, s.committer.as_ref(), &mut written)
                 };
@@ -1294,7 +1303,7 @@ fn worker(s: Arc<Shared>) {
                         let r = if s.root.get().is_some_and(|root| fsx::redirected_in(root, &w.path)) {
                             Err(WriteError::Redirected)
                         } else {
-                            write(&w.path, w.folder, &w.content, s.committer.as_ref(), &s.seen)
+                            write(&w, &s)
                         };
                         (w, r)
                     })
@@ -1310,24 +1319,56 @@ fn worker(s: Arc<Shared>) {
     }
 }
 
-fn write(path: &Path, folder: Folder, content: &Content, c: &dyn Committer, seen: &Fingerprints) -> Result<(), WriteError> {
+/// Keeps a copy of a text file that is not UTF-8, as it is, before it is
+/// replaced or removed. What was read of it may lack some of its characters,
+/// so only its own bytes can give them back.
+fn keep_original(path: &Path, s: &Shared) -> Result<(), WriteError> {
+    let Some(root) = s.root.get().filter(|root| path.starts_with(root)) else { return Ok(()) };
+    if !import::is_text_file(path) || s.seen.is_utf8(path) {
+        return Ok(());
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        // Nothing to keep, or the writer chose to replace an unreadable file.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || !s.seen.not_utf8(path) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if std::str::from_utf8(&bytes).is_ok() {
+        return Ok(());
+    }
+    originals::keep(root, path, &bytes, s.committer.as_ref())
+}
+
+fn keep_replaced(op: &Operation, s: &Shared) -> Result<(), WriteError> {
+    if op.committed() {
+        return Ok(());
+    }
+    op.steps().iter().try_for_each(|step| match step {
+        OpStep::Write { path, .. } => keep_original(path, s),
+        _ => Ok(()),
+    })
+}
+
+fn write(w: &Write, s: &Shared) -> Result<(), WriteError> {
+    let (path, seen) = (w.path.as_path(), &s.seen);
     let dir = fsx::parent_dir(path);
-    if folder.redirected(dir) {
+    if w.folder.redirected(dir) {
         return Err(WriteError::Redirected);
     }
     if seen.check(path) == OnDisk::Changed {
         return Err(WriteError::Conflict);
     }
-    if let Content::Absent = content {
+    keep_original(path, s)?;
+    if let Content::Absent = w.content {
         fsx::remove_durable(path)?;
         seen.note_written(path, None);
         return Ok(());
     }
     if !dir.is_dir() {
-        folder.create(dir)?;
+        w.folder.create(dir)?;
     }
-    let bytes = content.bytes();
-    fsx::write_atomic_with(path, &bytes, c)?;
+    let bytes = w.content.bytes();
+    fsx::write_atomic_with(path, &bytes, s.committer.as_ref())?;
     seen.note_written(path, Some(&bytes));
     Ok(())
 }

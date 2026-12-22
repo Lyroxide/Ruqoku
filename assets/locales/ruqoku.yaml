@@ -342,7 +342,7 @@ pane.close: {en: "Close pane", ja: "ペインを閉じる"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
 doc.rewrite_utf8_confirm: {en: "Rewrite this file as UTF-8?", ja: "このファイルをUTF-8として書き直しますか？"}
-doc.rewrite_utf8_detail: {en: "Invalid bytes were replaced with placeholder characters (\uFFFD) when the file was opened. Rewriting makes the document editable and replaces the file on disk.", ja: "ファイルを開いたとき、不正なバイト列は置換文字（\uFFFD）に置き換えられました。書き直すと文書を編集できるようになり、ディスク上のファイルが上書きされます。"}
+doc.rewrite_utf8_detail: {en: "The file is saved with the text shown here, and you can edit it from then on. Any \uFFFD stands for characters that could not be read. The original file is kept in the project, in .ruqoku/originals.", ja: "ここに表示されている本文でファイルが保存され、編集できるようになります。\uFFFDは読み取れなかった文字です。元のファイルは、プロジェクトの .ruqoku/originals に残ります。"}
 doc.locked: {en: "Locked", ja: "ロック中"}
 doc.locked_hint: {en: "Unlock this document to edit it", ja: "編集するには文書のロックを解除してください"}
 doc.unlock_tip: {en: "Locked: click to unlock", ja: "ロック中：クリックで解除"}
@@ -383,7 +383,7 @@ tree.error.empty_name: {en: "Enter a name", ja: "名前を入力してくださ�
 tree.error.name_taken: {en: "Another one already has that name", ja: "同じ名前のものがすでにあります"}
 tree.error.not_image: {en: "This item is not an image", ja: "この項目は画像ではありません"}
 tree.error.locked: {en: "Unlock the document to change its text", ja: "本文を変えるには文書のロックを解除してください"}
-tree.error.not_utf8: {en: "The document's file is not valid UTF-8, so its text was left alone. Convert the file to UTF-8 first.", ja: "ファイルがUTF-8ではない文書があるため、本文を変更しませんでした。先にファイルをUTF-8へ変換してください。"}
+tree.error.not_utf8: {en: "The document's file is not valid UTF-8, so its text was left alone. Open it and click Read-only to rewrite it first.", ja: "ファイルがUTF-8ではない文書があるため、本文を変更しませんでした。先に文書を開き、「読み取り専用」をクリックして書き直してください。"}
 
 # Images
 image.missing: {en: "The picture's file is missing or cannot be read", ja: "画像のファイルが見つからないか、読み込めません"}

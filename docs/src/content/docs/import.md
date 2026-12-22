@@ -68,7 +68,7 @@ The preview follows every change you make in the dialog. **Import** stays unavai
 Ruqoku works out each file's encoding:
 
 - A byte order mark decides when the file has one.
-- Otherwise a file that is valid UTF-8 is read as UTF-8.
+- Otherwise a file that is valid UTF-8 is read as UTF-8, and so is one with only a few damaged characters.
 - Otherwise a file that is valid Shift_JIS is read as Shift_JIS.
 - The rest is read as UTF-16 when that gives Japanese text, and as Shift_JIS when it doesn't.
 

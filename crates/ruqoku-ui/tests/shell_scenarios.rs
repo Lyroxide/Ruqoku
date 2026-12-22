@@ -5551,6 +5551,31 @@ fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_shift_jis_file_shows_its_text_and_rewriting_keeps_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = text_path(&f, &f.a);
+    // 猫と犬 in Shift_JIS.
+    let sjis = b"\x94\x4C\x82\xC6\x8C\xA2\r\n";
+    fs::write(&path, sjis).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    assert!(doc.read_with(cx, |m, _| m.buffer().is_read_only()));
+    assert_eq!(text(cx, &doc), "猫と犬");
+    let rewrite = cx.update(|cx| cx.t("doc.rewrite_utf8"));
+    win.click_on(cx, "doc-read-only");
+    cx.simulate_prompt_answer(&rewrite);
+    cx.run_until_parked();
+    win.press(cx, "end");
+    win.type_text(cx, "X");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "猫と犬X\n");
+    assert_eq!(fs::read(f.root.join(".ruqoku/originals/A.txt")).unwrap(), sjis);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::CopyPlainText;
     setup(cx);

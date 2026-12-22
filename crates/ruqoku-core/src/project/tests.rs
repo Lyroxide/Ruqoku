@@ -1445,8 +1445,74 @@ fn daily_snapshot_is_found_for_its_day() {
     assert!(!p.snapshots(&a).has_daily_on(today.previous_day().unwrap()));
 }
 
-/// What Ruqoku reads from a file of another encoding has placeholders for its
-/// characters, so no command may write it back, not even after a snapshot.
+#[test]
+fn a_file_of_another_encoding_is_read_and_kept_when_rewritten() {
+    use crate::search::{Field, Matcher, Query, TextSource};
+
+    let sjis = |s: &str| encoding_rs::SHIFT_JIS.encode(s).0.into_owned();
+    let (_dir, mut p) = new_project(Template::Blank);
+    let originals = p.root().join(".ruqoku/originals");
+    let a = written(&mut p, "猫", "一");
+    fs::write(p.text_path(&a), sjis("｜猫《ねこ》が鳴く\r\n犬\r\n")).unwrap();
+    let read = p.body_file(&a).read().unwrap();
+    assert!(read.invalid_utf8);
+    assert_eq!(read.doc, doc("｜猫《ねこ》が鳴く\n犬"));
+    let found = |p: &Project, what: &str| {
+        let m = Matcher::new(&Query::new(what)).unwrap();
+        TextSource::new(p, &a, &[Field::Text], || None).unwrap().search(&m, &[Field::Text], |_| None).0.hits.len()
+    };
+    assert_eq!([found(&p, "猫が"), found(&p, "犬"), found(&p, "鳥")], [1, 1, 0]);
+    flush(&p);
+    assert!(!originals.exists(), "reading keeps nothing");
+
+    p.save_text(&a, read.doc, vec![]);
+    flush(&p);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "｜猫《ねこ》が鳴く\n犬\n");
+    let kept = |name: &str| fs::read(originals.join(name)).unwrap();
+    assert_eq!(kept("猫.txt"), sjis("｜猫《ねこ》が鳴く\r\n犬\r\n"));
+    p.save_text(&a, doc("犬"), vec![]);
+    flush(&p);
+    assert_eq!(fs::read_dir(&originals).unwrap().count(), 1, "a file in UTF-8 is not kept");
+
+    // Another program's version given up for the writer's own, and the same
+    // bytes a second time.
+    for _ in 0..2 {
+        p.save_text(&a, doc("こちら"), vec![]);
+        fs::write(p.text_path(&a), sjis("あちら")).unwrap();
+        flush(&p);
+        assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
+        p.resolve_conflict(&a, TextKind::Body, true);
+        flush(&p);
+        assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "こちら\n");
+    }
+    let snapshots = p.snapshots(&a);
+    assert_eq!(snapshots.read(&snapshots.list()[0].id).unwrap(), doc("あちら"));
+    assert_eq!(kept("猫 (2).txt"), sjis("あちら"));
+    assert_eq!(fs::read_dir(&originals).unwrap().count(), 2);
+}
+
+/// The original of a file that is not UTF-8 must be safe before the file is
+/// replaced.
+#[test]
+fn a_file_of_another_encoding_is_not_replaced_when_it_cannot_be_kept() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "一");
+    let sjis = encoding_rs::SHIFT_JIS.encode("猫が鳴く").0.into_owned();
+    fs::write(p.text_path(&a), &sjis).unwrap();
+    let read = p.body_file(&a).read().unwrap();
+    let originals = p.root().join(".ruqoku/originals");
+    fs::write(&originals, "in the way").unwrap();
+    p.save_text(&a, read.doc, vec![]);
+    assert!(p.queue().flush(Duration::from_millis(500)).is_err());
+    assert_eq!(fs::read(p.text_path(&a)).unwrap(), sjis);
+    fs::remove_file(&originals).unwrap();
+    flush(&p);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "猫が鳴く\n");
+    assert_eq!(fs::read(originals.join("A.txt")).unwrap(), sjis);
+}
+
+/// A body in another encoding is read-only until the writer has it rewritten,
+/// so no command may do that on the way.
 #[test]
 fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     let (_dir, mut p) = new_project(Template::Blank);

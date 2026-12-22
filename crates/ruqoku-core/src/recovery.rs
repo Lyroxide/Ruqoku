@@ -17,6 +17,7 @@ use std::thread::ThreadId;
 use std::time::SystemTime;
 
 use crate::fsx;
+use crate::import;
 use crate::project::{ItemId, MANIFEST, TextKind, recovery_paths};
 use crate::save_queue::SaveQueue;
 
@@ -164,8 +165,7 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
         let on_disk = fs::read(&doc).unwrap_or_default();
         let newer = modified(&file) > modified(&doc);
         if newer && text != on_disk {
-            let (text, on_disk) =
-                (String::from_utf8_lossy(&text).into_owned(), String::from_utf8_lossy(&on_disk).into_owned());
+            let (text, on_disk) = (String::from_utf8_lossy(&text).into_owned(), import::decode(&on_disk).0);
             out.push(RecoveredText { id, kind, file, text, on_disk });
         } else {
             let _ = fsx::remove_durable(&file);
