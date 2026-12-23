@@ -3,6 +3,8 @@ use gpui_kit::{Bounds, Pixels, Point, point, px};
 use ruqoku_core::project::WritingMode;
 use ruqoku_text::Style;
 
+use crate::glyphs::Place;
+
 #[derive(Clone)]
 pub(super) struct Geom {
     pub mode: WritingMode,
@@ -46,5 +48,17 @@ impl Geom {
             WritingMode::Horizontal => (p.x.as_f32() - self.origin_inline, p.y.as_f32() - self.origin_block + scroll),
             WritingMode::Vertical => (p.y.as_f32() - self.origin_inline, self.origin_block - p.x.as_f32() + scroll),
         }
+    }
+}
+
+/// The view's geometry as it stands scrolled.
+pub(super) struct Scrolled<'a> {
+    pub geom: &'a Geom,
+    pub scroll: f32,
+}
+
+impl Place for Scrolled<'_> {
+    fn point(&self, inline: f32, block: f32) -> Point<Pixels> {
+        self.geom.point(inline, block, self.scroll)
     }
 }

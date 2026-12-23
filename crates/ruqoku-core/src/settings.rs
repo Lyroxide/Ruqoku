@@ -13,6 +13,7 @@ use crate::i18n::Lang;
 use crate::project::WritingMode;
 use crate::project::backup::BackupSettings;
 use crate::text::Strictness;
+use crate::theme::{Color, Colors, OwnTheme, Theme};
 use crate::warnings::Checks;
 
 pub mod paths {
@@ -76,53 +77,14 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// An accent chosen over the theme's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Palette {
-    White,
-    Paper,
-    Sepia,
-    Dark,
-    Black,
-}
-
-impl Palette {
-    pub const ALL: [Palette; 5] = [Palette::White, Palette::Paper, Palette::Sepia, Palette::Dark, Palette::Black];
-    pub fn key(self) -> &'static str {
-        match self {
-            Palette::White => "palette.white",
-            Palette::Paper => "palette.paper",
-            Palette::Sepia => "palette.sepia",
-            Palette::Dark => "palette.dark",
-            Palette::Black => "palette.black",
-        }
-    }
-    /// (background, ink, secondary ink) as 0xRRGGBB. Both inks read at
-    /// 4.5:1 or more on the background.
-    pub fn colors(self) -> (u32, u32, u32) {
-        match self {
-            Palette::White => (0xFFFFFF, 0x1A1A1A, 0x6B6B6B),
-            Palette::Paper => (0xFAF7F0, 0x2A2622, 0x776F66),
-            Palette::Sepia => (0xEADBC0, 0x3B2F22, 0x6E5D48),
-            Palette::Dark => (0x272420, 0xE0DACE, 0xA39B8E),
-            Palette::Black => (0x000000, 0xC8C8C8, 0x7A7A7A),
-        }
-    }
-    pub fn is_dark(self) -> bool {
-        matches!(self, Palette::Dark | Palette::Black)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accent {
     Blue,
     Indigo,
     Purple,
     Pink,
-    /// 朱, the default: a vermilion that sits with the paper's warm greys
-    /// as a seal's ink does, where a blue stands apart from them.
-    #[default]
     Red,
     Orange,
     Green,
@@ -164,6 +126,64 @@ impl Accent {
             Accent::Teal => "accent.teal",
         }
     }
+}
+
+/// The typeface of the interface's Japanese.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceFont {
+    #[default]
+    BizUdGothic,
+    NotoSansJp,
+}
+
+impl InterfaceFont {
+    pub const ALL: [InterfaceFont; 2] = [InterfaceFont::BizUdGothic, InterfaceFont::NotoSansJp];
+
+    /// The name it is sold under, which is the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            InterfaceFont::BizUdGothic => "BIZ UDゴシック",
+            InterfaceFont::NotoSansJp => "Noto Sans JP",
+        }
+    }
+}
+
+/// The notes written in the margin over the line they belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeadNotes {
+    pub synopsis: bool,
+    pub revisions: bool,
+    pub foreshadowing: bool,
+    /// Links, and the pictures set beside a passage.
+    pub links: bool,
+    /// A lower margin, with six characters to a line.
+    pub low: bool,
+    /// A round mark for each line that has notes, in place of the notes.
+    /// `None`: only where the window has no room to write them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marks_only: Option<bool>,
+}
+
+impl Default for HeadNotes {
+    fn default() -> Self {
+        HeadNotes { synopsis: true, revisions: true, foreshadowing: true, links: true, low: false, marks_only: None }
+    }
+}
+
+/// How tall the band under the text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BandHeight {
+    #[default]
+    Full,
+    Low,
+    Slim,
+}
+
+impl BandHeight {
+    pub const ALL: [BandHeight; 3] = [BandHeight::Full, BandHeight::Low, BandHeight::Slim];
 }
 
 /// Horizontal-in-vertical.
@@ -240,6 +260,10 @@ pub enum GridDirection {
     RightToLeft,
 }
 
+/// Half the space between two lines holds the ruby and some air, so a ruled
+/// line can run exactly between them.
+pub const DEFAULT_LINE_SPACING: f32 = 2.2;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeAppearance {
@@ -258,7 +282,7 @@ impl ModeAppearance {
             WritingMode::Vertical => ModeAppearance {
                 font: FamilyId::default(),
                 size: 20.0,
-                line_spacing: 1.8,
+                line_spacing: DEFAULT_LINE_SPACING,
                 letter_spacing: 0.0,
                 fit: true,
                 line_length: 40,
@@ -266,7 +290,7 @@ impl ModeAppearance {
             WritingMode::Horizontal => ModeAppearance {
                 font: FamilyId::default(),
                 size: 18.0,
-                line_spacing: 2.0,
+                line_spacing: DEFAULT_LINE_SPACING,
                 letter_spacing: 0.0,
                 fit: true,
                 line_length: 40,
@@ -277,7 +301,7 @@ impl ModeAppearance {
         ModeAppearance {
             font: self.font.clone(),
             size: finite_or(self.size, 18.0).clamp(10.0, 48.0),
-            line_spacing: finite_or(self.line_spacing, 1.8).clamp(1.5, 3.0),
+            line_spacing: finite_or(self.line_spacing, DEFAULT_LINE_SPACING).clamp(1.5, 3.0),
             letter_spacing: finite_or(self.letter_spacing, 0.0).clamp(0.0, 0.2),
             fit: self.fit,
             line_length: self.line_length.clamp(10, 80),
@@ -397,12 +421,32 @@ pub struct AppSettings {
     /// Share the open manuscript's progress with the local Discord client.
     pub discord_presence: bool,
     pub discord_project_title: bool,
-    pub accent: Accent,
+    /// `None`: the theme's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<Accent>,
+    /// Whether the light side or the dark side is shown.
     pub theme: ThemeChoice,
+    /// The id of the theme whose light side is worn.
+    pub theme_light: String,
+    /// The id of the theme whose dark side is worn. `None`: the same one's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_dark: Option<String>,
+    /// The dark side lies on a page of plain black.
+    pub theme_black: bool,
+    /// The themes the writer made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_themes: Vec<OwnTheme>,
+    pub interface_font: InterfaceFont,
     pub vertical: ModeAppearance,
     pub horizontal: ModeAppearance,
-    pub palette_light: Palette,
-    pub palette_dark: Palette,
+    /// Draw a line between every two lines of text.
+    pub ruled_lines: bool,
+    pub head_notes: HeadNotes,
+    /// `None`: as tall as the window has room for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_height: Option<BandHeight>,
+    /// Show the folders on the spine as icons rather than by name.
+    pub spine_icons: bool,
     pub caret_blink: bool,
     pub caret_width: f32,
     pub highlight_current_line: bool,
@@ -415,6 +459,9 @@ pub struct AppSettings {
     pub show_fullwidth_spaces: bool,
     /// Underline the names of the project's name pages in the prose.
     pub underline_names: bool,
+    /// Underline a name wherever it stands, not only where a document first
+    /// uses it.
+    pub underline_every_name: bool,
     pub strictness: Strictness,
     pub hanging: bool,
     pub tcy: Tcy,
@@ -458,12 +505,19 @@ impl Default for AppSettings {
             reopen_last: true,
             discord_presence: false,
             discord_project_title: false,
-            accent: Accent::Red,
+            accent: None,
             theme: ThemeChoice::System,
+            theme_light: Theme::default().id().to_owned(),
+            theme_dark: None,
+            theme_black: false,
+            own_themes: Vec::new(),
+            interface_font: InterfaceFont::default(),
             vertical: ModeAppearance::default_for(WritingMode::Vertical),
             horizontal: ModeAppearance::default_for(WritingMode::Horizontal),
-            palette_light: Palette::Paper,
-            palette_dark: Palette::Dark,
+            ruled_lines: true,
+            head_notes: HeadNotes::default(),
+            band_height: None,
+            spine_icons: false,
             caret_blink: true,
             caret_width: 2.0,
             highlight_current_line: false,
@@ -472,6 +526,7 @@ impl Default for AppSettings {
             show_invisibles: false,
             show_fullwidth_spaces: false,
             underline_names: true,
+            underline_every_name: false,
             strictness: Strictness::Strict,
             hanging: true,
             tcy: Tcy::TwoDigits,
@@ -519,8 +574,8 @@ impl AppSettings {
     pub fn load_from(path: &Path) -> (AppSettings, Option<SettingsError>) {
         match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str::<AppSettings>(&s) {
-                Ok(v) => (v.sanitized(), None),
-                Err(e) => (AppSettings::readable_part(&s).sanitized(), Some(e.into())),
+                Ok(v) => (v.from_before_themes(&s).sanitized(), None),
+                Err(e) => (AppSettings::readable_part(&s).from_before_themes(&s).sanitized(), Some(e.into())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), None),
             Err(e) => (AppSettings::default(), Some(e.into())),
@@ -546,6 +601,27 @@ impl AppSettings {
         kept.try_into().unwrap_or_default()
     }
 
+    /// Settings saved before there were themes hold every value, chosen or
+    /// not. What is still at the default of that time follows the new one, and
+    /// black paper becomes a black page. `palette_light`, which only those
+    /// files have, tells them from later ones.
+    fn from_before_themes(mut self, s: &str) -> Self {
+        let Ok(table) = toml::from_str::<toml::Table>(s) else { return self };
+        let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
+        if named("palette_light").is_none() {
+            return self;
+        }
+        self.accent = self.accent.filter(|a| *a != Accent::Red);
+        self.theme_black = named("palette_dark") == Some("black");
+        for (mode, was) in [(WritingMode::Vertical, 1.8), (WritingMode::Horizontal, 2.0)] {
+            let spacing = &mut self.appearance_mut(mode).line_spacing;
+            if (*spacing - was).abs() < 0.01 {
+                *spacing = DEFAULT_LINE_SPACING;
+            }
+        }
+        self
+    }
+
     pub fn to_toml(&self) -> Result<String, SettingsError> {
         Ok(toml::to_string_pretty(self)?)
     }
@@ -566,9 +642,33 @@ impl AppSettings {
         for backup in self.backups.values_mut() {
             backup.keep = backup.keep.clamp(1, BackupSettings::MAX_KEEP);
         }
+        self.own_themes = std::mem::take(&mut self.own_themes).into_iter().map(OwnTheme::clamped).collect();
         self.day_start_hour = self.day_start_hour.clamp(DAY_START_HOUR.0, DAY_START_HOUR.1);
         self.reading_speed = self.reading_speed.clamp(READING_SPEED.0, READING_SPEED.1);
         self
+    }
+
+    /// The theme worn on one side. One that is gone leaves the default, and a
+    /// dark side nobody chose follows the light one.
+    pub fn theme_of(&self, dark: bool) -> Theme {
+        let find = |id: &str| Theme::find(id, &self.own_themes);
+        let chosen = self.theme_dark.as_deref().filter(|_| dark).and_then(find);
+        chosen.or_else(|| find(&self.theme_light)).unwrap_or_default()
+    }
+
+    /// Wears a theme on one side.
+    pub fn wear(&mut self, id: &str, dark: bool) {
+        if dark {
+            self.theme_dark = Some(id.to_owned());
+        } else {
+            self.theme_light = id.to_owned();
+        }
+    }
+
+    /// The colours of one side, as they are drawn.
+    pub fn colors(&self, dark: bool) -> Colors {
+        let accent = self.accent.map(|a| Color::hex(a.rgb()));
+        Colors::new(&self.theme_of(dark), dark, self.theme_black, accent)
     }
 
     pub fn appearance(&self, mode: WritingMode) -> &ModeAppearance {
@@ -602,25 +702,41 @@ impl AppSettings {
 mod tests {
     use super::*;
 
-    /// Both inks of every editor palette meet WCAG AA for text.
     #[test]
-    fn palette_inks_read_at_aa_contrast() {
-        let luminance = |c: u32| {
-            let lin = |v: u32| {
-                let v = v as f64 / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * lin(c >> 16 & 0xFF) + 0.7152 * lin(c >> 8 & 0xFF) + 0.0722 * lin(c & 0xFF)
-        };
-        let contrast = |a: u32, b: u32| {
-            let (x, y) = (luminance(a), luminance(b));
-            (x.max(y) + 0.05) / (x.min(y) + 0.05)
-        };
-        for p in Palette::ALL {
-            let (bg, ink, secondary) = p.colors();
-            assert!(contrast(ink, bg) >= 4.5, "{p:?} ink");
-            assert!(contrast(secondary, bg) >= 4.5, "{p:?} secondary ink: {:.2}", contrast(secondary, bg));
-        }
+    fn a_dark_side_follows_the_light_one_until_it_is_chosen() {
+        let mut s = AppSettings::default();
+        assert_eq!((s.theme_of(false).id(), s.theme_of(true).id()), ("wara", "wara"));
+        s.wear("matsuba", false);
+        assert_eq!(s.theme_of(true).id(), "matsuba");
+        s.wear("kon", true);
+        s.wear("sakura", false);
+        assert_eq!((s.theme_of(false).id(), s.theme_of(true).id()), ("sakura", "kon"));
+        s.own_themes.push(OwnTheme::draft("own1".into()));
+        s.wear("own1", true);
+        assert_eq!(s.theme_of(true).name(), "菖蒲");
+        s.own_themes.clear();
+        assert_eq!(s.theme_of(true).id(), "sakura", "a theme that is gone leaves the light one");
+        s.theme_light = "gone".into();
+        assert_eq!(s.theme_of(false).id(), "wara");
+        assert_eq!(s.colors(true).page.to_hex(), 0x241E19);
+        s.theme_black = true;
+        assert_eq!(s.colors(true).page.to_hex(), 0);
+    }
+
+    #[test]
+    fn settings_from_before_themes_take_the_new_defaults_they_never_chose() {
+        let d = tempfile::TempDir::new().unwrap();
+        let p = d.path().join("settings.toml");
+        let old = "accent = \"red\"\npalette_light = \"paper\"\npalette_dark = \"black\"\n\
+                   [vertical]\nline_spacing = 1.8\n[horizontal]\nline_spacing = 1.6\n";
+        std::fs::write(&p, old).unwrap();
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_none());
+        assert_eq!((s.accent, s.theme_black), (None, true));
+        assert_eq!((s.vertical.line_spacing, s.horizontal.line_spacing), (DEFAULT_LINE_SPACING, 1.6));
+        let chosen = AppSettings { accent: Some(Accent::Red), ..AppSettings::default() };
+        chosen.save_to(&p).unwrap();
+        assert_eq!(AppSettings::load_from(&p).0.accent, Some(Accent::Red), "a red chosen since stays");
     }
 
     #[test]
@@ -642,6 +758,15 @@ mod tests {
         s2.show_invisibles = true;
         s2.show_fullwidth_spaces = true;
         s2.underline_names = false;
+        s2.accent = Some(Accent::Teal);
+        s2.own_themes = vec![OwnTheme { bold: true, ..OwnTheme::draft("own1".into()) }, OwnTheme::draft("own2".into())];
+        s2.wear("own1", true);
+        s2.interface_font = InterfaceFont::NotoSansJp;
+        s2.head_notes = HeadNotes { synopsis: false, marks_only: Some(true), ..HeadNotes::default() };
+        s2.band_height = Some(BandHeight::Slim);
+        s2.ruled_lines = false;
+        s2.spine_icons = true;
+        s2.underline_every_name = true;
         s2.tree_label = TreeLabel::Tint;
         s2.tree_badge = TreeBadge::Chars;
         s2.continuous_titles = false;

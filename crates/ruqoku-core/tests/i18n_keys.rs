@@ -42,7 +42,7 @@ fn every_catalogue_key_is_named() {
 fn the_scan_sees_keys_however_they_are_named() {
     let found = scan();
     assert!(found.len() > 200, "{} keys found", found.len());
-    for k in ["save.failed", "palette.dark", "template.chapter1", "cmd.split_right"] {
+    for k in ["save.failed", "theme.kon", "template.chapter1", "cmd.split_right"] {
         assert!(found.contains_key(k), "{k}");
     }
     for k in ["project.toml", "comments.toml", "workspace.json"] {

@@ -604,7 +604,7 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
 /// only, and its fallbacks take that weight from it, so a heading names the
 /// interface's Japanese face, which has a bold of its own.
 pub fn strong<E: Styled>(e: E) -> E {
-    e.font_family(crate::app::UI_CJK).font_weight(FontWeight::BOLD)
+    e.font_family("Noto Sans JP").font_weight(FontWeight::BOLD)
 }
 
 pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Div {
@@ -840,7 +840,7 @@ pub fn title_bar_with(
     let compact = if viewport_w > 0.0 {
         let insets = title_bar_insets(window);
         let mut style = window.text_style();
-        style.font_family = crate::app::UI_CJK.into();
+        style.font_family = ruqoku_editor::Typeface::Gothic.family(cx).into();
         style.font_weight = FontWeight::BOLD;
         let line = window
             .text_system()

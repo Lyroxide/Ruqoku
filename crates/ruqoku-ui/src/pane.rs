@@ -3295,6 +3295,7 @@ fn path_insets(width: Pixels, scale: f32) -> (Pixels, Pixels) {
 
 struct PathLabel {
     text: SharedString,
+    family: &'static str,
     left: Pixels,
     width: Pixels,
 }
@@ -3304,7 +3305,7 @@ impl PathLabel {
         // Opening brackets can have more white than the whole inset. Move
         // the text inside the button, never the hit area over its neighbour.
         div()
-            .font_family(crate::app::UI_CJK)
+            .font_family(self.family)
             .w(self.width)
             .min_w_0()
             .overflow_hidden()
@@ -3316,7 +3317,8 @@ impl PathLabel {
 /// button leaves up to a whole character of air after the ellipsis.
 fn path_label(text: SharedString, size: Pixels, room: Pixels, window: &Window, cx: &mut App) -> PathLabel {
     let mut style = window.text_style();
-    style.font_family = crate::app::UI_CJK.into();
+    let family = ruqoku_editor::Typeface::Gothic.family(cx);
+    style.font_family = family.into();
     let system = window.text_system();
     let scale = window.scale_factor();
     let (before, after) = path_insets(PATH_GAP, scale);
@@ -3329,7 +3331,7 @@ fn path_label(text: SharedString, size: Pixels, room: Pixels, window: &Window, c
         let end = text.chars().next_back().map_or(0.0, |ch| bearings(ch).1);
         let left = before - (size * start * scale).floor() / scale;
         let width = left + ((advance - size * end) * scale).ceil() / scale + after;
-        PathLabel { text, left, width }
+        PathLabel { text, family, left, width }
     };
     let label = measure(text);
     if label.width <= room {

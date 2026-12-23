@@ -242,7 +242,6 @@ fn template_inheritance_is_independent_and_creation_is_one_step() {
 #[test]
 fn template_editor_settings_keep_colours_but_omit_project_images() {
     use crate::focus::Backdrop;
-    use crate::settings::Palette;
 
     let (_dir, mut p) = new_project(Template::Blank);
     let dir = tmp();
@@ -253,7 +252,6 @@ fn template_editor_settings_keep_colours_but_omit_project_images() {
         Project::open_unlocked(&path, Lang::En).unwrap().manifest().editor.clone()
     };
     p.update_manifest(|m| {
-        m.editor.palette_dark = Some(Palette::Black);
         m.editor.backdrop = Some(Backdrop::Color(0x126575));
         m.editor.paper_opacity = 70;
     });
@@ -261,7 +259,7 @@ fn template_editor_settings_keep_colours_but_omit_project_images() {
     assert_eq!(from_template(&p, "No settings", false), EditorAppearance::default());
     p.update_manifest(|m| m.editor.backdrop = Some(Backdrop::with_image(None, "sun.png".into())));
     let copy = from_template(&p, "Photo", true);
-    assert_eq!(copy, EditorAppearance { palette_dark: Some(Palette::Black), ..Default::default() });
+    assert_eq!(copy, EditorAppearance::default());
 }
 
 #[test]

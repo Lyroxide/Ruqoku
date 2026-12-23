@@ -279,7 +279,7 @@ impl Inspector {
         if !self.project.read(cx).project().is_document(&item_id) {
             return super::note(lang.t("inspector.no_comments_here"), &c);
         }
-        let dark = cx.global::<EditorConfig>().dark();
+        let colors = *cx.global::<EditorConfig>().colors();
 
         let total = self.comments.list.len();
         let kind = self.comments.kind;
@@ -388,7 +388,7 @@ impl Inspector {
             let foreshadowing = matches!(cm.kind, Kind::Foreshadowing { .. });
             let illustration = matches!(cm.kind, Kind::Illustration(_));
             let edit_label = lang.t(if illustration { "illustration.edit_alt" } else { "inspector.edit_comment" });
-            let ink = note_ink::line(&cm.kind, dark);
+            let ink = crate::theme::hsla(note_ink::of(&cm.kind, &colors).line);
             let body_el = if is_editing
                 && let Some(input) = editing_input.clone()
             {

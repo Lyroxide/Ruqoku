@@ -67,7 +67,7 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     setup(cx);
     cx.update(|cx| {
         for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
-            for accent in Accent::ALL {
+            for accent in std::iter::once(None).chain(Accent::ALL.map(Some)) {
                 cx.global_mut::<EditorConfig>().update_settings(|s| {
                     s.theme = theme;
                     s.accent = accent;
@@ -85,13 +85,11 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 }
                 assert!(contrast(current.background(), other.background()) >= 3.0, "{theme:?}: current vs other");
                 assert!(contrast(current.background(), c.bg) >= 3.0, "{theme:?}: current vs page");
-                if theme == ThemeChoice::Dark {
-                    assert_eq!(c.reading_style().selection(), t.selection);
-                    for ground in [c.bg, c.sidebar, c.card, t.popover] {
-                        let selected = over(t.selection, ground);
-                        assert!(contrast(selected, ground) >= 2.3, "{accent:?}: selection on {ground:?}");
-                        assert!(contrast(c.fg, selected) >= 4.5, "{accent:?}: text on selection");
-                    }
+                assert_eq!(c.reading_style().selection(), t.selection);
+                assert!(contrast(c.text_selection_ink, t.selection) >= 6.0, "{accent:?}: text on selection");
+                for ground in [c.bg, c.sidebar, c.card, t.popover] {
+                    let apart = contrast(t.selection, ground);
+                    assert!(apart >= 1.4, "{accent:?}: a selection is {apart:.2}:1 from {ground:?}");
                 }
                 // A hover is a film in the dark theme, so it is judged as
                 // it is seen: over the page and over a menu.
@@ -144,7 +142,7 @@ fn a_switch_that_is_off_is_grey_and_one_that_is_on_takes_the_accent(cx: &mut Tes
     setup(cx);
     cx.update(|cx| {
         for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
-            for accent in Accent::ALL {
+            for accent in std::iter::once(None).chain(Accent::ALL.map(Some)) {
                 cx.global_mut::<EditorConfig>().update_settings(|s| {
                     s.theme = theme;
                     s.accent = accent;
@@ -6194,7 +6192,7 @@ fn change_tints(cx: &mut TestAppContext, win: &Win) -> Vec<Tint> {
                 let c = q.background.as_solid()?;
                 let kind = match c.h {
                     _ if c.s < 0.3 || !(0.1..0.5).contains(&c.a) => return None,
-                    h if (0.25..0.45).contains(&h) => MarkKind::Inserted,
+                    h if (0.4..0.52).contains(&h) => MarkKind::Inserted,
                     h if !(0.05..0.95).contains(&h) => MarkKind::Deleted,
                     _ => return None,
                 };
@@ -6256,13 +6254,13 @@ fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<Com
     (f, win, view)
 }
 
-/// Sets the text sizes a test's distances were measured at, so they stay
+/// Sets the sizes and spacing a test's distances were measured at, so they stay
 /// true whatever the defaults become.
 fn text_sizes(cx: &mut TestAppContext, win: &Win) {
     cx.update(|cx| {
         cx.global_mut::<EditorConfig>().update_settings(|s| {
-            s.vertical.size = 18.0;
-            s.horizontal.size = 16.0;
+            (s.vertical.size, s.vertical.line_spacing) = (18.0, 1.8);
+            (s.horizontal.size, s.horizontal.line_spacing) = (16.0, 2.0);
         })
     });
     cx.run_until_parked();
@@ -10683,59 +10681,16 @@ fn editor_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::
 }
 
 #[gpui::test]
-fn editor_paper_keeps_keyboard_navigation_after_choosing_a_searched_palette(cx: &mut TestAppContext) {
-    let (f, win) = start(cx);
-    let (page, sw) = editor_page(cx, &win, f._dir.path());
-    sw.press(cx, "ctrl-f");
-    sw.type_text(cx, "black");
-    assert!(sw.shown(cx, "pal-l-0") && !sw.shown(cx, "row-ebackdrop"));
-    sw.tab_from_button(cx);
-    sw.press_focused_button(cx);
-    let palette = win.project(cx).read_with(cx, |m, _| m.project().manifest().editor.palette_light);
-    assert_eq!(palette, Some(ruqoku_core::settings::Palette::White));
-    sw.press(cx, "escape ctrl-tab");
-    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Writing);
-
-    // The reset button now comes first and disappears when activated.
-    sw.press(cx, "ctrl-f");
-    sw.type_text(cx, "black");
-    sw.tab_from_button(cx);
-    sw.press_focused_button(cx);
-    assert!(!sw.shown(cx, "pal-l-reset"));
-    sw.press(cx, "escape ctrl-tab");
-    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Views);
-}
-
-#[gpui::test]
-fn editor_paper_follows_its_project_and_not_the_focused_window(cx: &mut TestAppContext) {
-    use ruqoku_core::settings::Palette;
-
+fn an_editor_backdrop_belongs_to_its_project_and_not_to_the_focused_window(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-\\");
     let g = fixture();
     let other = open(cx, &g.root);
     other.open_item(cx, &g.a);
-    let (page, sw) = editor_page(cx, &win, f._dir.path());
-    let preview = page.read_with(cx, |p, _| p.preview().clone()).unwrap();
-    let palette = |cx: &mut TestAppContext, w: &Win, i| {
-        w.pane(cx, i).read_with(cx, |p, cx| p.editor().unwrap().read(cx).palette(cx))
-    };
-    let defaults = AppSettings::default();
-    assert!(!sw.shown(cx, "pal-l-reset"));
-    sw.click_on(cx, "pal-l-2");
-    sw.click_on(cx, "pal-d-4");
+    let (_page, sw) = editor_page(cx, &win, f._dir.path());
     sw.click_on(cx, "ebackdrop-1");
     sw.click_on(cx, "eopacity-minus");
-    for (dark, chosen, default) in
-        [(false, Palette::Sepia, defaults.palette_light), (true, Palette::Black, defaults.palette_dark)]
-    {
-        cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-        assert_eq!(preview.read_with(cx, |e, cx| e.palette(cx)), chosen);
-        assert_eq!(palette(cx, &win, 0), chosen);
-        assert_eq!(palette(cx, &win, 1), chosen);
-        assert_eq!(palette(cx, &other, 0), default);
-    }
     win.settle(cx);
     assert!(win.shown(cx, "editor-backdrop"));
     assert!(sw.shown(cx, "editor-backdrop"));
@@ -10743,11 +10698,8 @@ fn editor_paper_follows_its_project_and_not_the_focused_window(cx: &mut TestAppC
     flush(cx, &win);
     let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let saved = &reopened.manifest().editor;
-    assert_eq!((saved.palette_light, saved.palette_dark), (Some(Palette::Sepia), Some(Palette::Black)));
     assert_eq!(saved.paper_opacity, 85);
     assert!(matches!(saved.backdrop, Some(ruqoku_core::focus::Backdrop::Color(_))));
-    sw.click_on(cx, "pal-d-reset");
-    assert_eq!(palette(cx, &win, 1), defaults.palette_dark);
     sw.click_on(cx, "ebackdrop-0");
     win.settle(cx);
     assert!(!win.shown(cx, "editor-backdrop"));

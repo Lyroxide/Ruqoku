@@ -8,6 +8,7 @@ use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
+use ruqoku_core::theme::Colors;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
 /// A rotated glyph as an alpha-mask SVG, with its view box in font units.
@@ -33,6 +34,8 @@ pub struct EditorConfig {
     lang: Lang,
     engine: Arc<Engine>,
     dark: bool,
+    /// Of the light side of the theme worn and of its dark side.
+    colors: [Colors; 2],
 }
 
 impl Global for EditorConfig {}
@@ -41,6 +44,7 @@ impl EditorConfig {
     pub fn new(settings: AppSettings, registry: Arc<FontRegistry>) -> Self {
         EditorConfig {
             lang: settings.effective_lang(),
+            colors: [settings.colors(false), settings.colors(true)],
             settings,
             engine: Arc::new(Engine::new(registry)),
             dark: false,
@@ -60,6 +64,7 @@ impl EditorConfig {
         f(&mut self.settings);
         self.settings = std::mem::take(&mut self.settings).sanitized();
         self.lang = self.settings.effective_lang();
+        self.colors = [self.settings.colors(false), self.settings.colors(true)];
     }
 
     pub fn lang(&self) -> Lang {
@@ -83,6 +88,15 @@ impl EditorConfig {
 
     pub fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
+    }
+
+    /// The colours everything is drawn in.
+    pub fn colors(&self) -> &Colors {
+        self.colors_of(self.dark)
+    }
+
+    pub fn colors_of(&self, dark: bool) -> &Colors {
+        &self.colors[usize::from(dark)]
     }
 }
 

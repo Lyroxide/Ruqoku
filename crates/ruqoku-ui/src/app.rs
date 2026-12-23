@@ -20,8 +20,8 @@ use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
-use ruqoku_editor::{EditorConfig, Translate};
-use ruqoku_text::FontRegistry;
+use ruqoku_editor::{EditorConfig, Translate, Typeface};
+use ruqoku_text::{FaceId, FontRegistry};
 
 use crate::actions::*;
 use crate::fonts_ui;
@@ -831,28 +831,19 @@ impl Render for RuqokuApp {
     }
 }
 
-/// The bundled face the interface draws Japanese text with, under its
-/// own family name, so kanji keep Japanese forms whatever the system's locale.
-pub const UI_CJK: &str = "Noto Sans JP";
-
-fn interface_cjk_family() -> Option<&'static ruqoku_text::fonts::BundledFamily> {
-    ruqoku_text::fonts::BUNDLED.iter().find(|f| f.name == UI_CJK)
-}
-
 #[derive(Default)]
-struct InterfaceBearings(HashMap<char, (f32, f32)>);
+struct InterfaceBearings(HashMap<(FaceId, char), (f32, f32)>);
 
 impl gpui_kit::Global for InterfaceBearings {}
 
-/// Blank space to the left and right of the ink, in ems of regular UI_CJK.
-/// Reading an outline is costly; the bundled face never changes.
+/// Blank space to the left and right of the ink, in ems of the interface's
+/// gothic. Reading an outline is costly; a bundled face never changes.
 pub(crate) fn interface_bearings(ch: char, cx: &mut App) -> Option<(f32, f32)> {
-    if let Some(&pair) = cx.try_global::<InterfaceBearings>().and_then(|cache| cache.0.get(&ch)) {
+    let id = *Typeface::Gothic.chain(cx).first()?;
+    if let Some(&pair) = cx.try_global::<InterfaceBearings>().and_then(|cache| cache.0.get(&(id, ch))) {
         return Some(pair);
     }
-    let family = ruqoku_core::font::FamilyId::Bundled(interface_cjk_family()?.id.into());
-    let fonts = &EditorConfig::global(cx).engine().fonts;
-    let face = fonts.face(fonts.load(&family, 400).ok()?);
+    let face = EditorConfig::global(cx).engine().fonts.face(id);
     let glyph = face.font.charmap().map_unicode(ch)?;
     let metrics = face.font.glyph_metrics().scaled_f32(1.0);
     let ink = metrics.extents(glyph)?;
@@ -860,24 +851,18 @@ pub(crate) fn interface_bearings(ch: char, cx: &mut App) -> Option<(f32, f32)> {
         return None;
     }
     let pair = (ink.x_bearing, metrics.h_advance(glyph) - ink.x_bearing - ink.width);
-    cx.default_global::<InterfaceBearings>().0.insert(ch, pair);
+    cx.default_global::<InterfaceBearings>().0.insert((id, ch), pair);
     Some(pair)
 }
 
 /// The interface's font: the theme's family as GPUI Kit has resolved it,
-/// falling back to [`UI_CJK`]. The virtual `.SystemUIFont` fails to load on
-/// Linux and GPUI then substitutes a font of its own without our fallbacks,
-/// so Japanese would be drawn a pixel or two low by whatever CJK face the
-/// system offers. Set it on every root the window draws, the prompt's too,
-/// which lies outside the app's view.
+/// falling back to the gothic chosen for Japanese. The virtual `.SystemUIFont`
+/// fails to load on Linux and GPUI then substitutes a font of its own without
+/// our fallbacks, so Japanese would be drawn a pixel or two low by whatever CJK
+/// face the system offers. Set it on every root the window draws, the prompt's
+/// too, which lies outside the app's view.
 pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
-    gpui_kit::Font {
-        family: gpui_kit::component::ActiveTheme::theme(cx).font_family.clone(),
-        features: gpui_kit::FontFeatures::default(),
-        fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(vec![UI_CJK.to_string()])),
-        weight: gpui_kit::FontWeight::NORMAL,
-        style: gpui_kit::FontStyle::Normal,
-    }
+    Typeface::Gothic.font(cx)
 }
 
 /// Gives every window root — and the overlays GPUI Kit mounts beside the app,
@@ -907,13 +892,19 @@ impl gpui_kit::base::RootPlugin for InterfaceFont {
     }
 }
 
-/// Gives the framework the bundled Noto Sans JP files as they are, under
-/// their own family name; the editor registers the same files under private
+/// The bundled families the interface sets text in, under their own names.
+const INTERFACE_FAMILIES: [&str; 5] = ["biz-udgothic", "noto-sans-jp", "noto-serif-jp", "zen-old-mincho", "klee-one"];
+
+/// Gives the framework the files of [`Typeface`]'s faces as they are, under
+/// their own family names; the editor registers the same files under private
 /// names of its own.
-fn register_interface_cjk(cx: &mut App) {
+fn register_interface_faces(cx: &mut App) {
     let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
-    let Some(family) = interface_cjk_family() else { return };
-    let paths: Vec<PathBuf> = family.files.iter().map(|(_, file)| dir.join(family.id).join(file)).collect();
+    let paths: Vec<PathBuf> = ruqoku_text::fonts::BUNDLED
+        .iter()
+        .filter(|family| INTERFACE_FAMILIES.contains(&family.id))
+        .flat_map(|family| family.files.iter().map(|(_, file)| dir.join(family.id).join(file)))
+        .collect();
     let data: Vec<std::borrow::Cow<'static, [u8]>> = std::thread::scope(|s| {
         let handles: Vec<_> = paths
             .into_iter()
@@ -931,7 +922,7 @@ fn register_interface_cjk(cx: &mut App) {
         handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     });
     if let Err(e) = cx.text_system().add_fonts(data) {
-        tracing::error!(error = %e, "the interface's Japanese face was not registered");
+        tracing::error!(error = %e, "the interface's Japanese faces were not registered");
     }
     #[cfg(target_os = "linux")]
     {
@@ -1179,7 +1170,7 @@ pub fn run(projects: impl IntoIterator<Item = PathBuf>) {
             async {}
         })
         .detach();
-        register_interface_cjk(cx);
+        register_interface_faces(cx);
         #[cfg(target_os = "linux")]
         theme::ask_system(cx);
         theme::apply(None, cx);

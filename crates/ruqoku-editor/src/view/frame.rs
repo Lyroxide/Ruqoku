@@ -16,11 +16,13 @@ use ruqoku_core::warnings;
 use ruqoku_text::layout::{GlyphKind, Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
-use super::element::{Draw, Frame, GlyphCtx, InvisibleDraw, InvisibleKind, InvisibleMark, emit_glyphs};
-use super::geom::Geom;
+use super::element::{Frame, InvisibleDraw, InvisibleKind, InvisibleMark};
+use super::geom::{Geom, Scrolled};
 use super::rows::{Estimate, RowRef};
 use super::{By, DocPos, EditorEvent, EditorView};
+use crate::colors::hsla;
 use crate::config::{self, EditorConfig};
+use crate::glyphs::{Draw, GlyphCtx, emit_glyphs};
 use crate::ime::Composition;
 use crate::look::Look;
 use crate::note_ink;
@@ -363,21 +365,19 @@ impl EditorView {
         let engine = cfg.engine().clone();
         let (style, margin, pad) = self.compute_style(cfg, bounds);
         let settings = cfg.settings();
-        let palette = self.palette(cx);
         let caret_width = settings.caret_width;
         let highlight_line = settings.highlight_current_line;
         let (show_invisibles, show_fullwidth_spaces) = (settings.show_invisibles, settings.show_fullwidth_spaces);
         let underline_names = settings.underline_names;
-        let to_hsla = |c: u32| -> Hsla { rgb(c).into() };
         let look = self.look.clone();
-        let (bg, ink_c, secondary_c, dim_c, dark) = match &look {
-            Some(l) => (None, l.ink, l.secondary(), l.dimmed(), l.is_dark()),
-            None => {
-                let (bg, ink, secondary) = palette.colors();
-                (Some(to_hsla(bg)), to_hsla(ink), to_hsla(secondary), to_hsla(ink), palette.is_dark())
-            }
+        let dark = look.as_ref().map_or(cfg.dark(), |l| l.is_dark());
+        let colors = *cfg.colors_of(dark);
+        let (bg, ink_c, secondary_c, dim_c) = match &look {
+            Some(l) => (None, l.ink, l.secondary(), l.dimmed()),
+            None => (Some(hsla(colors.page)), hsla(colors.ink), hsla(colors.ink3), hsla(colors.ink)),
         };
-        let accent = look.as_ref().and_then(|l| l.frame_trim).unwrap_or_else(|| settings.accent.rgb());
+        let accent =
+            look.as_ref().and_then(|l| l.frame_trim).map_or_else(|| hsla(colors.accent), |trim| rgb(trim).into());
         let multi = self.sources.len() > 1;
         let show_title = if multi { settings.continuous_titles } else { settings.show_title };
         let boundary_line = multi && settings.continuous_boundary == BoundaryStyle::Line;
@@ -530,24 +530,16 @@ impl EditorView {
         let mut f = Frame {
             bg: paper,
             ink: ink_c,
-            selection: if dark {
-                crate::colors::dark_selection(to_hsla(accent), ink_c)
-            } else {
-                to_hsla(accent).opacity(0.22)
-            },
-            warning: if dark { rgb(0xE0A040).into() } else { rgb(0xC07020).into() },
-            inserted: rgb(if dark { 0x3FB950 } else { 0x1A7F37 }).into(),
-            deleted: rgb(if dark { 0xF85149 } else { 0xCF222E }).into(),
+            selection: hsla(colors.pick),
+            warning: hsla(colors.warning),
+            inserted: hsla(colors.link.line),
+            deleted: hsla(colors.danger),
             draws: Vec::new(),
             quads: Vec::new(),
             invisibles: Vec::new(),
             names: Vec::new(),
             links: Vec::new(),
-            name_ink: {
-                let mut h: Hsla = rgb(if dark { 0x86A8D4 } else { 0x4F79A8 }).into();
-                h.a = 0.9;
-                h
-            },
+            name_ink: hsla(colors.name),
             lines: Vec::new(),
             caret: None,
             vertical: self.mode == WritingMode::Vertical,
@@ -577,7 +569,7 @@ impl EditorView {
         }
         let fonts = Rc::clone(&self.fonts_cache.1);
         let scroll = self.scroll;
-        let ctx = GlyphCtx { geom: &g, cull, fonts: &fonts, scroll };
+        let ctx = GlyphCtx { place: Scrolled { geom: &g, scroll }, cull, fonts: &fonts };
         let pitch = g.style.pitch;
         let vis = self.visible_rows(viewport);
         if look.as_ref().is_some_and(|l| l.ruled) {
@@ -616,10 +608,11 @@ impl EditorView {
             paras.extend((0..end).filter(|&k| comments[k].end.para >= lo));
         }
         let mut link_spans: Vec<Range<usize>> = Vec::new();
-        let active = crate::colors::find_colors(dark, true);
-        let other = crate::colors::find_colors(dark, false);
+        let active = crate::colors::find_colors(&colors, true);
+        let other = crate::colors::find_colors(&colors, false);
         let mut active_quads = Vec::new();
         let mut matches = Vec::new();
+        let pick_ink = hsla(colors.pick_ink);
         let normal_ink = |glyph: &PGlyph, color| match glyph.kind {
             GlyphKind::Tofu(_) => secondary_c,
             GlyphKind::Emoji(_) => ink_c,
@@ -642,7 +635,7 @@ impl EditorView {
                     }
                     if let Some(l) = self.layout_row(row, &g, &engine, cx) {
                         let color = if lit.is_some() { dim_c } else { ink_c };
-                        emit_glyphs(&mut f, &l, pb + g.band_before(src), |g| normal_ink(g, color), &ctx, cx);
+                        emit_glyphs(&mut f.draws, &l, pb + g.band_before(src), |g| normal_ink(g, color), &ctx, cx);
                     }
                     continue;
                 }
@@ -684,28 +677,11 @@ impl EditorView {
                     if (c.done() == Some(true) && !is_active) || !c.touches_para(i) {
                         continue;
                     }
-                    let wash = note_ink::wash(&c.kind, dark).map(|mut w| {
-                        w.a = if is_active {
-                            if dark { 0.30 } else { 0.32 }
-                        } else if dark {
-                            0.16
-                        } else {
-                            0.17
-                        };
-                        w
-                    });
                     let link = c.target().is_some();
                     let broken = link && self.broken_links.contains(&c.id);
-                    let mut underline = note_ink::line(&c.kind, dark);
-                    underline.a = if broken {
-                        0.6
-                    } else if is_active {
-                        0.95
-                    } else if link {
-                        0.85
-                    } else {
-                        0.72
-                    };
+                    let ink = note_ink::of(&c.kind, &colors);
+                    let wash = hsla(if is_active { ink.active } else { ink.fill });
+                    let underline = hsla(if broken { ink.line.film(0.6) } else { ink.line });
                     let thickness = match (link, is_active) {
                         (true, true) => 2.4,
                         (true, false) => 1.8,
@@ -730,9 +706,7 @@ impl EditorView {
                         if a < b_off {
                             for (line, i0, i1) in l.range_rects(a..b_off) {
                                 let b0 = pb + line as f32 * pitch;
-                                if let Some(wash) = wash {
-                                    f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), wash));
-                                }
+                                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), wash));
                                 let (_, e1) = l.line_em(line);
                                 let ul = pb + e1 + 2.0;
                                 f.lines.push(super::element::Stroke {
@@ -803,6 +777,13 @@ impl EditorView {
                     k += 1;
                 }
             }
+            let picked = (!selected_base && self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src))
+                .then(|| self.range_in(src, cx))
+                .filter(|r| i >= r.start.para && i <= r.end.para)
+                .map(|r| {
+                    let end = if i == r.end.para { r.end.off } else { self.rows.row(row).para.text.len() };
+                    (if i == r.start.para { r.start.off } else { 0 }..end, i < r.end.para || src < self.sel.end().src)
+                });
             let caret_para = (src, i) == (h.src, h.pos.para);
             let ink_of = |glyph: &PGlyph| {
                 if let Some(cell) = matches.get(glyph.cluster as usize) {
@@ -816,6 +797,11 @@ impl EditorView {
                     }
                 }
                 let cluster = l.clusters.get(glyph.cluster as usize);
+                if let Some((r, _)) = &picked
+                    && cluster.is_some_and(|c| r.contains(&(c.start as usize)))
+                {
+                    return normal_ink(glyph, pick_ink);
+                }
                 let lit = match &lit {
                     None => true,
                     Some(_) if !caret_para => false,
@@ -825,19 +811,14 @@ impl EditorView {
                 };
                 normal_ink(glyph, if lit { ink_c } else { dim_c })
             };
-            emit_glyphs(&mut f, &l, pb, ink_of, &ctx, cx);
-            if !selected_base && self.composing.is_none() && !self.sel.is_empty() && self.sel.touches(src) {
-                let r = self.range_in(src, cx);
-                if i >= r.start.para && i <= r.end.para {
-                    let a = if i == r.start.para { r.start.off } else { 0 };
-                    let b = if i == r.end.para { r.end.off } else { self.rows.row(row).para.text.len() };
-                    for (line, i0, i1) in l.range_rects(a..b) {
-                        let b0 = pb + line as f32 * pitch;
-                        f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), f.selection));
-                    }
-                    if i < r.end.para || src < self.sel.end().src {
-                        f.quads.push((break_rect(pitch), f.selection));
-                    }
+            emit_glyphs(&mut f.draws, &l, pb, ink_of, &ctx, cx);
+            if let Some((r, goes_on)) = picked {
+                for (line, i0, i1) in l.range_rects(r) {
+                    let b0 = pb + line as f32 * pitch;
+                    f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), f.selection));
+                }
+                if goes_on {
+                    f.quads.push((break_rect(pitch), f.selection));
                 }
             }
             if let Some(c) = comp {
@@ -890,7 +871,7 @@ impl EditorView {
                 Some((b, i0, i1)) => g.rect(i0, i1, pb + b - w / 2.0, pb + b + w / 2.0, scroll),
                 None => g.rect(c.inline - w / 2.0, c.inline + w / 2.0, pb + c.block0, pb + c.block1, scroll),
             };
-            f.caret = Some((r, to_hsla(accent)));
+            f.caret = Some((r, accent));
         }
         f
     }

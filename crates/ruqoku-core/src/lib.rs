@@ -48,6 +48,7 @@ pub mod settings;
 pub mod system;
 pub mod targets;
 pub mod text;
+pub mod theme;
 pub mod timestamp;
 pub mod updates;
 pub mod util;

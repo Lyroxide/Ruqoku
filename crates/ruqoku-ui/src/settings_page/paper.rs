@@ -1,4 +1,4 @@
-//! The ordinary editor's project colours and backdrop. The image controls
+//! The picture or colour behind the ordinary editor's page in a project. The image controls
 //! also edit a Focus Mode preset, but never both at once.
 
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -151,57 +151,12 @@ impl SettingsPage {
         }
     }
 
-    pub(super) fn paper_group(&self, c: &Chrome, s: &AppSettings, def: &AppSettings, cx: &mut Context<Self>) -> Group {
+    pub(super) fn paper_group(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<Group> {
         let lang = cx.lang();
-        let palettes: Vec<_> = Palette::ALL.iter().map(|p| (*p, lang.t(p.key()))).collect();
-        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else {
-            return Group::titled(
-                "settings.palette",
-                vec![
-                    Self::choice_row(
-                        c,
-                        "settings.palette_light",
-                        "pal-l",
-                        palettes.clone(),
-                        s.palette_light,
-                        def.palette_light,
-                        cx,
-                        |s, p| s.palette_light = p,
-                    ),
-                    Self::choice_row(
-                        c,
-                        "settings.palette_dark",
-                        "pal-d",
-                        palettes,
-                        s.palette_dark,
-                        def.palette_dark,
-                        cx,
-                        |s, p| s.palette_dark = p,
-                    ),
-                ],
-            );
-        };
+        let project = self.project.as_ref().and_then(|p| p.upgrade())?;
         let paper = project.read(cx).paper.clone();
         let appearance = paper.read(cx).appearance.clone();
         let mut rows = Vec::new();
-        for (key, id, dark, current) in [
-            ("settings.palette_light", "pal-l", false, appearance.palette_light),
-            ("settings.palette_dark", "pal-d", true, appearance.palette_dark),
-        ] {
-            let mut terms = terms_of(&[key, "settings.palette"]);
-            terms.extend(palettes.iter().map(|(_, label)| label.clone()));
-            let write = move |this: &mut Self, v, cx: &mut Context<Self>| {
-                this.edit_paper(cx, |paper| if dark { paper.palette_dark = v } else { paper.palette_light = v });
-            };
-            let control = Self::choice(id, palettes.clone(), appearance.palette(s, dark), cx, move |this, v, cx| {
-                write(this, Some(v), cx)
-            });
-            let element =
-                Self::row_with_reset(c, id, lang.t(key), control, current.is_some(), cx, move |this, _, cx| {
-                    write(this, None, cx)
-                });
-            rows.push(Entry { terms, element });
-        }
         rows.push(self.editor_backdrop_entry(c, &paper, cx));
         if let Some(bg) = &appearance.backdrop {
             let opacity = appearance.paper_opacity;
@@ -219,7 +174,7 @@ impl SettingsPage {
             rows.push(Entry { terms: terms_of(&["settings.paper_opacity"]), element });
             rows.extend(Self::image_entries(c, bg, None, false, cx));
         }
-        Group::titled("settings.project_paper", rows)
+        Some(Group::titled("settings.project_paper", rows))
     }
 
     fn set_editor_backdrop(&mut self, backdrop: Option<Backdrop>, cx: &mut Context<Self>) {

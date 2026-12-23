@@ -159,11 +159,16 @@ repair.operation_rolled_back: {en: "An operation interrupted by a crash was undo
 repair.operation_unreadable: {en: "A record of an interrupted operation could not be read and was set aside", ja: "中断した操作の記録を読めなかったため、別に保管しました"}
 
 # Appearance
-palette.white: {en: "White", ja: "白"}
-palette.paper: {en: "Paper", ja: "紙"}
-palette.sepia: {en: "Sepia", ja: "セピア"}
-palette.dark: {en: "Dark", ja: "ダーク"}
-palette.black: {en: "Black", ja: "黒"}
+theme.wara: {en: "Straw", ja: "藁"}
+theme.usuzumi: {en: "Thin ink", ja: "薄墨"}
+theme.matsuba: {en: "Pine needle", ja: "松葉"}
+theme.asagi: {en: "Pale indigo", ja: "浅葱"}
+theme.sakura: {en: "Grey cherry", ja: "桜鼠"}
+theme.kinari: {en: "Unbleached", ja: "生成り"}
+theme.kon: {en: "Navy", ja: "紺"}
+theme.yamabuki: {en: "Kerria", ja: "山吹"}
+theme.eink: {en: "E-paper", ja: "電子ペーパー"}
+accent.theme: {en: "The theme's own", ja: "配色の色"}
 accent.blue: {en: "Blue", ja: "青"}
 accent.indigo: {en: "Indigo", ja: "藍"}
 accent.purple: {en: "Purple", ja: "紫"}
@@ -622,12 +627,9 @@ settings.line_length: {en: "Line length", ja: "1行の文字数"}
 settings.chars_n: {en: "{n} chars", ja: "{n}字"}
 settings.chars_n.one: {en: "{n} char", ja: "{n}字"}
 settings.fit: {en: "Shorten lines to fit the window", ja: "ウィンドウに合わせて行を短くする"}
-settings.palette: {en: "Editor palette", ja: "エディタの配色"}
-settings.project_paper: {en: "Editor palette and backdrop (this project)", ja: "エディタの配色と背景（このプロジェクト）"}
+settings.project_paper: {en: "Editor backdrop (this project)", ja: "エディタの背景（このプロジェクト）"}
 settings.no_backdrop: {en: "None", ja: "なし"}
 settings.paper_opacity: {en: "Paper opacity", ja: "用紙の不透明度"}
-settings.palette_light: {en: "With the light theme", ja: "ライトテーマ時"}
-settings.palette_dark: {en: "With the dark theme", ja: "ダークテーマ時"}
 settings.caret: {en: "Caret and display", ja: "カーソルと表示"}
 settings.caret_blink: {en: "Caret blink", ja: "カーソルの点滅"}
 settings.caret_width: {en: "Caret width", ja: "カーソルの太さ"}

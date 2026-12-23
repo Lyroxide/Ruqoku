@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, HoverListenerMode,
-    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*, rgb,
+    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*,
 };
 
 use ruqoku_core::assists;
@@ -36,7 +36,6 @@ use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
-use ruqoku_core::settings::Palette;
 use ruqoku_core::text;
 use ruqoku_text::{Affinity, FaceId};
 use ruqoku_text::layout::ParagraphLayout;
@@ -646,17 +645,6 @@ impl EditorView {
         self
     }
 
-    /// The ordinary editor's palette. Focus mode supplies its own ink and paper.
-    pub fn palette(&self, cx: &App) -> Palette {
-        let cfg = cx.global::<EditorConfig>();
-        let app = cfg.settings();
-        match &self.paper {
-            Some(paper) => paper.read(cx).appearance.palette(app, cfg.dark()),
-            None if cfg.dark() => app.palette_dark,
-            None => app.palette_light,
-        }
-    }
-
     fn regular_paper<'a>(&self, cx: &'a App) -> Option<&'a EditorPaper> {
         if self.look.is_some() {
             return None;
@@ -812,7 +800,7 @@ impl Render for EditorView {
                 ctx.add(context::COMPOSING);
             }
         }
-        let (bg, _, _) = self.palette(cx).colors();
+        let bg = crate::colors::hsla(cx.global::<EditorConfig>().colors().page);
         let backdrop = self.regular_paper(cx).and_then(|paper| {
             let backdrop = paper.visible_backdrop()?;
             let image = paper.image.clone();
@@ -828,7 +816,7 @@ impl Render for EditorView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .when(self.look.is_none(), |d| d.bg(rgb(bg)))
+            .when(self.look.is_none(), |d| d.bg(bg))
             .children(backdrop)
             .cursor(if vertical { CursorStyle::IBeamCursorForVerticalLayout } else { CursorStyle::IBeam })
             .on_action(cx.listener(Self::prev_char_a))

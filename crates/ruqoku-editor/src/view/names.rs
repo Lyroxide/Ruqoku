@@ -7,9 +7,10 @@ use ruqoku_core::names::{Name, NameIndex, NameMatch};
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_text::layout::ParagraphLayout;
 
-use super::element::{Frame, GlyphCtx};
-use super::geom::Geom;
+use super::element::Frame;
+use super::geom::{Geom, Scrolled};
 use super::{DocPos, EditorView};
+use crate::glyphs::GlyphCtx;
 
 /// A name a frame underlines, once for each line it runs over.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,12 +151,12 @@ pub(super) fn emit_names(
     para: usize,
     l: &ParagraphLayout,
     pb: f32,
-    c: &GlyphCtx,
+    c: &GlyphCtx<Scrolled>,
 ) {
     if found.is_empty() || l.lines.is_empty() || l.clusters.is_empty() {
         return;
     }
-    let (g, scroll) = (c.geom, c.scroll);
+    let (g, scroll) = (c.place.geom, c.place.scroll);
     let (_, cb0) = g.unmap(c.cull.origin, scroll);
     let (_, cb1) = g.unmap(point(c.cull.right(), c.cull.bottom()), scroll);
     let (cull_min, cull_max) = (cb0.min(cb1), cb0.max(cb1));

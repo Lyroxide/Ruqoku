@@ -10,7 +10,7 @@ use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, Hsla, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Toggled, WeakEntity, Window, div, point, prelude::*, px, rgb,
 };
@@ -24,10 +24,11 @@ use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
     Accent, AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, ModeAppearance,
-    Palette, READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
+    READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
+use ruqoku_core::theme::Colors;
 use ruqoku_core::timestamp;
 use ruqoku_editor::{EditorConfig, EditorView, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
@@ -1339,9 +1340,13 @@ impl SettingsPage {
             (ThemeChoice::Light, lang.t("theme.light")),
             (ThemeChoice::Dark, lang.t("theme.dark")),
         ];
+        let theme_accent = s.theme_of(cx.global::<EditorConfig>().dark());
+        let theme_accent = Colors::new(&theme_accent, c.dark, s.theme_black, None).accent;
+        let own = (None, lang.t("accent.theme"), crate::theme::hsla(theme_accent));
+        let choices =
+            std::iter::once(own).chain(Accent::ALL.map(|a| (Some(a), lang.t(a.key()), Hsla::from(rgb(a.rgb())))));
         let mut accents = div().id("accents").role(Role::RadioGroup).flex().items_center().gap_1();
-        for (i, a) in Accent::ALL.iter().enumerate() {
-            let a = *a;
+        for (i, (a, name, fill)) in choices.enumerate() {
             let sel = s.accent == a;
             // The chosen colour wears a ring a little way out from it, so
             // the ring reads against every swatch, dark or light.
@@ -1349,7 +1354,7 @@ impl SettingsPage {
                 div()
                     .id(SharedString::from(format!("accent-{i}")))
                     .role(Role::RadioButton)
-                    .aria_label(lang.t(a.key()))
+                    .aria_label(name)
                     .aria_toggled(if sel { Toggled::True } else { Toggled::False })
                     .size(px(32.0))
                     .p(px(2.0))
@@ -1358,7 +1363,7 @@ impl SettingsPage {
                     .border_color(if sel { c.fg } else { gpui_kit::transparent_black() })
                     .when(!sel, |d| d.hover(|d| d.border_color(c.field_edge)))
                     .cursor_pointer()
-                    .child(div().size(px(24.0)).rounded_full().bg(rgb(a.rgb())))
+                    .child(div().size(px(24.0)).rounded_full().bg(fill))
                     .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.accent = a))),
             );
         }
@@ -1555,7 +1560,7 @@ impl SettingsPage {
                 s.appearance_mut(mode).fit = v
             }),
         ];
-        let palette = self.paper_group(c, &s, &def, cx);
+        let paper = self.paper_group(c, cx);
         let caret = vec![
             Self::toggle_row(c, "settings.caret_blink", "blink", s.caret_blink, def.caret_blink, cx, |s, v| {
                 s.caret_blink = v
@@ -1619,14 +1624,15 @@ impl SettingsPage {
                 |s, v| s.underline_names = v,
             ),
         ];
-        vec![
-            Group::untitled(shown),
-            palette,
+        let mut groups = vec![Group::untitled(shown)];
+        groups.extend(paper);
+        groups.extend([
             Group::titled("settings.font", font),
             Group::titled("settings.size_and_spacing", main),
             Group::titled("settings.caret", caret),
             Group::titled("settings.imported_fonts", self.imported_fonts(c, cx)),
-        ]
+        ]);
+        groups
     }
 
     fn writing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {

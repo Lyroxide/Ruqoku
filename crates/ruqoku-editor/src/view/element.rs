@@ -1,19 +1,12 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use gpui_kit::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, FontId, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, LayoutId, PathBuilder, Pixels, Point, SharedString, Style as GStyle,
-    TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
+    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, LayoutId, PathBuilder, Pixels, Point, Style as GStyle, Window, fill, outline, point, px,
+    relative,
 };
 
-use ruqoku_text::GlyphKind;
-use ruqoku_text::layout::{PGlyph, ParagraphLayout};
-
 use super::EditorView;
-use super::geom::Geom;
 use super::names::NameMark;
-use crate::config::{self, EditorConfig};
+use crate::glyphs::{self, Draw};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvisibleKind {
@@ -33,14 +26,6 @@ pub(super) struct InvisibleDraw {
     pub mark: InvisibleMark,
     pub color: Hsla,
     pub polylines: Vec<Vec<Point<Pixels>>>,
-}
-
-pub(super) enum Draw {
-    /// `font: None`: the face is not loaded for painting yet, so it is placed but not painted.
-    Glyph { origin: Point<Pixels>, font: Option<FontId>, glyph: u32, size: f32, color: Hsla },
-    Svg { bounds: Bounds<Pixels>, key: SharedString, data: Arc<[u8]>, color: Hsla },
-    EmojiText { bounds: Bounds<Pixels>, size: f32, text: SharedString, color: Hsla },
-    Tofu { bounds: Bounds<Pixels>, ch: char, color: Hsla },
 }
 
 pub(super) struct Stroke {
@@ -72,77 +57,6 @@ pub(super) struct Frame {
     /// the two edges the text scrolls through; 0 for none.
     pub edge_fade: f32,
     pub pending_layout: bool,
-}
-
-pub(super) struct GlyphCtx<'a> {
-    pub geom: &'a Geom,
-    pub cull: Bounds<Pixels>,
-    pub fonts: &'a HashMap<ruqoku_text::FaceId, FontId>,
-    pub scroll: f32,
-}
-
-pub(super) fn emit_glyphs(
-    f: &mut Frame,
-    l: &ParagraphLayout,
-    pb: f32,
-    color: impl Fn(&PGlyph) -> Hsla,
-    c: &GlyphCtx,
-    cx: &mut App,
-) {
-    let (geom, scroll) = (c.geom, c.scroll);
-    for g in &l.glyphs {
-        match &g.kind {
-            GlyphKind::Upright => {
-                let o = geom.point(g.inline, pb + g.block, scroll);
-                if !c.cull.contains(&o) {
-                    continue;
-                }
-                let font = c.fonts.get(&g.face).copied();
-                f.draws.push(Draw::Glyph { origin: o, font, glyph: g.glyph, size: g.size, color: color(g) });
-            }
-            GlyphKind::Sideways => {
-                let o = geom.point(g.inline, pb + g.block, scroll);
-                if !c.cull.contains(&o) {
-                    continue;
-                }
-                let color = color(g);
-                if let Some(rg) = config::rotated_glyph(cx, g.face, g.glyph) {
-                    let face = cx.global::<EditorConfig>().engine().fonts.face(g.face);
-                    let s = g.size / face.upem;
-                    let b = geom.rect(
-                        g.inline + rg.x_min * s,
-                        g.inline + rg.x_max * s,
-                        pb + g.block - rg.y_max * s,
-                        pb + g.block - rg.y_min * s,
-                        scroll,
-                    );
-                    f.draws.push(Draw::Svg { bounds: b, key: rg.key.clone(), data: rg.svg.clone(), color });
-                }
-            }
-            GlyphKind::Emoji(cluster) => {
-                let b = geom.rect(g.inline, g.inline + g.size, pb + g.block, pb + g.block + g.size, scroll);
-                if !c.cull.intersects(&b) {
-                    continue;
-                }
-                f.draws.push(Draw::EmojiText {
-                    bounds: b,
-                    size: g.size,
-                    text: SharedString::from(cluster.to_string()),
-                    color: color(g),
-                });
-            }
-            GlyphKind::Tofu(ch) => {
-                let b = geom.rect(
-                    g.inline + g.size * 0.08,
-                    g.inline + g.size * 0.92,
-                    pb + g.block + g.size * 0.08,
-                    pb + g.block + g.size * 0.92,
-                    scroll,
-                );
-                f.draws.push(Draw::Tofu { bounds: b, ch: *ch, color: color(g) });
-            }
-        }
-    }
 }
 
 pub(super) struct EditorElement {
@@ -242,57 +156,7 @@ impl Element for EditorElement {
             for inv in &f.invisibles {
                 paint_invisible(window, inv);
             }
-            for d in &f.draws {
-                match d {
-                    Draw::Glyph { origin, font: Some(font), glyph, size, color } => {
-                        let _ = window.paint_glyph(*origin, *font, gpui_kit::GlyphId(*glyph), px(*size), *color);
-                    }
-                    Draw::Glyph { font: None, .. } => {}
-                    Draw::Svg { bounds, key, data, color } => {
-                        let _ = window.paint_svg(
-                            *bounds,
-                            key.clone(),
-                            Some(data),
-                            gpui_kit::TransformationMatrix::unit(),
-                            *color,
-                            cx,
-                        );
-                    }
-                    Draw::EmojiText { bounds, size, text, color } => {
-                        let run = TextRun {
-                            len: text.len(),
-                            font: font(config::emoji_family()),
-                            color: *color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(text.clone(), px(*size * 0.85), &[run], None);
-                        let w = line.width;
-                        let origin = point(bounds.left() + (bounds.size.width - w) / 2.0, bounds.top());
-                        let _ = line.paint(origin, bounds.size.height, TextAlign::Left, None, window, cx);
-                    }
-                    Draw::Tofu { bounds, ch, color } => {
-                        window.paint_quad(outline(*bounds, *color, gpui_kit::BorderStyle::Solid));
-                        let hex = SharedString::from(format!("{:04X}", *ch as u32));
-                        let fs = (bounds.size.width.as_f32() / 3.2).max(5.0);
-                        let run = TextRun {
-                            len: hex.len(),
-                            font: font(".SystemUIFont"),
-                            color: *color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(hex, px(fs), &[run], None);
-                        let origin = point(
-                            bounds.left() + (bounds.size.width - line.width) / 2.0,
-                            bounds.top() + (bounds.size.height - px(fs * 1.2)) / 2.0,
-                        );
-                        let _ = line.paint(origin, px(fs * 1.2), TextAlign::Left, None, window, cx);
-                    }
-                }
-            }
+            glyphs::paint(&f.draws, window, cx);
             for m in &self.view.read(cx).painted_names {
                 paint_name(window, m.bounds, f.name_ink, f.vertical);
             }

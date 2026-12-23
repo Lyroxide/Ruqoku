@@ -5,7 +5,9 @@ use ruqoku_core::doc::Paragraph;
 use ruqoku_text::layout::{ParagraphLayout, RubyBox};
 
 use super::EditorView;
-use super::element::{Frame, GlyphCtx, Stroke};
+use super::element::{Frame, Stroke};
+use super::geom::Scrolled;
+use crate::glyphs::GlyphCtx;
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -32,8 +34,16 @@ impl EditorView {
 }
 
 impl Changes {
-    pub(super) fn paint(&self, f: &mut Frame, para: usize, p: &Paragraph, l: &ParagraphLayout, pb: f32, c: &GlyphCtx) {
-        let (g, scroll, pitch) = (c.geom, c.scroll, c.geom.style.pitch);
+    pub(super) fn paint(
+        &self,
+        f: &mut Frame,
+        para: usize,
+        p: &Paragraph,
+        l: &ParagraphLayout,
+        pb: f32,
+        c: &GlyphCtx<Scrolled>,
+    ) {
+        let (g, scroll, pitch) = (c.place.geom, c.place.scroll, c.place.geom.style.pitch);
         let first = self.marks.partition_point(|m| m.para < para);
         for m in self.marks[first..].iter().take_while(|m| m.para == para) {
             let Some(covered) = covered(&m.extent, p, l, g.style.line_length) else { continue };

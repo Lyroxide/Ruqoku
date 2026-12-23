@@ -89,7 +89,7 @@ impl SettingsPage {
     pub(super) fn preview_entry(&self, c: &Chrome) -> Entry {
         let height = if self.mode == WritingMode::Vertical { PREVIEW_VERTICAL } else { PREVIEW_HORIZONTAL };
         Entry {
-            terms: terms_of(&["settings.preview", "settings.palette", "focus.backdrop"]),
+            terms: terms_of(&["settings.preview", "settings.theme", "focus.backdrop"]),
             element: div()
                 .px_4()
                 .pt_1()

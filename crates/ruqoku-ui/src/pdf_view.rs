@@ -773,8 +773,7 @@ impl PdfView {
             .when(!highlights.is_empty(), |d| {
                 let accent = chrome(cx).accent;
                 // One edge stays visible whichever paper the PDF uses.
-                let edge = ruqoku_editor::colors::find_colors(false, true).fill;
-                let gold = ruqoku_editor::colors::find_colors(true, true).fill;
+                let (edge, gold): (Hsla, Hsla) = (rgb(0x793500).into(), rgb(0xF7C948).into());
                 d.child(
                     canvas(
                         |_, _, _| {},

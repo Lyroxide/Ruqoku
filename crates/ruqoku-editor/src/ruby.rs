@@ -1,13 +1,14 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, Subscription,
-    Window, anchored, deferred, div, prelude::*, px, rgb,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
 use ruqoku_core::edit::RubyTarget;
 use ruqoku_core::export;
 
 use crate::actions::{CancelPopover, NextNoteKind};
+use crate::colors::hsla;
 use crate::config::{EditorConfig, Translate};
 use crate::keymap::context;
 use crate::scale::TypeScale;
@@ -92,13 +93,7 @@ impl RubyPopover {
 impl Render for RubyPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ruby = self.input.read(cx).value().trim().to_string();
-        let cfg = cx.global::<EditorConfig>();
-        let dark = cfg.dark();
-        let (bg, fg, border, muted, warn) = if dark {
-            (0x2A2A2E, 0xE8E8EA, 0x46464C, 0xA0A0A8, 0xE0A040)
-        } else {
-            (0xFFFFFF, 0x1E1E22, 0xD0D0D6, 0x6A6A72, 0xA05A10)
-        };
+        let colors = *cx.global::<EditorConfig>().colors();
         let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.base, &ruby) };
         let mut panel = div()
             .key_context(context::RUBY_POPOVER)
@@ -110,13 +105,13 @@ impl Render for RubyPopover {
             .gap_2()
             .flex()
             .flex_col()
-            .bg(rgb(bg))
-            .text_color(rgb(fg))
+            .bg(hsla(colors.raised))
+            .text_color(hsla(colors.ink))
             .border_1()
-            .border_color(rgb(border))
+            .border_color(hsla(colors.line))
             .rounded_md()
             .shadow_lg()
-            .child(div().ui_small().text_color(rgb(muted)).child(cx.t("ruby.title")))
+            .child(div().ui_small().text_color(hsla(colors.ink2)).child(cx.t("ruby.title")))
             .child(
                 div()
                     .flex()
@@ -132,12 +127,12 @@ impl Render for RubyPopover {
             panel = panel.child(
                 div()
                     .ui_small()
-                    .text_color(rgb(warn))
+                    .text_color(hsla(colors.warning))
                     .child(cx.t_args("ruby.advisory", &[("sites", &names.join("、"))])),
             );
         }
         if self.target.existing.is_some() {
-            panel = panel.child(div().ui_small().text_color(rgb(muted)).child(cx.t("ruby.remove")));
+            panel = panel.child(div().ui_small().text_color(hsla(colors.ink2)).child(cx.t("ruby.remove")));
         }
         deferred(anchored().position(self.anchor).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(1)
     }

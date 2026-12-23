@@ -10,7 +10,7 @@ use crate::export::ExportOptions;
 use crate::focus::Backdrop;
 use crate::i18n::Lang;
 use crate::names::RubyRule;
-use crate::settings::{AppSettings, AssistSettings, Palette};
+use crate::settings::AssistSettings;
 use crate::targets::{ProjectTargets, SessionTarget, WeekdaySet};
 use crate::timestamp::{self, Timestamp};
 use crate::util;
@@ -75,11 +75,9 @@ pub struct Keyword {
 }
 
 /// A project's regular editor, independent of the application's Focus
-/// presets. A missing palette follows the application for that theme.
+/// presets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorAppearance {
-    pub palette_light: Option<Palette>,
-    pub palette_dark: Option<Palette>,
     pub backdrop: Option<Backdrop>,
     /// Only applied when a backdrop is present.
     pub paper_opacity: u8,
@@ -87,19 +85,11 @@ pub struct EditorAppearance {
 
 impl Default for EditorAppearance {
     fn default() -> Self {
-        Self { palette_light: None, palette_dark: None, backdrop: None, paper_opacity: 90 }
+        Self { backdrop: None, paper_opacity: 90 }
     }
 }
 
 impl EditorAppearance {
-    pub fn palette(&self, app: &AppSettings, dark: bool) -> Palette {
-        if dark {
-            self.palette_dark.unwrap_or(app.palette_dark)
-        } else {
-            self.palette_light.unwrap_or(app.palette_light)
-        }
-    }
-
     fn read(t: &dyn toml_edit::TableLike) -> Self {
         let percent =
             |key: &str, default| t.get(key).and_then(TItem::as_integer).map_or(default, |n| n.clamp(0, 100) as u8);
@@ -122,8 +112,6 @@ impl EditorAppearance {
             })
         };
         Self {
-            palette_light: named(t.get("palette_light")),
-            palette_dark: named(t.get("palette_dark")),
             paper_opacity: percent("paper_opacity", Self::default().paper_opacity),
             backdrop,
         }
@@ -131,13 +119,6 @@ impl EditorAppearance {
 
     fn write(&self, d: &mut DocumentMut) {
         let mut t = d.get("editor").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
-        for (key, palette) in [("palette_light", self.palette_light), ("palette_dark", self.palette_dark)] {
-            if let Some(palette) = palette {
-                t[key] = value(util::name_of(&palette));
-            } else if named::<Palette>(t.get(key)).is_some() {
-                t.remove(key);
-            }
-        }
         for key in
             ["backdrop_color", "backdrop_image", "fit", "position_x", "position_y", "darken", "blur", "paper_opacity"]
         {
@@ -808,16 +789,12 @@ mod tests {
     use crate::settings::TabInserts;
 
     #[test]
-    fn the_regular_editor_inherits_each_palette_until_overridden_and_keeps_only_the_current_backdrop() {
+    fn the_regular_editor_keeps_only_the_current_backdrop() {
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
-        let app = AppSettings { palette_light: Palette::White, palette_dark: Palette::Black, ..Default::default() };
         let base = m.to_toml();
         assert!(!base.contains("[editor]"));
         m = Manifest::from_toml(&base, Lang::Ja).unwrap();
-        assert_eq!(m.editor.palette(&app, false), Palette::White);
-        assert_eq!(m.editor.palette(&app, true), Palette::Black);
-        m.editor.palette_light = Some(Palette::Sepia);
         m.editor.backdrop = Some(Backdrop::Image {
             file: "sky.png".to_owned(),
             fit: crate::focus::Fit::Contain,
@@ -828,11 +805,7 @@ mod tests {
         m.editor.paper_opacity = 65;
         let mut back = Manifest::from_toml(&m.to_toml(), Lang::Ja).unwrap();
         assert_eq!(back.editor, m.editor);
-        assert_eq!(back.editor.palette(&app, false), Palette::Sepia);
-        assert_eq!(back.editor.palette(&app, true), Palette::Black);
         back.editor.backdrop = Some(Backdrop::Color(0x057afd));
-        back.editor.palette_light = None;
-        back.editor.palette_dark = Some(Palette::Dark);
         let text = back.to_toml();
         assert!(!text.contains("sky.png") && !text.contains("position_x"));
         let mut again = Manifest::from_toml(&text, Lang::Ja).unwrap();
@@ -851,17 +824,14 @@ mod tests {
             trash = "t"
             [editor]
             future_key = true
-            palette_light = "future"
             backdrop_image = "../other.png"
             backdrop_color = "#abcdef0"
             paper_opacity = -1
         "##;
         let m = Manifest::from_toml(text, Lang::En).unwrap();
-        assert_eq!(m.editor.palette_light, None);
         assert_eq!(m.editor.backdrop, None);
         assert_eq!(m.editor.paper_opacity, 0);
         assert!(m.to_toml().contains("future_key = true"));
-        assert!(m.to_toml().contains("palette_light = \"future\""));
     }
 
     #[test]

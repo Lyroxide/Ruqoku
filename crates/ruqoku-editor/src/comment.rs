@@ -2,15 +2,17 @@ use std::ops::Range;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, MouseButton, Pixels, Point, Render,
-    Role, SharedString, Subscription, Toggled, Window, anchored, deferred, div, prelude::*, px, rgb,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Pixels, Point, Render,
+    Role, SharedString, Subscription, Toggled, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use ruqoku_core::comments::Kind;
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n::Lang;
+use ruqoku_core::theme::{Color, Colors};
 
 use crate::actions::{CancelPopover, NextNoteKind};
+use crate::colors::hsla;
 use crate::config::{EditorConfig, Translate};
 use crate::keymap::context;
 use crate::note_ink;
@@ -136,7 +138,7 @@ impl CommentPopover {
         cx.emit(CommentPopoverEvent::Cancel);
     }
 
-    fn kinds(&self, dark: bool, muted: Hsla, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn kinds(&self, colors: &Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut row = div()
             .id("comment-kinds")
             .role(Role::RadioGroup)
@@ -145,7 +147,7 @@ impl CommentPopover {
             .gap_1();
         for kind in KINDS {
             let chosen = kind == self.kind;
-            let ink = note_ink::line(&kind, dark);
+            let ink = note_ink::of(&kind, colors);
             let label = cx.t(label_key(&kind));
             let id = selector(&kind);
             row = row.child(
@@ -161,9 +163,9 @@ impl CommentPopover {
                     .ui_small()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(if chosen { ink } else { gpui_kit::transparent_black() })
-                    .text_color(if chosen { ink } else { muted })
-                    .when(chosen, |d| d.bg(ink.opacity(if dark { 0.18 } else { 0.12 })))
+                    .border_color(hsla(if chosen { ink.line } else { Color::CLEAR }))
+                    .text_color(hsla(if chosen { ink.text } else { colors.ink2 }))
+                    .when(chosen, |d| d.bg(hsla(ink.fill)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -180,11 +182,7 @@ impl CommentPopover {
 
 impl Render for CommentPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cfg = cx.global::<EditorConfig>();
-        let dark = cfg.dark();
-        let (bg, fg, border, muted) =
-            if dark { (0x2A2A2E, 0xE8E8EA, 0x46464C, 0xA0A0A8) } else { (0xFFFFFF, 0x1E1E22, 0xD0D0D6, 0x6A6A72) };
-        let wash = note_ink::wash(&self.kind, dark).unwrap_or_else(|| rgb(border).into());
+        let colors = *cx.global::<EditorConfig>().colors();
         let quote_line = if self.quote.is_empty() {
             None
         } else {
@@ -197,14 +195,14 @@ impl Render for CommentPopover {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .bg(wash.opacity(if dark { 0.22 } else { 0.18 }))
+                    .bg(hsla(note_ink::of(&self.kind, &colors).fill))
                     .ui_small()
-                    .text_color(rgb(fg))
+                    .text_color(hsla(colors.ink))
                     .truncate()
                     .child(formatted),
             )
         };
-        let kinds = self.kinds(dark, rgb(muted).into(), cx);
+        let kinds = self.kinds(&colors, cx);
         let panel = div()
             .id("comment-popover")
             .debug_selector(|| "comment-popover".into())
@@ -220,16 +218,16 @@ impl Render for CommentPopover {
             .gap_2()
             .flex()
             .flex_col()
-            .bg(rgb(bg))
-            .text_color(rgb(fg))
+            .bg(hsla(colors.raised))
+            .text_color(hsla(colors.ink))
             .border_1()
-            .border_color(rgb(border))
+            .border_color(hsla(colors.line))
             .rounded_md()
             .shadow_lg()
             .child(kinds)
             .children(quote_line)
             .child(Input::new(&self.input))
-            .child(div().ui_small().text_color(rgb(muted)).child(cx.t("comment.hint")));
+            .child(div().ui_small().text_color(hsla(colors.ink2)).child(cx.t("comment.hint")));
         let backdrop = div()
             .id("comment-backdrop")
             .absolute()

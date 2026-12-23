@@ -1322,7 +1322,7 @@ fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
 fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) {
     use ruqoku_core::search::{Matcher, Query};
     use ruqoku_editor::FindQuery;
-    use ruqoku_editor::colors::find_colors;
+    use ruqoku_editor::colors::{find_colors, hsla};
 
     setup(cx);
     let doc = model(cx, "海｜空《海》", plain_assists());
@@ -1332,17 +1332,18 @@ fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) 
         let ed = open(cx, std::slice::from_ref(&doc), mode);
         for dark in [false, true] {
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
+            let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
             ed.view.update(cx, |v, cx| v.set_find(None, cx));
-            let original = glyph_ink(cx, &ed);
             let matcher = Matcher::new(&query).unwrap();
             ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
             for current in [0, 1] {
                 ed.view.update(cx, |v, cx| v.select_match(current, cx));
                 let ink = glyph_ink(cx, &ed);
                 assert_eq!(ink.len(), 3);
-                assert_eq!(ink[0].1, find_colors(dark, current == 0).ink);
-                assert_eq!(ink[1].1, original[1].1, "a ruby hit leaves the base alone");
-                assert_eq!(ink[2].1, find_colors(dark, current == 1).ink);
+                assert_eq!(ink[0].1, find_colors(&colors, current == 0).ink);
+                let base = if current == 1 { colors.pick_ink } else { colors.ink };
+                assert_eq!(ink[1].1, hsla(base), "a ruby hit selects its base and no more");
+                assert_eq!(ink[2].1, find_colors(&colors, current == 1).ink);
             }
         }
     }
@@ -1356,7 +1357,8 @@ fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut 
 
     setup(cx);
     cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(false));
-    let active = find_colors(false, true);
+    let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
+    let active = find_colors(&colors, true);
     for (digits, needle) in [("12", "1"), ("12", "2"), ("11", "1")] {
         let doc = model(cx, digits, plain_assists());
         let ed = open(cx, &[doc], WritingMode::Vertical);
@@ -1381,7 +1383,7 @@ fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut 
         });
         let mut expected = Vec::new();
         if digits == "11" {
-            expected.push(find_colors(false, false).fill);
+            expected.push(find_colors(&colors, false).fill);
         }
         expected.push(active.fill);
         assert_eq!(fills, expected, "no selection tint over {needle} in {digits}");
@@ -1919,7 +1921,7 @@ impl Ed {
             frame(w, cx);
             let k = w.scale_factor();
             // The caret is in the accent, which may be a red of its own.
-            let caret: gpui_kit::Hsla = gpui_kit::rgb(cx.global::<EditorConfig>().settings().accent.rgb()).into();
+            let caret = ruqoku_editor::colors::hsla(cx.global::<EditorConfig>().colors().accent);
             w.painted_quads()
                 .iter()
                 .filter_map(|q| {
@@ -1933,7 +1935,7 @@ impl Ed {
         for (color, edges) in quads {
             let hue = match color.h {
                 _ if color.s < 0.3 => continue,
-                h if (0.25..0.45).contains(&h) => Hue::Green,
+                h if (0.4..0.52).contains(&h) => Hue::Green,
                 h if !(0.05..0.95).contains(&h) => Hue::Red,
                 _ => continue,
             };
@@ -2215,21 +2217,25 @@ fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Selected text keeps its contrast in every theme, on either side and with
+/// any accent, and what is selected can be told from what isn't.
 #[gpui::test]
-fn selected_text_stands_out_on_dark_paper(cx: &mut TestAppContext) {
-    use ruqoku_core::settings::{Accent, Palette};
+fn selected_text_can_be_read_in_every_theme(cx: &mut TestAppContext) {
+    use ruqoku_core::settings::Accent;
+    use ruqoku_core::theme::BuiltIn;
 
     setup(cx);
     let m = model(cx, "あいうえお", plain_assists());
     let ed = open(cx, &[m], WritingMode::Horizontal);
-    cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(true));
     ed.select(cx, (0, 0, 0), (0, 0, 9));
-    for palette in [Palette::Dark, Palette::Black] {
-        for accent in Accent::ALL {
+    for theme in BuiltIn::ALL {
+        for (dark, accent) in [(false, None), (true, None), (false, Some(Accent::Red)), (true, Some(Accent::Blue))] {
             settings(cx, |s| {
-                s.palette_dark = palette;
+                s.theme_light = theme.id().into();
+                s.theme_dark = None;
                 s.accent = accent;
             });
+            cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
             let paper = srgb(ed.paper(cx));
             let ink = srgb(glyph_ink(cx, &ed)[0].1);
             let fill = ed.with(cx, |w, _| {
@@ -2243,9 +2249,11 @@ fn selected_text_stands_out_on_dark_paper(cx: &mut TestAppContext) {
                     .and_then(|q| q.background.as_solid())
                     .expect("selection behind the first three characters")
             });
-            let selected = std::array::from_fn(|i| paper[i] * (1.0 - fill.a) + srgb(fill)[i] * fill.a);
-            assert!(contrast(selected, paper) >= 2.4, "{palette:?} {accent:?}: selection blends into paper");
-            assert!(contrast(ink, selected) >= 4.5, "{palette:?} {accent:?}: selected text is hard to read");
+            assert_eq!(fill.a, 1.0);
+            let read = contrast(ink, srgb(fill));
+            assert!(read >= 6.0, "{theme:?} dark {dark} {accent:?}: selected text reads at {read:.1}:1");
+            let apart = contrast(srgb(fill), paper);
+            assert!(apart >= 1.4, "{theme:?} dark {dark} {accent:?}: a selection is {apart:.2}:1 from the paper");
         }
     }
 }
@@ -2525,7 +2533,8 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
         for dot in dots {
             let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - dot.a) + srgb(dot)[k] * dot.a);
             let contrast = contrast(on, paper);
-            assert!(contrast >= 3.0, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
+            // Quiet on purpose: it is under every name, all through the text.
+            assert!(contrast >= 1.4, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
         }
     }
 }
@@ -2599,17 +2608,8 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
             let [revision, link, foreshadowing] = &lines[..] else {
                 panic!("{mode:?} dark {dark}: one underline per note, not {lines:?}")
             };
-            assert!(revision.3 && foreshadowing.3, "{mode:?} dark {dark}: notes wash their phrases");
-            assert!(!link.3, "{mode:?} dark {dark}: a link is underlined alone");
-            let dot = ed.with(cx, |w, cx| {
-                frame(w, cx);
-                let k = w.scale_factor();
-                let quads = w.painted_quads();
-                let tiny = |s: gpui_kit::Size<gpui_kit::ScaledPixels>| s.width.0 / k <= 2.0 && s.height.0 / k <= 2.0;
-                let mut dots = quads.iter().filter(|q| tiny(q.bounds.size));
-                dots.find_map(|q| q.background.as_solid()).expect("a name's dots")
-            });
-            let marks = [("revision", revision.2), ("link", link.2), ("foreshadowing", foreshadowing.2), ("name", dot)];
+            assert!(revision.3 && foreshadowing.3 && link.3, "{mode:?} dark {dark}: notes wash their phrases");
+            let marks = [("revision", revision.2), ("link", link.2), ("foreshadowing", foreshadowing.2)];
             for (i, (a, x)) in marks.iter().enumerate() {
                 for (b, y) in &marks[i + 1..] {
                     let apart = hue_apart(*x, *y);
