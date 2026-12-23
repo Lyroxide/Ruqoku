@@ -38,6 +38,7 @@ use crate::project::{ProjectEvent, ProjectModel, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectorEvent {
@@ -1084,7 +1085,6 @@ impl Inspector {
         let labels: Vec<_> = m.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
         let field = |id: &'static str, name: &String, text: String, mark: AnyElement| {
             widgets::button(id)
-                .small()
                 .ghost()
                 .w_full()
                 .min_w_0()
@@ -1176,7 +1176,6 @@ impl Inspector {
                     .child(
                         widgets::button(SharedString::from(format!("kw-x-{k}")))
                             .ghost()
-                            .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_meta(MetaChange::RemoveKeyword(id.clone()), cx)
                             }))
@@ -1208,8 +1207,7 @@ impl Inspector {
             suggest = suggest.child(
                 widgets::button(SharedString::from(format!("kw-s-{id}")))
                     .ghost()
-                    .small()
-                    .label(name)
+                    .named(name)
                     .on_click(cx.listener(move |this, _, window, cx| this.add_keyword(id.clone(), window, cx))),
             );
         }
@@ -1246,7 +1244,7 @@ impl Inspector {
                     let Some(input) = self.custom_inputs.get(&field.id).map(|r| r.input.clone()) else {
                         continue;
                     };
-                    let elem = Input::new(&input).small().aria_label(field.name.clone()).into_any_element();
+                    let elem = crate::widgets::input(&input).aria_label(field.name.clone()).into_any_element();
                     custom_rows.push(metadata_row(row_id, field.name.clone(), elem, &c).into_any_element());
                 }
                 CustomFieldKind::Date => {
@@ -1265,12 +1263,11 @@ impl Inspector {
                         .items_center()
                         .gap_1()
                         .child(
-                            div().flex_1().min_w_0().child(Input::new(&input).small().aria_label(field.name.clone())),
+                            div().flex_1().min_w_0().child(crate::widgets::input(&input).aria_label(field.name.clone())),
                         )
                         .child(
                             widgets::button(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
                                 .ghost()
-                                .small()
                                 .selected(picker_open)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_date_picker(f_btn.clone(), selected_day, cx);
@@ -1404,7 +1401,7 @@ impl Inspector {
         // no unit.
         let counted = |input: &Entity<InputState>, name: String| {
             let filled = !input.read(cx).value().is_empty();
-            let field = Input::new(input).small().aria_label(name);
+            let field = crate::widgets::input(input).aria_label(name);
             if filled {
                 field.suffix(div().ui_body().text_color(c.muted).child(lang.t("unit.chars_suffix"))).into_any_element()
             } else {
@@ -1466,7 +1463,7 @@ impl Inspector {
             .gap_2()
             .child(rule())
             .child(
-                widgets::strong(div().flex().items_center().gap_2().ui_body())
+                div().flex().items_center().gap_2().ui_body()
                     .child(Icon::new(IconName::Settings2).small().text_color(c.accent_text))
                     .child(lang.t("inspector.metadata")),
             )
@@ -1478,7 +1475,7 @@ impl Inspector {
                     .flex_col()
                     .gap_1()
                     .child(chips)
-                    .child(Input::new(&self.keyword).small().aria_label(lang.t("inspector.keywords")))
+                    .child(crate::widgets::input(&self.keyword).aria_label(lang.t("inspector.keywords")))
                     .child(suggest)
                     .into_any_element(),
             ))
@@ -1618,7 +1615,7 @@ impl Inspector {
                                 .small()
                                 .text_color(c.accent_text),
                             )
-                            .child(widgets::strong(div().min_w_0().ui_body().truncate()).child(title)),
+                            .child(div().min_w_0().ui_body().truncate().child(title)),
                     )
                     .child(div().ui_small().text_color(c.muted).child(when))
                     .child(
@@ -1639,7 +1636,6 @@ impl Inspector {
                                         widgets::button(SharedString::from(format!("snap-c-{}", s.id.as_str())))
                                             .debug_selector(move || format!("snap-compare-{i}"))
                                             .ghost()
-                                            .small()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.compare(Versions::against_current(compared.clone()), cx)
                                             }))
@@ -1648,7 +1644,6 @@ impl Inspector {
                                     .child(
                                         widgets::button(SharedString::from(format!("snap-r-{}", s.id.as_str())))
                                             .ghost()
-                                            .small()
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if let Some(id) = this.one().cloned() {
                                                     this.restore_snapshot(id, r_id.clone(), window, cx)
@@ -1660,7 +1655,6 @@ impl Inspector {
                                         widgets::button(SharedString::from(format!("snap-d-{}", s.id.as_str())))
                                             .debug_selector(move || format!("snap-delete-{i}"))
                                             .ghost()
-                                            .small()
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.delete_snapshot(d_id.clone(), window, cx)
                                             }))
@@ -1686,8 +1680,7 @@ impl Inspector {
             .child(
                 widgets::button("snap-compare")
                     .debug_selector(|| "snap-compare".into())
-                    .small()
-                    .label(lang.t("inspector.compare_two"))
+                    .named(lang.t("inspector.compare_two"))
                     .disabled(self.selected_pair().is_none())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(versions) = this.selected_pair() {
@@ -1715,7 +1708,7 @@ impl Inspector {
                     .primary()
                     .w_full()
                     .icon(Icon::empty().path(crate::app::SNAPSHOT))
-                    .label(lang.t("cmd.take_snapshot"))
+                    .named(lang.t("cmd.take_snapshot"))
                     .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
             )
             .child(div().flex_none().h(px(1.0)).bg(c.border))
@@ -1735,8 +1728,7 @@ impl Inspector {
                         .child(
                             widgets::button("snap-undo-restore")
                                 .ghost()
-                                .small()
-                                .label(lang.t("inspector.undo_restore"))
+                                .named(lang.t("inspector.undo_restore"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.undo_restore(window, cx);
                                 })),
@@ -1830,9 +1822,8 @@ impl Render for Inspector {
             let name = lang.t(t.key());
             let bare = self.narrow && tab != t;
             let button = widgets::button(SharedString::from(id.clone()))
-                .small()
                 .when(bare, |b| b.icon(icon.clone()).accessibility_label(name.clone()))
-                .when(!bare, |b| b.icon(icon.small()).label(name.clone()))
+                .when(!bare, |b| b.icon(icon.small()).named(name.clone()))
                 .role(Role::RadioButton)
                 .toggled(tab == t)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)));
@@ -1868,7 +1859,7 @@ impl Render for Inspector {
             )
             .when(!self.items.is_empty(), |d| {
                 d.child(
-                    widgets::strong(div().px_3().pt_3().pb_1().ui_title().flex().items_center().gap_2())
+                    div().px_3().pt_3().pb_1().ui_title().flex().items_center().gap_2()
                         .child(icon.text_color(c.accent_text))
                         .child(div().min_w_0().truncate().child(heading)),
                 )

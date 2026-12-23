@@ -17,6 +17,7 @@ use crate::scale::{self, TypeScale};
 use crate::settings_page::{AppFiles, SettingsPage};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -255,7 +256,6 @@ impl ShortcutEditor {
                 chip = chip.child(
                     widgets::button(SharedString::from(format!("sc-{i}-del-{j}")))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |this, _, _, cx| this.remove(row, &ks, cx)))
                         .icon_tip(IconName::Close, lang.t("shortcuts.remove")),
                 );
@@ -285,11 +285,11 @@ impl ShortcutEditor {
             .flex()
             .items_center()
             .gap_3()
-            .child(div().flex_1().min_w_0().ui_page().child(lang.t(row.command.label)))
+            .child(div().flex_1().min_w_0().ui_list().child(lang.t(row.command.label)))
             .child(div().w(px(132.0)).flex_none().ui_body().text_color(c.muted).child(lang.t(row.scope.label())))
             .child(div().w(px(200.0)).flex_none().child(keys))
             .child(add)
-            .child(div().w(scale::PAGE_CONTROL).flex_none().when(changed && !locked, |d| {
+            .child(div().w(scale::CONTROL).flex_none().when(changed && !locked, |d| {
                 d.child(
                     widgets::button(SharedString::from(format!("sc-{i}-reset")))
                         .ghost()
@@ -324,14 +324,14 @@ impl ShortcutEditor {
             .child(
                 widgets::button("sc-reassign")
                     .large()
-                    .label(lang.t("shortcuts.reassign"))
+                    .named(lang.t("shortcuts.reassign"))
                     .on_click(cx.listener(|this, _, _, cx| this.reassign(cx))),
             )
             .child(
                 widgets::button("sc-cancel")
                     .ghost()
                     .large()
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .into_any_element()
@@ -381,7 +381,7 @@ impl Render for ShortcutEditor {
             None => widgets::button("sc-by-keys")
                 .outline()
                 .large()
-                .label(lang.t("shortcuts.by_keys"))
+                .named(lang.t("shortcuts.by_keys"))
                 .on_click(cx.listener(|this, _, window, cx| this.record(Recording::Search, window, cx)))
                 .into_any_element(),
         };
@@ -400,7 +400,7 @@ impl Render for ShortcutEditor {
                     widgets::button("sc-reset-all")
                         .ghost()
                         .large()
-                        .label(lang.t("shortcuts.reset_all"))
+                        .named(lang.t("shortcuts.reset_all"))
                         .disabled(locked_now || unchanged)
                         .on_click(cx.listener(|this, _, window, cx| this.reset_all(window, cx))),
                 ),

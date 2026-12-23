@@ -47,6 +47,7 @@ use crate::stats_popover::deadline_note;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 mod about;
 mod backups;
@@ -961,12 +962,12 @@ impl SettingsPage {
     /// A text field at the page's size.
     pub(crate) fn field(state: &Entity<InputState>) -> Input {
         // A large field's text and padding, at the page's field height.
-        Input::new(state).large().h(scale::PAGE_FIELD).py_0()
+        Input::new(state).large().h(scale::CONTROL).py_0()
     }
 
     /// The title over a group's card, in line with the rows' labels.
     pub(crate) fn group_title(text: String) -> Div {
-        widgets::strong(div().ui_page().px_4().pb_2().child(text))
+        div().ui_list().px_4().pb_2().child(text)
     }
 
     /// A card of settings: `rows` on one surface a step off the page,
@@ -995,7 +996,7 @@ impl SettingsPage {
 
     /// A note on a card in place of its rows, as when there is nothing to list.
     pub(crate) fn note(c: &Chrome, text: String) -> AnyElement {
-        Self::line().ui_page().text_color(c.muted).child(text).into_any_element()
+        Self::line().ui_list().text_color(c.muted).child(text).into_any_element()
     }
 
     /// A notice over the cards that a file could not be read: what, why in
@@ -1013,7 +1014,7 @@ impl SettingsPage {
             .flex_col()
             .gap_1()
             .ui_body()
-            .child(div().ui_page().text_color(c.warning).child(heading))
+            .child(div().ui_list().text_color(c.warning).child(heading))
             .child(div().text_color(c.warning).font_family(mono).child(error))
             .child(div().text_color(c.muted).child(after))
     }
@@ -1053,7 +1054,7 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().ui_page().child(label))
+                    .child(div().ui_list().child(label))
                     .children(hint),
             )
             .child(div().flex_none().flex().items_center().gap_2().children(lead).child(control))
@@ -1204,7 +1205,7 @@ impl SettingsPage {
                     .debug_selector(|| minus)
                     .large()
                     .ghost()
-                    .size(scale::PAGE_SEGMENT)
+                    .size(scale::SEGMENT)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx)))
                     .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)])),
@@ -1216,14 +1217,14 @@ impl SettingsPage {
                     .aria_value(value.clone())
                     // A segment's height, so the track keeps a control's, and
                     // room for "40 chars", so the steppers down a card line up.
-                    .h(scale::PAGE_SEGMENT)
+                    .h(scale::SEGMENT)
                     .min_w(px(84.0))
                     .px_1()
                     .flex()
                     .items_center()
                     .justify_center()
                     .whitespace_nowrap()
-                    .ui_page()
+                    .ui_list()
                     .when(disabled, |d| d.text_color(c.muted))
                     .child(value),
             )
@@ -1232,7 +1233,7 @@ impl SettingsPage {
                     .debug_selector(|| plus)
                     .large()
                     .ghost()
-                    .size(scale::PAGE_SEGMENT)
+                    .size(scale::SEGMENT)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx)))
                     .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)])),
@@ -2096,8 +2097,8 @@ impl SettingsPage {
             let b = widgets::button(SharedString::from(format!("tg-day-{i}"))).large().px_3().min_w(px(40.0));
             days_row = days_row.child(
                 widgets::segment(b, on, cx)
-                    .h(scale::PAGE_SEGMENT)
-                    .label(lang.t(day.key()))
+                    .h(scale::SEGMENT)
+                    .named(lang.t(day.key()))
                     .toggled(on)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_project_targets(cx, |t| t.writing_days.toggle(day));
@@ -2199,9 +2200,8 @@ impl SettingsPage {
                 lang.t("target.session"),
                 Some(div().ui_body().text_color(c.muted).child(session_label).into_any_element()),
                 widgets::button("tg-reset-session-btn")
-                    .large()
                     .outline()
-                    .label(lang.t("cmd.reset_session"))
+                    .named(lang.t("cmd.reset_session"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) {
                             p.update(cx, |p, cx| p.reset_session(cx));
@@ -2534,10 +2534,9 @@ impl SettingsPage {
                 .child(div().flex_1().min_w_0().ui_body().text_color(c.muted).child(lang.t("fonts.imported_help")))
                 .child(
                     widgets::button("fonts-add")
-                        .large()
                         .outline()
                         .icon(IconName::Plus)
-                        .label(lang.t("fonts.add"))
+                        .named(lang.t("fonts.add"))
                         .on_click(cx.listener(|this, _, window, cx| this.prompt_add_font(window, cx))),
                 )
                 .into_any_element(),
@@ -2555,9 +2554,7 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(widgets::strong(
-                    div().ui_page().child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),
-                ));
+                .child(div().ui_list().child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),);
             for (i, (face, checked)) in col.faces.iter().enumerate() {
                 let family = if face.family.is_empty() { col.file_name.clone() } else { face.family.clone() };
                 let style = if face.style.is_empty() { face.weight.to_string() } else { face.style.clone() };
@@ -2580,7 +2577,7 @@ impl SettingsPage {
                         widgets::button("font-col-cancel")
                             .large()
                             .ghost()
-                            .label(lang.t("common.cancel"))
+                            .named(lang.t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
                     )
                     .child(
@@ -2588,7 +2585,7 @@ impl SettingsPage {
                             .large()
                             .primary()
                             .disabled(!any_checked)
-                            .label(lang.t("fonts.collection_import"))
+                            .named(lang.t("fonts.collection_import"))
                             .on_click(cx.listener(|this, _, _, cx| this.confirm_collection_import(cx))),
                     ),
             );
@@ -2624,7 +2621,7 @@ impl SettingsPage {
                                 .large()
                                 .ghost()
                                 .icon(gpui_kit::assets::IconName::Trash)
-                                .label(remove_label.clone())
+                                .named(remove_label.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_imported_font(id.clone(), cx);
                                 })),
@@ -2678,9 +2675,9 @@ impl SettingsPage {
             .debug_selector(|| "settings-back".into())
             .ghost()
             .large()
-            .h(scale::PAGE_SEARCH)
+            .h(scale::CONTROL)
             .icon(IconName::ArrowLeft)
-            .label(lang.t("common.back"))
+            .named(lang.t("common.back"))
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
             .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
         let tabs = Category::ALL.into_iter().map(|k| page::Tab {
@@ -2702,7 +2699,7 @@ impl SettingsPage {
             .gap_2()
             .text_color(c.muted)
             .child(category.icon())
-            .child(widgets::strong(div().ui_heading()).child(cx.t(category.key())));
+            .child(widgets::bold(div().ui_heading(), cx).child(cx.t(category.key())));
         div()
             .id(SharedString::from(format!("results-{}", category.key())))
             .role(Role::Group)
@@ -2753,7 +2750,7 @@ impl Render for SettingsPage {
                         .py_10()
                         .flex()
                         .justify_center()
-                        .ui_page()
+                        .ui_list()
                         .text_color(c.muted)
                         .child(lang.t("settings.search_none"))
                         .into_any_element(),
@@ -2815,7 +2812,7 @@ impl Render for SettingsPage {
             // The ground the cards stand a step above.
             .bg(c.surround)
             .text_color(c.fg)
-            .child(widgets::title_bar_with(lang.t("settings.title"), div(), window, cx))
+            .child(crate::toolbar::titled(lang.t("settings.title"), window, cx))
             .child(header)
             .child(body)
     }

@@ -4,6 +4,7 @@ use gpui_kit::component::switch::Switch;
 use ruqoku_core::project::{Alias, PageNames};
 
 use super::*;
+use crate::widgets::Named;
 
 struct AliasFields {
     text: Entity<InputState>,
@@ -189,10 +190,9 @@ impl Inspector {
             widgets::button(id.clone())
                 .debug_selector(move || id.to_string())
                 .ghost()
-                .small()
                 .px_0()
                 .w(px(32.0))
-                .label("《》")
+                .named("《》")
                 .selected(on)
                 .toggled(on)
                 .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
@@ -208,7 +208,7 @@ impl Inspector {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.names.reading).small().aria_label(lang.t("inspector.title_reading"))),
+                    .child(crate::widgets::input(&self.names.reading).aria_label(lang.t("inspector.title_reading"))),
             )
             .child(ruby_toggle("insp-names-ruby".into(), None, self.names.ruby, cx));
         let mut aliases = div().flex().flex_col().gap_1();
@@ -216,7 +216,6 @@ impl Inspector {
             let remove = widgets::button(SharedString::from(format!("insp-alias-x-{i}")))
                 .debug_selector(move || format!("insp-alias-x-{i}"))
                 .ghost()
-                .small()
                 .on_click(cx.listener(move |this, _, window, cx| this.remove_alias(i, window, cx)))
                 .icon_tip(IconName::Close, lang.t("inspector.remove_alias"));
             aliases = aliases.child(
@@ -231,13 +230,13 @@ impl Inspector {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&a.text).small().aria_label(lang.t("inspector.alias"))),
+                            .child(crate::widgets::input(&a.text).aria_label(lang.t("inspector.alias"))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&a.reading).small().aria_label(lang.t("inspector.alias_reading"))),
+                            .child(crate::widgets::input(&a.reading).aria_label(lang.t("inspector.alias_reading"))),
                     )
                     .child(ruby_toggle(format!("insp-alias-ruby-{i}").into(), Some(i), a.ruby, cx))
                     .child(remove),
@@ -247,7 +246,6 @@ impl Inspector {
         let add = widgets::button("insp-names-add")
             .debug_selector(|| "insp-names-add".into())
             .ghost()
-            .small()
             .icon(IconName::Plus)
             .accessibility_label(add_label.clone())
             .child(div().ui_small().child(add_label))
@@ -262,7 +260,7 @@ impl Inspector {
             .on_action(|_: &text_input::Enter, _, _| {})
             .child(div().my_2().flex_none().h(px(1.0)).bg(c.border))
             .child(
-                widgets::strong(div().flex().items_center().gap_2().ui_body())
+                div().flex().items_center().gap_2().ui_body()
                     .child(Icon::from(gpui_kit::assets::IconName::IdCard).small().text_color(c.accent_text))
                     .child(lang.t("inspector.names")),
             )

@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
@@ -696,7 +696,7 @@ impl PdfView {
                     .w(px(if count >= 1000 { 62.0 } else { 48.0 }))
                     .on_action(|_: &Enter, _, _| {})
                     .on_action(cx.listener(|v, _: &Escape, window, cx| v.focus.focus(window, cx)))
-                    .child(Input::new(&self.page_input).small().aria_label(lang.t("pdf.page"))),
+                    .child(crate::widgets::input(&self.page_input).aria_label(lang.t("pdf.page"))),
             )
             .child(div().mx_1().child(format!("/ {count}")))
             .child(

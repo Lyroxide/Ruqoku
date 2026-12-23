@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use gpui_kit::{App, AppContext, Context, Entity, EntityInputHandler, Focusable, Window};
+use gpui_kit::{App, AppContext, Context, Entity, Focusable, Window};
 
 use ruqoku_core::collections::CollectionRef;
 use ruqoku_core::i18n;
@@ -10,7 +10,6 @@ use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
 use super::{InspectSource, PendingReplace, Workspace};
-use crate::finder::FinderKind;
 use crate::pane::Pane;
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
@@ -76,34 +75,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn title_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.title_search.clone();
-        let (text, composing) =
-            input.update(cx, |s, cx| (s.value().to_string(), s.marked_text_range(window, cx).is_some()));
-        if text == self.title_text {
-            return;
-        }
-        if let Some(rest) = text.strip_prefix('>').or_else(|| text.strip_prefix('＞')) {
-            if !composing {
-                self.title_text.clear();
-                input.update(cx, |s, cx| s.set_value("", window, cx));
-                self.open_finder(FinderKind::Commands, window, cx);
-                if let Some((f, _)) = &self.finder {
-                    f.update(cx, |f, cx| f.set_query(rest, window, cx));
-                }
-            }
-            return;
-        }
-        self.title_text = text.clone();
-        if !self.state.tree_visible {
-            self.state.tree_visible = true;
-            self.save_state(cx);
-        }
-        self.sidebar = SidebarTab::Search;
-        self.search.update(cx, |s, cx| s.set_query(&text, window, cx));
-        cx.notify();
-    }
-
     pub(super) fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             SearchEvent::Reveal(item) => self.reveal_in_tree(item, window, cx),
@@ -115,12 +86,7 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
-            SearchEvent::Searched(text) => {
-                if self.title_search.read(cx).value().as_ref() != text.as_str() {
-                    self.title_search.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
-                }
-                self.title_text = text.clone();
-            }
+            SearchEvent::Searched(_) => {}
             SearchEvent::ResultsChanged(items) => {
                 self.project.update(cx, |p, cx| p.set_search_results(items.clone(), cx));
             }

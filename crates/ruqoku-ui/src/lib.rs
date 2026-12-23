@@ -37,6 +37,7 @@ pub mod start;
 pub mod stats_popover;
 mod templates;
 pub mod theme;
+pub mod toolbar;
 pub mod tree;
 pub mod updates;
 pub mod value_settings;

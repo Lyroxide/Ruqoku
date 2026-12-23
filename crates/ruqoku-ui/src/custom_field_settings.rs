@@ -19,6 +19,7 @@ use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 struct FieldRow {
     name: Entity<InputState>,
@@ -435,7 +436,7 @@ impl CustomFieldSettings {
             line = line
                 .child(
                     ColorPicker::new(&row.color)
-                        .with_size(Size::Size(scale::PAGE_FIELD))
+                        .with_size(Size::Size(scale::CONTROL))
                         .featured_colors(featured)
                         .accessibility_label(lang.t("settings.colour")),
                 )
@@ -576,7 +577,7 @@ impl CustomFieldSettings {
                 let mut opts_col = div().pl_10().pr_4().pb_3().flex().flex_col().gap_2();
                 if options.is_empty() {
                     opts_col =
-                        opts_col.child(div().py_1().ui_page().text_color(c.muted).child(lang.t("settings.no_options")));
+                        opts_col.child(div().py_1().ui_list().text_color(c.muted).child(lang.t("settings.no_options")));
                 } else {
                     for i in 0..options.len() {
                         opts_col = opts_col.child(self.render_option(&field.id, i, options, c, cx));
@@ -589,7 +590,7 @@ impl CustomFieldSettings {
                             .ghost()
                             .large()
                             .icon(IconName::Plus)
-                            .label(lang.t("settings.add_option"))
+                            .named(lang.t("settings.add_option"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.add_option(&f_add, window, cx);
                             })),
@@ -638,7 +639,7 @@ impl Render for CustomFieldSettings {
                         .ghost()
                         .large()
                         .icon(IconName::Plus)
-                        .label(lang.t("settings.add_custom_field"))
+                        .named(lang.t("settings.add_custom_field"))
                         .dropdown_menu(move |mut menu, _, _| {
                             for (kind, label) in &types {
                                 let (weak, kind) = (weak.clone(), *kind);

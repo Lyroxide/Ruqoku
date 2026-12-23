@@ -1,3 +1,4 @@
+mod band;
 mod conflicts;
 mod detached;
 mod documents;
@@ -7,6 +8,7 @@ mod layouts;
 mod links;
 mod names;
 mod render;
+mod spine;
 mod tiling;
 mod transfer;
 
@@ -16,7 +18,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input as text_input;
 use gpui_kit::{
     App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     MouseUpEvent, Render, Subscription, Task, Window,
@@ -26,7 +27,7 @@ use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::backup::Schedule;
-use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, WritingMode, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
@@ -140,8 +141,6 @@ pub struct Workspace {
     tree: Entity<TreeView>,
     collections: Entity<CollectionsPanel>,
     search: Entity<SearchPanel>,
-    title_search: Entity<text_input::InputState>,
-    title_text: String,
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
     ruby_review: Option<names::RubyReview>,
@@ -198,7 +197,7 @@ impl Workspace {
         state.card_face.prune(project.manifest());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
-        let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, window, cx));
+        let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, state.tree_root.clone(), window, cx));
         let this = cx.weak_entity();
         tree.update(cx, |t, _| {
             t.set_panes(Rc::new(move |cx: &App| {
@@ -211,23 +210,11 @@ impl Workspace {
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, window, cx));
         let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
-        let title_search = cx.new(|cx| text_input::InputState::new(window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
         let mut backup_warning = None;
         let subs = vec![
             Self::watch_windows(window, cx),
-            crate::search::track_history(&project, &title_search, false, cx),
-            cx.subscribe_in(&title_search, window, |ws: &mut Self, _, ev: &text_input::InputEvent, window, cx| {
-                match ev {
-                    text_input::InputEvent::Change => ws.title_typed(window, cx),
-                    text_input::InputEvent::PressEnter { shift, .. } => {
-                        let forward = !*shift;
-                        ws.search.update(cx, |s, cx| s.step(forward, cx));
-                    }
-                    _ => {}
-                }
-            }),
             cx.subscribe_in(&tree, window, Self::on_tree_event),
             cx.subscribe_in(&collections, window, Self::on_collections_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
@@ -338,8 +325,6 @@ impl Workspace {
             tree,
             collections,
             search,
-            title_search,
-            title_text: String::new(),
             sidebar: SidebarTab::Tree,
             replace: None,
             ruby_review: None,
@@ -500,10 +485,6 @@ impl Workspace {
         &self.search
     }
 
-    pub fn title_search(&self) -> &Entity<text_input::InputState> {
-        &self.title_search
-    }
-
     pub fn finder(&self) -> Option<&Entity<Finder>> {
         self.finder.as_ref().map(|(f, _)| f)
     }
@@ -594,12 +575,6 @@ impl Workspace {
 
     pub fn title(&self, cx: &App) -> String {
         self.project.read(cx).project().manifest().title.clone()
-    }
-
-    /// The title bar's search field's name: what it searches and how to
-    /// reach the commands. Its placeholder shows the same.
-    pub fn title_label(&self, cx: &App) -> String {
-        cx.lang().t_args("search.title_label", &[("title", &self.title(cx))])
     }
 
     pub fn queue(&self, cx: &App) -> Arc<SaveQueue> {
@@ -755,7 +730,9 @@ impl Workspace {
         // follow the caret's document; a chosen row would hold the
         // inspector on it.
         let pane = self.active_pane().read(cx);
-        let subject = if pane.is_continuous() { Vec::new() } else { pane.subject() };
+        let mut subject = if pane.is_continuous() { Vec::new() } else { pane.subject() };
+        let (p, listed) = (self.project.read(cx).project(), self.tree.read(cx).root());
+        subject.retain(|id| p.root_of(id).as_ref() == Some(listed));
         self.tree.update(cx, |t, cx| {
             if t.selection(cx).is_empty() && !subject.is_empty() {
                 t.select_items(&subject, cx);
@@ -1128,7 +1105,10 @@ impl Workspace {
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().clone();
         let p = pane.read(cx);
-        if p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() || p.image().is_some() {
+        let shows = p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() || p.image().is_some();
+        // Focus on a panel that isn't drawn would leave no shortcut working.
+        let tree = self.state.tree_visible && self.sidebar == SidebarTab::Tree;
+        if shows || !tree {
             pane.update(cx, |p, cx| p.focus(window, cx));
         } else {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
@@ -1357,6 +1337,7 @@ impl Workspace {
         self.state.detached = self.detached_layouts(cx, false);
         self.state.active_pane = self.active;
         self.state.expanded = self.tree.read(cx).expanded();
+        self.state.tree_root = Some(self.tree.read(cx).root().clone());
         self.state.inspector_tab = Some(self.inspector.read(cx).tab());
         let p = self.project.read(cx).project();
         self.state.views.retain(|id, _| p.item(id).is_some());
@@ -1399,7 +1380,10 @@ impl Workspace {
     }
 
     fn drag_tree_edge(&mut self, ev: &DragMoveEvent<ResizeTree>, _: &mut Window, cx: &mut Context<Self>) {
-        let w = (ev.event.position.x - ev.bounds.left()).as_f32().round().clamp(TREE_WIDTHS.0, TREE_WIDTHS.1);
+        let x = ev.event.position.x;
+        // From the spine to the pointer, whichever side the spine is on.
+        let w = if self.binding(cx) == WritingMode::Vertical { ev.bounds.right() - x } else { x - ev.bounds.left() };
+        let w = w.as_f32().round().clamp(TREE_WIDTHS.0, TREE_WIDTHS.1);
         if w != self.state.tree_width {
             self.state.tree_width = w;
             self.resizing = true;
@@ -1551,7 +1535,9 @@ impl Workspace {
     }
 
     fn drag_inspector_edge(&mut self, ev: &DragMoveEvent<ResizeInspector>, _: &mut Window, cx: &mut Context<Self>) {
-        let w = (ev.bounds.right() - ev.event.position.x).as_f32().round().clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1);
+        let x = ev.event.position.x;
+        let w = if self.binding(cx) == WritingMode::Vertical { x - ev.bounds.left() } else { ev.bounds.right() - x };
+        let w = w.as_f32().round().clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1);
         if w != self.state.inspector_width {
             self.state.inspector_width = w;
             self.resizing = true;
@@ -1864,7 +1850,8 @@ fn make_slot(
 ) -> Slot {
     let (project, notices) = (project.clone(), notices.clone());
     let pane = cx.new(|cx| Pane::new(project, notices, state, workspace, window, cx));
-    let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event)];
+    // The toolbar and the band show what the active pane is on.
+    let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event), cx.observe(&pane, |_, _, cx| cx.notify())];
     Slot { pane, _subs: subs }
 }
 

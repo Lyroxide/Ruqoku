@@ -1,6 +1,7 @@
 //! Book formats share one snapshot with the export dialog's text scopes.
 //! The PDF pending export owns the exact pages currently on screen.
 use super::*;
+use crate::widgets::Named;
 use std::path::Path;
 
 use gpui_kit::component::checkbox::Checkbox;
@@ -325,7 +326,7 @@ impl ExportDialog {
             .child(
                 widgets::tool("book-back")
                     .icon(IconName::ArrowLeft)
-                    .label(lang.t("book.edit"))
+                    .named(lang.t("book.edit"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
             )
             .child(div().w(px(308.)).child(self.format_picker(cx)))
@@ -370,7 +371,7 @@ impl ExportDialog {
                 widgets::button("book-export")
                     .primary()
                     .disabled(p.ready().is_none())
-                    .label(lang.t("export.confirm"))
+                    .named(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             );
         let mut footer = div()
@@ -475,7 +476,7 @@ impl ExportDialog {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(widgets::strong(div()).child(book.title.clone()))
+                    .child(div().child(book.title.clone()))
                     .when(!book.author.is_empty(), |d| d.child(book.author.clone()))
                     .child(div().ui_small().text_color(c.muted).child(lang.t(subtitle)))
                     .child(widgets::section_label(lang.t("book.contents"), &c).mt_3())

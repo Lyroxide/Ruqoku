@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
@@ -1461,7 +1461,7 @@ impl CardsView {
                     .gap_3()
                     .border_b_1()
                     .border_color(c.border)
-                    .child(widgets::strong(div().ui_body().text_color(c.fg).child(title)))
+                    .child(div().ui_body().text_color(c.fg).child(title))
                     .child(
                         div()
                             .ui_small()
@@ -1600,11 +1600,11 @@ impl CardsView {
                 }))
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                .child(Input::new(&input).small().aria_label(lang.t("cmd.cards_rename")))
+                .child(crate::widgets::input(&input).aria_label(lang.t("cmd.cards_rename")))
                 .into_any_element(),
             // In the bold that shows (widgets::strong), so a title leads its
             // card over the synopsis set in the same size.
-            None => widgets::strong(div())
+            None => div()
                 .id(SharedString::from(format!("card-title-{id}")))
                 .flex_1()
                 .min_w_0()

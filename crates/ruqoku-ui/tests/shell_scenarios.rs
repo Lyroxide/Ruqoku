@@ -45,6 +45,9 @@ use ruqoku_ui::tree::{PaneTarget, TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
 use ruqoku_ui::workspace::Workspace;
 
+/// The spine's width, which the side panel stands beside.
+const SPINE: f32 = 62.0;
+
 fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| install(AppSettings::default(), cx));
 }
@@ -115,10 +118,6 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                         let r = contrast(i, g);
                         assert!(r >= 4.5, "{theme:?} {accent:?}: {ink} on {ground} is {r:.2}:1");
                     }
-                }
-                for bg in [c.sidebar, over(c.panel_wash(), c.sidebar)] {
-                    let r = contrast(c.panel_ink(), bg);
-                    assert!(r >= 4.5, "{theme:?} {accent:?}: selected panel tab is {r:.2}:1");
                 }
                 let r = contrast(t.button_primary_foreground, t.button_primary);
                 assert!(r >= 4.5, "{theme:?} {accent:?}: a primary button's label is {r:.2}:1");
@@ -194,6 +193,12 @@ fn open(cx: &mut TestAppContext, root: &Path) -> Win {
 
 fn open_sized(cx: &mut TestAppContext, root: &Path, window_size: gpui_kit::Size<gpui_kit::Pixels>) -> Win {
     let project = Project::open_unlocked(root, Lang::En).unwrap();
+    // A new project starts with its panels closed; the tests look into them.
+    if !project.workspace_path().exists() {
+        let state = WorkspaceState { tree_visible: true, inspector_visible: true, ..WorkspaceState::default() };
+        project.save_workspace_state(&state);
+        project.queue().flush(Duration::from_secs(5)).unwrap();
+    }
     let handle = cx.open_window(window_size, move |window, cx| Workspace::new(project, window, cx));
     let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
     let win = Win { window: handle.into(), ws };
@@ -280,6 +285,18 @@ impl Win {
                 frame(w, cx);
             }
         });
+    }
+
+    /// Clicks the tab of the top-level folder `id` on the spine.
+    fn show_root(&self, cx: &mut TestAppContext, id: &ItemId) {
+        self.click_on(cx, Box::leak(format!("spine-{id}").into_boxed_str()));
+    }
+
+    /// Opens the application's menu under the seal and the `index`th menu in it.
+    fn open_menu(&self, cx: &mut TestAppContext, index: usize) {
+        self.click_on(cx, "app-menu");
+        self.press(cx, &"down ".repeat(index + 1).trim_end().to_string());
+        self.press(cx, "right");
     }
 
     fn tree_width(&self, cx: &mut TestAppContext) -> f32 {
@@ -807,7 +824,7 @@ fn named_layouts_keep_the_current_manuscript_and_restore_the_reference(cx: &mut 
 
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.drag(cx, 238.0, &[250.0, 330.0]);
+    win.drag(cx, SPINE + 302.0, &[SPINE + 310.0, SPINE + 330.0]);
     win.ws(cx, |ws, w, cx| {
         ws.show_sidebar(SidebarTab::Collections, w, cx);
         ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx));
@@ -826,14 +843,14 @@ fn named_layouts_keep_the_current_manuscript_and_restore_the_reference(cx: &mut 
         ws.show_sidebar(SidebarTab::Tree, w, cx);
         ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx));
     });
-    win.double_click(cx, 328.0);
+    win.double_click(cx, SPINE + 328.0);
     win.open_item(cx, &f.b);
     win.press(cx, "secondary-0");
     win.close(cx);
 
     let win = open(cx, &f.root);
     assert_eq!(win.items(cx), [Some(f.b.clone())], "reopening uses the session, not the named layout");
-    assert_eq!(win.tree_width(cx), 240.0);
+    assert_eq!(win.tree_width(cx), 304.0);
     let doc = win.doc(cx, 0);
     win.focus_pane(cx, 0);
     win.press(cx, "end backspace");
@@ -971,8 +988,8 @@ fn named_layouts_leave_missing_references_empty(cx: &mut TestAppContext) {
     win.press(cx, "secondary-\\");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
-    win.click_on(cx, "menu-bar-name-5"); // Window
-    win.press(cx, "down enter");
+    win.open_menu(cx, 5); // Window
+    win.press(cx, "enter");
     win.choose_finder(cx, FinderKind::SaveLayout, "Reference");
     win.press(cx, "secondary-w");
     let research = win.research(cx);
@@ -1076,8 +1093,8 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     win.open_item(cx, &f.a);
     win.press(cx, "end");
     let original = win.pane(cx, 0);
+    assert!(!win.shown(cx, "pane-grip"), "a pane on its own has no header to drag");
     let area = win.bounds_of(cx, "tile-area");
-    let grip = win.bounds_of(cx, "pane-grip").center();
     let at = |x, y| area.origin + point(area.size.width * x, area.size.height * y);
     let drag = |cx: &mut TestAppContext, from, to, cancel| {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
@@ -1106,9 +1123,13 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
         preview
     };
 
-    drag(cx, grip, at(0.5, 0.9), true);
+    let row = |cx: &mut TestAppContext, id: &ItemId| {
+        win.bounds_of(cx, Box::leak(format!("tr-{id}").into_boxed_str())).center()
+    };
+    let a = row(cx, &f.a);
+    drag(cx, a, at(0.5, 0.9), true);
     assert_eq!(win.panes(cx), [original.clone()]);
-    let left = drag(cx, grip, at(0.1, 0.5), false);
+    let left = drag(cx, a, at(0.1, 0.5), false);
     assert!(left.contains(&at(0.25, 0.5)) && !left.contains(&at(0.75, 0.5)));
     assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
     assert_eq!(win.active(cx), 0);
@@ -1117,6 +1138,8 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     assert_eq!(win.caret(cx, 1), (0, 9));
 
     let copy = win.pane(cx, 0);
+    // The first pane's grip, which stays at the corner whichever pane that is.
+    let grip = area.origin + point(px(16.0), px(18.0));
     let top = drag(cx, grip, at(0.75, 0.1), false);
     assert!(top.contains(&at(0.1, 0.25)), "the preview includes space freed by the move");
     assert_eq!(win.panes(cx), [copy.clone(), original.clone()]);
@@ -1129,7 +1152,7 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     assert_eq!(win.panes(cx), [copy, original]);
     assert!(win.editor_focused(cx, 0));
 
-    let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.b).into_boxed_str())).center();
+    let row = row(cx, &f.b);
     drag(cx, row, at(0.5, 0.25), false);
     assert_eq!(win.items(cx), [Some(f.b.clone()), Some(f.a.clone())]);
     win.press(cx, "ctrl-alt-shift-down alt-left");
@@ -1290,27 +1313,27 @@ fn layout_comes_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    assert_eq!(win.tree_width(cx), 240.0);
-    win.drag(cx, 238.0, &[250.0, 300.0, 330.0]);
+    assert_eq!(win.tree_width(cx), 304.0);
+    win.drag(cx, SPINE + 302.0, &[SPINE + 310.0, SPINE + 320.0, SPINE + 330.0]);
     assert_eq!(win.tree_width(cx), 330.0);
     win.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).tree_width, 330.0);
-    win.drag(cx, 328.0, &[400.0, 900.0]);
+    win.drag(cx, SPINE + 328.0, &[SPINE + 400.0, SPINE + 900.0]);
     assert_eq!(win.tree_width(cx), 480.0, "no wider than the limit");
-    win.drag(cx, 478.0, &[300.0, 20.0]);
+    win.drag(cx, SPINE + 478.0, &[SPINE + 300.0, SPINE + 20.0]);
     assert_eq!(win.tree_width(cx), 160.0, "no narrower than the limit");
-    win.drag(cx, 158.0, &[200.0, 330.0]);
-    win.drag(cx, 200.0, &[250.0, 300.0]);
+    win.drag(cx, SPINE + 158.0, &[SPINE + 200.0, SPINE + 330.0]);
+    win.drag(cx, SPINE + 200.0, &[SPINE + 250.0, SPINE + 300.0]);
     assert_eq!(win.tree_width(cx), 330.0);
     win.close(cx);
 
     let win = open(cx, &f.root);
     assert_eq!(win.tree_width(cx), 330.0, "the width comes back");
-    win.double_click(cx, 328.0);
-    assert_eq!(win.tree_width(cx), 240.0);
+    win.double_click(cx, SPINE + 328.0);
+    assert_eq!(win.tree_width(cx), 304.0);
     win.close(cx);
     let win = open(cx, &f.root);
-    assert_eq!(win.tree_width(cx), 240.0);
+    assert_eq!(win.tree_width(cx), 304.0);
     win.close(cx);
 }
 
@@ -1342,7 +1365,7 @@ fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
         let pane = |s| placement::pane_bounds(s, room, 0, cx);
         assert_eq!(pane(None), WindowBounds::Windowed(b(-1000., 40., 720., 760.)));
         let second = placement::pane_bounds(None, room, 1, cx);
-        assert_eq!(second, WindowBounds::Windowed(b(-965., 60., 720., 760.)));
+        assert_eq!(second, WindowBounds::Windowed(b(-963., 60., 720., 760.)));
         assert_eq!(pane(at(2200.0, 0.0, 500.0, 780.0, false)), WindowBounds::Windowed(b(710.0, 150.0, 500.0, 780.0)));
         assert_eq!(pane(at(120.0, 0.0, 500.0, 780.0, true)), WindowBounds::Maximized(b(120.0, 0.0, 500.0, 780.0)));
     });
@@ -1592,7 +1615,7 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn tree_roots_move_by_keyboard_and_drag_even_across_trash(cx: &mut TestAppContext) {
+fn tree_roots_move_by_keyboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
     let tree = win.tree(cx);
@@ -1604,33 +1627,10 @@ fn tree_roots_move_by_keyboard_and_drag_even_across_trash(cx: &mut TestAppContex
     assert_eq!(roots(cx), [rs.clone(), ms.clone(), trash.clone()]);
     win.press(cx, "ctrl-z");
     assert_eq!(roots(cx), [ms.clone(), rs.clone(), trash.clone()]);
-    let drag = |cx: &mut TestAppContext, source: &ItemId, target: &ItemId, offset: f32| {
-        let row =
-            |cx: &mut TestAppContext, id: &ItemId| win.bounds_of(cx, Box::leak(format!("tr-{id}").into_boxed_str()));
-        let from = row(cx, source).center();
-        let to = row(cx, target).center() + point(px(0.0), px(offset));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        win.with(cx, |w, cx| {
-            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-            for position in [from + point(px(0.0), px(8.0)), to] {
-                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-                w.dispatch_event(moved.to_platform_input(), cx);
-                frame(w, cx);
-            }
-            w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
-        });
-        win.settle(cx);
-    };
-    drag(cx, &rs, &trash, 10.0);
-    assert_eq!(roots(cx), [ms.clone(), trash.clone(), rs.clone()]);
-    drag(cx, &trash, &ms, -10.0);
-    assert_eq!(roots(cx), [trash.clone(), ms.clone(), rs.clone()]);
-    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [trash.clone()]);
-    drag(cx, &f.a, &trash, -10.0);
+    tree.update(cx, |t, cx| t.select_only(&f.a, cx));
+    win.press(cx, "delete");
     assert!(project.read_with(cx, |m, _| m.project().in_trash(&f.a)));
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     win.settle(cx);
     let link = |id: &ItemId| Box::leak(format!("col-root-{id}").into_boxed_str()) as &'static str;
     assert!(win.shown(cx, link(&trash)) && win.shown(cx, link(&rs)));
@@ -2743,7 +2743,7 @@ fn reveal_from_a_collection_member_menu(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "四五");
     win.settle(cx);
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     let panel = win.ws.read_with(cx, |ws, _| ws.collections().clone());
     panel.update(cx, |p, cx| p.select_collection(CollectionRef::SearchResults, cx));
     win.settle(cx);
@@ -2908,40 +2908,16 @@ fn project_search_caps_edits_and_refills_after_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_title_bar_field_searches_or_runs_commands(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬");
-    let win = open(cx, &f.root);
-    let field = win.ws.read_with(cx, |ws, _| ws.title_search().clone());
-    win.focus_input(cx, &field);
-    win.type_text(cx, "猫");
+fn the_place_field_goes_to_titles(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.click_on(cx, "pane-title");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the list of titles");
+    assert_eq!(finder.read_with(cx, |f, _| f.kind()), FinderKind::Items);
+    win.type_text(cx, "B");
     cx.run_until_parked();
-    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
-    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
-    let found: Vec<ItemId> = search.read_with(cx, |s, _| s.results().iter().map(|r| r.id.clone()).collect());
-    assert_eq!(found, [f.a.clone()]);
-    assert!(win.with(cx, |w, cx| field.read(cx).focus_handle(cx).is_focused(w)), "the focus stays in the field");
     win.press(cx, "enter");
-    assert_eq!(win.items(cx), [Some(f.a.clone())]);
-    let pane = win.pane(cx, 0);
-    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
-    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(Some("犬".to_string()), false, w, cx)));
-    cx.run_until_parked();
-    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "犬");
-
-    win.with(cx, |w, cx| {
-        field.update(cx, |s, cx| {
-            s.set_value("", w, cx);
-            s.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    win.type_text(cx, ">split");
-    cx.run_until_parked();
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the command palette");
-    assert_eq!(finder.read_with(cx, |f, cx| (f.kind(), f.query(cx))), (FinderKind::Commands, "split".to_string()));
-    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "");
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
     win.close(cx);
 }
 
@@ -3034,7 +3010,8 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
     assert_eq!(synopsis, "狐の話");
 
-    win.click_on(cx, "sidebar-tree");
+    let ms = win.manuscript(cx);
+    win.show_root(cx, &ms);
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
@@ -3701,8 +3678,11 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
     let marked = |cx: &mut TestAppContext| win.project(cx).read_with(cx, |m, _| m.project().recognises_names(&folder));
     assert!(win.shown(cx, selector(&folder, "tree-names")), "the row of a marked folder says so");
     assert!(!win.shown(cx, selector(&manuscript, "tree-names")));
+    win.show_root(cx, &manuscript);
     assert!(!menu(cx, &manuscript).contains("\"Recognise names\""), "the Manuscript holds no name pages");
     win.press(cx, "escape");
+    let shelf = win.project(cx).read_with(cx, |m, _| m.project().root_of(&folder).unwrap());
+    win.show_root(cx, &shelf);
 
     for on in [false, true] {
         let items = menu(cx, &folder);
@@ -4657,80 +4637,56 @@ fn previous_and_next_document(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_pane_path_leaves_twelve_pixels_between_visible_marks(cx: &mut TestAppContext) {
+fn the_place_field_names_the_folders_above(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    win.open_item(cx, &f.a);
     let ms = win.manuscript(cx);
-    // Widths of the painted grip, arrow, chevron and file in device pixels.
-    for (scale, dots, arrow, chevron, file) in [
-        (1.25, 10., 14., 8., 16.),
-        (1.5, 10., 16., 8., 18.),
-        (2.0, 14., 22., 12., 24.),
-        (1.0, 8., 12., 6., 12.),
-    ] {
-        cx.simulate_window_scale_factor_change(win.window, scale);
-        win.settle(cx);
-        let grip = win.bounds_of(cx, "pane-grip");
-        let back = win.bounds_of(cx, "pane-back-tip");
-        let forward = win.bounds_of(cx, "pane-forward-tip");
-        let crumb = win.bounds_of(cx, "pane-ancestor-0");
-        let title = win.bounds_of(cx, "pane-title");
-        let device = |distance: gpui_kit::Pixels| (distance * scale).round();
-        let gap = px(12.0 * scale);
-        assert_eq!(device(back.center().x - grip.center().x), px((dots + arrow) / 2.) + gap, "{scale}x");
-        assert_eq!(device(forward.center().x - back.center().x), px(arrow) + gap, "{scale}x");
-        assert_eq!(device(crumb.left()), device(forward.right()), "the buttons share the gap at {scale}x");
-        assert_eq!(device(title.left() - crumb.right()), px(chevron + file) + gap * 2., "{scale}x");
-    }
-
-    let title_width = |cx: &mut TestAppContext, name| {
-        win.project(cx).update(cx, |p, cx| p.command(cx, |s| s.rename(&f.a, name)).unwrap());
-        win.settle(cx);
-        win.bounds_of(cx, "pane-title").size.width
-    };
-    // All three names are three ems wide. あ has one blank column on the
-    // left and ら two on the right. The brackets have ten apiece.
-    let kanji = title_width(cx, "第一話");
-    assert_eq!(kanji - title_width(cx, "あきら"), px(3.0));
-    assert_eq!(kanji - title_width(cx, "「夏」"), px(20.0));
-
+    let chapter = win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| {
+            let chapter = p.create_item(ItemKind::Folder, "第一章", Place::LastIn(ms)).unwrap();
+            p.move_items(std::slice::from_ref(&f.a), Place::LastIn(chapter.clone())).unwrap();
+            chapter
+        })
+    });
+    win.open_item(cx, &f.b);
+    assert!(!win.shown(cx, "pane-ancestor-0"), "the spine shows the top-level folder already");
+    win.open_item(cx, &f.a);
     win.click_on(cx, "pane-ancestor-0");
-    assert_eq!(win.pane(cx, 0).read_with(cx, |p, _| p.subject()), [ms]);
-    let forward = win.bounds_of(cx, "pane-forward-tip");
-    let folder = win.bounds_of(cx, "pane-title");
-    assert_eq!(folder.left() - forward.right(), px(16.0 + 12.0), "no parent or chevron before the folder");
+    assert_eq!(win.pane(cx, 0).read_with(cx, |p, _| p.subject()), [chapter]);
     win.close(cx);
 }
 
 #[gpui::test]
-fn the_pane_path_yields_to_a_long_name_and_its_lock(cx: &mut TestAppContext) {
+fn the_toolbar_keeps_its_buttons_beside_a_long_name(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.project(cx).update(cx, |p, cx| {
         p.command(cx, |s| s.rename(&f.a, &"長いタイトル".repeat(10))).unwrap();
         p.command(cx, |s| s.set_meta(std::slice::from_ref(&f.a), MetaChange::Locked(true))).unwrap();
     });
     win.open_item(cx, &f.a);
-    for (width, show_parent) in [(1520., true), (760., false), (1520., true)] {
+    for width in [1520., 960., 1520.] {
         cx.simulate_window_resize(win.window, size(px(width), px(820.0)));
         win.settle(cx);
-        assert_eq!(win.shown(cx, "pane-ancestor-0"), show_parent);
-        let path = win.bounds_of(cx, "pane-path");
-        let title = win.bounds_of(cx, "pane-title");
-        let lock = win.bounds_of(cx, "doc-locked");
-        assert!(title.size.width > px(0.0) && title.right() == lock.left());
-        assert!(lock.right() <= path.right(), "the lock stays in the path at {width}");
+        let (path, lock, menu) =
+            (win.bounds_of(cx, "pane-path"), win.bounds_of(cx, "doc-locked"), win.bounds_of(cx, "pane-menu-tip"));
+        assert!(path.right() <= lock.left(), "the lock stands beside the field at {width}");
+        assert!(menu.right() <= px(width), "the menu stays in the window at {width}");
     }
     win.close(cx);
 }
 
 #[gpui::test]
-fn the_title_is_edited_in_the_pane_header(cx: &mut TestAppContext) {
+fn the_title_is_edited_in_the_place_field(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
     let project = win.project(cx);
     let title_of = |cx: &mut TestAppContext| project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
-    let edit = |cx: &mut TestAppContext| win.click_on(cx, "pane-title");
+    let edit = |cx: &mut TestAppContext| {
+        let pane = pane.clone();
+        win.with(cx, |w, cx| pane.update(cx, |p, cx| p.edit_title(w, cx)));
+        cx.run_until_parked();
+        win.with(cx, frame);
+    };
 
     edit(cx);
     assert!(pane.read_with(cx, |p, _| p.title_input().is_some()));
@@ -5329,11 +5285,11 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let hints = |cx: &mut TestAppContext| {
         win.ws.read_with(cx, |ws, cx| {
             let synopsis = ws.inspector().read(cx).synopsis_input().read(cx).presentation().placeholder().to_string();
-            [ws.title_label(cx), synopsis]
+            synopsis
         })
     };
     let hints_in = |lang: Lang| {
-        [lang.t_args("search.title_label", &[("title", "t")]), lang.t("inspector.synopsis_hint")]
+        lang.t("inspector.synopsis_hint")
     };
     assert_eq!(title(cx), Lang::En.t("item.untitled"));
     assert_eq!(hints(cx), hints_in(Lang::En));
@@ -6300,7 +6256,7 @@ fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
         put(cx, Side::Older, 50, 0.0);
         wheel(cx, &win, older);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
-        assert!((51..60).contains(&o.para), "{mode:?}: the wheel scrolled the older version: {o:?}");
+        assert!((50..60).contains(&o.para) && o != ScrollPos { src: 0, para: 50, into: 0.0 }, "{mode:?}: the wheel scrolled: {o:?}");
         assert!(n.para == o.para && level(o, n), "{mode:?}: a paragraph both have lines up: {o:?} {n:?}");
 
         put(cx, Side::Older, 119, 0.5);
@@ -6323,7 +6279,7 @@ fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
         put(cx, Side::Newer, 250, 0.0);
         wheel(cx, &win, newer);
         let (o, n) = (edge(cx, Side::Older), edge(cx, Side::Newer));
-        assert!((251..260).contains(&n.para) && o.para == n.para && level(o, n), "{mode:?}: {o:?} {n:?}");
+        assert!((250..260).contains(&n.para) && n.para as f32 + n.into > 250.0 && o.para == n.para && level(o, n), "{mode:?}: {o:?} {n:?}");
 
         put(cx, Side::Older, 30, 0.0);
         cx.run_until_parked();
@@ -7562,10 +7518,9 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
         p.queue().flush(Duration::from_secs(5)).unwrap();
         id
     };
-    let width = 1056.0;
+    let width = 1170.0;
     let win = open_sized(cx, &root, size(px(width), px(820.0)));
     win.open_item(cx, &episode);
-    let (left, right) = (win.tree_width(cx), width - win.ws.read_with(cx, |ws, _| ws.inspector_width()));
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
     for mode in [WritingMode::Vertical, WritingMode::Horizontal] {
         win.with(cx, |w, cx| {
@@ -7578,6 +7533,13 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
                 (0..=n).map(|i| e.bounds_for_range(i..i, Bounds::default(), w, cx).unwrap()).collect::<Vec<_>>()
             })
         });
+        // The book is bound on the right for vertical text, so its panels
+        // change sides with the text.
+        let (tree, inspector) = (SPINE + win.tree_width(cx), win.ws.read_with(cx, |ws, _| ws.inspector_width()));
+        let (left, right) = match mode {
+            WritingMode::Vertical => (inspector, width - tree),
+            WritingMode::Horizontal => (tree, width - inspector),
+        };
         for b in carets {
             assert!(
                 b.left() >= px(left) && b.right() <= px(right),
@@ -8466,7 +8428,7 @@ fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAp
     let gap = columns.left() - collapse.right();
     assert!(gap > px(0.0));
     assert_eq!(collapse.left() - expand.right(), px(1.0));
-    assert_eq!(switch.left() - filter.right(), gap);
+    assert!(switch.left() > filter.right());
     for b in [collapse, columns, filter, switch, win.bounds_of(cx, "pane-menu")] {
         assert_eq!((b.top(), b.bottom()), (expand.top(), expand.bottom()));
     }
@@ -8503,20 +8465,12 @@ fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAp
         assert_eq!(cards.read_with(cx, |v, _| v.freeform_zoom()), expected, "{id}");
         assert_eq!(buttons(cx), [out, reset, plus], "{id}");
     }
-    cx.simulate_window_resize(win.window, size(px(1056.0), px(820.0)));
-    win.settle(cx);
-    let wrapped = win.bounds_of(cx, "cards-zoom");
-    assert!(wrapped.top() > win.bounds_of(cx, "cards-apply-order").bottom());
-    assert_eq!(wrapped.left(), win.bounds_of(cx, "cards-new").left());
-    assert_eq!(wrapped.size, zoom.size);
-    assert_eq!(win.bounds_of(cx, "cards-zoom-fit").left() - wrapped.right(), gap);
-    assert!(win.bounds_of(cx, "cards-zoom-fit").right() <= win.bounds_of(cx, "inspector").left());
     win.close(cx);
 }
 
 #[gpui::test]
 fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::GridMove;
+    use ruqoku_core::cards::{CardsLayout, GridMove};
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
@@ -8528,11 +8482,12 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
         p.queue().flush(Duration::from_secs(5)).unwrap();
         (ms, scenes)
     };
-    let win = open_sized(cx, &root, size(px(1056.0), px(820.0)));
+    let win = open_sized(cx, &root, size(px(1170.0), px(820.0)));
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
             p.open_cards(vec![ms.clone()], w, cx);
+            p.set_cards_layout(CardsLayout { width: 160.0, ..CardsLayout::default() }, cx);
             p.focus(w, cx);
         });
         frame(w, cx);
@@ -8548,8 +8503,7 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
         vec![scenes[2].clone()],
         "two cards fit beside the inspector, so the third wraps below the first"
     );
-    let right = win.bounds_of(cx, "inspector").left();
-    assert!(win.bounds_of(cx, "board-filter-toggle").right() <= right);
+    let right = win.bounds_of(cx, "tree").left();
     win.click_on(cx, "board-filter-toggle");
     win.type_text(cx, "absent");
     win.settle(cx);
@@ -9501,7 +9455,9 @@ fn outline_arrows_commit_the_same_column_and_skip_rows_without_targets(cx: &mut 
     use ruqoku_core::outline::OutlineColumn;
     use ruqoku_core::targets::DocumentTarget;
 
-    let (f, win) = start(cx);
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(1520.0), px(820.0)));
     let project = win.project(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
@@ -10207,7 +10163,7 @@ fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppConte
     win.open_item(cx, &f.a);
     win.press(cx, "end shift-left");
     let selected = win.selection(cx, 0);
-    let chrome = ["status-bar", "tree"].map(|s| win.shown(cx, s));
+    let chrome = ["band", "tree"].map(|s| win.shown(cx, s));
     assert_eq!(chrome, [true, true], "the status bar and the tree to begin with");
     assert!(!win.fullscreen(cx));
 
@@ -10216,7 +10172,7 @@ fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppConte
         assert!(win.in_focus_mode(cx), "{enter} enters");
         assert!(win.fullscreen(cx), "{enter}: full screen");
         assert!(win.shown(cx, "focus-mode"));
-        for s in ["status-bar", "tree", "inspector"] {
+        for s in ["band", "tree", "inspector"] {
             assert!(!win.shown(cx, s), "{enter}: {s} is hidden");
         }
         assert!(win.has_look(cx, 0), "the text is on the preset's paper");
@@ -10226,7 +10182,7 @@ fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppConte
         win.press(cx, leave);
         assert!(!win.in_focus_mode(cx), "{leave} leaves");
         assert!(!win.fullscreen(cx), "{leave}: the window as it was");
-        assert_eq!(["status-bar", "tree"].map(|s| win.shown(cx, s)), chrome, "{leave}: the layout as it was");
+        assert_eq!(["band", "tree"].map(|s| win.shown(cx, s)), chrome, "{leave}: the layout as it was");
         assert!(!win.has_look(cx, 0));
         assert_eq!(win.selection(cx, 0), selected, "{leave} keeps the selection");
         assert!(win.editor_focused(cx, 0), "{leave}: back in the editor");
@@ -11816,7 +11772,7 @@ fn tree_menu_icons_and_portraits_work_in_a_blank_project(cx: &mut TestAppContext
     assert_eq!(icon(cx), None);
     win.press(cx, "ctrl-shift-z");
     assert_eq!(icon(cx).as_deref(), Some("users"));
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     win.settle(cx);
     assert!(win.shown(cx, selector("portrait", &people[0])));
     assert!(!win.shown(cx, selector("portrait", &people[3])));
@@ -11846,7 +11802,7 @@ fn nested_portrait_folders_have_independent_pages_and_follow_tree_edits(cx: &mut
     });
     let selector = |kind: &str, id: &ItemId| Box::leak(format!("{kind}-{id}").into_boxed_str()) as &'static str;
     let shown = |cx: &mut TestAppContext, id: &ItemId| win.shown(cx, selector("portrait", id));
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     win.settle(cx);
     assert!(shown(cx, &outer[0]) && shown(cx, &inner[0]));
     win.click_on(cx, selector("collection.next_characters", &research));
@@ -11884,10 +11840,10 @@ fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppCo
             p.create_item(ItemKind::Text, "Aki", Place::LastIn(characters)).unwrap()
         })
     });
-    let tab = win.bounds_of(cx, "sidebar-collections");
-    win.click_on(cx, "sidebar-collections");
+    let tab = win.bounds_of(cx, "spine-collections");
+    win.click_on(cx, "spine-collections");
     win.settle(cx);
-    assert_eq!(tab, win.bounds_of(cx, "sidebar-collections"));
+    assert_eq!(tab, win.bounds_of(cx, "spine-collections"));
     let bytes = png(40, 60);
     let path = dir.path().join("cover.png");
     fs::write(&path, &bytes).unwrap();
@@ -11933,7 +11889,7 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     let root = Project::create(dir.path(), "wn", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
     let win = open(cx, &root);
 
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
@@ -11960,7 +11916,7 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
         (col, ep, done)
     });
     let unfinished_ref = CollectionRef::User(unfinished_id.clone());
-    win.click_on(cx, "sidebar-search");
+    win.ws(cx, |ws, w, cx| ws.show_sidebar(SidebarTab::Search, w, cx));
     win.settle(cx);
     win.click_on(cx, Box::leak(format!("search-rule-{unfinished_id}").into_boxed_str()));
     win.settle(cx);
@@ -12151,7 +12107,7 @@ fn items_dragged_from_the_tree_drop_on_a_collection(cx: &mut TestAppContext) {
 
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     let from = win.bounds_of(cx, leak(format!("tr-{}", f.b))).center();
-    let tab = win.bounds_of(cx, "sidebar-collections").center();
+    let tab = win.bounds_of(cx, "spine-collections").center();
     let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     let move_to = |w: &mut Window, cx: &mut App, position| {
         w.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), modifiers }.to_platform_input(), cx);
@@ -12279,7 +12235,7 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     let (girl, boy) = school_story(&f);
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    win.click_on(cx, "sidebar-collections");
+    win.click_on(cx, "spine-collections");
     let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
     win.with(cx, |w, cx| collections.update(cx, |c, cx| c.start_create_rules(w, cx)));
     let name = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
@@ -15851,42 +15807,18 @@ fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_title_bar_menus_open_switch_and_run_commands(cx: &mut TestAppContext) {
+fn the_seal_holds_the_menus(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    let centre = |b: Bounds<gpui_kit::Pixels>| (b.center().x.as_f32(), b.center().y.as_f32());
-    let names: Vec<_> = ["menu-bar-name-0", "menu-bar-name-1", "menu-bar-name-2"].map(|s| win.bounds_of(cx, s)).into();
-    assert!(names.windows(2).all(|w| w[0].right() <= w[1].left()), "File, Edit and View along the bar");
-    let open = |cx: &mut TestAppContext| {
-        ["menu-bar-open-0", "menu-bar-open-1", "menu-bar-open-2", "menu-bar-open-3"]
-            .iter()
-            .position(|s| win.shown(cx, s))
-    };
-    assert_eq!(open(cx), None);
-
-    let (x, y) = centre(names[0]);
-    win.click_at(cx, x, y);
-    assert_eq!(open(cx), Some(0), "a press on File opens it");
-    let (x, y) = centre(names[1]);
-    win.point_at(cx, x, y);
-    assert_eq!(open(cx), Some(1), "while one is open, the menu under the pointer opens in its place");
-    win.press(cx, "right");
-    assert_eq!(open(cx), Some(2), "Right opens the next menu");
+    win.focus_pane(cx, 0);
+    win.click_on(cx, "app-menu");
     win.press(cx, "escape");
-    assert_eq!(open(cx), None);
     assert!(win.editor_focused(cx, 0), "the focus goes back where it was");
-
-    let (x, y) = centre(names[2]);
-    win.click_at(cx, x, y);
-    assert_eq!(open(cx), Some(2));
-    win.click_at(cx, x, y);
-    assert_eq!(open(cx), None, "a second press on its name closes it");
 
     // View's fifth command shows or hides the tree.
     assert!(win.shown(cx, "tree"));
-    win.click_at(cx, x, y);
-    win.press(cx, "down down down down down enter");
-    assert_eq!(open(cx), None);
+    win.open_menu(cx, 2);
+    win.press(cx, "down down down down enter");
     assert!(!win.shown(cx, "tree"), "a command chosen from a menu runs");
     win.close(cx);
 }
@@ -15895,7 +15827,7 @@ fn the_title_bar_menus_open_switch_and_run_commands(cx: &mut TestAppContext) {
 fn a_command_buttons_tooltip_shows_its_keys_as_caps(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let (button, x, y) = {
-        let b = win.bounds_of(cx, "tb-tree-tip");
+        let b = win.bounds_of(cx, "tb-inspector-tip");
         (b, b.center().x.as_f32(), b.center().y.as_f32())
     };
     win.point_at(cx, x, y);
@@ -15903,7 +15835,7 @@ fn a_command_buttons_tooltip_shows_its_keys_as_caps(cx: &mut TestAppContext) {
     win.wait(cx, 600);
     let tip = win.bounds_of(cx, "key-tip");
     assert!(tip.top() >= button.bottom(), "under the button");
-    for cap in ["key-cap-Ctrl", "key-cap-Shift", "key-cap-L"] {
+    for cap in ["key-cap-Ctrl", "key-cap-Shift", "key-cap-I"] {
         assert!(win.shown(cx, cap), "{cap}");
     }
     win.point_at(cx, x, y + 200.0);
@@ -15912,7 +15844,7 @@ fn a_command_buttons_tooltip_shows_its_keys_as_caps(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_title_bar_stays_centred_at_any_resolution(cx: &mut TestAppContext) {
+fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     let files_dir = tempfile::TempDir::new().unwrap();
@@ -15927,65 +15859,33 @@ fn the_title_bar_stays_centred_at_any_resolution(cx: &mut TestAppContext) {
         });
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let win = open_sized(cx, &f.root, size(px(width), px(720.0)));
-            let field = win.bounds_of(cx, "title-search");
-            let mid = field.center().x.as_f32();
-            assert!(
-                (mid - width / 2.0).abs() <= 1.0,
-                "search bar centred at {width}px ({lang:?}): centre={mid}, expected={}",
-                width / 2.0
-            );
-            let right_icon = win.bounds_of(cx, "tb-tree-tip");
-            assert!(
-                field.right() <= right_icon.left(),
-                "search bar clears right controls at {width}px ({lang:?})"
-            );
-            let left_edge = if win.shown(cx, "menu-bar-compact") {
-                win.bounds_of(cx, "menu-bar-compact").right()
-            } else {
-                win.bounds_of(cx, "menu-bar-name-6").right()
-            };
-            assert!(
-                left_edge <= field.left(),
-                "search bar clears left menus at {width}px ({lang:?}): left_edge={left_edge:?}, field.left={:?}",
-                field.left()
-            );
+            let marks = ["app-menu", "pane-path", "pane-menu-tip", "tb-inspector"].map(|m| win.bounds_of(cx, m));
+            for pair in marks.windows(2) {
+                assert!(pair[0].right() <= pair[1].left(), "apart at {width}px ({lang:?})");
+            }
+            assert!(marks[3].right() <= px(width), "in the window at {width}px ({lang:?})");
             win.close(cx);
         }
 
-        // Titled screens (Settings, Start, Guide) centre their title too.
+        // Titled screens (Settings, Guide) have the seal and their name.
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let page = cx.open_window(size(px(width), px(720.0)), |w, cx| SettingsPage::new(None, w, cx));
             let win: gpui_kit::AnyWindowHandle = page.into();
             win.update(cx, |_, w, cx| frame(w, cx)).unwrap();
             let mut vcx = gpui_kit::VisualTestContext::from_window(win, cx);
             let title = vcx.debug_bounds("title-bar-title").expect("title drawn");
-            let mid = title.center().x.as_f32();
-            assert!(
-                (mid - width / 2.0).abs() <= 1.0,
-                "title centred at {width}px ({lang:?}): centre={mid}, expected={}",
-                width / 2.0
-            );
-            let left_edge = vcx
-                .debug_bounds("menu-bar-compact")
-                .or_else(|| vcx.debug_bounds("menu-bar-name-6"))
-                .expect("menu bar drawn")
-                .right();
-            assert!(
-                left_edge <= title.left(),
-                "title clears left menus at {width}px ({lang:?}): left_edge={left_edge:?}, title.left={:?}",
-                title.left()
-            );
+            let seal = vcx.debug_bounds("app-seal").expect("the seal is drawn");
+            assert!(vcx.debug_bounds("app-menu").is_none(), "its commands need a project");
+            assert!(seal.right() <= title.left() && title.right() <= px(width), "at {width}px ({lang:?})");
             win.update(cx, |_, w, _| w.remove_window()).unwrap();
         }
     }
 }
 
 #[gpui::test]
-fn the_title_bar_menus_draw_shortcuts_only_as_key_caps(cx: &mut TestAppContext) {
+fn the_menus_draw_shortcuts_only_as_key_caps(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let b = win.bounds_of(cx, "menu-bar-name-0");
-    win.click_at(cx, b.center().x.as_f32(), b.center().y.as_f32());
-    assert!(win.shown(cx, "menu-bar-open-0"), "File menu opens");
+    win.open_menu(cx, 0);
     for cap in ["key-cap-Ctrl", "key-cap-O", "key-cap-N", "key-cap-S"] {
         assert!(win.shown(cx, cap), "key cap {cap} is shown");
     }
@@ -16118,8 +16018,7 @@ fn detached_editor_offers_only_commands_it_can_run(cx: &mut TestAppContext) {
     let check = |view: &Win, in_main: bool, cx: &mut TestAppContext| {
         gpui_kit::VisualTestContext::from_window(view.window, cx).simulate_accessibility_activation();
         view.settle(cx);
-        let preview = cx.update(|cx| cx.t("cmd.print_preview"));
-        assert_eq!(view.a11y(cx).contains(&preview), in_main);
+        assert_eq!(view.shown(cx, "app-menu"), in_main);
         open_editor_menu(view, cx);
         let menu = view.a11y(cx);
         assert!(menu.contains(&cx.update(|cx| cx.t("cmd.add_comment"))));

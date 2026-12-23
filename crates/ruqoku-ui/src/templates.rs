@@ -1,8 +1,9 @@
 use crate::{actions::*, project::ProjectModel, scale::TypeScale, theme::chrome, widgets};
+use crate::widgets::Named;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::Disableable;
 use gpui_kit::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px};
 use ruqoku_core::project::{
     CaptureOptions, DocumentTarget, DocumentTemplate, ItemId, ItemKind, MetaChange, Place, ProjectBlueprint,
@@ -179,7 +180,7 @@ impl Render for Defaults {
                     div().flex_1().min_w_0().ui_small().child(cx.t(key)).child(
                         div()
                             .debug_selector(move || format!("default-{key}").into())
-                            .child(Input::new(input).small().aria_label(cx.t(key))),
+                            .child(crate::widgets::input(input).aria_label(cx.t(key))),
                     )
                 }),
             ))
@@ -520,12 +521,12 @@ impl Render for Dialog {
         panel = panel.child(div().ui_small().text_color(c.muted).child(cx.t("sheet.name"))).child(
             div()
                 .debug_selector(|| "sheet-name".into())
-                .child(Input::new(&self.name).small().aria_label(cx.t("sheet.name"))),
+                .child(crate::widgets::input(&self.name).aria_label(cx.t("sheet.name"))),
         );
         if project {
             panel = panel
                 .child(div().ui_small().text_color(c.muted).child(cx.t("sheet.description")))
-                .child(Input::new(&self.description).small().aria_label(cx.t("sheet.description")))
+                .child(crate::widgets::input(&self.description).aria_label(cx.t("sheet.description")))
                 .child(self.capture_options(cx));
         }
         if self.selected.is_some() {
@@ -541,9 +542,8 @@ impl Render for Dialog {
                 ops = ops.child(
                     widgets::button(key)
                         .debug_selector(move || key.into())
-                        .small()
                         .outline()
-                        .label(cx.t(key))
+                        .named(cx.t(key))
                         .on_click(cx.listener(move |this, _, w, cx| this.run(op, w, cx))),
                 );
             }
@@ -580,13 +580,13 @@ impl Render for Dialog {
                 .child(
                     widgets::button("cancel-template")
                         .ghost()
-                        .label(cx.t("common.cancel"))
+                        .named(cx.t("common.cancel"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed(None)))),
                 )
                 .child(
                     widgets::button("commit-template")
                         .primary()
-                        .label(cx.t(label))
+                        .named(cx.t(label))
                         .on_click(cx.listener(move |this, _, w, cx| this.run(action, w, cx))),
                 ),
         );

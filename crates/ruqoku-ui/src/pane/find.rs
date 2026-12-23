@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, IconName, Selectable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription,
     Window, div, prelude::*, px,
@@ -18,6 +18,7 @@ use crate::scale::TypeScale;
 use crate::search::{HistoryField, history_input, remember, selection_query, track_history};
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// The space around each field in the find bar: twice a focus ring's width.
 const FIELD_ROOM: f32 = 6.0;
@@ -350,12 +351,11 @@ impl Pane {
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
                 widgets::button(id)
                     .ghost()
-                    .small()
                     // One width for all, the widest's (あア), so they stand
                     // at an even pitch.
                     .px_0()
                     .w(px(36.0))
-                    .label(label)
+                    .named(label)
                     .selected(on)
                     .toggled(on)
                     // Inked when on and a step back when off, as segments are.
@@ -383,10 +383,9 @@ impl Pane {
             .child(
                 widgets::button("find-within")
                     .ghost()
-                    .small()
                     .px_0()
                     .w(px(36.0))
-                    .label("[ ]")
+                    .named("[ ]")
                     .selected(bar.within)
                     .toggled(bar.within)
                     .text_color(if bar.within { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
@@ -455,16 +454,14 @@ impl Pane {
                 .child(
                     widgets::button("find-replace")
                         .ghost()
-                        .small()
-                        .label(lang.t("find.replace"))
+                        .named(lang.t("find.replace"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, _, cx| this.replace_one(cx))),
                 )
                 .child(
                     widgets::button("find-replace-all")
                         .ghost()
-                        .small()
-                        .label(lang.t("find.replace_all"))
+                        .named(lang.t("find.replace_all"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
                 )
@@ -486,7 +483,7 @@ impl Pane {
                 // more room above keeps the fields as far from that line as
                 // from the hairline under them. In focus mode the bar floats
                 // on its own.
-                .pt(px(if self.look.is_none() { FIELD_ROOM + super::MARK - 1.0 } else { FIELD_ROOM }))
+                .pt(px(FIELD_ROOM))
                 .pb(px(FIELD_ROOM))
                 .border_b_1()
                 .border_color(c.border)

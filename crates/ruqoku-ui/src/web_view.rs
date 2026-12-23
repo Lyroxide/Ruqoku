@@ -37,6 +37,7 @@ use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// The reading size at 100 %, in logical pixels.
 const READ_SIZE: f32 = 16.0;
@@ -617,8 +618,7 @@ impl WebView {
             .child(
                 widgets::button("web-cancel-capture")
                     .ghost()
-                    .small()
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_capture(cx))),
             )
     }
@@ -633,8 +633,7 @@ impl WebView {
             .child(div().text_center().child(lang.t("webpage.capturing")))
             .child(
                 widgets::button("web-cancel-capture")
-                    .small()
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_capture(cx))),
             )
     }
@@ -676,17 +675,15 @@ impl WebView {
                             .gap_2()
                             .child(
                                 widgets::button("web-bookmark-open")
-                                    .small()
                                     .icon(gpui_kit::assets::IconName::ExternalLink)
-                                    .label(lang.t("webpage.open_original"))
+                                    .named(lang.t("webpage.open_original"))
                                     .disabled(!has_url)
                                     .on_click(cx.listener(|this, _, _, cx| this.open_original(cx))),
                             )
                             .child(
                                 widgets::button("web-bookmark-capture")
-                                    .small()
                                     .icon(gpui_kit::assets::IconName::RefreshCw)
-                                    .label(lang.t("webpage.capture_again"))
+                                    .named(lang.t("webpage.capture_again"))
                                     .disabled(!has_url)
                                     .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
                             ),
@@ -710,8 +707,7 @@ impl WebView {
             .child(
                 div().debug_selector(|| "web-failed-capture".into()).child(
                     widgets::button("web-failed-capture")
-                        .small()
-                        .label(lang.t("webpage.capture_again"))
+                        .named(lang.t("webpage.capture_again"))
                         .disabled(!has_url)
                         .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
                 ),

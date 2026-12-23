@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::Disableable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
@@ -19,6 +19,7 @@ use crate::actions::*;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 const ROW: f32 = 24.0;
 
@@ -297,17 +298,15 @@ impl Render for ReplacePreview {
                     .gap_2()
                     .child(
                         widgets::button("replace-cancel")
-                            .small()
-                            .label(lang.t("replace.cancel"))
+                            .named(lang.t("replace.cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel))),
                     )
                     .child(
                         widgets::button("replace-confirm")
                             .debug_selector(|| "replace-confirm".into())
                             .primary()
-                            .small()
                             .disabled(n == 0)
-                            .label(lang.t(w.confirm))
+                            .named(lang.t(w.confirm))
                             .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     ),
             );

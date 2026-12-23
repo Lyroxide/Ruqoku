@@ -1,5 +1,4 @@
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, px,
@@ -78,7 +77,7 @@ impl Render for SnapshotPrompt {
             .shadow_lg()
             .ui_body()
             .child(div().ui_small().text_color(c.muted).child(cx.t("cmd.take_snapshot_titled")))
-            .child(Input::new(&self.input).small());
+            .child(crate::widgets::input(&self.input));
         widgets::modal(
             "snapshot-prompt-backdrop",
             widgets::MODAL_TOP,

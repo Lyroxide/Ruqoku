@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::{WindowExt, input as text_input};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div,
-    prelude::*,
+    prelude::*, px,
 };
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::layout::{Dir, Layout};
@@ -21,6 +21,8 @@ use crate::actions::*;
 use crate::notices::Notices;
 use crate::pane::Pane;
 use crate::project::ProjectModel;
+use crate::scale::TypeScale;
+use crate::widgets::IconButton;
 use crate::{app, placement, theme, widgets};
 
 pub(super) enum Detached {
@@ -439,6 +441,29 @@ impl Render for PaneWindow {
         }
         let c = theme::chrome(cx);
         let status = Workspace::save_indicator(&self.project.read(cx).queue().status(), &c, cx);
+        let bar = {
+            let back = widgets::bar_icon("return-pane")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Return)))
+                .icon_key_tip(
+                    gpui_kit::assets::IconName::PictureInPicture2,
+                    cx.t("cmd.return_pane_to_main"),
+                    "ruqoku::ReturnPaneToMain",
+                    cx,
+                );
+            let pane = self.pane.update(cx, |p, cx| p.bar(window, cx));
+            let parts = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(back)
+                .child(pane.nav)
+                .child(pane.place)
+                .child(div().flex_1())
+                .child(div().flex_none().ui_small().text_color(c.muted).child(status))
+                .child(pane.tools);
+            crate::toolbar::bar(false, parts, window, cx)
+        };
         div()
             .key_context(WORKSPACE)
             .size_full()
@@ -493,7 +518,7 @@ impl Render for PaneWindow {
             }))
             .on_action(cx.listener(|this, _: &GoBack, w, cx| this.pane.update(cx, |p, cx| p.go(false, w, cx))))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| this.pane.update(cx, |p, cx| p.go(true, w, cx))))
-            .child(widgets::pane_window_bar(title, status, window, cx))
+            .child(bar)
             .child(div().flex_1().min_h_0().flex().child(self.pane.clone()))
             .when(window.is_window_active(), |d| d.child(self.notices.clone()))
             .child(gpui_kit::base::TextSelectionLayer)

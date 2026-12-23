@@ -1,3 +1,4 @@
+mod bar;
 mod board_filter;
 mod board_tools;
 mod find;
@@ -8,13 +9,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnimationExt, AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
     canvas, div, prelude::*, px, relative,
 };
 
@@ -22,7 +23,7 @@ use ruqoku_core::cards::{
     CARD_WIDTH, CardArrangement, CardAspect, CardFace, CardField, CardSpacing, CardsBoardState, CardsLayout,
     LaneField, LanesConfig,
 };
-use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
@@ -47,9 +48,10 @@ use crate::notices::Notices;
 use crate::outline::{self, OutlineEvent, OutlineView};
 use crate::pdf_view::PdfView;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
-use crate::theme::{chrome, parse_hex};
+use crate::theme::chrome;
 use crate::viewer_find::FindBeyond;
 use crate::widgets::{self, HoverPill, IconButton};
+use crate::widgets::Named;
 use gpui_kit::assets::IconName as AssetIcon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,11 +93,7 @@ pub enum PaneEvent {
 #[derive(Clone, Copy)]
 pub(crate) struct DraggedPane(pub EntityId);
 
-// Collapse header groups as a tile narrows. The grip and menu stay reachable.
-const MODE_WIDTH: f32 = 280.0;
-const NAV_WIDTH: f32 = 420.0;
 const VIEW_NAME_WIDTH: f32 = 520.0;
-const INLINE_TOOLS_WIDTH: f32 = 740.0;
 
 impl Render for DraggedPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -204,7 +202,6 @@ pub struct Pane {
     open_in_other: bool,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    path_space: Rc<Cell<Pixels>>,
     marked: bool,
     can_split: bool,
     can_close: bool,
@@ -311,7 +308,6 @@ impl Pane {
             open_in_other: state.open_in_other,
             slider_bounds: Rc::new(Cell::new(Bounds::default())),
             bounds: Rc::new(Cell::new(Bounds::default())),
-            path_space: Rc::new(Cell::new(Pixels::MAX)),
             marked: false,
             can_split: true,
             can_close: false,
@@ -2177,7 +2173,7 @@ impl Pane {
                 .w(px(110.0))
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_target(window, cx)))
-                .child(Input::new(&t.input).small().aria_label(lang.t("target.document")))
+                .child(crate::widgets::input(&t.input).aria_label(lang.t("target.document")))
                 .into_any_element();
         }
         if !editor.read(cx).selection().is_empty() {
@@ -2336,231 +2332,6 @@ impl Pane {
         }
     }
 
-    fn render_title(
-        &self,
-        read_only: bool,
-        locked: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let drag = DraggedPane(cx.entity_id());
-        let tip = lang.t("pane.drag");
-        let factor = window.scale_factor();
-        let (before, after) = path_insets(PATH_GAP, factor);
-        let slot = |name| path_icon_width(name, factor);
-        let path_icon = |name| {
-            let (left, right) = path_icon_blanks(name, PATH_ICON, factor);
-            Icon::from(name).with_size(PATH_ICON).flex_none().ml(before - left).mr(after - right)
-        };
-        let grip = div()
-            .id("pane-grip")
-            .debug_selector(|| "pane-grip".into())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(scale::CONTROL)
-            .rounded(px(widgets::CONTROL_RADIUS))
-            .text_color(c.muted)
-            .hover(move |d| d.bg(c.hover).text_color(c.accent_text))
-            .cursor_grab()
-            .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
-            .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
-            .child(path_icon(AssetIcon::GripVertical));
-        let nav = |id: &'static str, icon: AssetIcon, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
-            let enabled = if forward { self.can_go_forward() } else { self.can_go_back() };
-            widgets::bar_icon(id)
-                .w(slot(icon))
-                .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    // Buttons don't take focus, so the pane takes it.
-                    this.focus(window, cx);
-                    this.go(forward, window, cx);
-                }))
-                .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
-        };
-        let back = nav("pane-back", AssetIcon::ArrowLeft, "pane.back", "ruqoku::GoBack", false, cx);
-        let forward = nav("pane-forward", AssetIcon::ArrowRight, "pane.forward", "ruqoku::GoForward", true, cx);
-        let p = self.project.read(cx).project();
-        let item_icon = |id: &ItemId| {
-            let it = p.item(id)?;
-            let name = widgets::item_icon(p, it, false);
-            Some(path_icon(name).text_color(widgets::item_icon_color(p, it, &c).unwrap_or(c.muted)))
-        };
-        let (dot, icon) = match &self.content {
-            PaneContent::Empty => (None, None),
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => {
-                (None, item_icon(item))
-            }
-            PaneContent::Continuous { subject, .. }
-            | PaneContent::Cards { subject, .. }
-            | PaneContent::Outline { subject, .. } => match subject {
-                Subject::Collection(col) => match col {
-                    CollectionRef::RecentlyEdited => (None, Some(path_icon(AssetIcon::Calendar))),
-                    CollectionRef::SearchResults => (None, Some(path_icon(AssetIcon::Search))),
-                    CollectionRef::User(id) => {
-                        let col = p.collection(id);
-                        let dot = col.and_then(|c| c.color.as_deref()).and_then(parse_hex);
-                        let icon = if col.is_some_and(|c| matches!(c.kind, CollectionKind::Rules { .. })) {
-                            AssetIcon::Settings2
-                        } else {
-                            AssetIcon::BookOpen
-                        };
-                        (dot, Some(path_icon(icon)))
-                    }
-                },
-                // The icon belongs to the named subject, not the document
-                // under the caret or a selected card within it.
-                Subject::Items(items) => match items.as_slice() {
-                    [one] => (None, item_icon(one)),
-                    _ => (None, Some(path_icon(AssetIcon::ListChecks))),
-                },
-            },
-        };
-        let (ancestors, last) = self.crumb_path(cx);
-        let space = self.path_space.clone();
-        let mut room = space.get();
-        // The item has first claim on the space, then its nearest folder,
-        // and so on out towards the root.
-        let title = match &self.title_edit {
-            Some(t) => {
-                let width = px(200.0);
-                room -= width + before + after;
-                div()
-                    .ml(before)
-                    .mr(after)
-                    .w(width)
-                    .min_w_0()
-                    // Enter and Esc end the edit, and go no further.
-                    .on_action(|_: &text_input::Enter, _, _| {})
-                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
-                    .child(Input::new(&t.input).small().aria_label(lang.t("cmd.tree_rename")))
-                    .into_any_element()
-            }
-            None => {
-                let editable = self.titled_item(cx).is_some();
-                let name = SharedString::from(last);
-                let label = path_label(name.clone(), scale::TITLE, room.min(px(320.0)), window, cx);
-                room -= label.width;
-                label.element()
-                    .id("pane-title")
-                    .debug_selector(|| "pane-title".into())
-                    .when(!self.detached, |d| d.on_drag(drag, |d, _, _, cx| cx.new(|_| *d)))
-                    .ui_title()
-                    // Beside the active pane, the others' titles sit back
-                    // with their headers.
-                    .text_color(if self.can_close && !self.marked { c.muted } else { c.accent_text })
-                    .when(editable, |d| {
-                        d.role(Role::Button)
-                            .aria_label(name)
-                            .aria_description(lang.t("cmd.tree_rename"))
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
-                    })
-                    .into_any_element()
-            }
-        };
-        let mut crumbs = Vec::new();
-        for (depth, (id, name)) in ancestors.into_iter().rev().enumerate() {
-            room -= slot(AssetIcon::ChevronRight);
-            if room <= before + after {
-                break;
-            }
-            let name = SharedString::from(name);
-            let label = path_label(name.clone(), scale::BODY, room, window, cx);
-            if label.width > room || (label.text == "…" && label.text != name) {
-                break;
-            }
-            room -= label.width;
-            let crumb = label
-                .element()
-                .id(SharedString::from(format!("crumb-{id}")))
-                .debug_selector(|| format!("pane-ancestor-{depth}"))
-                .role(Role::Button)
-                .aria_label(name)
-                .cursor_pointer()
-                .text_color(c.muted)
-                .hover_pill(&c)
-                .mx_0()
-                .px_0()
-                .on_click(cx.listener(move |this, _, window, cx| this.click_crumb(&id, window, cx)));
-            let chevron = path_icon(AssetIcon::ChevronRight).text_color(c.muted.opacity(0.7));
-            crumbs.push(div().flex().items_center().child(crumb).child(chevron));
-        }
-        let mark = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .text_color(c.muted)
-            .when_some(dot, |d, color| {
-                d.child(div().size(px(8.0)).ml(before).mr(after).flex_none().rounded_full().bg(color))
-            })
-            .children(icon);
-        let badges = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            // The lock stands by the title, as the tree's does, and opens it.
-            .when(locked, |d| {
-                d.child(
-                    div().flex_none().debug_selector(|| "doc-locked".into()).child(
-                        widgets::button("doc-locked")
-                            .ghost()
-                            .small()
-                            .w(slot(AssetIcon::Lock))
-                            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
-                            .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip")),
-                    ),
-                )
-            })
-            .when(read_only, |d| {
-                d.child(
-                    widgets::text_button("doc-read-only", lang.t("doc.read_only"))
-                        .debug_selector(|| "doc-read-only".into())
-                        .ml(before)
-                        .mr(after)
-                        .ui_small()
-                        .text_color(c.warning)
-                        .aria_description(lang.t("doc.rewrite_utf8"))
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_rewrite_utf8(window, cx))),
-                )
-            })
-            .when(self.locked, |d| {
-                d.child(div().ml(before).mr(after).ui_small().text_color(c.accent_text).child(lang.t("pane.locked")))
-            });
-        let view = cx.entity_id();
-        let path = div()
-            .debug_selector(|| "pane-path".into())
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .child(div().flex().min_w_0().overflow_hidden().children(crumbs.into_iter().rev()))
-            .child(mark)
-            .child(title)
-            .child(badges)
-            .on_children_prepainted(move |children, window, _| {
-                let [_, mark, _, badges] = children.as_slice() else { return };
-                let room = window.content_mask().bounds.size.width - mark.size.width - badges.size.width;
-                if space.replace(room) != room {
-                    window.on_next_frame(move |_, cx| cx.notify(view));
-                }
-            });
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .min_w(px(20.0))
-            .overflow_hidden()
-            .ui_body()
-            .when(!self.detached, |d| d.child(grip))
-            .when(self.bounds().size.width >= px(NAV_WIDTH), |d| d.child(back).child(forward))
-            .child(path)
-    }
-
     fn pane_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let weak = cx.entity().downgrade();
@@ -2661,17 +2432,15 @@ impl Pane {
         let tip = lang.t("mode.toggle");
         let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
         let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
-        // Inked only in the active pane, so the accent marks which that is.
-        let inked = !(self.can_close && !self.marked);
         for (m, id, label, name) in [
             (WritingMode::Vertical, "pane-mode-v", "mode.toggle_v", "mode.vertical"),
             (WritingMode::Horizontal, "pane-mode-h", "mode.toggle_h", "mode.horizontal"),
         ] {
             let chosen = m == mode;
             group = group.child(
-                widgets::segment_inked(widgets::button(id).small().px_2(), chosen, inked, cx)
+                widgets::segment(widgets::button(id).px(px(12.0)), chosen, cx)
                     .disabled(locked && !chosen)
-                    .label(lang.t(label))
+                    .named(lang.t(label))
                     .accessibility_label(lang.t(name))
                     .role(Role::RadioButton)
                     .toggled(chosen)
@@ -2735,7 +2504,7 @@ impl Pane {
         } else {
             // Match the writing direction's track, including on hover.
             let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
-            let lit = crate::theme::over(widgets::segment_hover(&c), fill);
+            let lit = crate::theme::over(c.hover, fill);
             let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
             widgets::tool("pane-view").custom(look).rounded(px(widgets::CONTROL_RADIUS)).bg(fill)
         };
@@ -2810,7 +2579,7 @@ impl Pane {
 
         let columns_menu = board_tools::tool("outline-columns", cx)
             .icon(AssetIcon::Columns3)
-            .label(lang.t("outline.columns"))
+            .named(lang.t("outline.columns"))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for (col, label, visible) in &builtin_cols {
@@ -2865,7 +2634,7 @@ impl Pane {
         let view_col = view;
         let expand_all = board_tools::tool("outline-expand-all", cx)
             .icon(AssetIcon::ListChevronsUpDown)
-            .label(lang.t("outline.expand_all"))
+            .named(lang.t("outline.expand_all"))
             .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_exp.update(cx, |v, cx| v.expand_all(cx));
@@ -2873,7 +2642,7 @@ impl Pane {
             }));
         let collapse_all = board_tools::tool("outline-collapse-all", cx)
             .icon(AssetIcon::ListChevronsDownUp)
-            .label(lang.t("outline.collapse_all"))
+            .named(lang.t("outline.collapse_all"))
             .disabled(filtering)
             .on_click(cx.listener(move |this, _, window, cx| {
                 view_col.update(cx, |v, cx| v.collapse_all(cx));
@@ -2999,7 +2768,7 @@ impl Pane {
             board_tools::tool("cards-options", cx)
                 .icon(arrangement_icon)
                 .accessibility_label(layout_name)
-                .label(arrangement)
+                .named(arrangement)
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, window, cx| {
                     for (arr, label) in &arr_labels {
@@ -3071,7 +2840,7 @@ impl Pane {
             let view = view.clone();
             board_tools::accent(board_tools::tool("cards-new", cx), cx)
                 .icon(IconName::Plus)
-                .label(lang.t("cards.new_card"))
+                .named(lang.t("cards.new_card"))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |v, cx| v.new_card(window, cx));
                 })
@@ -3200,7 +2969,7 @@ impl Pane {
                     let no_kw_label = lang.t("cards.no_keywords");
                     let weak_kw = cx.entity().downgrade();
                     let kw_menu = board_tools::tool("cards-lane-keywords", cx)
-                        .label(lang.t("cards.lane_keywords"))
+                        .named(lang.t("cards.lane_keywords"))
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut menu, _, _| {
                             if kw_list.is_empty() {
@@ -3245,14 +3014,14 @@ impl Pane {
                 let v_apply = view.clone();
                 let tidy = board_tools::tool("cards-tidy", cx)
                     .icon(AssetIcon::Grid2x2)
-                    .label(lang.t("cards.tidy"))
+                    .named(lang.t("cards.tidy"))
                     .disabled(!can_tidy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
                         this.focus(window, cx);
                     }));
                 let apply = board_tools::tool("cards-apply-order", cx)
-                    .label(lang.t("cards.apply_order"))
+                    .named(lang.t("cards.apply_order"))
                     .disabled(!can_apply)
                     .on_click(move |_, window, cx| {
                         v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
@@ -3282,103 +3051,6 @@ impl Pane {
     }
 }
 
-const PATH_GAP: Pixels = px(12.0);
-const PATH_ICON: Pixels = px(16.0);
-
-/// At 125% the gap is 15 device pixels. Split it 7 before, 8 after,
-/// as for a centred button, rather than rounding both halves down.
-fn path_insets(width: Pixels, scale: f32) -> (Pixels, Pixels) {
-    let device = (width * scale).round();
-    let left = (device * 0.5).floor();
-    (left / scale, (device - left) / scale)
-}
-
-struct PathLabel {
-    text: SharedString,
-    family: &'static str,
-    left: Pixels,
-    width: Pixels,
-}
-
-impl PathLabel {
-    fn element(self) -> Div {
-        // Opening brackets can have more white than the whole inset. Move
-        // the text inside the button, never the hit area over its neighbour.
-        div()
-            .font_family(self.family)
-            .w(self.width)
-            .min_w_0()
-            .overflow_hidden()
-            .child(div().ml(self.left).whitespace_nowrap().child(self.text))
-    }
-}
-
-/// Fit the text before laying out its button. Letting flex shrink the
-/// button leaves up to a whole character of air after the ellipsis.
-fn path_label(text: SharedString, size: Pixels, room: Pixels, window: &Window, cx: &mut App) -> PathLabel {
-    let mut style = window.text_style();
-    let family = ruqoku_editor::Typeface::Gothic.family(cx);
-    style.font_family = family.into();
-    let system = window.text_system();
-    let scale = window.scale_factor();
-    let (before, after) = path_insets(PATH_GAP, scale);
-    let mut measure = |text: SharedString| {
-        let advance = system.layout_line(text.clone(), size, &[style.to_run(text.len())], None).width;
-        // A kana like あ has more white inside its em than a kanji like 第.
-        // Count whole blank columns at the edges, never between characters.
-        let mut bearings = |ch| crate::app::interface_bearings(ch, cx).unwrap_or_default();
-        let start = text.chars().next().map_or(0.0, |ch| bearings(ch).0);
-        let end = text.chars().next_back().map_or(0.0, |ch| bearings(ch).1);
-        let left = before - (size * start * scale).floor() / scale;
-        let width = left + ((advance - size * end) * scale).ceil() / scale + after;
-        PathLabel { text, family, left, width }
-    };
-    let label = measure(text);
-    if label.width <= room {
-        return label;
-    }
-    let mut wrapper = system.line_wrapper(style.font(), size);
-    let runs = [style.to_run(label.text.len())];
-    let available = (room - label.left - after).max(px(0.0));
-    let (short, _) = wrapper.truncate_line(label.text, available, "…", &runs, gpui_kit::TruncateFrom::End);
-    measure(short)
-}
-
-fn path_icon_width(name: AssetIcon, scale: f32) -> Pixels {
-    // The lock is a small button; the other icons are medium.
-    let size = if name == AssetIcon::Lock { px(14.0) } else { PATH_ICON };
-    let (left, right) = path_icon_blanks(name, size, scale);
-    size + PATH_GAP - left - right
-}
-
-fn path_icon_blanks(name: AssetIcon, size: Pixels, scale: f32) -> (Pixels, Pixels) {
-    use AssetIcon::*;
-    // From the edge of the SVG's 24-unit viewBox to the outside of its
-    // stroke. Only whole empty device pixels count towards the gap.
-    let (left, right) = match name {
-        ChevronRight => (8., 8.),
-        GripVertical => (7., 7.),
-        Lightbulb => (5., 5.),
-        ArrowLeft | ArrowRight | Bookmark | User => (4., 4.),
-        FileText | Settings2 | MapPin | Flag => (3., 3.),
-        Notebook => (1., 3.),
-        Key => (1., 2.),
-        Folder | Globe | BookOpen | Feather | Users | MessageCircle | Drama | Heart | Crown | Castle | Compass
-        | Waypoints | Clock | Puzzle | Star | CircleCheck => (1., 1.),
-        _ => (2., 2.),
-    };
-    let blank = |inset: f32| (size * scale * inset / 24.0).floor() / scale;
-    (blank(left), blank(right))
-}
-
-/// The line under the active pane's header, in the accent: thick
-/// enough to find at a glance beside its neighbours. It lies over the
-/// header's hairline and the top of the view below, taking no room, so the
-/// header is a band of the sidebars' height ([`widgets::BAND`]), its text
-/// level with their tabs and its controls as far from its top as from the
-/// line. A chosen sidebar tab is underlined on the same edge.
-const MARK: f32 = 3.0;
-
 pub(crate) fn is_container(p: &Project, id: &ItemId) -> bool {
     p.item(id).is_some_and(|it| it.kind != ItemKind::Text || !p.children(id).is_empty())
 }
@@ -3394,19 +3066,7 @@ pub(crate) fn collection_name(col: &CollectionRef, p: &Project, lang: i18n::Lang
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = chrome(cx).accent;
-        let marked = self.marked;
-        // Focus travels in the header, never by moving text under the caret.
-        self.render_pane(window, cx).when(self.can_close && self.look.is_none(), |d| {
-            let spring = motion::selection(if marked { 1.0 } else { 0.0 });
-            d.child(
-                div().absolute().top(px(widgets::BAND - 1.0)).h(px(MARK)).bg(accent)
-                    .with_spring("active-pane", spring, |line, t| {
-                        let inset = relative(0.5 * (1.0 - t));
-                        line.left(inset).right(inset).opacity(t)
-                    }),
-            )
-        })
+        self.render_pane(window, cx)
     }
 }
 
@@ -3493,35 +3153,18 @@ impl Pane {
             let card = self.name_card.read(cx).is_shown().then(|| self.name_card.clone());
             return root.child(body().child(editor)).children(find).children(card);
         }
-        let menu = self.pane_menu(cx);
-        // Beside the active pane, the others' headers sit back.
-        let behind = self.can_close && !self.marked;
-        // A band as the sidebar's and the inspector's are, so its hairline
-        // and its text run level with theirs.
-        let header = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            // The whole of an inactive pane's header sits back, its
-            // controls with its title, and comes forward under the pointer.
-            // A step back, not so far that it reads as disabled.
-            .when(behind, |d| d.opacity(0.9).hover(|d| d.opacity(1.0)));
+        let header = (self.can_close && !self.detached).then(|| self.header(cx));
         let bounds = self.bounds.clone();
         let view = cx.entity_id();
         let planning = self.is_cards() || self.is_outline();
-        let root = root.overflow_hidden().child(
+        let root = root.overflow_hidden().children(header).child(
             canvas(
                 move |b, window, _| {
                     // In a narrow window the inspector overlays the pane.
-                    // Keep the board tools and filter inside its visible part.
+                    // Keep the board and its filter inside its visible part.
                     let b = if planning { b.intersect(&window.content_mask().bounds) } else { b };
                     let previous = bounds.replace(b);
-                    let widths = [MODE_WIDTH, NAV_WIDTH, VIEW_NAME_WIDTH, INLINE_TOOLS_WIDTH];
-                    if (planning && previous.size.width != b.size.width)
-                        || widths.iter().any(|&w| (previous.size.width < px(w)) != (b.size.width < px(w)))
-                    {
+                    if planning && previous.size.width != b.size.width {
                         window.on_next_frame(move |_, cx| cx.notify(view));
                     }
                 },
@@ -3530,71 +3173,12 @@ impl Pane {
             .absolute()
             .inset_0(),
         );
-        let narrow = self.bounds().size.width < px(MODE_WIDTH);
-        let (edge, band_bg) = (c.border, if behind { c.sidebar } else { c.bg });
-        let band = move |header: Div| {
-            div()
-                .relative()
-                .h(px(widgets::BAND))
-                .flex_none()
-                .px_1()
-                .when(planning, |d| d.pr_1p5())
-                .border_b_1()
-                .border_color(edge)
-                .bg(band_bg)
-                .child(header)
-        };
-
-        // In a narrow tile keep the view tools available below the title
-        // instead of letting them push the grip and menu out of reach.
-        let tool_row = |tools: AnyElement| {
-            div()
-                .id("pane-tools")
-                .flex_none()
-                .min_h(px(widgets::BAND))
-                .flex()
-                .items_center()
-                .overflow_x_scroll()
-                .bg(band_bg)
-                .border_b_1()
-                .border_color(edge)
-                .child(tools)
-        };
         let board = match &self.content {
-            PaneContent::Cards { view, .. } => {
-                Some((self.cards_controls(view.clone(), &c, cx), view.clone().into_any_element()))
-            }
-            PaneContent::Outline { view, .. } => {
-                Some((self.outline_controls(view.clone(), cx), view.clone().into_any_element()))
-            }
+            PaneContent::Cards { view, .. } => Some(view.clone().into_any_element()),
+            PaneContent::Outline { view, .. } => Some(view.clone().into_any_element()),
             _ => None,
         };
-        if let Some((controls, view)) = board {
-            // Reserve room for the subject and filter even with the lane
-            // pickers or the Freeform order and zoom controls on screen.
-            let mut inline_width = INLINE_TOOLS_WIDTH;
-            if self.is_cards() {
-                inline_width += match self.cards_board.arrangement {
-                    CardArrangement::Grid => 0.0,
-                    CardArrangement::Lanes => 210.0,
-                    CardArrangement::Freeform => 400.0,
-                };
-            }
-            let (inline, below) = if self.bounds().size.width < px(inline_width) {
-                // Wrap between groups, never through the zoom controls or a pair of commands.
-                let inset = (px(widgets::BAND - 1.0) - scale::CONTROL) / 2.0;
-                let tools = controls.w_full().flex_wrap().px_1p5().py(inset);
-                (None, Some(tool_row(tools.into_any_element())))
-            } else {
-                (Some(controls), None)
-            };
-            let header = header.child(self.render_title(false, false, window, cx)).child(
-                board_tools::row()
-                    .when_some(inline, |d, tools| d.child(tools).child(board_tools::rule(&c)))
-                    .child(self.board_filter_button(cx))
-                    .child(self.view_switch(cx))
-                    .child(menu),
-            );
+        if let Some(view) = board {
             let visible = self.bounds().size.width;
             return root.child(
                 div()
@@ -3602,48 +3186,15 @@ impl Pane {
                     .flex()
                     .flex_col()
                     .when(visible > px(0.0), |d| d.max_w(visible))
-                    .child(band(header))
-                    .children(below)
                     .children(self.render_board_filter(cx))
                     .child(body().child(view)),
             );
         }
-
         if let PaneContent::Compare { view, .. } = &self.content {
-            let view = view.clone();
-            let mode = view.read(cx).keyboard_editor(cx).map(|e| e.read(cx).mode());
-            let title = self.render_title(false, false, window, cx);
-            let view_switch = self.view_switch(cx);
-            let mode_button = mode.map(|m| self.mode_button(m, cx));
-            let c = chrome(cx);
-            let header = header.child(title).child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(mode_button.filter(|_| !narrow), |d, b| d.child(b).child(widgets::group_rule(&c).mx_2()))
-                    .child(view_switch)
-                    .child(menu),
-            );
-            return root.child(band(header)).child(body().child(view));
+            return root.child(body().child(view.clone()));
         }
-
         if let PaneContent::Viewer { view, .. } = &self.content {
-            let view = view.clone();
-            let title = self.render_title(false, false, window, cx);
-            let controls = match &view {
-                Viewer::Image(v) => v.update(cx, |v, cx| v.header_controls(!behind, cx)),
-                Viewer::Pdf(v) => v.update(cx, |v, cx| v.header_controls(window, cx)),
-                Viewer::Page(_) => None,
-            };
-            let below_title =
-                narrow || (matches!(view, Viewer::Pdf(_)) && self.bounds().size.width < px(VIEW_NAME_WIDTH));
-            let (inline, below) = if below_title { (None, controls.map(tool_row)) } else { (controls, None) };
-            let header = header
-                .child(title)
-                .child(div().flex_none().flex().items_center().gap_2().children(inline).child(menu));
-            return root.child(band(header)).children(below).child(body().child(view.into_any_element()));
+            return root.child(body().child(view.clone().into_any_element()));
         }
 
         let Some(editor) = self.editor().cloned() else {
@@ -3663,14 +3214,7 @@ impl Pane {
             } else {
                 lang.t("pane.no_document")
             };
-            let title = self.render_title(false, false, window, cx);
-            let view_switch = self.view_kind().is_some().then(|| self.view_switch(cx));
             return root
-                .child(band(
-                    header
-                        .child(title)
-                        .child(div().flex_none().flex().items_center().gap_2().children(view_switch).child(menu)),
-                ))
                 .child(
                     div()
                         .flex_1()
@@ -3683,52 +3227,13 @@ impl Pane {
                         .when(!blank, |d| d.child(message))
                         .when(blank, |d| d.child(
                             widgets::button("first-document").outline().icon(IconName::Plus)
-                                .label(lang.t("cmd.new_document"))
+                                .named(lang.t("cmd.new_document"))
                                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::NewDocument), cx)),
                         )),
                 );
         };
-        let (mode, read_only, locked) = {
-            let e = editor.read(cx);
-            let b = e.caret_source().read(cx).buffer();
-            (e.mode(), b.is_read_only(), b.is_locked())
-        };
         let find = self.render_find(cx);
-        let view_switch = self.view_switch(cx);
-        let title = self.render_title(read_only, locked, window, cx);
-        // The writing direction leads the view switch, so the switch keeps
-        // its place by the menu in views that have no direction. A rule
-        // parts the two, which are alike in shape but not in kind.
         let in_workspace = !self.detached;
-        let header = header.child(title).child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(!narrow, |d| d.child(self.mode_button(mode, cx)))
-                .when(!self.is_continuous(), |d| {
-                    d.child(
-                        widgets::bar_icon("mode-lock")
-                            .selected(editor.read(cx).mode_locked())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus(window, cx);
-                                this.toggle_mode_lock(cx);
-                            }))
-                            .icon_key_tip(AssetIcon::Lock, lang.t("cmd.toggle_mode_lock"), "ruqoku::ToggleModeLock", cx),
-                    )
-                })
-                .when(!narrow, |d| d.child(widgets::group_rule(&chrome(cx)).mx_2()))
-                .when(in_workspace && self.item().is_some_and(|id| self.project.read(cx).project().in_manuscript(id)), |d| {
-                    d.child(
-                        widgets::bar_icon("print-preview")
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::PrintPreview), cx))
-                            .icon_key_tip(IconName::BookOpen, lang.t("cmd.print_preview"), "ruqoku::PrintPreview", cx),
-                    )
-                })
-                .child(view_switch)
-                .child(menu),
-        );
         let editor_for_menu = editor.clone();
         let editor_wrap = body()
             .id("pane-editor-body")
@@ -3785,7 +3290,7 @@ impl Pane {
                 .item(widgets::menu_item(lang.t("cmd.paste"), "rq_editor::Paste", cx).on_click(run_in_editor(&focus, ed::Paste)))
             });
         let card = self.name_card.read(cx).is_shown().then(|| self.name_card.clone());
-        root.child(band(header)).children(find).child(editor_wrap).children(card)
+        root.children(find).child(editor_wrap).children(card)
     }
 }
 

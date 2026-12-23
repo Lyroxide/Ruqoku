@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName, Sizable};
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -33,6 +33,7 @@ use crate::project::{ExportComments, ExportText};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// The separator lines offered beside the free-text field, none first.
 const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
@@ -570,8 +571,7 @@ impl ExportDialog {
             let cols = self.collections.clone();
             let weak = cx.entity().downgrade();
             widgets::button("export-collection-picker")
-                .small()
-                .label(chosen_name)
+                .named(chosen_name)
                 .icon(IconName::ChevronDown)
                 .dropdown_menu(move |mut menu, _, _| {
                     for (id, name) in &cols {
@@ -756,7 +756,7 @@ impl Render for ExportDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(Input::new(&self.template).small().aria_label(lang.t("export.names")))
+            .child(crate::widgets::input(&self.template).aria_label(lang.t("export.names")))
             .child(div().ui_small().text_color(c.muted).child(lang.t("export.names_hint")));
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
@@ -770,7 +770,6 @@ impl Render for ExportDialog {
             "export-line-presets",
             widgets::button("export-line-presets")
                 .ghost()
-                .small()
                 // As wide as its chevron, so the chevron stands where the
                 // dropdowns' carets above it do.
                 .px_0()
@@ -792,7 +791,7 @@ impl Render for ExportDialog {
             presets_tip,
         );
         let separator_line =
-            Input::new(&self.separator).small().aria_label(lang.t("export.line")).suffix(presets).into_any_element();
+            crate::widgets::input(&self.separator).aria_label(lang.t("export.line")).suffix(presets).into_any_element();
         let separator_field = |id, control, changed, reset: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .flex_1()
@@ -825,21 +824,21 @@ impl Render for ExportDialog {
         // Line endings and encoding are for the odd site or tool that needs
         // them: folded under the file fields with what they are set to.
         let more = self.more;
-        // In the labels' column, as a heading over the rows it opens: its
-        // chevron on the labels' edge, the button's own inset drawn back.
+        // At the end of the files' heading, so that a short screen keeps a
+        // row; the button's own inset is drawn back to the fields' edge.
         let disclosure = div()
             .flex()
             .items_center()
             .gap_2()
-            .h(px(28.0))
-            .ml(px(-11.0))
+            .ml_auto()
+            .mr(px(-11.0))
+            .when(!more, |d| d.child(div().ui_body().text_color(c.muted).child(written_as)))
             .child(
                 widgets::button("export-more")
                     .debug_selector(|| "export-more".into())
                     .ghost()
-                    .small()
                     .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .label(lang.t("export.more"))
+                    .named(lang.t("export.more"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.more = !this.more;
                         if this.more {
@@ -847,14 +846,13 @@ impl Render for ExportDialog {
                         }
                         cx.notify();
                     })),
-            )
-            .when(!more, |d| d.child(div().ui_body().text_color(c.muted).child(written_as)));
+            );
         // What to export, then how its text is written, then how it's put
         // into files: three groups under hairlines rather than one long stack.
         // Leave room for the heading menu and both encoding rows on short screens.
         let height = window.viewport_size().height;
-        let gap = if height < px(680.) { px(4.) } else if height < px(800.) { px(8.) } else { px(12.) };
-        let group = |heading: &str| {
+        let gap = if height < px(680.) { px(3.) } else if height < px(800.) { px(8.) } else { px(12.) };
+        let group = |heading: &str, end: Option<Div>| {
             div()
                 .flex()
                 .flex_col()
@@ -862,7 +860,14 @@ impl Render for ExportDialog {
                 .pt(gap)
                 .border_t_1()
                 .border_color(c.border)
-                .child(widgets::section_label(lang.t(heading), &c))
+                .child(
+                    div()
+                        .min_h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .child(widgets::section_label(lang.t(heading), &c))
+                        .children(end),
+                )
         };
         let show_heading = titles != Titles::Omit || self.choice.files.template.contains("{heading}");
         let options = div()
@@ -874,7 +879,7 @@ impl Render for ExportDialog {
             .child(row("book.format", self.format_picker(cx)))
             .child(row("export.scope", scope.into_any_element()))
             .child(
-                group("export.group.text")
+                group("export.group.text", None)
                     .child(row("export.profile", menu(profile)))
                     .child(row("export.titles", menu(title_menu)))
                     .when(show_heading, |d| d.child(row("export.heading", menu(self.heading_picker(cx)))))
@@ -884,10 +889,9 @@ impl Render for ExportDialog {
                     }),
             )
             .child(
-                group("export.group.files")
+                group("export.group.files", Some(disclosure))
                     .child(row("export.split", menu(split)))
                     .child(row("export.names", names.into_any_element()))
-                    .child(disclosure)
                     .when(more, |d| {
                         d.child(row("export.line_endings", short(endings)))
                             .child(row("export.encoding", short(encoding)))
@@ -925,6 +929,7 @@ impl Render for ExportDialog {
                 &c,
                 lang.t("cmd.export"),
                 widgets::close_button("export-close", cx, cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
+                cx,
             ))
             // The settings, and beside them what they make: the files and
             // the chosen one's opening, as tall as the settings, so the text
@@ -953,12 +958,12 @@ impl Render for ExportDialog {
                 summary,
                 error,
                 widgets::button("export-cancel")
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
                 widgets::button("export-confirm")
                     .primary()
                     .disabled(!ready)
-                    .label(lang.t("export.confirm"))
+                    .named(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
         widgets::centred_modal("export-backdrop", cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)), panel)

@@ -16,6 +16,7 @@ use crate::actions::{ChooserCancel, ChooserConfirm};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 use super::CardsView;
 
@@ -144,11 +145,11 @@ impl CardsView {
         };
 
         let cancel_btn = widgets::button("cards-apply-order-cancel")
-            .label(lang.t("common.cancel"))
+            .named(lang.t("common.cancel"))
             .on_click(cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)));
         let confirm_btn = widgets::button("cards-apply-order-confirm")
             .primary()
-            .label(lang.t("cards.apply_order_confirm"))
+            .named(lang.t("cards.apply_order_confirm"))
             .disabled(!preview.changed)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_apply_order(window, cx)));
 

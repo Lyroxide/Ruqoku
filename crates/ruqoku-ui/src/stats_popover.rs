@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*, px,
@@ -19,6 +19,7 @@ use crate::project::ProjectModel;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsEvent {
@@ -344,8 +345,7 @@ impl Render for StatsPopover {
                         )
                         .child(
                             widgets::button("stats-reset-session")
-                                .small()
-                                .label(lang.t("cmd.reset_session"))
+                                .named(lang.t("cmd.reset_session"))
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ResetSession))),
                         ),
                 )
@@ -426,7 +426,7 @@ impl Render for StatsPopover {
                     .justify_between()
                     // A dialog's heading, as the history and export dialogs
                     // it opens have.
-                    .child(widgets::strong(div().ui_heading()).child(lang.t("cmd.open_statistics")))
+                    .child(widgets::bold(div().ui_heading(), cx).child(lang.t("cmd.open_statistics")))
                     .child(
                         crate::widgets::bar_icon("stats-close")
                             // Its inset drawn back, as a dialog's × stands
@@ -461,14 +461,12 @@ impl Render for StatsPopover {
                     .gap_2()
                     .child(
                         widgets::button("stats-writing-history")
-                            .small()
-                            .label(lang.t("cmd.open_writing_history"))
+                            .named(lang.t("cmd.open_writing_history"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
                     )
                     .child(
                         widgets::button("stats-configure-targets")
-                            .small()
-                            .label(lang.t("stats.configure_targets"))
+                            .named(lang.t("stats.configure_targets"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ConfigureTargets))),
                     ),
             );

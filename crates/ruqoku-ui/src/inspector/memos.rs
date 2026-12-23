@@ -344,7 +344,6 @@ impl Inspector {
             "memo-menu",
             widgets::button("memo-menu")
                 .ghost()
-                .small()
                 .icon(gpui_kit::assets::IconName::EllipsisVertical)
                 .accessibility_label(tip.clone())
                 .dropdown_menu(move |menu, _, _| {
@@ -410,7 +409,6 @@ impl Inspector {
                     div().absolute().top_1().right_1().rounded_md().bg(c.card).child(
                         widgets::button(("detach", i))
                             .ghost()
-                            .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some((id, index)) = this.memos.find(key) else { return };
                                 let id = id.clone();
@@ -447,7 +445,6 @@ impl Inspector {
     fn dock_button(&self, key: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         widgets::button("dock-memo")
             .ghost()
-            .small()
             .debug_selector(|| "dock-memo".into())
             .on_click(cx.listener(move |this, _, _, cx| this.place_memo(key, None, cx)))
             .icon_tip(Icon::empty().path(crate::app::PANEL_RIGHT), cx.t("inspector.dock_memo"))
@@ -458,7 +455,7 @@ impl Inspector {
         let c = chrome(cx);
         let count = book.iter().filter(|m| m.visible).count();
         let mut rows = vec![
-            widgets::strong(div().pt_2().px_1().flex_none().flex().items_center().gap_2().ui_body())
+            div().pt_2().px_1().flex_none().flex().items_center().gap_2().ui_body()
                 .child(Icon::empty().path(crate::app::MEMOS).small().text_color(c.accent_text))
                 .child(cx.t("inspector.memos"))
                 .child(div().ui_small().text_color(c.muted).child(format!("({count})")))
@@ -537,7 +534,6 @@ impl Inspector {
     pub(crate) fn memo_surface(
         &self,
         panes: AnyElement,
-        covered: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -553,8 +549,7 @@ impl Inspector {
             |_, _, _, _| {},
         )
         .absolute()
-        .inset_0()
-        .right(px(covered));
+        .inset_0();
         let mut surface = div()
             .id("memo-surface")
             .relative()
@@ -602,7 +597,6 @@ impl Inspector {
                         .child(
                             widgets::button("float-attach")
                                 .ghost()
-                                .small()
                                 .on_click(cx.listener(move |this, _, _, cx| this.choose_images(key, cx)))
                                 .icon_tip(gpui_kit::assets::IconName::Image, cx.t("inspector.attach")),
                         )

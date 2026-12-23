@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
@@ -22,6 +22,7 @@ use crate::actions::*;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 const ROW: f32 = 24.0;
 
@@ -345,7 +346,7 @@ impl Render for ImportDialog {
                         .items_center()
                         .gap_2()
                         .child(div().w(px(150.0)).flex_none())
-                        .child(div().flex_1().child(Input::new(&self.pattern).small())),
+                        .child(div().flex_1().child(crate::widgets::input(&self.pattern))),
                 )
             });
         let skipped = (!self.skipped.is_empty()).then(|| {
@@ -379,6 +380,7 @@ impl Render for ImportDialog {
                 &c,
                 lang.t("cmd.import_text_files"),
                 widgets::close_button("import-close", cx, cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
+                cx,
             ))
             .child(options)
             .children(skipped)
@@ -388,12 +390,12 @@ impl Render for ImportDialog {
                 summary,
                 error.is_some(),
                 widgets::button("import-cancel")
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
                 widgets::button("import-confirm")
                     .primary()
                     .disabled(!ready)
-                    .label(lang.t("import.confirm"))
+                    .named(lang.t("import.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             ));
         widgets::centred_modal("import-backdrop", cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)), panel)

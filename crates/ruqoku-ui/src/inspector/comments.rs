@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, MouseButton, ObjectFit, ParentElement, Role, SharedString,
@@ -20,6 +20,7 @@ use crate::project::{LinkFrom, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CommentFilter {
@@ -292,10 +293,9 @@ impl Inspector {
             widgets::button(SharedString::from(format!("comment-kind-{which:?}")))
                 .debug_selector(move || format!("kind-filter-{which:?}"))
                 .ghost()
-                .small()
                 .selected(kind == which)
                 .toggled(kind == which)
-                .label(format!("{} ({})", lang.t(which.label_key()), i18n::format_int(count)))
+                .named(format!("{} ({})", lang.t(which.label_key()), i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.comments.kind = which;
                     cx.notify();
@@ -307,10 +307,9 @@ impl Inspector {
             widgets::button(SharedString::from(format!("comment-filter-{which:?}")))
                 .debug_selector(move || format!("state-filter-{which:?}"))
                 .ghost()
-                .small()
                 .selected(chosen)
                 .toggled(chosen)
-                .label(format!("{label} ({})", i18n::format_int(count)))
+                .named(format!("{label} ({})", i18n::format_int(count)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.comments.filter = which;
                     cx.notify();
@@ -396,7 +395,7 @@ impl Inspector {
                     div()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit_comment(cx)))
-                        .child(Input::new(&input).small().aria_label(edit_label.clone()))
+                        .child(crate::widgets::input(&input).aria_label(edit_label.clone()))
                         .into_any_element(),
                 )
             } else {
@@ -445,7 +444,6 @@ impl Inspector {
                     widgets::button(SharedString::from(format!("cm-f-{}", cm.id)))
                         .debug_selector(move || format!("comment-follow-{i}"))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(InspectorEvent::Follow(target.clone()))))
                         .icon_tip(gpui_kit::assets::IconName::ArrowUpRight, lang.t("inspector.follow_link")),
                 );
@@ -457,7 +455,6 @@ impl Inspector {
                         widgets::button(SharedString::from(format!("cm-k-{}", cm.id)))
                             .debug_selector(move || format!("comment-switch-{i}"))
                             .ghost()
-                            .small()
                             .on_click(cx.listener(move |this, _, _, cx| this.switch_comment_kind(&switch_id, cx)))
                             .icon_tip(gpui_kit::assets::IconName::ArrowRightLeft, switch_tip),
                     )
@@ -465,7 +462,6 @@ impl Inspector {
                         widgets::button(SharedString::from(format!("cm-r-{}", cm.id)))
                             .debug_selector(move || format!("comment-resolve-{i}"))
                             .ghost()
-                            .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_comment_resolved(&toggle_id, cx);
                             }))
@@ -477,7 +473,6 @@ impl Inspector {
                     widgets::button(SharedString::from(format!("cm-e-{}", cm.id)))
                         .debug_selector(move || format!("comment-edit-{i}"))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.start_edit_comment(edit_id.clone(), window, cx);
                         }))
@@ -487,7 +482,6 @@ impl Inspector {
                     widgets::button(SharedString::from(format!("cm-d-{}", cm.id)))
                         .debug_selector(move || format!("comment-delete-{i}"))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.delete_comment(del_id.clone(), cx);
                         }))
@@ -581,7 +575,7 @@ impl Inspector {
                     .primary()
                     .w_full()
                     .icon(Icon::empty().path(crate::app::COMMENT))
-                    .label(lang.t("cmd.add_comment"))
+                    .named(lang.t("cmd.add_comment"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(InspectorEvent::AddComment(add_item.clone()));
                     })),
@@ -674,7 +668,6 @@ impl Inspector {
                 widgets::button(SharedString::from(format!("payoff-{i}-{k}")))
                     .debug_selector(move || format!("payoff-{i}-{k}"))
                     .ghost()
-                    .small()
                     .w_full()
                     .accessibility_label(text.clone())
                     .child(

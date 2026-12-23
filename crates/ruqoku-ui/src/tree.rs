@@ -5,12 +5,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{self as text_input, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, DragMoveEvent, Entity, EventEmitter,
+    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, Div, DragMoveEvent, Entity, EventEmitter,
     ExternalPaths,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -34,7 +34,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::theme::{chrome, parse_hex};
 use crate::widgets::{self, IconButton, act};
 
@@ -167,7 +167,7 @@ impl Render for DraggedItems {
 const HOVER_EXPAND: Duration = Duration::from_millis(600);
 const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
-const ROW_HEIGHT: f32 = 32.0;
+const ROW_HEIGHT: f32 = widgets::LIST_ROW;
 
 struct Renaming {
     item: ItemId,
@@ -198,7 +198,9 @@ pub struct TreeView {
     /// rows so the tree says which of them the inspector and the pane are on.
     inspected: Option<ItemId>,
     renaming: Option<Renaming>,
-    roots: Vec<ItemId>,
+    /// The top-level folder it lists: the heading of the panel, and the first
+    /// of [`TreeView::rows`].
+    root: ItemId,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
     rows_at: Option<u64>,
@@ -228,6 +230,7 @@ impl TreeView {
         project: Entity<ProjectModel>,
         notices: Entity<Notices>,
         expanded: &[ItemId],
+        root: Option<ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -243,11 +246,19 @@ impl TreeView {
                 }
             }
         }
+        let root = {
+            let p = project.read(cx).project();
+            root.filter(|r| p.roots().contains(r)).unwrap_or_else(|| p.manifest().manuscript.clone())
+        };
         let filter = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             widgets::placeholder(&filter, "tree.filter", window, cx),
             cx.observe(&project, |this: &mut Self, _, cx| {
                 let p = this.project.read(cx).project();
+                if p.item(&this.root).is_none() {
+                    this.root = p.manifest().manuscript.clone();
+                    this.rows_at = None;
+                }
                 let before = this.selection.len();
                 this.selection.retain(|id| p.item(id).is_some());
                 if this.selection.len() != before {
@@ -276,7 +287,7 @@ impl TreeView {
             shown: Vec::new(),
             inspected: None,
             renaming: None,
-            roots: Vec::new(),
+            root,
             rows: Vec::new(),
             open_rows: HashSet::new(),
             rows_at: None,
@@ -300,6 +311,37 @@ impl TreeView {
 
     pub fn filter_input(&self) -> &Entity<InputState> {
         &self.filter
+    }
+
+    /// The top-level folder the panel lists.
+    pub fn root(&self) -> &ItemId {
+        &self.root
+    }
+
+    /// Lists the top-level folder `root`. The document being written in stays
+    /// chosen there, or the folder itself when that is elsewhere.
+    pub fn set_root(&mut self, root: &ItemId, cx: &mut Context<Self>) {
+        if !self.turn_to(root, cx) {
+            return;
+        }
+        let p = self.project.read(cx).project();
+        let here = self.current.clone().filter(|c| p.root_of(c).as_ref() == Some(root));
+        let id = here.unwrap_or_else(|| root.clone());
+        self.select_only(&id, cx);
+        self.scroll_to(&id, cx);
+    }
+
+    /// Whether the panel now lists another folder than before.
+    fn turn_to(&mut self, root: &ItemId, cx: &mut Context<Self>) -> bool {
+        if self.root == *root || !self.project.read(cx).project().roots().contains(root) {
+            return false;
+        }
+        self.root = root.clone();
+        self.rows_at = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.emit(TreeEvent::ExpansionChanged);
+        cx.notify();
+        true
     }
 
     pub fn visible_rows(&mut self, cx: &App) -> Vec<(ItemId, usize)> {
@@ -349,13 +391,18 @@ impl TreeView {
         }
         self.current = item.clone();
         if let Some(id) = item {
-            self.reveal(&id, cx);
+            self.unfold(&id, cx);
             let p = self.project.read(cx).project();
-            let inside = self.selection.iter().any(|s| *s == id || p.members(std::slice::from_ref(s)).contains(&id));
-            if !inside {
-                self.select_only(&id, cx);
+            // The panel may be open on another folder, to look something up
+            // while writing. It stays there.
+            if p.root_of(&id).as_ref() == Some(&self.root) {
+                let inside =
+                    self.selection.iter().any(|s| *s == id || p.members(std::slice::from_ref(s)).contains(&id));
+                if !inside {
+                    self.select_only(&id, cx);
+                }
+                self.scroll_to(&id, cx);
             }
-            self.scroll_to(&id, cx);
         }
         cx.notify();
     }
@@ -397,7 +444,7 @@ impl TreeView {
                 w.rows.push((id.clone(), depth));
                 let children: Vec<ItemId> = match &w.kept {
                     Some(k) => w.p.children(id).iter().filter(|c| k.contains(*c)).cloned().collect(),
-                    None if w.expanded.contains(id) => w.p.children(id).to_vec(),
+                    None if depth == 0 || w.expanded.contains(id) => w.p.children(id).to_vec(),
                     None => Vec::new(),
                 };
                 if !children.is_empty() {
@@ -410,12 +457,7 @@ impl TreeView {
             let query = self.filter_text.trim();
             let kept = (!query.is_empty()).then(|| p.filtered(query));
             let mut w = Walk { p, expanded: &self.expanded, kept, rows: Vec::new(), open: HashSet::new() };
-            self.roots = p.roots();
-            for r in &self.roots {
-                if w.kept.as_ref().is_none_or(|k| k.contains(r)) {
-                    walk(&mut w, r, 0);
-                }
-            }
+            walk(&mut w, &self.root, 0);
             (self.rows, self.open_rows) = (w.rows, w.open);
             self.rows_at = Some(p.revision());
         }
@@ -455,7 +497,9 @@ impl TreeView {
 
     fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.filter_text.trim().to_string();
-        let rows = self.rows(cx).to_vec();
+        // The folder the panel lists heads it whether or not anything matches.
+        let root = self.root.clone();
+        let rows: Vec<_> = self.rows(cx).iter().filter(|(r, _)| *r != root).cloned().collect();
         if rows.is_empty() {
             return;
         }
@@ -493,7 +537,8 @@ impl TreeView {
     }
 
     fn scroll_to(&mut self, id: &ItemId, cx: &App) {
-        if let Some(i) = self.rows(cx).iter().position(|(r, _)| r == id) {
+        // The folder itself is the panel's heading, over the list.
+        if let Some(i) = self.rows(cx).iter().skip(1).position(|(r, _)| r == id) {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
@@ -501,10 +546,6 @@ impl TreeView {
     pub(crate) fn show_item(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if self.filtering() {
             self.set_filter("", window, cx);
-        }
-        let root = self.project.read(cx).project().item(id).is_some_and(|it| it.kind == ItemKind::Root);
-        if root && self.expanded.insert(id.clone()) {
-            self.expansion_changed(cx);
         }
         self.select_and_show(id, cx);
     }
@@ -588,7 +629,15 @@ impl TreeView {
         if self.selection.contains(id) { self.selection(cx) } else { vec![id.clone()] }
     }
 
-    fn reveal(&mut self, id: &ItemId, cx: &App) {
+    /// Turns to the folder `id` is in and opens the ones above it.
+    fn reveal(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if let Some(root) = self.project.read(cx).project().root_of(id) {
+            self.turn_to(&root, cx);
+        }
+        self.unfold(id, cx);
+    }
+
+    fn unfold(&mut self, id: &ItemId, cx: &App) {
         let p = self.project.read(cx).project();
         let mut cur = p.item(id).and_then(|i| i.parent.clone());
         while let Some(a) = cur {
@@ -600,8 +649,11 @@ impl TreeView {
     }
 
     pub fn select_items(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
-        for id in ids {
-            self.reveal(id, cx);
+        if let Some((first, others)) = ids.split_first() {
+            self.reveal(first, cx);
+            for id in others {
+                self.unfold(id, cx);
+            }
         }
         self.selection = ids.to_vec();
         self.cursor = ids.first().cloned();
@@ -848,7 +900,7 @@ impl TreeView {
         let dragging_roots = ev
             .dragged_item()
             .downcast_ref::<DraggedItems>()
-            .is_some_and(|d| d.items.iter().any(|id| self.roots.contains(id)));
+            .is_some_and(|d| d.items.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Root)));
         let at = if dragging_roots {
             if it.kind != ItemKind::Root {
                 self.hover = None;
@@ -1139,7 +1191,7 @@ impl TreeView {
             None => 0,
         };
         let id = rows[j].0.clone();
-        self.scroll.scroll_to_item(j, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_item(j.saturating_sub(1), ScrollStrategy::Nearest);
         if extend {
             self.select_range(&id, cx);
         } else {
@@ -1158,7 +1210,7 @@ impl TreeView {
             self.project.read(cx).project().children(&s).first().cloned()
         };
         let Some(first) = first else { return };
-        if !filtering && self.expanded.insert(s) {
+        if !filtering && s != self.root && self.expanded.insert(s) {
             self.expansion_changed(cx);
         } else {
             self.select_only(&first, cx);
@@ -1168,7 +1220,7 @@ impl TreeView {
 
     fn collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.cursor.clone() else { return };
-        if !self.filtering() && self.expanded.remove(&s) {
+        if !self.filtering() && s != self.root && self.expanded.remove(&s) {
             self.expansion_changed(cx);
         } else if let Some(p) = self.project.read(cx).project().item(&s).and_then(|i| i.parent.clone()) {
             self.select_only(&p, cx);
@@ -1347,10 +1399,12 @@ impl TreeView {
         let dragging = cx.has_active_drag();
         // Whether the rows just above and below the range are chosen, so a
         // run of chosen rows joins into one band across the range's edges.
+        // The first row is the folder itself, which is the panel's heading.
+        let range = range.start + 1..range.end + 1;
         let (edges, rows) = {
             let all = self.rows(cx);
             let id_at = |i: Option<usize>| i.and_then(|i| all.get(i)).map(|(id, _)| id.clone());
-            let edges = [id_at(range.start.checked_sub(1)), id_at(Some(range.end))];
+            let edges = [id_at(range.start.checked_sub(1).filter(|&i| i > 0)), id_at(Some(range.end))];
             (edges, all.get(range).unwrap_or_default().to_vec())
         };
         let [above, below] = edges.map(|id| id.is_some_and(|id| self.selection.contains(&id)));
@@ -1367,6 +1421,7 @@ impl TreeView {
         let mut out = Vec::with_capacity(rows.len());
         for (k, ((id, depth), badge)) in rows.into_iter().zip(badges).enumerate() {
             let Some(it) = p.item(&id) else { continue };
+            let depth = depth - 1;
             let expanded = self.open_rows.contains(&id);
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = chosen_at[k];
@@ -1379,7 +1434,6 @@ impl TreeView {
             let focal = self.focal() == Some(&id);
             let shown = self.shown.contains(&id);
             let in_trash_top = it.parent.as_ref() == Some(&trash);
-            let root = it.kind == ItemKind::Root;
             let names = it.recognise_names && p.recognises_names(&id);
             let icon = Icon::new(widgets::item_icon(p, it, expanded));
             let chevron: AnyElement = if has_children {
@@ -1409,7 +1463,7 @@ impl TreeView {
                 Some(r) if r.item == id => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .child(Input::new(&r.input).small().aria_label(lang.t("cmd.tree_rename")))
+                    .child(crate::widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 _ => {
                     let dim = it.title.trim().is_empty()
@@ -1423,7 +1477,6 @@ impl TreeView {
                         // selection's wash, so the two never read as two
                         // selections. A chosen row has the wash already, so
                         // only rows outside the selection take it.
-                        .when(root || shown && !selected, widgets::strong)
                         .child(display_title(it, lang))
                         .into_any_element()
                 }
@@ -1465,7 +1518,7 @@ impl TreeView {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .ui_body()
+                .ui_list()
                 .cursor_pointer()
                 .when(selected, |d| {
                     d.bg(match (several, focal) {
@@ -1477,9 +1530,6 @@ impl TreeView {
                 .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
-                .when(root && self.rows.first().is_some_and(|(first, _)| *first != id) && !selected, |d| {
-                    d.child(div().absolute().top_0().left_2().right_2().h(px(1.)).bg(c.border.opacity(0.72)))
-                })
                 .when(depth > 0, |d| {
                     d.child(div().absolute().top_0().bottom_0().left(px(indent - 6.0)).w(px(1.)).bg(c.muted.opacity(0.23)))
                 })
@@ -1490,9 +1540,8 @@ impl TreeView {
                         .child(Spinner::new().small().color(c.muted))
                         .into_any_element()
                 } else {
-                    let ink = if root || selected { c.accent_text } else { c.muted };
-                    icon.with_size(px(if root { 17. } else { 15. }))
-                        .text_color(icon_color.unwrap_or(ink))
+                    let ink = if selected { c.fg } else { c.muted };
+                    icon.with_size(scale::ICON).text_color(icon_color.unwrap_or(ink))
                         .into_any_element()
                 })
                 .child(title)
@@ -1513,9 +1562,6 @@ impl TreeView {
                             .flex_none()
                             .child(Icon::from(gpui_kit::assets::IconName::IdCard).small().text_color(c.muted)),
                     )
-                })
-                .when(root && badge.is_none(), |d| {
-                    d.child(widgets::count_badge(p.children(&id).len(), &c))
                 })
                 .when_some(badge, |d, b| match b {
                     RowBadge::Text(text) => {
@@ -1585,7 +1631,6 @@ impl TreeView {
                 row = row.child(
                     widgets::button(SharedString::from(format!("restore-{id}")))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.restore(std::slice::from_ref(&id_r), cx)
@@ -1605,6 +1650,112 @@ impl TreeView {
             );
         }
         out
+    }
+}
+
+impl TreeView {
+    /// The panel's heading: the folder's name, which is a row of the tree like
+    /// those under it, and the buttons for a new document or folder.
+    fn heading(&mut self, cx: &mut Context<Self>) -> Div {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let id = self.root.clone();
+        let p = self.project.read(cx).project();
+        let name = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
+        let selected = self.selection.contains(&id);
+        let into = cx.has_active_drag() && self.drop.as_ref().is_some_and(|(d, _)| *d == id);
+        let trash = id == p.manifest().trash;
+        let title = match &self.renaming {
+            Some(r) if r.item == id => div()
+                .flex_1()
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
+                .child(widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
+                .into_any_element(),
+            _ => {
+                let (click, right, over, files_over, files, dropped, menu) =
+                    (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+                let weak = cx.entity().downgrade();
+                let label = name.clone();
+                div()
+                    .id(SharedString::from(format!("tr-{id}")))
+                    .debug_selector(|| format!("tr-{id}"))
+                    .role(Role::TreeItem)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .aria_expanded(true)
+                    .when(self.cursor.as_ref() == Some(&id), |d| {
+                        d.aria_active_descendant().child(div().absolute().track_focus(&self.menu_target))
+                    })
+                    .relative()
+                    .min_w_0()
+                    .px_1()
+                    .rounded(px(widgets::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .when(selected && self.selection.len() > 1, |d| d.bg(c.selected))
+                    .when(into, |d| d.bg(c.selected))
+                    .child(widgets::bold(div().ui_panel().truncate(), cx).child(name))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&click, ev, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.select_only(&right, cx);
+                        }),
+                    )
+                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
+                        this.drag_over_row(&over, ev, cx)
+                    }))
+                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        this.drag_over_row(&files_over, ev, cx)
+                    }))
+                    .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
+                        this.import_files(&files, DropAt::Into, d.paths().to_vec(), cx)
+                    }))
+                    .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
+                        this.drop_on(&dropped, DropAt::Into, &d.items, cx)
+                    }))
+                    .context_menu(move |m, window, cx| context_menu(&weak, &menu, m, window, cx))
+                    .into_any_element()
+            }
+        };
+        let tools = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .mr(px(-6.0))
+            .child(
+                widgets::bar_icon("tree-toggle-filter")
+                    .toggled(self.filter_visible)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.filter_visible {
+                            this.set_filter("", window, cx);
+                            this.escape_filter(window, cx);
+                        } else {
+                            this.filter_visible = true;
+                            this.filter.update(cx, |input, cx| input.focus(window, cx));
+                            cx.notify();
+                        }
+                    }))
+                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter")),
+            )
+            .when(!trash, |d| {
+                d.child(
+                    widgets::bar_icon("tree-new-doc")
+                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
+                        .icon_key_tip(IconName::Plus, lang.t("item.new_document"), "ruqoku::NewDocument", cx),
+                )
+                .child(
+                    widgets::bar_icon("tree-new-folder")
+                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
+                        .icon_key_tip(
+                            Icon::from(gpui_kit::assets::IconName::FolderPlus),
+                            lang.t("item.new_folder"),
+                            "ruqoku::NewFolder",
+                            cx,
+                        ),
+                )
+            });
+        widgets::panel_head(&c).child(title).child(tools)
     }
 }
 
@@ -2006,7 +2157,7 @@ impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let count = self.rows(cx).len();
+        let count = self.rows(cx).len() - 1;
         let list = uniform_list(
             "tree-rows",
             count,
@@ -2016,53 +2167,7 @@ impl Render for TreeView {
         .size_full()
         // Rows span the list, so a marked row's wash is as wide as a selected one's.
         .p_1();
-        let actions = widgets::trailing_icons(widgets::icon_run())
-            .child(
-                widgets::bar_icon("tree-toggle-filter")
-                    .toggled(self.filter_visible)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.filter_visible {
-                            this.set_filter("", window, cx);
-                            this.escape_filter(window, cx);
-                        } else {
-                            this.filter_visible = true;
-                            this.filter.update(cx, |input, cx| input.focus(window, cx));
-                            cx.notify();
-                        }
-                    }))
-                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter")),
-            )
-            .child(
-                widgets::bar_icon("tree-new-doc")
-                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
-                    .icon_key_tip(IconName::Plus, cx.t("item.new_document"), "ruqoku::NewDocument", cx),
-            )
-            .child(
-                widgets::bar_icon("tree-new-folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
-                    .icon_key_tip(
-                        Icon::from(gpui_kit::assets::IconName::FolderPlus),
-                        cx.t("item.new_folder"),
-                        "ruqoku::NewFolder",
-                        cx,
-                    ),
-            );
-        let heading = div()
-            .flex_none()
-            .mx_2()
-            .pl_1()
-            .h(px(42.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .child(Icon::new(gpui_kit::assets::IconName::BookMarked).text_color(c.accent_text))
-            .child(
-                widgets::strong(div().flex_1().min_w_0().truncate().ui_body())
-                    .child(self.project.read(cx).project().manifest().title.clone()),
-            )
-            .child(actions);
+        let heading = self.heading(cx);
         let filter = div()
             .px_3()
             .pt_1p5()
@@ -2081,8 +2186,7 @@ impl Render for TreeView {
                 // A filter's lines and not a magnifier, so it isn't taken for
                 // a third way into the search beside the palette and the tab.
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.filter)
-                        .small()
+                    crate::widgets::input(&self.filter)
                         .cleanable(true)
                         .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).small().text_color(c.muted)),
                 ),

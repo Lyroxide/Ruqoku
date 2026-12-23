@@ -26,6 +26,7 @@ use crate::focus::frame::{self, Layout};
 use crate::pane::Pane;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// How long the bar stays once the pointer stops.
 const LINGER: Duration = Duration::from_secs(2);
@@ -454,7 +455,7 @@ impl Workspace {
                         .when(wide, |b| b.min_w(px(62.0)))
                         .custom(if chosen { chosen_style } else { other_style })
                         .disabled(!chosen && editor.as_ref().is_some_and(|e| e.read(cx).mode_locked()))
-                        .label(lang.t(label))
+                        .named(lang.t(label))
                         .accessibility_label(lang.t(name))
                         .role(Role::RadioButton)
                         .toggled(chosen)
@@ -484,7 +485,7 @@ impl Workspace {
         let appearance = button("focus-appearance")
             .when(wide, |b| b.min_w(px(120.0)))
             .debug_selector(|| "focus-appearance".into())
-            .label(lang.t("focus.appearance"))
+            .named(lang.t("focus.appearance"))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 let menu =
@@ -546,7 +547,7 @@ impl Workspace {
             .items_center()
             .text_size(if wide { crate::scale::HEADING } else { crate::scale::TITLE })
             .text_color(c.muted);
-        let title = widgets::strong(div().debug_selector(|| "focus-title".into()).min_w_0().truncate().text_color(ink))
+        let title = div().debug_selector(|| "focus-title".into()).min_w_0().truncate().text_color(ink)
             .when(wide, |d| d.text_size(crate::scale::ARTICLE_TITLE))
             .child(title);
         let bar = if let Some(l) = layout {

@@ -27,6 +27,7 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// The zoom range, as device pixels per pixel of the picture.
 const ZOOM_RANGE: (f32, f32) = (0.02, 32.0);
@@ -372,10 +373,7 @@ impl ImageView {
     /// The picture's controls, which sit in the pane's header with the
     /// other views' controls rather than in a bar of their own; `None`
     /// until there is a picture.
-    /// The zoom pair, the zoom it stands at and rotation for the pane
-    /// header; `active` inks the chosen zoom in the accent, as only the
-    /// active pane's controls are.
-    pub fn header_controls(&self, active: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_shown() {
             return None;
         }
@@ -394,8 +392,8 @@ impl ImageView {
                     .role(Role::RadioGroup)
                     .mr_1()
                     .child(
-                        widgets::segment_inked(widgets::button("image-fit").small().px_2(), fit, active, cx)
-                            .label(lang.t("image.fit"))
+                        widgets::segment(widgets::button("image-fit").px_2(), fit, cx)
+                            .named(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -405,12 +403,8 @@ impl ImageView {
                             .key_tip(lang.t("image.fit"), "rq_editor::ZoomReset", cx),
                     )
                     .child(
-                        widgets::segment_inked(
-                                widgets::button("image-actual").small().px_2(),
-                                actual && !fit,
-                                active,
-                                cx,
-                            ).label(lang.t("image.actual_size"))
+                        widgets::segment(widgets::button("image-actual").px_2(), actual && !fit, cx)
+                            .named(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual && !fit)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -487,8 +481,7 @@ impl ImageView {
                 .child(
                     widgets::button("image-open-system")
                         .ghost()
-                        .small()
-                        .label(lang.t("image.open_system"))
+                        .named(lang.t("image.open_system"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx))),
                 ),
         )
@@ -515,8 +508,7 @@ impl ImageView {
                 d.child(
                     div().debug_selector(|| "image-locate".into()).child(
                         widgets::button("image-locate")
-                            .small()
-                            .label(lang.t("image.locate"))
+                            .named(lang.t("image.locate"))
                             .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx))),
                     ),
                 )

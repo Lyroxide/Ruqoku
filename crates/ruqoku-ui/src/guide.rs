@@ -14,6 +14,7 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_editor::{Translate, keymap::context::SETTINGS};
 
 use crate::actions::{CloseSettings, FocusSettingsSearch, NextSettingsTab, PreviousSettingsTab, UserGuide};
+use crate::widgets::Named;
 use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome};
@@ -215,9 +216,9 @@ impl Guide {
         let back = widgets::button("guide-back")
             .ghost()
             .large()
-            .h(scale::PAGE_SEARCH)
+            .h(scale::CONTROL)
             .icon(IconName::ArrowLeft)
-            .label(cx.t("common.back"))
+            .named(cx.t("common.back"))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx));
         let tabs = CHAPTERS
             .iter()
@@ -238,7 +239,7 @@ impl Guide {
 
     fn results(&self, hits: &[usize], c: &Chrome, cx: &mut Context<Self>) -> Div {
         if hits.is_empty() {
-            return div().py_10().flex().justify_center().ui_page().text_color(c.muted).child(cx.t("guide.none"));
+            return div().py_10().flex().justify_center().ui_list().text_color(c.muted).child(cx.t("guide.none"));
         }
         let rows = hits.iter().map(|&i| {
             let topic = &self.topics[i];
@@ -257,7 +258,7 @@ impl Guide {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(widgets::strong(div().ui_page()).child(topic.title))
+                        .child(div().ui_list().child(topic.title))
                         .child(div().ui_body().text_color(c.muted).child(topic.description)),
                 )
                 .child(Icon::new(IconName::ChevronRight).text_color(c.muted))
@@ -286,7 +287,7 @@ impl Guide {
                 .border_color(gpui_kit::transparent_black())
                 .focus_visible(|s| s.border_color(c.accent))
                 .when(selected, |d| d.bg(c.selected).text_color(widgets::chosen_ink(c)))
-                .when(!selected, |d| d.text_color(widgets::offered_ink(c)).hover(|s| s.bg(c.hover).text_color(c.fg)))
+                .when(!selected, |d| d.text_color(widgets::off_ink(c)).hover(|s| s.bg(c.hover).text_color(c.fg)))
                 .child(topic.title)
                 .on_click(cx.listener(move |this, _, window, cx| this.show(i, window, cx)))
         });
@@ -307,15 +308,15 @@ impl Guide {
         c.reading_style()
             .with_paragraph_gap(rems(1.25))
             .with_heading(move |level| {
-                let heading = widgets::strong(StyleRefinement::default()).line_height(relative(1.5));
+                let heading = StyleRefinement::default().line_height(relative(1.5));
                 if level <= 2 {
                     heading.ui_heading().mt_4().mb_3().px_3().py_2().border_l_4().border_color(accent).bg(wash)
                 } else {
-                    heading.ui_page().mt_2().mb_2().pt_0().pb_1().border_b_1().border_color(accent.opacity(0.45))
+                    heading.ui_list().mt_2().mb_2().pt_0().pb_1().border_b_1().border_color(accent.opacity(0.45))
                 }
             })
-            .with_list_style(widgets::strong(StyleRefinement::default()).text_color(accent))
-            .with_table_head(widgets::strong(StyleRefinement::default()).bg(wash))
+            .with_list_style(StyleRefinement::default().text_color(accent))
+            .with_table_head(StyleRefinement::default().bg(wash))
     }
 
     fn article(&self, c: &Chrome, cx: &mut Context<Self>) -> Div {
@@ -327,7 +328,7 @@ impl Guide {
             .items_center()
             .gap_3()
             .pb_4()
-            .child(widgets::strong(div().text_size(scale::ARTICLE_TITLE)).child(heading))
+            .child(widgets::bold(div().text_size(scale::ARTICLE_TITLE), cx).child(heading))
             .child(div().flex_1().h(px(1.)).bg(c.accent_text.opacity(0.45)))
             .child(div().ui_small().text_color(c.accent_text).child("\u{2756}"));
         div()
@@ -336,7 +337,7 @@ impl Guide {
             .border_color(c.card_edge)
             .rounded(px(10.))
             .p_8()
-            .ui_page()
+            .ui_list()
             .line_height(relative(1.75))
             .child(title)
             .child(TextView::new(&self.text).selectable(true).scrollable(false).style(style).on_link_click(
@@ -408,7 +409,7 @@ impl Render for Guide {
                 }
             }))
             .on_key_down(cx.listener(Self::key))
-            .child(widgets::title_bar_with(cx.t("cmd.guide"), div(), window, cx))
+            .child(crate::toolbar::titled(cx.t("cmd.guide"), window, cx))
             .child(header)
             .child(body)
     }

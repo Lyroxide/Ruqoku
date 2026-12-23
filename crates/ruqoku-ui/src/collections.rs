@@ -3,7 +3,7 @@ mod overview;
 use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
@@ -32,6 +32,7 @@ use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 const MEMBER_ROW: f32 = 30.;
 
@@ -733,7 +734,7 @@ impl CollectionsPanel {
                 .when(selected, |d| d.bg(c.accent.opacity(if c.dark { 0.16 } else { 0.09 })))
                 .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
                 .child(Icon::new(icon).small().text_color(color.unwrap_or(c.accent_text)))
-                .child(div().flex_1().min_w_0().truncate().when(selected, widgets::strong).child(title))
+                .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(widgets::count_badge(count, c))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
@@ -863,7 +864,7 @@ impl CollectionsPanel {
             .border_color(c.border)
             .bg(c.bg.opacity(0.6))
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit(cx)))
-            .child(Input::new(&name_input).small().aria_label(lang.t("collection.name_placeholder")))
+            .child(crate::widgets::input(&name_input).aria_label(lang.t("collection.name_placeholder")))
             .child(swatches);
 
         if let CollectionEditorKind::Rules { match_mode, rules } = &ed.kind {
@@ -902,9 +903,8 @@ impl CollectionsPanel {
                 div().child(
                     widgets::button("col-add-rule")
                         .ghost()
-                        .small()
                         .icon(IconName::Plus)
-                        .label(lang.t("collection.add_rule"))
+                        .named(lang.t("collection.add_rule"))
                         .on_click(cx.listener(|this, _, window, cx| this.add_rule_row(window, cx))),
                 ),
             );
@@ -922,15 +922,13 @@ impl CollectionsPanel {
             .child(
                 widgets::button("col-edit-cancel")
                     .ghost()
-                    .small()
-                    .label(lang.t("common.cancel"))
+                    .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
             )
             .child(
                 widgets::button("col-edit-save")
                     .primary()
-                    .small()
-                    .label(lang.t("collection.save"))
+                    .named(lang.t("collection.save"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_edit(cx);
                     })),
@@ -1771,8 +1769,7 @@ fn render_rule_row(
     let cur_f = current_field.clone();
     let field_btn = widgets::button(SharedString::from(format!("col-rule-field-{idx}")))
         .ghost()
-        .small()
-        .label(f_label)
+        .named(f_label)
         .dropdown_menu(move |mut menu, _, _| {
             for (f, label) in &field_entries {
                 let (w, f_pick) = (w_field.clone(), f.clone());
@@ -1805,8 +1802,7 @@ fn render_rule_row(
     let w_op = weak.clone();
     let op_btn = widgets::button(SharedString::from(format!("col-rule-op-{idx}")))
         .ghost()
-        .small()
-        .label(o_label)
+        .named(o_label)
         .dropdown_menu(move |mut menu, _, _| {
             for &(o, ref label) in &ops {
                 let w = w_op.clone();
@@ -1823,20 +1819,19 @@ fn render_rule_row(
 
     let remove_btn = widgets::button(SharedString::from(format!("col-rule-del-{idx}")))
         .ghost()
-        .small()
         .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(idx, cx)))
         .icon_tip(IconName::Close, lang.t("collection.remove_rule"));
 
     let value_el: Option<AnyElement> = match value_control_kind(&current_field, current_op, manifest) {
         ValueKindControl::None => None,
         ValueKindControl::Text | ValueKindControl::Number => Some(
-            div().flex_1().min_w_0().child(Input::new(&row.input).small()).into_any_element(),
+            div().flex_1().min_w_0().child(crate::widgets::input(&row.input)).into_any_element(),
         ),
         ValueKindControl::Date => Some(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&row.input).small().aria_label(lang.t("date.placeholder")))
+                .child(crate::widgets::input(&row.input).aria_label(lang.t("date.placeholder")))
                 .into_any_element(),
         ),
         ValueKindControl::Days => Some(
@@ -1846,7 +1841,7 @@ fn render_rule_row(
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().w(px(64.0)).child(Input::new(&row.input).small()))
+                .child(div().w(px(64.0)).child(crate::widgets::input(&row.input)))
                 .child(div().ui_small().text_color(c.muted).child(lang.t("collection.days_unit")))
                 .into_any_element(),
         ),
@@ -1945,8 +1940,7 @@ fn render_choice_dropdown(
     let w_val = weak.clone();
     widgets::button(SharedString::from(format!("col-rule-val-{idx}")))
         .ghost()
-        .small()
-        .label(label)
+        .named(label)
         .dropdown_menu(move |mut menu, _, _| {
             for (id, name, color) in &options {
                 let (w, val) = (w_val.clone(), id.clone());

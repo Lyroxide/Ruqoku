@@ -233,6 +233,13 @@ fn read_layout<'de, D: Deserializer<'de>>(d: D) -> Result<Layout<PaneState>, D::
 pub struct WorkspaceState {
     pub tree_visible: bool,
     pub tree_width: f32,
+    /// The top-level folder the side panel lists; the Manuscript when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree_root: Option<ItemId>,
+    /// The side the book is bound on: vertical text on the right, horizontal
+    /// on the left.
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub binding: Option<WritingMode>,
     pub expanded: Vec<ItemId>,
     /// The panes and how they are split. Read through
     /// [`WorkspaceState::layout`].
@@ -327,8 +334,10 @@ fn known_entries<'de, D: Deserializer<'de>, V: serde::de::DeserializeOwned>(
 impl Default for WorkspaceState {
     fn default() -> Self {
         WorkspaceState {
-            tree_visible: true,
-            tree_width: 240.0,
+            tree_visible: false,
+            tree_width: 304.0,
+            tree_root: None,
+            binding: None,
             expanded: Vec::new(),
             layout: None,
             active_pane: 0,
@@ -337,8 +346,8 @@ impl Default for WorkspaceState {
             last_profile: None,
             last_export: None,
             last_import: None,
-            inspector_visible: true,
-            inspector_width: INSPECTOR_WIDTHS.0,
+            inspector_visible: false,
+            inspector_width: 336.0,
             inspector_tab: None,
             compare: None,
             views: HashMap::new(),
@@ -474,7 +483,7 @@ mod tests {
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&locked).unwrap()).unwrap();
         assert!(back.locked, "a locked pane stays locked");
         let s: WorkspaceState = serde_json::from_str(r#"{"inspector_tab": "cards", "inspector_width": 300.0}"#).unwrap();
-        assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, true));
+        assert_eq!((s.inspector_tab, s.inspector_width, s.inspector_visible), (None, 300.0, false));
     }
 
     #[test]

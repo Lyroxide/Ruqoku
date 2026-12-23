@@ -4,14 +4,10 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Animation, App, SpringAnimation, SpringConfig, Styled, Window, px};
+use gpui_kit::{Animation, App, Styled, Window, px};
 
 pub const PAGE: Duration = Duration::from_millis(250);
 pub const PANEL: Duration = Duration::from_millis(180);
-
-pub fn selection(target: f32) -> SpringAnimation<f32> {
-    SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(target)
-}
 
 fn ease_out(x: f32) -> f32 {
     let mut t = x;

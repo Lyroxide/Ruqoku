@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::Sizable;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
@@ -27,6 +26,7 @@ use crate::diff_view::{DiffView, Labels};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 struct Heights {
     in_horizontal_writing: f32,
@@ -198,8 +198,7 @@ impl Workspace {
                             .child(
                                 widgets::button(("recovery-use", i))
                                     .primary()
-                                    .small()
-                                    .label(lang.t("recovery.use"))
+                                    .named(lang.t("recovery.use"))
                                     .on_click(cx.listener(move |ws, _, window, cx| {
                                         ws.settle_recovery(i, true, window, cx)
                                     })),
@@ -207,8 +206,7 @@ impl Workspace {
                             .child(
                                 widgets::button(("recovery-discard", i))
                                     .ghost()
-                                    .small()
-                                    .label(lang.t("recovery.discard"))
+                                    .named(lang.t("recovery.discard"))
                                     .on_click(cx.listener(move |ws, _, window, cx| {
                                         ws.settle_recovery(i, false, window, cx)
                                     })),
@@ -306,8 +304,7 @@ impl Workspace {
             .child(
                 widgets::button("compare-mine")
                     .primary()
-                    .small()
-                    .label(lang.t("save.keep_mine"))
+                    .named(lang.t("save.keep_mine"))
                     .on_click(cx.listener(move |ws, _, window, cx| {
                         ws.resolve_conflict(mine.clone(), true, cx);
                         ws.restore_focus(window, cx);
@@ -315,8 +312,7 @@ impl Workspace {
             )
             .child(
                 widgets::button("compare-theirs")
-                    .small()
-                    .label(lang.t("save.use_theirs"))
+                    .named(lang.t("save.use_theirs"))
                     .on_click(cx.listener(move |ws, _, window, cx| {
                         ws.resolve_conflict(theirs.clone(), false, cx);
                         ws.restore_focus(window, cx);
@@ -326,8 +322,7 @@ impl Workspace {
             .child(
                 widgets::button("compare-close")
                     .ghost()
-                    .small()
-                    .label(lang.t("conflict.close"))
+                    .named(lang.t("conflict.close"))
                     .on_click(cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx))),
             );
         let content = div()

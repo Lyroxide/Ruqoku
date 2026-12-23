@@ -276,7 +276,6 @@ load.repaired: {en: "Some files needed attention when opening the project.", ja:
 load.save_repairs: {en: "Save repairs", ja: "修復を保存"}
 load.repairs_saved: {en: "The repairs were saved", ja: "修復を保存しました"}
 rescan.repaired: {en: "Some files changed outside Ruqoku need attention.", ja: "鏤刻の外で変更されたファイルに、確認が必要なものがあります。"}
-project.close: {en: "Close project", ja: "プロジェクトを閉じる"}
 quit.failing: {en: "Some changes could not be saved", ja: "保存できていない変更があります"}
 quit.project_prompt: {en: "{title}: {message}", ja: "『{title}』：{message}"}
 quit.pending_close: {en: "Waiting for {title} to finish closing before quitting.", ja: "『{title}』を閉じる処理が終わるまで、アプリの終了を待っています。"}
@@ -361,7 +360,6 @@ status.warnings.one: {en: "{n} warning", ja: "警告 {n}件"}
 notice.show: {en: "Show", ja: "表示"}
 notice.dismiss: {en: "Dismiss", ja: "閉じる"}
 tree.title: {en: "Tree", ja: "ツリー"}
-tree.toggle: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
 tree.restore: {en: "Restore", ja: "元に戻す"}
 tree.trashed: {en: "Moved to the trash", ja: "ごみ箱に移動しました"}
 tree.error.no_item: {en: "The item no longer exists", ja: "項目が見つかりません"}
@@ -1392,9 +1390,6 @@ find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
 search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
-search.title_hint: {en: "Search {title}", ja: "{title}を検索"}
-search.command_hint: {en: "for commands", ja: "でコマンド"}
-search.title_label: {en: "Search {title}, or > for commands", ja: "{title}を検索（> でコマンド）"}
 related.appears: {en: "{times} in {documents}", ja: "{documents}に{times}"}
 related.documents: {en: "{n} documents", ja: "{n}件の文書"}
 related.documents.one: {en: "{n} document", ja: "{n}件の文書"}

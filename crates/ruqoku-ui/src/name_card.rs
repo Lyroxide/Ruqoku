@@ -332,7 +332,7 @@ impl NameCard {
             .min_w_0()
             .cursor_pointer()
             .text_color(c.accent_text)
-            .child(widgets::strong(div().ui_title()).child(quote))
+            .child(div().ui_title().child(quote))
             .tooltip(move |window, cx| widgets::tooltip(open.clone(), cx).build(window, cx))
             .on_click(cx.listener(move |card, _, _, cx| {
                 cx.emit(NameCardEvent::Follow(target.clone()));
@@ -448,7 +448,7 @@ impl NameCard {
             .min_w_0()
             .cursor_pointer()
             .text_color(c.accent_text)
-            .child(widgets::strong(div().ui_title()).child(p.title.clone()))
+            .child(div().ui_title().child(p.title.clone()))
             .tooltip(move |window, cx| widgets::tooltip(open.clone(), cx).build(window, cx))
             .on_click(cx.listener(move |card, _, _, cx| {
                 cx.emit(NameCardEvent::Open(page.clone()));

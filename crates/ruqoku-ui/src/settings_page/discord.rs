@@ -59,7 +59,7 @@ impl SettingsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(widgets::strong(div().ui_page().truncate()).child(preview.details))
+                            .child(div().ui_list().truncate().child(preview.details))
                             .child(div().ui_body().text_color(c.muted).child(preview.state)),
                     )
                     .child(

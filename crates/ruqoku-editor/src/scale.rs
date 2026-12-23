@@ -7,57 +7,54 @@
 
 use gpui_kit::{Pixels, Styled, px};
 
-/// The floor: secondary text, such as a hint, a count or the status bar.
-pub const SMALL: Pixels = px(13.0);
+/// The floor: a count beside a name, a key cap, a day in a calendar.
+pub const COUNT: Pixels = px(13.0);
 
-/// The interface's text: controls, tabs, the tree, lists, menus and fields.
-pub const BODY: Pixels = px(14.0);
+/// Labels and small print: a field's name, a hint, a status.
+pub const SMALL: Pixels = px(14.0);
 
-/// A key cap's name. At it, hinting draws Adwaita Sans's capitals,
-/// arrows and `>` an odd number of pixels tall, as the space inside a cap
-/// is, so each centres exactly; its capitals stand as tall as the body's.
-pub const KEY: Pixels = px(15.0);
+/// What is pressed or typed in: a button, a tab, a menu, a field.
+pub const BODY: Pixels = px(15.0);
 
-/// The title of a pane, a card or a sheet.
-pub const TITLE: Pixels = px(16.0);
+/// What is read down a column: the tree, a list, a section's heading, and
+/// the text of the settings and the guide.
+pub const LIST: Pixels = px(16.0);
 
-/// A dialog's or a page's heading.
-pub const HEADING: Pixels = px(18.0);
+/// The name of the open document, in the serif.
+pub const TITLE: Pixels = px(17.0);
+
+/// The heading of a side panel, in the serif's bold.
+pub const PANEL: Pixels = px(19.0);
+
+/// The heading of a dialog, a card or a page, in the serif's bold.
+pub const HEADING: Pixels = px(20.0);
 
 /// The title of a guide article, above its section headings.
-pub const ARTICLE_TITLE: Pixels = px(24.0);
+pub const ARTICLE_TITLE: Pixels = px(26.0);
+
+/// A key cap's name.
+pub const KEY: Pixels = COUNT;
 
 /// The height of every control, in a bar, a row or a form: a button, a
-/// field, a dropdown, a segmented control's track. A small button's and a
-/// small field's own height, so the controls set beside them match. Even,
-/// so it centres on a whole pixel in the bands, whose space inside their
-/// hairline is even.
-pub const CONTROL: Pixels = px(24.0);
+/// field, a dropdown, a segmented control's track. Even, so it centres on a
+/// whole pixel.
+pub const CONTROL: Pixels = px(32.0);
 
 /// The height of a segment inside its track, which pads it by 2 px.
-pub const SEGMENT: Pixels = px(20.0);
+pub const SEGMENT: Pixels = px(28.0);
 
-/// The settings page's text: a setting's name, and the text of the fields,
-/// buttons and segments beside it, a step over the chrome's, as a page
-/// read at leisure rather than a bar glanced at.
-pub const PAGE: Pixels = px(16.0);
+/// A control inside a row of a list or a field, where a whole one would
+/// push the lines apart.
+pub const MINI: Pixels = px(24.0);
 
-/// The height of a button, a switch's row, a stepper's or a segmented
-/// control's track on the settings page.
-pub const PAGE_CONTROL: Pixels = px(32.0);
-
-/// The height of a segment inside a [`PAGE_CONTROL`] track, which pads it
-/// by 2 px.
-pub const PAGE_SEGMENT: Pixels = px(28.0);
-
-/// The height of a text field on the settings page.
-pub const PAGE_FIELD: Pixels = px(36.0);
-
-/// The height of the settings page's search field, and of the Back button
-/// beside it.
-pub const PAGE_SEARCH: Pixels = px(40.0);
+/// An icon beside a word or alone in a control.
+pub const ICON: Pixels = px(18.0);
 
 pub trait TypeScale: Styled + Sized {
+    fn ui_count(self) -> Self {
+        self.text_size(COUNT)
+    }
+
     fn ui_small(self) -> Self {
         self.text_size(SMALL)
     }
@@ -78,8 +75,12 @@ pub trait TypeScale: Styled + Sized {
         self.text_size(HEADING)
     }
 
-    fn ui_page(self) -> Self {
-        self.text_size(PAGE)
+    fn ui_list(self) -> Self {
+        self.text_size(LIST)
+    }
+
+    fn ui_panel(self) -> Self {
+        self.text_size(PANEL)
     }
 }
 

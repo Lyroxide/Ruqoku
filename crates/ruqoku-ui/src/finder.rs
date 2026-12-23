@@ -1,8 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Escape, Input, InputState};
+use gpui_kit::component::input::{Escape, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
@@ -667,7 +666,7 @@ impl Render for Finder {
             .when(self.kind.is_layout(), |d| {
                 d.child(div().px_2().pt_1().ui_small().text_color(c.muted).child(list_label))
             })
-            .child(Input::new(&self.input).small())
+            .child(crate::widgets::input(&self.input))
             .when(self.kind != FinderKind::SaveLayout || !self.shown.is_empty(), |d| d.child(list));
         widgets::modal(
             "finder-backdrop",

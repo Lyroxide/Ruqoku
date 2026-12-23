@@ -8,6 +8,7 @@ use super::{CardsView, Pane};
 use crate::scale;
 use crate::theme::{Chrome, chrome, over, readable};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 pub(super) fn row() -> Div {
     div().flex_none().flex().items_center().gap_1p5()
@@ -31,7 +32,7 @@ pub(super) fn icon(id: &'static str, cx: &App) -> Button {
 pub(super) fn accent(button: Button, cx: &App) -> Button {
     let c = chrome(cx);
     // The pressed fill has the least contrast, on both active and inactive headers.
-    let fill = c.panel_wash();
+    let fill = c.selected;
     let pressed = c.accent.opacity(fill.a + 0.16);
     let ink = readable(c.accent_text, &[over(pressed, c.bg), over(pressed, c.sidebar)], c.dark);
     let look = ButtonCustomVariant::new(cx)
@@ -59,7 +60,6 @@ pub(super) fn zoom(view: Entity<CardsView>, c: &Chrome, cx: &mut Context<Pane>) 
     let step = |id, icon, tip, factor, cx: &mut Context<Pane>| {
         let view = view.clone();
         widgets::button(id)
-            .small()
             .custom(ButtonCustomVariant::new(cx).hover(c.fg.opacity(0.31)).active(c.fg.opacity(0.4)))
             .px_0()
             .size(scale::SEGMENT)
@@ -78,7 +78,7 @@ pub(super) fn zoom(view: Entity<CardsView>, c: &Chrome, cx: &mut Context<Pane>) 
         .px_0()
         .w(px(48.0))
         .h(scale::SEGMENT)
-        .label(format!("{pct}%"))
+        .named(format!("{pct}%"))
         .accessibility_label(lang.t("cards.zoom_reset"))
         .on_click(cx.listener(move |pane, _, window, cx| {
             view.update(cx, |v, cx| v.reset_freeform_zoom(cx));

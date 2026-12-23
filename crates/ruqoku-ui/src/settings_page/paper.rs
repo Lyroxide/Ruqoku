@@ -230,7 +230,7 @@ impl SettingsPage {
                         div()
                             .debug_selector(|| "editor-photo".into())
                             .w(px(52.0))
-                            .h(scale::PAGE_CONTROL)
+                            .h(scale::CONTROL)
                             .rounded(px(4.0))
                             .overflow_hidden()
                             .child(img(image).size_full().object_fit(ObjectFit::Cover))

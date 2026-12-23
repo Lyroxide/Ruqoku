@@ -372,15 +372,6 @@ impl Chrome {
         c
     }
 
-    /// The ink on a chosen tab of a side panel.
-    pub fn panel_ink(&self) -> Hsla {
-        self.selected_ink
-    }
-
-    pub fn panel_wash(&self) -> Hsla {
-        self.selected
-    }
-
     /// Reverse the ink for the current match. Both fills are opaque so
     /// links and inline code read as clearly as the surrounding prose.
     pub fn reading_highlight(&self, range: std::ops::Range<usize>, current: bool) -> gpui_kit::base::RangeHighlight {

@@ -180,7 +180,7 @@ impl CollectionsPanel {
             div()
                 .flex()
                 .items_center()
-                .child(widgets::strong(div().ui_body().flex_1().min_w_0().truncate()).child(title))
+                .child(div().ui_body().flex_1().min_w_0().truncate().child(title))
                 .child(new_collection),
         );
         if !author.is_empty() {

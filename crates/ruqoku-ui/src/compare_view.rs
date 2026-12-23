@@ -1,5 +1,5 @@
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Role, Styled, Subscription, Task, Window, div, prelude::*,
@@ -23,6 +23,7 @@ use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Versions {
@@ -430,9 +431,8 @@ impl Render for CompareView {
         };
         let close = widgets::button("compare-close")
             .ghost()
-            .small()
             .icon(IconName::Close)
-            .label(lang.t("compare.close"))
+            .named(lang.t("compare.close"))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         let header = div()
             .id("compare-header")
@@ -517,9 +517,8 @@ impl Render for CompareView {
             widgets::button("compare-restore-change")
                 .debug_selector(|| "compare-restore-change".into())
                 .ghost()
-                .small()
                 .icon(Icon::new(gpui_kit::assets::IconName::RotateCcw))
-                .label(lang.t("cmd.restore_change"))
+                .named(lang.t("cmd.restore_change"))
                 .disabled(self.restorable_change(cx).is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.restore_change(window, cx)))
                 .key_tip(lang.t("compare.restore_change_detail"), "ruqoku::RestoreChange", cx)
@@ -540,9 +539,8 @@ impl Render for CompareView {
                 widgets::button(id)
                     .debug_selector(move || id.into())
                     .ghost()
-                    .small()
                     .icon(IconName::Undo2)
-                    .label(label)
+                    .named(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.restore(side, cx)))
                     .tip(tip)
             })

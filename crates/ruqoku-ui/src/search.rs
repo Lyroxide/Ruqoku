@@ -28,6 +28,7 @@ use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::web_view::rendered_page_text;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
@@ -108,7 +109,6 @@ pub(crate) fn history_input(
     let menu = widgets::button(id)
         .debug_selector(move || id.into())
         .ghost()
-        .small()
         .icon(IconName::ChevronDown)
         .accessibility_label(tip.clone())
         .dropdown_menu(move |mut menu, _, cx| {
@@ -371,10 +371,6 @@ impl SearchPanel {
 
     pub fn results(&self) -> &[ItemResult] {
         &self.results
-    }
-
-    pub(crate) fn regex(&self) -> bool {
-        self.opts.regex
     }
 
     /// The query the results are of.
@@ -829,7 +825,7 @@ impl SearchPanel {
                         .gap_2()
                         .bg(c.bg)
                         .child(Icon::new(IconName::FileText).small().text_color(c.accent_text))
-                        .child(widgets::strong(div().flex_1().min_w_0().truncate()).child(title))
+                        .child(div().flex_1().min_w_0().truncate().child(title))
                         .child(widgets::count_badge(r.hits.len(), &c))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, 0, cx)))
                 }
@@ -898,8 +894,8 @@ pub(crate) fn single_row(text: String, mark: Range<usize>) -> (String, Range<usi
 
 pub(crate) fn marked(text: String, hl: Range<usize>, c: &Chrome) -> StyledText {
     let mark = HighlightStyle {
-        background_color: Some(crate::theme::over(c.panel_wash(), c.sidebar)),
-        color: Some(c.panel_ink()),
+        background_color: Some(crate::theme::over(c.selected, c.sidebar)),
+        color: Some(c.selected_ink),
         font_weight: Some(gpui_kit::FontWeight::BOLD),
         ..Default::default()
     };
@@ -933,16 +929,15 @@ impl Render for SearchPanel {
                       cx: &mut Context<Self>| {
             widgets::button(id)
                 .ghost()
-                .small()
                 // One width for all, the widest's (あア), so they stand
                 // at an even pitch.
                 .px_0()
                 .w(px(36.0))
-                .label(label)
+                .named(label)
                 .selected(on)
                 .toggled(on)
                 // Inked when on and a step back when off, as segments are.
-                .text_color(if on { c.panel_ink() } else { c.muted })
+                .text_color(if on { c.selected_ink } else { c.muted })
                 .accessibility_label(lang.t(tip))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
                 .tip(lang.t(tip))
@@ -965,9 +960,8 @@ impl Render for SearchPanel {
             ));
         let chip = |id: String, title: String, on: bool, cx: &App| {
             let fill = if on { c.accent.opacity(if c.dark { 0.16 } else { 0.1 }) } else { c.fg.opacity(0.04) };
-            let ink = if on { c.panel_ink() } else { c.muted };
+            let ink = if on { c.selected_ink } else { c.muted };
             widgets::button(SharedString::from(id))
-                .small()
                 .custom(
                     ButtonCustomVariant::new(cx)
                         .color(fill)
@@ -981,7 +975,7 @@ impl Render for SearchPanel {
                 .px_2()
                 .max_w_full()
                 .ui_small()
-                .label(title)
+                .named(title)
                 .selected(on)
                 .toggled(on)
         };
@@ -1088,7 +1082,6 @@ impl Render for SearchPanel {
                                 "search-save-collection",
                                 widgets::button("search-save-collection")
                                     .ghost()
-                                    .small()
                                     .icon(gpui_kit::assets::IconName::Bookmark)
                                     .accessibility_label(tip.clone())
                                     .dropdown_menu(move |menu, _, _| {
@@ -1135,7 +1128,7 @@ impl Render for SearchPanel {
                         .p_2()
                         .child(Icon::new(gpui_kit::assets::IconName::Bookmark).small().text_color(c.accent_text))
                         .child(
-                            widgets::strong(div().flex_1().min_w_0().truncate().ui_body())
+                            div().flex_1().min_w_0().truncate().ui_body()
                                 .child(lang.t("search.saved")),
                         )
                         .child(widgets::count_badge(rules.len(), &c)),

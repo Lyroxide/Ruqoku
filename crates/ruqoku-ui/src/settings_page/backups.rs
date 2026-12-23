@@ -2,6 +2,7 @@ use gpui_kit::{PromptButton, PromptLevel};
 use ruqoku_core::project::backup::{BackupSettings, Schedule};
 
 use super::*;
+use crate::widgets::Named;
 
 impl SettingsPage {
     fn choose_backup_folder(&mut self, schedule: Schedule, window: &mut Window, cx: &mut Context<Self>) {
@@ -58,7 +59,7 @@ impl SettingsPage {
         let button = widgets::button("backup-folder")
             .large()
             .debug_selector(|| "backup-folder".into())
-            .label(lang.t("backup.choose"))
+            .named(lang.t("backup.choose"))
             .on_click(cx.listener(move |page, _, w, cx| page.choose_backup_folder(schedule, w, cx)));
         let hint = folder.map(|path| {
             let label = div().truncate().ui_body().text_color(c.muted).child(path.clone());

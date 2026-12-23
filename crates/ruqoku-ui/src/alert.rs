@@ -3,7 +3,6 @@
 //! as the app's other dialogs are, over the same veil, and every platform
 //! gets it so it always follows the app's theme rather than the system's.
 
-use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
@@ -18,6 +17,7 @@ use crate::actions::{ChooserCancel, ChooserConfirm};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 /// Draws every `window.prompt` in the window from now on.
 pub fn install(cx: &mut App) {
@@ -104,9 +104,8 @@ impl Render for Alert {
         // footers, so the answer Enter gives sits where the eye ends.
         let buttons = self.answers.iter().enumerate().rev().map(|(ix, answer)| {
             widgets::button(SharedString::from(format!("alert-answer-{ix}")))
-                .small()
                 .track_focus(&self.buttons[ix])
-                .label(answer.label().clone())
+                .named(answer.label().clone())
                 .when(ix == default && self.answers.len() > 1, |b| b.primary())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
@@ -117,7 +116,7 @@ impl Render for Alert {
             .flex()
             .flex_col()
             .gap_2()
-            .child(widgets::strong(div().ui_body().text_color(c.fg)).child(self.message.clone()))
+            .child(div().ui_body().text_color(c.fg).child(self.message.clone()))
             .children(self.detail.clone().map(|detail| {
                 // A list of files can run long; it scrolls rather than push
                 // the answers off the window.

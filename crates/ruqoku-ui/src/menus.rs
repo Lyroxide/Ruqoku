@@ -1,7 +1,5 @@
 use gpui_kit::{
-    Action, App, Div, Global, InteractiveElement, Menu, MenuItem, OsAction, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, div,
-};
+    Action, App, Global, Menu, MenuItem, OsAction, };
 
 use ruqoku_core::recent::{RecentList, RecentProject};
 use ruqoku_editor::actions as ed;
@@ -339,75 +337,31 @@ fn recent_native_items(cx: &App) -> Vec<MenuItem> {
     out
 }
 
-/// The width [`title_bar_start`] takes when all menus sit along the bar.
-pub fn title_bar_start_width(window: &Window, cx: &App) -> f32 {
-    let seal = crate::scale::CONTROL.as_f32();
+/// The seal at the start of every window's bar. On Windows and Linux it opens
+/// the application's menus; macOS has them along the top of the screen.
+pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
     #[cfg(target_os = "macos")]
     {
-        let _ = (window, cx);
-        seal
+        div()
+            .id("tb-seal")
+            .role(Role::Image)
+            .aria_label(cx.t("app.name"))
+            .flex_none()
+            .child(crate::widgets::seal(27.0))
+            .into_any_element()
     }
     #[cfg(not(target_os = "macos"))]
-    {
-        let style = window.text_style();
-        let size = crate::scale::BODY;
-        let text = window.text_system();
-        let lang = cx.lang();
-        let menus: f32 = TOP_MENUS
-            .iter()
-            .map(|top| {
-                let label: gpui_kit::SharedString = lang.t(top.label_key).into();
-                let line = text.shape_line(label.clone(), size, &[style.to_run(label.len())], None);
-                // `widgets::tool` pads each side by 8 px (`px_2`).
-                line.width.as_f32().ceil() + 16.0
-            })
-            .sum();
-        seal + 4.0 + menus
-    }
+    popup::menu_button(cx)
 }
 
-/// The start of every title bar: the seal, then on Windows and Linux the
-/// application's menus, File to Help, along the bar — or a single menu button
-/// when `compact` is set so a narrow window keeps its centred title or search
-/// field clear of them. On macOS the system's menu bar holds the menus, so the
-/// seal stands alone.
-pub fn title_bar_start(compact: bool, window: &mut Window, cx: &mut App) -> Div {
-    let seal = div()
-        .id("tb-seal")
-        .role(Role::Image)
-        .aria_label(cx.t("app.name"))
-        // In a control's square, so it stands where an icon button's glyph
-        // would, over the sidebar's text.
-        .flex_none()
-        .size(crate::scale::CONTROL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(crate::widgets::seal(18.0));
-    let bar = div().flex_none().flex().items_center().gap_1().child(seal);
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (compact, window);
-        bar
-    }
-    #[cfg(not(target_os = "macos"))]
-    if compact {
-        bar.child(popup::menu_button(cx))
-    } else {
-        bar.child(window.use_keyed_state("menu-bar", cx, |_, _| popup::MenuBar::default()))
-    }
-}
-
-/// The menus along the title bar, where there is no menu bar of the system's.
+/// The menus under the seal, where there is no menu bar of the system's.
 #[cfg(not(target_os = "macos"))]
 mod popup {
-    use gpui_kit::base::actions::{SelectLeft, SelectRight};
+    use gpui_kit::component::button::ButtonVariants;
     use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-    use gpui_kit::component::{IconName, Selectable};
     use gpui_kit::{
-        Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable, InteractiveElement,
-        IntoElement, MouseButton, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-        Window, anchored, deferred, div, prelude::FluentBuilder, px,
+        AnyElement, App, Context, FocusHandle, InteractiveElement,
+        IntoElement, MouseButton, ParentElement, Styled, Window, div,
     };
 
     use ruqoku_core::recent::RecentList;
@@ -426,9 +380,12 @@ mod popup {
             })
             .child(widgets::tip(
                 "tb-menu",
-                widgets::bar_icon("tb-menu")
-                    .debug_selector(|| "menu-bar-compact".into())
-                    .icon(IconName::Menu)
+                widgets::button("tb-menu")
+                    .debug_selector(|| "app-menu".into())
+                    .ghost()
+                    .w(crate::scale::CONTROL)
+                    .px_0()
+                    .child(widgets::seal(27.0))
                     .accessibility_label(tip.clone())
                     .dropdown_menu(|mut menu, window, cx| {
                         let context = window.focused(cx);
@@ -448,143 +405,6 @@ mod popup {
                 tip,
             ))
             .into_any_element()
-    }
-
-    /// Which menu is open, if any. A press on a menu's name opens it and a
-    /// press on it again closes it; while one is open, the name under the
-    /// pointer, or Left and Right, open the others in its place.
-    #[derive(Default)]
-    pub(super) struct MenuBar {
-        open: Option<(usize, Entity<PopupMenu>)>,
-        /// What had the focus before a menu opened: its commands go there,
-        /// and the focus goes back there when the menus close.
-        action_context: Option<FocusHandle>,
-        _dismiss: Option<Subscription>,
-    }
-
-    impl MenuBar {
-        fn open_index(&self) -> Option<usize> {
-            self.open.as_ref().map(|(ix, _)| *ix)
-        }
-
-        fn show(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-            if self.open_index() == Some(ix) {
-                return;
-            }
-            if self.open.is_none() {
-                self.action_context = window.focused(cx);
-            }
-            let top = &TOP_MENUS[ix];
-            let (items, name) = (top.items, cx.t(top.label_key));
-            let context = self.action_context.clone();
-            let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                let menu = match context.clone() {
-                    Some(handle) => menu.action_context(handle),
-                    None => menu,
-                };
-                build_popup_entries(menu.accessibility_label(name), items, context, window, cx)
-            });
-            menu.focus_handle(cx).focus(window, cx);
-            // The menu closes itself on Escape, a command or a press outside
-            // it; a menu already replaced by another has nothing to close.
-            self._dismiss = Some(cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, _, cx| {
-                if this.open.as_ref().is_some_and(|(_, open)| open == menu) {
-                    this.open = None;
-                    this.action_context = None;
-                    this._dismiss = None;
-                    cx.notify();
-                }
-            }));
-            self.open = Some((ix, menu));
-            cx.notify();
-        }
-
-        fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            self.open = None;
-            self._dismiss = None;
-            if let Some(handle) = self.action_context.take() {
-                handle.focus(window, cx);
-            }
-            cx.notify();
-        }
-
-        fn toggle(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-            if self.open_index() == Some(ix) {
-                self.close(window, cx);
-            } else {
-                self.show(ix, window, cx);
-            }
-        }
-
-        fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-            let Some(ix) = self.open_index() else { return };
-            let n = TOP_MENUS.len() as isize;
-            self.show((ix as isize + by).rem_euclid(n) as usize, window, cx);
-        }
-    }
-
-    impl Render for MenuBar {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let lang = cx.lang();
-            let open = self.open_index();
-            let mut bar = div()
-                .id("menu-bar")
-                .role(Role::MenuBar)
-                .aria_label(lang.t("menu.app"))
-                .flex()
-                .items_center()
-                // The menus pass the arrows on that open no submenu.
-                .on_action(cx.listener(|this, _: &SelectLeft, window, cx| this.step(-1, window, cx)))
-                .on_action(cx.listener(|this, _: &SelectRight, window, cx| this.step(1, window, cx)));
-            for (ix, top) in TOP_MENUS.iter().enumerate() {
-                let name = widgets::tool(("menu-bar-name", ix))
-                    .debug_selector(move || format!("menu-bar-name-{ix}"))
-                    .label(lang.t(top.label_key))
-                    .role(Role::MenuItem)
-                    .selected(open == Some(ix))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            // Taken here, so the bar doesn't move the window.
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.toggle(ix, window, cx);
-                        }),
-                    )
-                    // A press opened it already; this is Enter or Space.
-                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        if !matches!(e, ClickEvent::Mouse(_)) {
-                            this.toggle(ix, window, cx);
-                        }
-                    }));
-                let menu = self.open.as_ref().filter(|(open, _)| *open == ix).map(|(_, menu)| menu.clone());
-                bar = bar.child(
-                    div()
-                        .id(("menu-bar-menu", ix))
-                        .child(name)
-                        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                            if *hovered && this.open.is_some() {
-                                this.show(ix, window, cx);
-                            }
-                        }))
-                        .when_some(menu, |d, menu| {
-                            d.child(deferred(
-                                anchored()
-                                    .anchor(Anchor::TopLeft)
-                                    .snap_to_window_with_margin(px(8.0))
-                                    .child(
-                                        div()
-                                            .debug_selector(move || format!("menu-bar-open-{ix}"))
-                                            .occlude()
-                                            .mt(px(6.0))
-                                            .child(menu),
-                                    ),
-                            ))
-                        }),
-                );
-            }
-            bar
-        }
     }
 
     fn build_popup_entries(

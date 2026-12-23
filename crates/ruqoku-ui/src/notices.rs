@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::component::IconName;
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     Context, EventEmitter, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Render, Role, SharedString,
@@ -16,6 +16,7 @@ use ruqoku_editor::Translate;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jump {
@@ -203,7 +204,6 @@ impl Render for Notices {
                         .child(
                             widgets::button(SharedString::from(format!("notice-x-{id}")))
                                 .ghost()
-                                .small()
                                 .on_click(cx.listener(move |n, _, _, cx| n.dismiss(id, cx)))
                                 .icon_tip(IconName::Close, dismiss.clone()),
                         ),
@@ -241,8 +241,7 @@ impl Render for Notices {
                 card = card.child(
                     div().pt_1().flex().justify_end().child(
                         widgets::button(SharedString::from(format!("notice-action-{id}")))
-                            .small()
-                            .label(cx.t(a.key()))
+                            .named(cx.t(a.key()))
                             .on_click(cx.listener(move |n, _, _, cx| {
                                 n.dismiss(id, cx);
                                 cx.emit(NoticeEvent::Action(a.clone()));

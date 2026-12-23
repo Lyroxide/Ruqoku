@@ -80,18 +80,17 @@ impl Workspace {
         }
     }
 
-    pub(super) fn tile_area(&self, area: Div, covered: f32, c: &Chrome, cx: &mut Context<Self>) -> Div {
-        let visible = move |b: Bounds<Pixels>, p: Point<Pixels>| b.contains(&p) && p.x < b.right() - px(covered);
+    pub(super) fn tile_area(&self, area: Div, c: &Chrome, cx: &mut Context<Self>) -> Div {
         area.relative()
             .debug_selector(|| "tile-area".into())
             .on_drag_move(cx.listener(move |ws, e: &DragMoveEvent<DraggedPane>, _, cx| {
                 let pos = e.event.position;
-                let tile = visible(e.bounds, pos).then(|| ws.tile_at(Some(e.drag(cx).0), pos, cx)).flatten();
+                let tile = e.bounds.contains(&pos).then(|| ws.tile_at(Some(e.drag(cx).0), pos, cx)).flatten();
                 ws.preview_tile(tile, cx);
             }))
             .on_drag_move(cx.listener(move |ws, e: &DragMoveEvent<DraggedItems>, _, cx| {
                 let pos = e.event.position;
-                let tile = visible(e.bounds, pos).then(|| ws.tile_at(None, pos, cx)).flatten();
+                let tile = e.bounds.contains(&pos).then(|| ws.tile_at(None, pos, cx)).flatten();
                 ws.preview_tile(tile, cx);
             }))
             .on_drop(cx.listener(|ws, drag: &DraggedPane, window, cx| {

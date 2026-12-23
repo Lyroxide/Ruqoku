@@ -19,6 +19,7 @@ use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
 
@@ -333,7 +334,7 @@ impl ValueSettings {
                 // As tall as the field beside it, so the swatch and the
                 // name share a top and a bottom.
                 ColorPicker::new(state)
-                    .with_size(Size::Size(scale::PAGE_FIELD))
+                    .with_size(Size::Size(scale::CONTROL))
                     .featured_colors(featured)
                     .accessibility_label(lang.t("settings.colour")),
             );
@@ -351,7 +352,7 @@ impl ValueSettings {
                 widgets::button(key("merge"))
                     .ghost()
                     .large()
-                    .label(lang.t("settings.merge_into"))
+                    .named(lang.t("settings.merge_into"))
                     .disabled(others.is_empty())
                     .dropdown_menu(move |mut menu, _, _| {
                         for (into, name) in &others {
@@ -442,7 +443,7 @@ impl ValueSettings {
                             .ghost()
                             .large()
                             .icon(IconName::Plus)
-                            .label(label)
+                            .named(label)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.add(kind, window, cx);
                             })),

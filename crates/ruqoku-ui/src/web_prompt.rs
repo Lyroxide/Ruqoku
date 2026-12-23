@@ -1,8 +1,7 @@
 //! "Add web page…": asks for the address of the page to add.
 
-use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, px,
@@ -16,6 +15,7 @@ use crate::actions::*;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
+use crate::widgets::Named;
 
 #[derive(Clone, Debug)]
 pub enum WebPromptEvent {
@@ -113,11 +113,10 @@ impl Render for WebPrompt {
             .ui_body()
             .child(div().ui_small().text_color(c.muted).child(lang.t("webpage.prompt")))
             .child(
-                div().flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.input).small())).child(
+                div().flex().gap_2().child(div().flex_1().min_w_0().child(crate::widgets::input(&self.input))).child(
                     widgets::button("web-prompt-add")
                         .primary()
-                        .small()
-                        .label(lang.t("webpage.add"))
+                        .named(lang.t("webpage.add"))
                         .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                 ),
             )

@@ -10,6 +10,7 @@ use ruqoku_core::web::FetchError;
 
 use super::*;
 use crate::updates::UpdateCheck;
+use crate::widgets::Named;
 use crate::web_view::follow_link;
 
 /// Someone who makes Ruqoku.
@@ -80,10 +81,9 @@ impl SettingsPage {
                 let id = id.to_string();
                 move || id
             })
-            .large()
             .outline()
             .icon(gpui_kit::assets::IconName::ExternalLink)
-            .label(label)
+            .named(label)
             .on_click(move |_, _, cx| {
                 follow_link(&url, cx);
             })
@@ -96,7 +96,7 @@ impl SettingsPage {
     }
 
     /// The seal, the app's name, what it is for, and its version.
-    fn about_header(c: &Chrome, lang: Lang) -> AnyElement {
+    fn about_header(c: &Chrome, lang: Lang, cx: &App) -> AnyElement {
         div()
             .debug_selector(|| "about-header".into())
             .px_4()
@@ -112,8 +112,8 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(widgets::strong(div().ui_heading()).child(lang.t("app.name_full")))
-                    .child(div().ui_page().text_color(c.muted).child(lang.t("app.tagline")))
+                    .child(widgets::bold(div().ui_heading(), cx).child(lang.t("app.name_full")))
+                    .child(div().ui_list().text_color(c.muted).child(lang.t("app.tagline")))
                     .child(
                         div()
                             .ui_body()
@@ -143,10 +143,9 @@ impl SettingsPage {
             .into_any_element();
         let check = widgets::button("about-check")
             .debug_selector(|| "about-check".into())
-            .large()
             .outline()
             .icon(gpui_kit::assets::IconName::RefreshCw)
-            .label(lang.t(if checking { "about.checking" } else { "about.check" }))
+            .named(lang.t(if checking { "about.checking" } else { "about.check" }))
             .disabled(checking)
             .on_click(|_, _, cx| crate::updates::check(cx));
         let download = match &state {
@@ -158,7 +157,7 @@ impl SettingsPage {
                         .large()
                         .primary()
                         .icon(gpui_kit::assets::IconName::Download)
-                        .label(lang.t("about.download"))
+                        .named(lang.t("about.download"))
                         .on_click(move |_, _, cx| {
                             follow_link(&url, cx);
                         }),
@@ -181,7 +180,7 @@ impl SettingsPage {
         font_terms.extend(fonts.iter().map(|f| f.to_string()));
         let source = updates::REPOSITORY.trim_start_matches("https://").to_string();
         let about = vec![
-            Entry { terms: terms_of(&["settings.about", "app.tagline"]), element: Self::about_header(c, lang) },
+            Entry { terms: terms_of(&["settings.about", "app.tagline"]), element: Self::about_header(c, lang, cx) },
             Entry {
                 terms: terms_of(&["about.updates", "about.check"]),
                 element: Self::updates_row(c, cx),
@@ -212,7 +211,7 @@ impl SettingsPage {
                     "about-licence",
                     lang.t("about.licence"),
                     Some(Self::hint(c, lang.t("about.licence_hint"))),
-                    div().ui_page().text_color(c.muted).child(env!("CARGO_PKG_LICENSE")),
+                    div().ui_list().text_color(c.muted).child(env!("CARGO_PKG_LICENSE")),
                     None,
                 ),
             },
@@ -222,7 +221,7 @@ impl SettingsPage {
                     "about-fonts",
                     lang.t("about.fonts"),
                     Some(Self::hint(c, fonts.join(&lang.t("common.list_sep")))),
-                    div().ui_page().text_color(c.muted).child(lang.t("about.fonts_licence")),
+                    div().ui_list().text_color(c.muted).child(lang.t("about.fonts_licence")),
                     None,
                 ),
             },
@@ -233,8 +232,7 @@ impl SettingsPage {
             .enumerate()
             .map(|(i, m)| {
                 let initial = m.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-                let monogram = widgets::strong(
-                    div()
+                let monogram = div()
                         .size(px(MONOGRAM))
                         .flex_none()
                         .rounded_full()
@@ -243,8 +241,7 @@ impl SettingsPage {
                         .items_center()
                         .justify_center()
                         .ui_title()
-                        .text_color(on_accent),
-                )
+                        .text_color(on_accent)
                 .child(initial);
                 let who = div()
                     .flex_1()
@@ -258,7 +255,7 @@ impl SettingsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().ui_page().child(m.name))
+                            .child(div().ui_list().child(m.name))
                             .child(div().ui_body().text_color(c.muted).child(lang.t(m.role))),
                     );
                 let mut terms = terms_of(&["settings.team", m.role]);

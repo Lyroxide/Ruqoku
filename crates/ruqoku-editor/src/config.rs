@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, SharedString, px};
 use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
@@ -125,11 +125,15 @@ impl Translate for App {
 /// A face's bytes for the framework's text system. The framework keeps every
 /// font it is given until the process ends and has no call to release one,
 /// so it borrows the face's shared buffer for that long: one reference to it
-/// is never dropped. The registry hands out each face once, so this happens
-/// once per face, however often its family is removed and added again.
+/// is never dropped. A face's private name stands for its contents, so each
+/// is kept once per process, however often its family is removed and added
+/// again and however many registries load it (every test has its own).
 fn bytes_for_framework(face: &Face) -> &'static [u8] {
-    let kept: &'static Arc<Vec<u8>> = Box::leak(Box::new(face.data.clone()));
-    kept.as_slice()
+    static KEPT: LazyLock<Mutex<HashMap<String, &'static Arc<Vec<u8>>>>> = LazyLock::new(Mutex::default);
+    let mut kept = KEPT.lock().unwrap();
+    let bytes: &'static Arc<Vec<u8>> =
+        kept.entry(face.private_name.clone()).or_insert_with(|| Box::leak(Box::new(face.data.clone())));
+    bytes.as_slice()
 }
 
 /// Registers faces the engine has loaded with the framework under their

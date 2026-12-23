@@ -14,7 +14,6 @@ use ruqoku_editor::Translate;
 
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, parse_hex};
-use crate::widgets;
 use crate::tree::DraggedItems;
 
 use super::{CardDraw, CardDrop, CardsView};
@@ -299,7 +298,7 @@ impl CardsView {
                             .flex_col()
                             .gap_1()
                             .child(
-                                widgets::strong(div())
+                                div()
                                     .truncate()
                                     .ui_body()
                                     .text_color(if is_unassigned { c.muted } else { c.fg })

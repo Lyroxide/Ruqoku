@@ -1,173 +1,63 @@
-use std::num::NonZeroUsize;
 
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::{Icon, IconName, InteractiveElementExt, Sizable};
-use gpui_kit::accesskit::Live;
+use gpui_kit::component::{Icon, InteractiveElementExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
-use ruqoku_core::i18n;
-use ruqoku_core::project::ItemKind;
-use ruqoku_core::save_queue::SaveStatus;
+use ruqoku_core::project::{ItemKind, WritingMode};
 use ruqoku_core::layout::{self, Node};
-use ruqoku_core::keymap::{Keys, Platform};
-use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::keymap::Platform;
 use ruqoku_core::workspace::{ViewKind, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, WorkspaceEvent};
 use crate::actions::*;
-use crate::app;
 use crate::finder::FinderKind;
 use crate::motion;
-use crate::scale::TypeScale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, HoverPill, IconButton, panel};
+use crate::widgets::{self, IconButton, Named, panel};
 
-const INSPECTOR_OVERLAY_BELOW: f32 = 1100.0;
 const INSPECTOR_NAMES_TABS: f32 = 400.0;
 
 impl Workspace {
-    fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let title = self.title(cx);
-        let tree_visible = self.state.tree_visible;
-        let inspector_visible = self.state.inspector_visible;
-        // Four icon controls (24 px), two hairline dividers with 4 px margins (9 px),
-        // six 4 px gaps, and 8 px trailing padding.
-        const END_CONTROLS_W: f32 = 146.0;
-        let (search_w, compact_menus) =
-            widgets::title_bar_search_layout(320.0, 220.0, 160.0, END_CONTROLS_W, window, cx);
-        // Centred on the window at every resolution. A press in it edits the
-        // text rather than moving the window.
-        let empty = self.title_search.read(cx).value().is_empty();
-        let search = div()
-            .debug_selector(|| "title-search".into())
-            .capture_action(crate::search::paste_passage(&self.title_search, self.search.read(cx).regex()))
-            .relative()
-            .w(px(search_w))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // The field reports Enter and passes it on; taken here, so that
-            // it is not typed as text over a selection.
-            .on_action(|_: &text_input::Enter, _, _| {})
-            .child(
-                text_input::Input::new(&self.title_search)
-                    .small()
-                    .aria_label(self.title_label(cx)),
-            )
-            .when(empty, |d| d.child(self.title_hint(title, cx)));
-        let end = div()
+    /// The bar along the top: the way back, where the active pane is and its
+    /// tools. The button for the details stands at the end over its panel.
+    fn render_toolbar(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.state.inspector_visible;
+        let details = widgets::tool("tb-inspector")
+            .debug_selector(|| "tb-inspector".into())
+            .icon(Icon::from(gpui_kit::assets::IconName::ScrollText))
+            .named(cx.t("inspector.details"))
+            .toggled(open)
+            .when(open, |b| b.bg(chrome(cx).selected))
+            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)))
+            .key_tip(cx.t("inspector.toggle"), "ruqoku::ToggleInspector", cx);
+        let bar = self.active_pane().clone().update(cx, |p, cx| p.bar(window, cx));
+        let (first, last) = if right { (Some(details), None) } else { (None, Some(details)) };
+        let parts = div()
+            .size_full()
             .flex()
             .items_center()
-            .gap_1()
-            .child(
-                crate::widgets::bar_icon("tb-tree")
-                    .toggled(tree_visible)
-                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_tree(&ToggleTree, window, cx)))
-                    .icon_key_tip(
-                        Icon::empty().path(if tree_visible { app::PANEL_LEFT_SHOWN } else { app::PANEL_LEFT }),
-                        lang.t("tree.toggle"),
-                        "ruqoku::ToggleTree",
-                        cx,
-                    ),
-            )
-            .child(
-                crate::widgets::bar_icon("tb-inspector")
-                    .toggled(inspector_visible)
-                    .on_click(
-                        cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)),
-                    )
-                    .icon_key_tip(
-                        Icon::empty().path(if inspector_visible {
-                            app::PANEL_RIGHT_SHOWN
-                        } else {
-                            app::PANEL_RIGHT
-                        }),
-                        lang.t("inspector.toggle"),
-                        "ruqoku::ToggleInspector",
-                        cx,
-                    ),
-            )
-            // The two panels' switches, then the app's own, then
-            // the way out of the project, each group parted.
-            .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-            .child(
-                crate::widgets::bar_icon("tb-settings")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenSettings)))
-                    .icon_key_tip(IconName::Settings, lang.t("settings.title"), "ruqoku::OpenSettings", cx),
-            )
-            .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::theme::chrome(cx).border))
-            .child(
-                // Leaving the project, drawn as a way out: a folder
-                // would read as opening one.
-                crate::widgets::bar_icon("tb-close")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::Close)))
-                    .icon_key_tip(
-                        Icon::from(gpui_kit::assets::IconName::LogOut),
-                        lang.t("project.close"),
-                        "ruqoku::CloseProject",
-                        cx,
-                    ),
-            );
-        widgets::title_bar_centered(search, compact_menus, end, window, cx).into_any_element()
+            .gap(px(5.0))
+            .children(first)
+            .child(bar.nav)
+            .child(bar.place)
+            .child(div().flex_1())
+            .child(bar.tools)
+            .children(last);
+        crate::toolbar::bar(true, parts, window, cx).into_any_element()
     }
 
-    /// The empty search field's placeholder, drawn over it: the field
-    /// names the project it searches, and how to reach the commands. A
-    /// placeholder of the field's own would cut a long title's end and the
-    /// hint with it, so here the title alone gives way, to an ellipsis.
-    fn title_hint(&self, title: String, cx: &App) -> impl IntoElement {
-        let (lang, c) = (cx.lang(), chrome(cx));
-        let phrase = lang.t("search.title_hint");
-        let (before, after) = phrase.split_once("{title}").unwrap_or((phrase.as_str(), ""));
-        let part = |text: &str| div().flex_none().child(text.to_string());
-        let platform = widgets::key_platform(cx);
-        let command = Keys::parse(">", platform).ok().map(|k| widgets::key_caps_sized(&k, platform, &c, 18.0));
-        div()
-            .absolute()
-            .inset_0()
-            // Where the field's own text starts: its padding inside its edge.
-            .px(px(9.0))
-            .flex()
-            .items_center()
-            .gap_2()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .ui_body()
-            .text_color(c.muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .when(!before.is_empty(), |d| d.child(part(before)))
-                    .child(div().min_w_0().truncate().child(title))
-                    .when(!after.is_empty(), |d| d.child(part(after))),
-            )
-            .child(div().flex_none().flex().items_center().gap_1().children(command).child(lang.t("search.command_hint")))
-    }
-
-    /// `covered` is how much of the panes' trailing edge the inspector lies
-    /// over. The panes keep their size under it but are drawn only
-    /// beside it, and an editor keeps its text to the part that is drawn.
-    fn render_panes(&self, covered: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let panes = div().flex_1().min_w_0().h_full().flex();
+    fn render_panes(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let node = self.render_node(self.layout.root(), Vec::new(), c, cx);
-        let root = self.tile_area(div().flex().size_full().child(node), covered, c, cx);
-        if covered == 0.0 {
-            return panes.child(root).into_any_element();
-        }
-        let full_size = div().absolute().inset_0().right(px(-covered)).flex().child(root);
-        panes
-            .relative()
-            .child(div().absolute().inset_0().right(px(covered)).overflow_hidden().child(full_size))
-            .into_any_element()
+        let root = self.tile_area(div().flex().size_full().child(node), c, cx);
+        div().flex_1().min_w_0().h_full().flex().child(root).into_any_element()
     }
 
     fn render_node(&self, node: &Node<Slot>, path: layout::Path, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -226,69 +116,33 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn sidebar_tabs(&self, c: &Chrome, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::assets::IconName as Glyph;
-        let compact = self.tree_width() < 236.0;
-        let mut tabs = widgets::panel_tabs().id("sidebar-tabs").role(Role::RadioGroup).w_full();
-        for (tab, id, key, icon) in [
-            (SidebarTab::Tree, "sidebar-tree", "tree.title", Glyph::Network),
-            (SidebarTab::Collections, "sidebar-collections", "collection.title", Glyph::Layers),
-            (SidebarTab::Search, "sidebar-search", "search.title", Glyph::Search),
-        ] {
-            let selected = self.sidebar == tab;
-            let label = cx.t(key);
-            let button = widgets::button(id)
-                .small()
-                .role(Role::RadioButton)
-                .toggled(selected)
-                .when(compact, |b| b.icon(icon).accessibility_label(label.clone()))
-                .when(!compact, |b| b.icon(Icon::new(icon).small()).label(label.clone()))
-                .when(self.tree_width() < 266.0, |b| b.ui_small())
-                .on_click(cx.listener(move |ws, _, w, cx| ws.show_sidebar(tab, w, cx)));
-            let tab = widgets::panel_tab(button, selected, cx).debug_selector(move || id.to_owned()).when(
-                tab == SidebarTab::Collections && !selected,
-                |d| {
-                    d.on_drag_move(cx.listener(|ws, ev: &DragMoveEvent<crate::tree::DraggedItems>, w, cx| {
-                        if ev.bounds.contains(&ev.event.position) {
-                            ws.show_sidebar(SidebarTab::Collections, w, cx);
-                        }
-                    }))
-                },
-            );
-            tabs = tabs.child(if compact {
-                widgets::tip(id, tab, label).h_full().flex_grow(1.0).into_any_element()
-            } else {
-                tab.into_any_element()
-            });
-        }
-        div().h(px(widgets::BAND)).flex_none().px_1().border_b_1().border_color(c.border).child(tabs)
-    }
-
-    /// The title bar, the tree, the panes, the inspector and the status bar.
+    /// The toolbar, then the book: the spine on the side it is bound on, its
+    /// panel beside it, the page, and the details at the far side; and the band.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let title_bar = self.render_title_bar(window, cx);
-        let overlay = window.viewport_size().width.as_f32() < INSPECTOR_OVERLAY_BELOW;
+        let right = self.binding(cx) == WritingMode::Vertical;
+        let toolbar = self.render_toolbar(right, window, cx);
         let sidebar = self.state.tree_visible.then_some(self.sidebar);
-        let left = motion::change("sidebar", sidebar.map(|_| ()), motion::PANEL, window, cx);
+        let opening = motion::change("sidebar", sidebar.map(|_| ()), motion::PANEL, window, cx);
         let remaining = motion::change("sidebar-tab", Some(self.sidebar), motion::PANEL, window, cx);
-        let right = motion::change("inspector", self.state.inspector_visible.then_some(()), motion::PANEL, window, cx);
+        let details = motion::change("inspector", self.state.inspector_visible.then_some(()), motion::PANEL, window, cx);
+        // Panels come out from the side they stand at.
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
         };
         let narrow = self.inspector_width() < INSPECTOR_NAMES_TABS;
         self.inspector.update(cx, |i, cx| i.set_narrow(narrow, cx));
+        let inner = |right: bool| if right { HandleEdge::Leading } else { HandleEdge::Trailing };
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
                 .w(px(self.inspector_width()))
                 .flex_none()
                 .h_full()
-                .when(overlay, |d| d.absolute().top_0().right_0().shadow_lg().occlude())
-                .when(!overlay, |d| d.relative())
-                .child(slide(right, panel(&self.inspector, window)))
+                .relative()
+                .child(slide(if right { -details } else { details }, panel(&self.inspector, window)))
                 .child(
                     resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
-                        .inside(HandleEdge::Leading)
+                        .inside(inner(!right))
                         .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_double_click(cx.listener(|ws, _, _, cx| {
                             ws.state.inspector_width = WorkspaceState::default().inspector_width;
@@ -297,20 +151,25 @@ impl Workspace {
                         })),
                 )
         });
-        let tree = sidebar.map(|tab| {
+        let side = sidebar.map(|tab| {
             let content = match tab {
                 SidebarTab::Tree => panel(&self.tree, window),
                 SidebarTab::Collections => panel(&self.collections, window),
                 SidebarTab::Search => panel(&self.search, window),
+            };
+            let name = match tab {
+                SidebarTab::Tree => None,
+                SidebarTab::Collections => Some("collection.title"),
+                SidebarTab::Search => Some("search.title"),
             };
             let sidebar = div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .bg(c.sidebar)
-                .border_r_1()
                 .border_color(c.border)
-                .child(self.sidebar_tabs(c, cx))
+                .map(|d| if right { d.border_l_1() } else { d.border_r_1() })
+                .children(name.map(|key| widgets::panel_head(c).child(widgets::panel_name(cx.t(key), cx))))
                 .child(motion::rise(div().flex_1().min_h_0().child(content), remaining));
             div()
                 .debug_selector(|| "tree".into())
@@ -319,221 +178,31 @@ impl Workspace {
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
-                .child(slide(-left, sidebar.into_any_element()))
+                .child(slide(if right { opening } else { -opening }, sidebar.into_any_element()))
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
-                        .inside(HandleEdge::Trailing)
+                        .inside(inner(right))
                         .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
                 )
         });
-        let covered = if overlay && self.state.inspector_visible { self.inspector_width() } else { 0.0 };
-        let panes = self.render_panes(covered, c, cx);
-        let panes = self.inspector.update(cx, |i, cx| i.memo_surface(panes, covered, window, cx));
-        let status = self.render_status_bar(c, cx);
+        let panes = self.render_panes(c, cx);
+        let panes = self.inspector.update(cx, |i, cx| i.memo_surface(panes, window, cx));
+        let spine = self.render_spine(right, c, cx);
+        let band = self.render_band(right, c, cx);
+        // Laid out from the spine outwards, turned round when it is on the right.
         let main = div()
             .flex_1()
             .min_h_0()
             .flex()
+            .when(right, |d| d.flex_row_reverse())
             .relative()
             .on_drag_move(cx.listener(Self::drag_inspector_edge))
-            .when_some(tree, |d, t| d.child(t))
+            .child(spine)
+            .children(side)
             .child(panes)
-            .when_some(inspector, |d, i| d.child(i));
-        vec![title_bar, main.into_any_element(), status]
-    }
-
-    /// The session's characters, and its progress to the session target.
-    pub(super) fn session_readout(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (String, Option<gpui_kit::Div>) {
-        let lang = cx.lang();
-        let session_count = self.project.read(cx).session_count();
-        let session_target = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
-        match session_target {
-            Some(goal) => (
-                lang.t_args(
-                    "status.session_target",
-                    &[("n", &widgets::format_signed_int(session_count)), ("target", &lang.format_chars(goal))],
-                ),
-                Some(widgets::target_bar(
-                    TargetStatus::progress(session_count.max(0) as usize, goal, None),
-                    Some(72.0),
-                    4.0,
-                    c,
-                )),
-            ),
-            None => (lang.t_args("status.session", &[("n", &widgets::format_signed_chars(lang, session_count))]), None),
-        }
-    }
-
-    pub(super) fn save_indicator(status: &SaveStatus, c: &Chrome, cx: &App) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let (text, color, failing) = match status {
-            SaveStatus::Saved => (lang.t("save.saved"), c.muted, false),
-            SaveStatus::Saving => (lang.t("save.saving"), c.muted, false),
-            SaveStatus::Failed(f) => (lang.t_args("save.failed", &[("error", &f.error.message(lang))]), c.danger, true),
-            SaveStatus::Conflict(_) => (lang.t("save.conflict"), c.warning, false),
-        };
-        div()
-            .id("save-status")
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .when(failing, |d| widgets::announce(d, Live::Assertive))
-            .text_color(color)
-            .truncate()
-            .child(text)
-    }
-
-    fn render_status_bar(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let status = self.project.read(cx).queue().status();
-        let indicator = Self::save_indicator(&status, c, cx);
-        let failing = matches!(status, SaveStatus::Failed(_));
-        let conflict = match status {
-            SaveStatus::Conflict(p) => Some(p),
-            _ => None,
-        };
-        let ms_count = self.manuscript_chars(cx);
-        let ms_target = self.project.read(cx).project().manifest().targets.manuscript.map(NonZeroUsize::get);
-        // The figures alone: the manuscript's bar is in the statistics
-        // popover, so the one bar in the status bar is the document's.
-        let manuscript = match ms_count {
-            Some(n) => match ms_target {
-                Some(goal) => lang.t_args(
-                    "status.manuscript_target",
-                    &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))],
-                ),
-                None => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
-            },
-            None => lang.t("status.counting"),
-        };
-        let (session_text, session_bar) = self.session_readout(c, cx);
-        let pane = self.active_pane().clone();
-        let item = pane.read(cx).item().cloned();
-        let (readout, zoom) = pane.update(cx, |p, cx| p.status_readout(c, cx));
-        let warnings = item.map_or(0, |id| self.project.update(cx, |p, cx| p.warnings(&id, cx)));
-        let mut left = div().flex().items_center().gap_4().child(indicator);
-        if failing {
-            left = left.child(
-                widgets::text_button("save-copy", lang.t("save.copy_elsewhere"))
-                    .text_color(c.accent_text)
-                    .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
-            );
-        }
-        if let Some(path) = conflict {
-            let (theirs, compare) = (path.clone(), path.clone());
-            left = left
-                .child(
-                    widgets::text_button("conflict-mine", lang.t("save.keep_mine"))
-                        .text_color(c.accent_text)
-                        .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(path.clone(), true, cx))),
-                )
-                .child(
-                    widgets::text_button("conflict-theirs", lang.t("save.use_theirs"))
-                        .text_color(c.accent_text)
-                        .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
-                )
-                .child(
-                    widgets::text_button("conflict-compare", lang.t("save.compare"))
-                        .text_color(c.accent_text)
-                        .on_click(cx.listener(move |ws, _, window, cx| ws.open_compare(compare.clone(), window, cx))),
-                );
-        }
-        // The active pane's own figures follow the project's save state,
-        // parted from it by a rule; the project's counts close the bar.
-        // Its first figure is the one being written to, so it alone is set
-        // in the body colour.
-        // On the frame's grey the panels' hairline all but vanishes, so the
-        // bar's rules take a step more ink.
-        let rule = || widgets::group_rule(c).h(px(12.0)).bg(c.muted.opacity(0.35));
-        if !readout.is_empty() {
-            left = left.child(rule());
-            for (i, piece) in readout.into_iter().enumerate() {
-                left = left.child(div().when(i == 0, |d| d.text_color(c.fg)).child(piece));
-            }
-        }
-        if warnings > 0 {
-            left = left.child(
-                widgets::text_button(
-                    "status-warnings",
-                    lang.t_args("status.warnings", &[("n", &i18n::format_int(warnings))]),
-                )
-                .aria_description(lang.t("cmd.next_warning"))
-                .text_color(c.warning)
-                .on_click(cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx))),
-            );
-        }
-        let mut right = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .id("status-session")
-                    .role(Role::Button)
-                    .aria_label(session_text.clone())
-                    .aria_description(lang.t("cmd.open_statistics"))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .hover_pill(c)
-                    .child(session_text)
-                    .children(session_bar)
-                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
-            )
-            .child(
-                div()
-                    .id("status-manuscript")
-                    .role(Role::Button)
-                    .aria_label(manuscript.clone())
-                    .aria_description(lang.t("cmd.open_statistics"))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .hover_pill(c)
-                    .child(manuscript)
-                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_statistics(window, cx))),
-            );
-        // The counts are read while writing; the zoom and language are
-        // set now and then, so a rule parts them.
-        right = right.child(rule());
-        if let Some(zoom) = zoom {
-            right = right.child(zoom);
-        }
-        // A globe says what the language's name is there for.
-        right = right.child(
-            div()
-                .id("status-lang")
-                .role(Role::Button)
-                .aria_label(lang.native_name())
-                .aria_description(lang.t("settings.language"))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_1()
-                .hover_pill(c)
-                .child(Icon::from(gpui_kit::assets::IconName::Globe).small())
-                .child(lang.native_name())
-                .on_click(cx.listener(|_, _, _, cx| crate::app::toggle_language(cx))),
-        );
-        div()
-            .debug_selector(|| "status-bar".into())
-            .h(px(widgets::FOOTER_BAND))
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_t_1()
-            .border_color(c.border)
-            .bg(c.sidebar)
-            .ui_small()
-            .text_color(c.muted)
-            .gap_4()
-            .child(left.min_w_0().overflow_hidden())
-            .child(right)
-            .into_any_element()
+            .children(inspector);
+        vec![toolbar, main.into_any_element(), band]
     }
 }
 

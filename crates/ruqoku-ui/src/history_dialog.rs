@@ -25,6 +25,7 @@ use crate::project::ProjectModel;
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
+use crate::widgets::Named;
 
 const ROW: f32 = 24.0;
 const CHART: f32 = 120.0;
@@ -567,6 +568,7 @@ impl Render for HistoryDialog {
                         cx,
                         cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)),
                     ),
+                cx,
                 )
                 .flex_none(),
             )
@@ -578,11 +580,11 @@ impl Render for HistoryDialog {
                     error,
                     widgets::button("history-export")
                         .disabled(!ready)
-                        .label(lang.t("history.export_csv"))
+                        .named(lang.t("history.export_csv"))
                         .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
                     widgets::button("history-close")
                         .primary()
-                        .label(lang.t("find.close"))
+                        .named(lang.t("find.close"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
                 )
                 .flex_none()

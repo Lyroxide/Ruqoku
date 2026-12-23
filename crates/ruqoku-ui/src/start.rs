@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable};
@@ -25,6 +25,7 @@ use crate::actions::{OpenSettings, UserGuide};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 use crate::{app, fonts_ui, menus};
 
 pub enum StartEvent {
@@ -205,10 +206,10 @@ impl StartScreen {
             .flex()
             .flex_col()
             .gap_5()
-            .child(widgets::strong(div().ui_heading()).child(lang.t("start.new")))
+            .child(widgets::bold(div().ui_heading(), cx).child(lang.t("start.new")))
             .child(field(
                 lang.t("new.title"),
-                Input::new(&f.title).small().aria_label(lang.t("new.title")).into_any_element(),
+                crate::widgets::input(&f.title).aria_label(lang.t("new.title")).into_any_element(),
             ))
             .child(field(
                 lang.t("new.parent"),
@@ -231,9 +232,8 @@ impl StartScreen {
                     )
                     .child(
                         widgets::button("new-choose")
-                            .small()
                             .outline()
-                            .label(lang.t("new.choose"))
+                            .named(lang.t("new.choose"))
                             .on_click(cx.listener(|s, _, window, cx| s.choose_parent(window, cx))),
                     )
                     .into_any_element(),
@@ -299,7 +299,7 @@ impl StartScreen {
                     })
                     .into_any_element(),
                 ))
-                .when(f.preset == 1, |d| d.child(Input::new(&f.custom).small().aria_label(lang.t("sheet.episode"))))
+                .when(f.preset == 1, |d| d.child(crate::widgets::input(&f.custom).aria_label(lang.t("sheet.episode"))))
             })
             .child(field(
                 lang.t("new.mode"),
@@ -325,13 +325,13 @@ impl StartScreen {
                     .child(
                         widgets::button("new-cancel")
                             .ghost()
-                            .label(lang.t("common.cancel"))
+                            .named(lang.t("common.cancel"))
                             .on_click(cx.listener(|s, _, window, cx| s.cancel(window, cx))),
                     )
                     .child(
                         widgets::button("new-create")
                             .primary()
-                            .label(lang.t("new.create"))
+                            .named(lang.t("new.create"))
                             .on_click(cx.listener(|s, _, window, cx| s.create(window, cx))),
                     ),
             )
@@ -391,7 +391,7 @@ impl StartScreen {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(widgets::strong(div().ui_body()).truncate().child(p.title.clone()))
+                        .child(div().ui_body().truncate().child(p.title.clone()))
                         .child(div().ui_small().text_color(c.muted).truncate().child(folder.display().to_string())),
                 )
                 .child(
@@ -439,16 +439,15 @@ impl StartScreen {
         let first = self.recent.projects.is_empty();
         let sample = widgets::button("start-sample")
             .outline()
-            .small()
             .icon(IconName::FileText)
-            .label(lang.t("start.sample"))
+            .named(lang.t("start.sample"))
             .on_click(cx.listener(|s, _, window, cx| s.show_form(Template::Sample, window, cx)));
         let projects = if first {
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(widgets::strong(div().ui_heading()).child(sample::title()))
+                .child(widgets::bold(div().ui_heading(), cx).child(sample::title()))
                 .child(
                     div()
                         .w_full()
@@ -471,7 +470,7 @@ impl StartScreen {
                         .flex_none()
                         .items_center()
                         .justify_between()
-                        .child(widgets::strong(div().ui_heading()).child(lang.t("start.recent")))
+                        .child(widgets::bold(div().ui_heading(), cx).child(lang.t("start.recent")))
                         .child(sample),
                 )
                 .child(self.recent_list(cx))
@@ -569,10 +568,9 @@ impl Render for StartScreen {
                             // The controls' height, as the language choice
                             // beside it, its inset drawn back so its icon
                             // starts on the column's edge.
-                            .small()
                             .ml(px(-8.0))
                             .icon(IconName::BookOpen)
-                            .label(lang.t("cmd.guide"))
+                            .named(lang.t("cmd.guide"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(UserGuide), cx)),
                     )
                     .child(
@@ -612,14 +610,10 @@ pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut 
     let column = (width * 0.39).clamp(430., 640.);
     let cell = (width / 36.).min(height / 21.).clamp(18., 64.).floor();
     // The main window's, so the bar holds still as a project opens.
-    let title_bar = widgets::title_bar_with(
-        cx.t("app.name"),
-        crate::widgets::bar_icon("start-settings")
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
-            .icon_key_tip(IconName::Settings, cx.t("settings.title"), "ruqoku::OpenSettings", cx),
-        window,
-        cx,
-    );
+    let settings = crate::widgets::bar_icon("start-settings")
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+        .icon_key_tip(IconName::Settings, cx.t("settings.title"), "ruqoku::OpenSettings", cx);
+    let title_bar = crate::toolbar::bar(false, div().size_full().flex().items_center().justify_end().child(settings), window, cx);
     div().size_full().flex().flex_col().bg(paper_color(&c)).text_color(c.fg).child(title_bar).child(
         div()
             .flex_1()
@@ -886,61 +880,4 @@ fn template_start_form_creates_episodes_and_independent_personal_projects(cx: &m
     assert!(next.children(&ch).is_empty());
     let id = next.create_item(ItemKind::Text, "Episode", Place::LastIn(ch)).unwrap();
     assert_eq!(next.item(&id).unwrap().target, target);
-}
-
-#[cfg(test)]
-#[gpui_kit::test]
-fn start_screen_title_is_centred_at_every_resolution(cx: &mut gpui_kit::TestAppContext) {
-    use gpui_kit::size;
-    use ruqoku_core::settings::AppSettings;
-    use ruqoku_editor::{EditorConfig, keymap};
-    use ruqoku_text::fonts::FontRegistry;
-
-    struct Host(Entity<StartScreen>);
-    impl Render for Host {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            screen(&self.0, window, cx)
-        }
-    }
-
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let settings = AppSettings { language: Some(Lang::Ja), ..AppSettings::default() };
-        cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-        keymap::install_defaults(cx);
-    });
-    for &width in &[1920.0_f32, 1280.0, 960.0] {
-        let win = cx.open_window(size(px(width), px(720.0)), |_, cx| {
-            let start = cx.new(|cx| StartScreen {
-                recent: RecentList::default(),
-                form: None,
-                focus: cx.focus_handle(),
-            });
-            Host(start)
-        });
-        cx.update_window(win.into(), |_, w, cx| {
-            w.refresh();
-            w.draw(cx).clear(cx);
-        })
-        .unwrap();
-        let mut view = gpui_kit::VisualTestContext::from_window(win.into(), cx);
-        let title = view.debug_bounds("title-bar-title").expect("start screen title drawn");
-        let mid = title.center().x.as_f32();
-        assert!(
-            (mid - width / 2.0).abs() <= 1.0,
-            "start screen title centred at {width}px: centre={mid}, expected={}",
-            width / 2.0
-        );
-        let left_edge = view
-            .debug_bounds("menu-bar-compact")
-            .or_else(|| view.debug_bounds("menu-bar-name-6"))
-            .expect("menu bar drawn")
-            .right();
-        assert!(
-            left_edge <= title.left(),
-            "start screen title clears menus at {width}px: left_edge={left_edge:?}, title.left={:?}",
-            title.left()
-        );
-        cx.update_window(win.into(), |_, w, _| w.remove_window()).unwrap();
-    }
 }

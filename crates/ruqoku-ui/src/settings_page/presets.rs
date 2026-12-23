@@ -10,6 +10,7 @@ use ruqoku_editor::Look;
 
 use super::*;
 use crate::focus::{self as presets, update_presets};
+use crate::widgets::Named;
 use crate::scale::TypeScale;
 use crate::theme::rgb_of;
 
@@ -77,7 +78,7 @@ pub(super) fn featured() -> Vec<Hsla> {
 /// the page's own still shows.
 pub(super) fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
     // A control's height in all, ring and gap included.
-    let picker = picker.with_size(gpui_kit::component::Size::Size(scale::PAGE_CONTROL - px(6.0)));
+    let picker = picker.with_size(gpui_kit::component::Size::Size(scale::CONTROL - px(6.0)));
     div().flex().p(px(2.0)).rounded(px(7.0)).border_1().border_color(c.field_edge).child(picker)
 }
 
@@ -228,7 +229,7 @@ fn colour_value(c: &Chrome, id: &str, v: u32) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap_2()
-        .child(div().ui_page().text_color(c.muted).child(code))
+        .child(div().ui_list().text_color(c.muted).child(code))
         .child(
             div()
                 .flex()
@@ -236,7 +237,7 @@ fn colour_value(c: &Chrome, id: &str, v: u32) -> Stateful<Div> {
                 .rounded(px(7.0))
                 .border_1()
                 .border_color(c.field_edge)
-                .child(div().size(scale::PAGE_CONTROL - px(6.0)).rounded(px(5.0)).bg(rgb(v))),
+                .child(div().size(scale::CONTROL - px(6.0)).rounded(px(5.0)).bg(rgb(v))),
         )
 }
 
@@ -247,14 +248,14 @@ fn read_only_field(c: &Chrome, id: &str, text: String) -> Stateful<Div> {
         .role(Role::Label)
         .aria_value(text.clone())
         .w(px(SettingsPage::TEXT_W))
-        .h(scale::PAGE_FIELD)
+        .h(scale::CONTROL)
         .px_3()
         .flex()
         .items_center()
         .rounded(px(6.0))
         .border_1()
         .border_color(c.field_edge)
-        .ui_page()
+        .ui_list()
         .text_color(c.muted)
         .child(div().truncate().child(text))
 }
@@ -768,7 +769,7 @@ impl SettingsPage {
                     .large()
                     .primary()
                     .icon(IconName::Plus)
-                    .label(lang.t("focus.new_preset"))
+                    .named(lang.t("focus.new_preset"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.new_preset(cx);
                     })),
@@ -776,10 +777,9 @@ impl SettingsPage {
             .child(
                 widgets::button("focus-duplicate")
                     .debug_selector(|| "focus-duplicate".into())
-                    .large()
                     .outline()
                     .icon(IconName::Copy)
-                    .label(lang.t("focus.duplicate"))
+                    .named(lang.t("focus.duplicate"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.duplicate_preset(&a, cx);
                     })),
@@ -787,10 +787,9 @@ impl SettingsPage {
             .child(
                 widgets::button("focus-make-default")
                     .debug_selector(|| "focus-make-default".into())
-                    .large()
                     .outline()
                     .icon(IconName::Star)
-                    .label(lang.t("focus.make_default"))
+                    .named(lang.t("focus.make_default"))
                     .disabled(selected.id == default)
                     .on_click(cx.listener(move |this, _, _, cx| this.make_default_preset(b.clone(), cx))),
             )
@@ -808,10 +807,9 @@ impl SettingsPage {
                 r.child(div().flex_1()).child(
                     widgets::button("focus-delete")
                         .debug_selector(|| "focus-delete".into())
-                        .large()
                         .outline()
                         .icon(gpui_kit::assets::IconName::Trash)
-                        .label(lang.t("focus.delete"))
+                        .named(lang.t("focus.delete"))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_preset(d.clone(), window, cx))),
                 )
             })
@@ -854,14 +852,13 @@ impl SettingsPage {
         let hint = if p.is_built_in() { "focus.built_in_hint" } else { "focus.collection_hint" };
         let element = Self::line()
             .py_3()
-            .child(div().flex_1().min_w_0().ui_page().text_color(c.muted).child(lang.t(hint)))
+            .child(div().flex_1().min_w_0().ui_list().text_color(c.muted).child(lang.t(hint)))
             .child(
                 widgets::button("focus-duplicate-edit")
                     .debug_selector(|| "focus-duplicate-edit".into())
-                    .large()
                     .outline()
                     .icon(IconName::Copy)
-                    .label(lang.t("focus.duplicate_to_edit"))
+                    .named(lang.t("focus.duplicate_to_edit"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.duplicate_preset(&id, cx);
                     })),
@@ -878,7 +875,7 @@ impl SettingsPage {
             Some(id) => (fonts_ui::display_family_id(id, &registry), fonts_ui::ensure_gpui_family(id, cx)),
             None => (lang.t("focus.same_as_editor"), None),
         };
-        let value = div().id("pfont-value").role(Role::Label).aria_value(label.clone()).ui_page().text_color(c.muted);
+        let value = div().id("pfont-value").role(Role::Label).aria_value(label.clone()).ui_list().text_color(c.muted);
         let value = value.child(label);
         let value = match face {
             Some(f) => value.font_family(SharedString::from(f)),
@@ -1084,7 +1081,7 @@ impl SettingsPage {
                     .children(path.map(|path| {
                         div()
                             .w(px(52.0))
-                            .h(scale::PAGE_CONTROL)
+                            .h(scale::CONTROL)
                             .rounded(px(4.0))
                             .overflow_hidden()
                             .border_1()
@@ -1096,7 +1093,7 @@ impl SettingsPage {
                             widgets::button("pbackdrop-choose")
                                 .large()
                                 .ghost()
-                                .label(lang.t("focus.choose_image"))
+                                .named(lang.t("focus.choose_image"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.choose_backdrop_image(id.clone(), window, cx)
                                 })),

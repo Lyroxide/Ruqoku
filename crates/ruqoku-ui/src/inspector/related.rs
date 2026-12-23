@@ -26,6 +26,7 @@ use crate::scale::TypeScale;
 use crate::search;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
+use crate::widgets::Named;
 
 pub(super) struct RelatedState {
     open: HashSet<ItemId>,
@@ -418,7 +419,6 @@ impl Inspector {
                         widgets::button(SharedString::from(format!("related-doc-{doc}")))
                             .debug_selector(move || format!("related-doc-{i}"))
                             .ghost()
-                            .small()
                             .w_full()
                             .role(None::<Role>)
                             .tab_stop(false)
@@ -449,7 +449,6 @@ impl Inspector {
                         widgets::button(SharedString::from(format!("related-place-{doc}-{k}")))
                             .debug_selector(move || format!("related-place-{i}-{k}"))
                             .ghost()
-                            .small()
                             .w_full()
                             .role(None::<Role>)
                             .tab_stop(false)
@@ -475,7 +474,6 @@ impl Inspector {
                 let find = widgets::button(SharedString::from(format!("related-first-{page}")))
                     .debug_selector(move || format!("related-first-{i}"))
                     .ghost()
-                    .small()
                     .tab_stop(current)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(range) = first.clone() {
@@ -487,7 +485,6 @@ impl Inspector {
                 let open = widgets::button(SharedString::from(format!("related-page-{page}")))
                     .debug_selector(move || format!("related-page-{i}"))
                     .ghost()
-                    .small()
                     .flex_1()
                     .min_w_0()
                     .role(None::<Role>)
@@ -536,7 +533,6 @@ impl Inspector {
                 let button = widgets::button(SharedString::from(format!("planted-{}", note.id)))
                     .debug_selector(move || format!("planted-{i}"))
                     .ghost()
-                    .small()
                     .h_auto()
                     .py_1()
                     .w_full()
@@ -792,7 +788,6 @@ impl Inspector {
             widgets::button(SharedString::from(format!("{id}-remove")))
                 .debug_selector(move || format!("{id}-remove"))
                 .ghost()
-                .small()
                 .tab_stop(current)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.project.update(cx, |m, cx| m.remove_note(&from, &note, cx));
@@ -805,7 +800,6 @@ impl Inspector {
             widgets::button(SharedString::from(format!("{id}-find")))
                 .debug_selector(move || format!("{id}-find"))
                 .ghost()
-                .small()
                 .tab_stop(current)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(InspectorEvent::Select { item: at.clone(), range: range.clone() });
@@ -835,10 +829,9 @@ impl Inspector {
             widgets::button(SharedString::from(format!("related-unpaid-{which}")))
                 .debug_selector(move || format!("related-unpaid-{which}"))
                 .ghost()
-                .small()
                 .selected(only == which)
                 .toggled(only == which)
-                .label(format!("{label} ({})", i18n::format_int(n)))
+                .named(format!("{label} ({})", i18n::format_int(n)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.related.unpaid = which;
                     cx.notify();

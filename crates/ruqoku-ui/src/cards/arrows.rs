@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Role,
     SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px,
@@ -444,7 +444,7 @@ impl CardsView {
                 .w(px(width))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                .child(Input::new(input).small().aria_label(cx.t("cards.arrow_label")))
+                .child(crate::widgets::input(input).aria_label(cx.t("cards.arrow_label")))
                 .into_any_element(),
         )
     }

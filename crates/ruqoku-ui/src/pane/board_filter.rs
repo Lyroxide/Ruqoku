@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{AppContext, Context, Div, Entity, Subscription, Window, div, prelude::*, px};
 
@@ -100,8 +100,7 @@ impl Pane {
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_board_filter(window, cx)))
                 .child(
                     div().flex_1().min_w_0().child(
-                        Input::new(&bar.input)
-                            .small()
+                        crate::widgets::input(&bar.input)
                             .cleanable(true)
                             .aria_label(cx.t("board.filter"))
                             .prefix(Icon::from(AssetIcon::ListFilter).small().text_color(c.muted)),

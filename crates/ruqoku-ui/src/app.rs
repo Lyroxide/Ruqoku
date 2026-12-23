@@ -1,6 +1,5 @@
 mod windows;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +20,7 @@ use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{EditorConfig, Translate, Typeface};
-use ruqoku_text::{FaceId, FontRegistry};
+use ruqoku_text::FontRegistry;
 
 use crate::actions::*;
 use crate::fonts_ui;
@@ -829,30 +828,6 @@ impl Render for RuqokuApp {
             .child(gpui_kit::base::TextSelectionLayer)
             .child(motion::rise(div().size_full().child(content), remaining))
     }
-}
-
-#[derive(Default)]
-struct InterfaceBearings(HashMap<(FaceId, char), (f32, f32)>);
-
-impl gpui_kit::Global for InterfaceBearings {}
-
-/// Blank space to the left and right of the ink, in ems of the interface's
-/// gothic. Reading an outline is costly; a bundled face never changes.
-pub(crate) fn interface_bearings(ch: char, cx: &mut App) -> Option<(f32, f32)> {
-    let id = *Typeface::Gothic.chain(cx).first()?;
-    if let Some(&pair) = cx.try_global::<InterfaceBearings>().and_then(|cache| cache.0.get(&(id, ch))) {
-        return Some(pair);
-    }
-    let face = EditorConfig::global(cx).engine().fonts.face(id);
-    let glyph = face.font.charmap().map_unicode(ch)?;
-    let metrics = face.font.glyph_metrics().scaled_f32(1.0);
-    let ink = metrics.extents(glyph)?;
-    if ink.width <= 0.0 {
-        return None;
-    }
-    let pair = (ink.x_bearing, metrics.h_advance(glyph) - ink.x_bearing - ink.width);
-    cx.default_global::<InterfaceBearings>().0.insert((id, ch), pair);
-    Some(pair)
 }
 
 /// The interface's font: the theme's family as GPUI Kit has resolved it,

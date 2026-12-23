@@ -38,7 +38,7 @@ fn tab_names_fit(tabs: &[Tab<'_>], room: f32, window: &mut Window, cx: &App) -> 
             underline: None,
             strikethrough: None,
         };
-        let line = text.shape_line(SharedString::from(name.clone()), scale::PAGE, &[run], None);
+        let line = text.shape_line(SharedString::from(name.clone()), scale::LIST, &[run], None);
         width += line.width.as_f32() + 2.0 * 14.0 + 16.0 + 8.0;
     }
     width <= room
@@ -74,13 +74,13 @@ pub(crate) fn tab_bar<V: 'static>(
         let tip = name.clone();
         // The name in bold, unseen, holds the tab at the width it takes
         // when chosen, so choosing a tab doesn't shift the bar.
-        let label = div().relative().child(widgets::strong(div().ui_page().invisible()).child(name.clone())).child(
+        let label = div().relative().child(div().ui_list().invisible().child(name.clone())).child(
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .justify_center()
-                .map(|d| if sel { widgets::strong(d.ui_page()) } else { d.ui_page() })
+                .map(|d| if sel { d.ui_list() } else { d.ui_list() })
                 .child(name.clone()),
         );
         bar = bar.child(
@@ -99,7 +99,7 @@ pub(crate) fn tab_bar<V: 'static>(
                 .rounded_full()
                 .cursor_pointer()
                 .map(|d| if named { d.px(px(14.0)) } else { d.w(px(TAB_H)) })
-                .text_color(if sel { widgets::chosen_ink(&c) } else { widgets::offered_ink(&c) })
+                .text_color(if sel { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
                 .when(sel, |d| d.bg(c.selected))
                 .when(!sel, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
                 .when_some(focus, |d, handle| {
@@ -130,7 +130,7 @@ pub(crate) fn header(back: impl IntoElement, field: &Entity<InputState>, tabs: i
         .map(|k| widgets::key_caps_sized(&k, platform, &c, 22.0));
     let search = Input::new(field)
         .large()
-        .h(scale::PAGE_SEARCH)
+        .h(scale::CONTROL)
         .py_0()
         .cleanable(true)
         .prefix(Icon::new(IconName::Search).text_color(c.muted))

@@ -1,11 +1,11 @@
 use gpui_kit::assets::IconName as Glyph;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Global, Hsla,
+    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, Global, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel,
     Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
     Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
@@ -21,21 +21,53 @@ use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, Item, Ite
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
-use ruqoku_editor::{EditorConfig, Translate};
+use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 
-/// A button, its label set on a line that centres in it. GPUI Kit sets a
-/// label on a line 1.25 times its size, 17.5 px at the body size: in a
-/// control's 22 px inside its border that line starts at 3.5 px, the layout
-/// rounds it to 4 and the text is drawn on the unrounded line, so every
-/// label sat a pixel low. On an even line it starts on a whole pixel and
-/// the em box, Japanese and Latin alike, centres in any even control.
+/// A button as tall as every other control, its label set on a line that
+/// centres in it. GPUI Kit sets a label on a line 1.25 times its size, which
+/// starts between two pixels: the layout rounds it down and the text is drawn
+/// on the unrounded line, a pixel low. On an even line it starts on a whole
+/// pixel and the em box, Japanese and Latin alike, centres in any even
+/// control. Its icon comes out at [`scale::ICON`]: the kit draws one at three
+/// quarters of the size a button is given. Name it with [`Named::named`], since
+/// the kit's own label has a size of its own.
 /// Make every button here; a test in `tests/type_scale.rs` holds the
 /// chrome to it.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).line_height(px(18.0))
+    Button::new(id).line_height(px(20.0)).with_size(px(24.0)).h(scale::CONTROL).px(px(10.0))
+}
+
+pub trait Named {
+    /// Sets the button's label, in the size of the controls, and its name for
+    /// assistive technology.
+    fn named(self, label: impl Into<SharedString>) -> Self;
+}
+
+impl Named for Button {
+    fn named(self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.accessibility_label(label.clone())
+            .child(div().min_w_0().truncate().ui_body().child(label))
+    }
+}
+
+/// A field of one line, as tall as the buttons beside it.
+pub fn input(state: &Entity<InputState>) -> Input {
+    Input::new(state).small().h(scale::CONTROL).px(px(9.0)).ui_body()
+}
+
+/// An icon button's own box: a square as tall as it is, unless it has a width
+/// already.
+fn square(mut b: Button) -> Button {
+    let style = b.style();
+    let height = style.size.height;
+    if style.size.width.is_none() {
+        style.size.width = height;
+    }
+    b.px_0()
 }
 
 /// A tooltip in the interface's font, with its text centred vertically.
@@ -97,7 +129,7 @@ pub trait IconButton {
 impl IconButton for Button {
     fn icon_tip(self, icon: impl Into<Icon>, tip: impl Into<SharedString>) -> KeyTip {
         let tip = tip.into();
-        self.icon(icon.into()).accessibility_label(tip.clone()).tip(tip)
+        square(self).icon(icon.into()).accessibility_label(tip.clone()).tip(tip)
     }
 
     fn tip(mut self, tip: impl Into<SharedString>) -> KeyTip {
@@ -119,7 +151,7 @@ impl IconButton for Button {
             Some(keys) => format!("{label} ({keys})").into(),
             None => label.clone(),
         };
-        self.icon(icon.into()).accessibility_label(name).key_tip(label, cmd_id, cx)
+        square(self).icon(icon.into()).accessibility_label(name).key_tip(label, cmd_id, cx)
     }
 
     fn key_tip(mut self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
@@ -141,20 +173,27 @@ impl IconButton for Button {
 /// space inside the hairline is even and the band's middle falls on a whole
 /// pixel. On a half pixel, icons snap up and a line's baseline snaps down,
 /// and text sits a pixel under the icons beside it.
-pub const BAND: f32 = 35.0;
+pub const BAND: f32 = 37.0;
+
+/// The height of the bar along the window's top, which has no hairline: the
+/// page goes on under it.
+pub const TOOLBAR: f32 = 46.0;
+
+/// The height of a side panel's heading above its ink line.
+pub const PANEL_HEAD: f32 = 50.0;
 
 /// The height of a pane's toolbar under its header, odd as [`BAND`] is.
-pub const SLIM_BAND: f32 = 29.0;
+pub const SLIM_BAND: f32 = 33.0;
 
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
 
 /// How far each level of a hierarchy steps in, in the tree and the outline
 /// alike, so an item sits as deep in one as in the other.
-pub const INDENT: f32 = 14.0;
+pub const INDENT: f32 = 16.0;
 
 /// The common row height for the tree, collections, search results and palette.
-pub const LIST_ROW: f32 = 28.0;
+pub const LIST_ROW: f32 = 34.0;
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
 /// reuses the cache.
@@ -303,8 +342,8 @@ pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) 
                     .border_b_2()
                     .border_color(c.field_edge)
                     .bg(c.raised)
-                    .ui_key()
-                    .text_color(c.fg)
+                    .text_size(scale::KEY)
+                    .text_color(c.muted)
                     .child(CapName { name: cap.into(), inner: height - 3.0 }),
             );
         }
@@ -600,11 +639,16 @@ pub fn announce(d: Stateful<Div>, live: Live) -> Stateful<Div> {
     d.a11y_synthetic_children(move |b| b.parent_node().set_live(live))
 }
 
-/// Bold that shows. A variable system font is drawn at its default weight
-/// only, and its fallbacks take that weight from it, so a heading names the
-/// interface's Japanese face, which has a bold of its own.
-pub fn strong<E: Styled>(e: E) -> E {
-    e.font_family("Noto Sans JP").font_weight(FontWeight::BOLD)
+/// The serif's bold, for what is set at 18 px or more. Smaller things are told
+/// apart by size, ink and space, never by weight, since bold thickens the
+/// strokes of small kanji until they close up.
+pub fn bold<E: Styled>(e: E, cx: &App) -> E {
+    e.face(Typeface::SerifBold, cx)
+}
+
+/// The heading of a dialog, a page or a card.
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    bold(div().ui_heading().line_height(px(28.0)), cx).child(text.into())
 }
 
 pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Div {
@@ -620,7 +664,12 @@ pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Di
         .px_1()
         .py_2()
         .child(
-            strong(div().flex().items_center().gap_2().px_2().ui_body())
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .ui_list()
                 .child(Icon::new(IconName::BookOpen).small().text_color(c.accent_text))
                 .child(name.clone()),
         )
@@ -638,7 +687,7 @@ pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Di
 
 /// A dialog's title bar, with `close` (a [`close_button`]) at its end. The
 /// command that opened it may end in an ellipsis; the title doesn't.
-pub fn header(c: &Chrome, title: String, close: impl IntoElement) -> Div {
+pub fn header(c: &Chrome, title: String, close: impl IntoElement, cx: &App) -> Div {
     let title = title.trim_end_matches(['…', '.']).to_string();
     div()
         .pl_4()
@@ -650,289 +699,8 @@ pub fn header(c: &Chrome, title: String, close: impl IntoElement) -> Div {
         .gap_2()
         .border_b_1()
         .border_color(c.border)
-        // A size above the sections inside, so the dialog's name leads them.
-        .child(strong(div().py_1().ui_heading()).child(title))
+        .child(heading(title, cx).min_w_0().truncate())
         .child(close)
-}
-
-/// Minimum breathing room between the centred title-bar element and the
-/// controls on either side.
-const TITLE_BAR_GAP: f32 = 12.0;
-
-struct TitleBarInsets {
-    /// Distance from the window's left edge to GPUI Kit's `#bar` content start.
-    left_inset: f32,
-    /// Distance from GPUI Kit's `#bar` content end to the window's right edge.
-    right_inset: f32,
-    /// Left padding applied to `start` inside `#bar`.
-    start_pad: f32,
-    /// Total width reserved at the right edge of the window by window controls.
-    right_controls: f32,
-}
-
-fn title_bar_insets(window: &Window) -> TitleBarInsets {
-    #[cfg(target_os = "linux")]
-    {
-        let fullscreen_pad = if window.is_fullscreen() {
-            gpui_kit::rems(0.75).to_pixels(window.rem_size()).as_f32()
-        } else {
-            0.0
-        };
-        TitleBarInsets {
-            left_inset: fullscreen_pad,
-            right_inset: 0.0,
-            start_pad: if window.is_fullscreen() { 0.0 } else { 7.0 },
-            right_controls: 3.0 * WINDOW_CONTROL_W,
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let controls = window.window_controls();
-        let count = usize::from(controls.minimize) + usize::from(controls.maximize) + 1;
-        let right = count as f32 * 34.0;
-        TitleBarInsets {
-            left_inset: 0.0,
-            right_inset: right,
-            start_pad: 7.0,
-            right_controls: right,
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        TitleBarInsets {
-            left_inset: 0.0,
-            right_inset: 0.0,
-            start_pad: if window.is_fullscreen() { 12.0 } else { 80.0 },
-            right_controls: 0.0,
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        let _ = window;
-        TitleBarInsets { left_inset: 0.0, right_inset: 0.0, start_pad: 7.0, right_controls: 0.0 }
-    }
-}
-
-/// Computes `(width, compact_menus)` for a centred search field in the title
-/// bar so that it stays centred on the window at every resolution without
-/// covering the menus on the left or the controls on the right.
-pub fn title_bar_search_layout(
-    ideal_w: f32,
-    min_with_menus: f32,
-    min_w: f32,
-    end_w: f32,
-    window: &Window,
-    cx: &App,
-) -> (f32, bool) {
-    let viewport_w = window.viewport_size().width.as_f32();
-    if viewport_w <= 0.0 {
-        return (ideal_w, false);
-    }
-    let insets = title_bar_insets(window);
-    let half = viewport_w / 2.0;
-    let max_for_right = (2.0 * (half - end_w - insets.right_controls - TITLE_BAR_GAP)).floor();
-    let full_start_right = insets.left_inset + insets.start_pad + crate::menus::title_bar_start_width(window, cx);
-    let max_for_menus = (2.0 * (half - full_start_right - TITLE_BAR_GAP)).floor();
-    if max_for_menus >= min_with_menus {
-        (ideal_w.min(max_for_menus).min(max_for_right).max(min_w), false)
-    } else {
-        (ideal_w.min(max_for_right).max(min_w), true)
-    }
-}
-
-/// A window's title bar, a band as tall as the panels' headers, with `middle`
-/// centred horizontally on the window regardless of how wide the controls on
-/// either side are. Its first icon's glyph stands over the sidebar's text, as
-/// far in from the edge as the last icon's is from the other.
-///
-/// On Linux the window's minimize, maximize and close buttons stand at its
-/// far right on every screen, whatever the compositor offers: a tiling
-/// compositor that draws no frame, or one that grants client-side
-/// decorations, would otherwise leave the window with no way to close it
-/// by pointer. GPUI Kit's own buttons stay on Windows, where the system
-/// hit-tests them, and macOS keeps its traffic lights.
-pub fn title_bar_centered(
-    middle: impl IntoElement,
-    compact: bool,
-    end: impl IntoElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui_kit::component::TitleBar {
-    let insets = title_bar_insets(window);
-    let start = crate::menus::title_bar_start(compact, window, cx);
-    let end_group = div()
-        .flex_none()
-        .h_full()
-        .flex()
-        .items_center()
-        .child(div().flex().items_center().gap_1().pr_2().child(end))
-        .when(cfg!(target_os = "linux"), |d| d.child(WindowControls));
-    let middle_layer = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left(px(-insets.left_inset))
-        .right(px(-insets.right_inset))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(middle);
-    // GPUI Kit's bar never shrinks below what it holds, so the row asks for
-    // no width of its own: wide parts would otherwise widen the bar past the
-    // window's edge and push the buttons after them out of sight.
-    let row = div()
-        .relative()
-        .flex_1()
-        .w_0()
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(div().flex_none().h_full().flex().items_center().pl(px(insets.start_pad)).child(start))
-        .child(end_group)
-        .child(middle_layer);
-    framed_bar(row)
-}
-
-pub(crate) fn pane_window_bar(
-    title: String,
-    status: impl IntoElement,
-    window: &Window,
-    cx: &App,
-) -> gpui_kit::component::TitleBar {
-    let back = bar_icon("return-pane")
-        .on_click(|_, w, cx| w.dispatch_action(Box::new(crate::actions::ReturnPaneToMain), cx))
-        .icon_key_tip(Glyph::PanelLeftClose, cx.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx);
-    let row = div()
-        .flex_1()
-        .w_0()
-        .h_full()
-        .flex()
-        .items_center()
-        .gap_2()
-        .pl(px(title_bar_insets(window).start_pad))
-        .child(back)
-        .child(strong(div().ui_body().flex_1().min_w_0().truncate().child(title)))
-        .child(div().ui_small().max_w(relative(0.4)).min_w_0().pr_2().child(status))
-        .when(cfg!(target_os = "linux"), |d| d.child(WindowControls));
-    framed_bar(row)
-}
-
-fn framed_bar(row: Div) -> gpui_kit::component::TitleBar {
-    let bar = gpui_kit::component::TitleBar::new().h(px(BAND)).pl_0();
-    if cfg!(target_os = "linux") {
-        bar.window_controls(false).child(row)
-    } else {
-        bar.child(row)
-    }
-}
-
-/// A title bar with a centred screen title, collapsing the menus into a
-/// compact button if a narrow window would bring them into the title.
-pub fn title_bar_with(
-    title: impl Into<SharedString>,
-    end: impl IntoElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui_kit::component::TitleBar {
-    let title: SharedString = title.into();
-    let viewport_w = window.viewport_size().width.as_f32();
-    let compact = if viewport_w > 0.0 {
-        let insets = title_bar_insets(window);
-        let mut style = window.text_style();
-        style.font_family = ruqoku_editor::Typeface::Gothic.family(cx).into();
-        style.font_weight = FontWeight::BOLD;
-        let line = window
-            .text_system()
-            .shape_line(title.clone(), scale::BODY, &[style.to_run(title.len())], None);
-        let title_w = line.width.as_f32().ceil();
-        let full_start_right = insets.left_inset + insets.start_pad + crate::menus::title_bar_start_width(window, cx);
-        full_start_right + TITLE_BAR_GAP > viewport_w / 2.0 - title_w / 2.0
-    } else {
-        false
-    };
-    title_bar_centered(title_bar_title(title), compact, end, window, cx)
-}
-
-/// The width of each of the window's buttons at the title bar's end.
-const WINDOW_CONTROL_W: f32 = 44.0;
-
-/// The window's minimize, maximize or restore, and close buttons, the
-/// title bar's full height, the last flush with the window's edge.
-#[derive(IntoElement)]
-struct WindowControls;
-
-impl RenderOnce for WindowControls {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = crate::theme::chrome(cx);
-        let lang = cx.lang();
-        let maximized = window.is_maximized();
-        let (zoom_icon, zoom_tip) = if maximized {
-            (IconName::WindowRestore, lang.t("window.restore"))
-        } else {
-            (IconName::WindowMaximize, lang.t("window.maximize"))
-        };
-        div()
-            .id("window-controls")
-            .role(Role::Group)
-            .flex()
-            .flex_none()
-            .h_full()
-            .items_center()
-            .child(window_control("window-minimize", IconName::WindowMinimize, lang.t("window.minimize"), false, &c, |w, _| {
-                w.minimize_window()
-            }))
-            .child(window_control("window-zoom", zoom_icon, zoom_tip, false, &c, |w, _| w.zoom_window()))
-            .child(window_control("window-close", IconName::WindowClose, lang.t("cmd.close_window"), true, &c, |w, cx| {
-                w.dispatch_action(Box::new(crate::actions::CloseWindow), cx)
-            }))
-    }
-}
-
-/// One of [`WindowControls`]: a press on it never starts a window move, as
-/// a press elsewhere on the bar does. Close fills with the danger colour
-/// under the pointer, its glyph white.
-fn window_control(
-    id: &'static str,
-    icon: IconName,
-    tip: String,
-    close: bool,
-    c: &Chrome,
-    on: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let (hover, pressed) = if close { (c.danger, c.danger.opacity(0.85)) } else { (c.hover, c.selected) };
-    let glyph = if close { gpui_kit::white() } else { c.fg };
-    let label = tip.clone();
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .role(Role::Button)
-        .aria_label(label)
-        .w(px(WINDOW_CONTROL_W))
-        .h_full()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .text_color(c.fg)
-        .hover(move |s| s.bg(hover).text_color(glyph))
-        .active(move |s| s.bg(pressed).text_color(glyph))
-        .tooltip(move |window, cx| tooltip(tip.clone(), cx).build(window, cx))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on(window, cx);
-        })
-        .child(Icon::new(icon).with_size(gpui_kit::component::Size::Medium))
-}
-
-/// The name of the screen a title bar stands over, for its middle: in bold,
-/// so where it has to stand beside the menus it isn't read as one of them.
-pub fn title_bar_title(text: impl Into<SharedString>) -> Div {
-    strong(div().debug_selector(|| "title-bar-title".into()).flex_none().ui_body().child(text.into()))
 }
 
 /// The × in a dialog's title bar; give it the dialog's cancel action.
@@ -957,7 +725,7 @@ pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm:
         .gap_2()
         .child(readout("summary", summary, error).min_w_0().truncate().ui_small().text_color(tone))
         // The controls' height, as every other button and field is.
-        .child(div().flex().gap_2().child(cancel.small()).child(confirm.small()))
+        .child(div().flex().gap_2().child(cancel).child(confirm))
 }
 
 /// [`choices`] in body-size type, for a form or dialog whose labels and
@@ -1046,7 +814,6 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let wide = span == Span::Wide;
-    let page = span == Span::Page;
     let c = crate::theme::chrome(cx);
     let mut d = segment_track(&c)
         .id(SharedString::from(id.to_string()))
@@ -1066,21 +833,15 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         // separate choices rather than one run of text, in every track alike.
         if let Some(prev) = prev_sel {
             let shown = !prev && !sel;
-            let h = if page { 14.0 } else { 12.0 };
-            d = d.child(div().w(px(1.0)).h(px(h)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
+            d = d.child(div().w(px(1.0)).h(px(14.0)).flex_none().when(shown, |d| d.bg(c.fg.opacity(0.14))));
         }
         prev_sel = Some(sel);
         let segment_id = format!("{id}-{i}");
         let b = button(SharedString::from(segment_id.clone())).debug_selector(move || segment_id);
-        let b = if page {
-            segment(b.large().px_3().min_w(px(36.0)).when(cells, |b| b.px_0().w(px(40.0))), sel, cx)
-                .h(scale::PAGE_SEGMENT)
-        } else {
-            let b = b.small().when(wide, |b| b.flex_auto()).px_2().min_w(px(30.0));
-            segment(b.when(cells, |b| b.px_0().w(px(32.0))), sel, cx)
-        };
+        let b = b.when(wide, |b| b.flex_auto()).px(px(12.0)).min_w(px(34.0));
+        let b = segment(b.when(cells, |b| b.px_0().w(px(36.0))), sel, cx);
         let btn = b
-            .label(label)
+            .named(label)
             .when_some(name.clone(), |b, name| b.accessibility_label(name))
             .role(Role::RadioButton)
             .toggled(sel)
@@ -1201,7 +962,6 @@ pub fn date_picker_panel(
         .child(
             button(SharedString::from(format!("{prefix}-prev")))
                 .ghost()
-                .small()
                 .on_click(move |_, window, cx| on_prev(-1, window, cx))
                 .icon_tip(IconName::ChevronLeft, lang.t("date.prev_month")),
         )
@@ -1209,14 +969,12 @@ pub fn date_picker_panel(
             div()
                 .flex_1()
                 .text_center()
-                .ui_small()
-                .font_weight(FontWeight::SEMIBOLD)
+                .ui_body()
                 .child(lang.format_year_month(year, u8::from(month))),
         )
         .child(
             button(SharedString::from(format!("{prefix}-next")))
                 .ghost()
-                .small()
                 .on_click(move |_, window, cx| on_next(1, window, cx))
                 .icon_tip(IconName::ChevronRight, lang.t("date.next_month")),
         );
@@ -1255,7 +1013,7 @@ pub fn date_picker_panel(
                             .justify_center()
                             .ui_small()
                             .cursor_pointer()
-                            .when(is_selected, |d| d.bg(c.accent).text_color(gpui_kit::white()))
+                            .when(is_selected, |d| d.bg(c.primary).text_color(c.on_primary))
                             .when(!is_selected, |d| d.text_color(c.fg).hover(|d| d.bg(c.hover)))
                             .when(is_today && !is_selected, |d| d.border_1().border_color(c.accent))
                             .on_click(move |_, window, cx| on_pick(day, window, cx))
@@ -1278,15 +1036,13 @@ pub fn date_picker_panel(
         .child(
             button(SharedString::from(format!("{prefix}-today")))
                 .ghost()
-                .small()
-                .label(lang.t("date.today"))
+                .named(lang.t("date.today"))
                 .on_click(move |_, window, cx| on_today(today, window, cx)),
         )
         .child(
             button(SharedString::from(format!("{prefix}-clear")))
                 .ghost()
-                .small()
-                .label(lang.t("date.clear"))
+                .named(lang.t("date.clear"))
                 .on_click(move |_, window, cx| on_clear(window, cx)),
         );
 
@@ -1294,8 +1050,8 @@ pub fn date_picker_panel(
         .id(SharedString::from(format!("{prefix}-panel")))
         .role(Role::Group)
         .aria_label(lang.t("date.pick"))
-        .rounded(px(8.0))
-        .bg(c.bg)
+        .rounded(px(4.0))
+        .bg(c.raised)
         .border_1()
         .border_color(c.border)
         .p_2()
@@ -1632,18 +1388,24 @@ pub fn seal(size: f32) -> Div {
 }
 
 /// The corner of a [`segment_track`], and of a control set beside one.
-pub const CONTROL_RADIUS: f32 = 7.0;
+pub const CONTROL_RADIUS: f32 = 4.0;
 
 /// A bar's tool: a ghost button as tall as the controls beside it, so every
 /// hover in a bar is one size, its label at the interface's text size.
 pub fn tool(id: impl Into<ElementId>) -> Button {
-    button(id).ghost().small().h(scale::CONTROL).px_2()
+    button(id).ghost()
 }
 
 /// A bar's icon button: its icon at the size an icon takes alone, in a
 /// square as tall as the bar's other controls.
 pub fn bar_icon(id: impl Into<ElementId>) -> Button {
-    button(id).ghost().with_size(gpui_kit::component::Size::Medium).size(scale::CONTROL)
+    button(id).ghost().w(scale::CONTROL).px_0()
+}
+
+/// An icon button inside a row or a field, where a whole control would push
+/// the lines apart.
+pub fn mini_icon(id: impl Into<ElementId>) -> Button {
+    button(id).ghost().with_size(px(20.0)).size(scale::MINI).px_0()
 }
 
 pub trait HoverPill {
@@ -1666,13 +1428,6 @@ pub fn segment_track(c: &Chrome) -> Div {
     div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(CONTROL_RADIUS)).bg(c.track)
 }
 
-/// The fill an unchosen segment takes under the pointer, over its track: a
-/// paler chip on the light paper, the hover's film on the dark browns,
-/// where the raised fill is as dark as the track and hardly showed.
-pub fn segment_hover(c: &Chrome) -> Hsla {
-    if c.dark { c.hover } else { c.raised.opacity(0.55) }
-}
-
 pub fn count_badge(n: usize, c: &Chrome) -> Div {
     div()
         .flex_none()
@@ -1680,11 +1435,31 @@ pub fn count_badge(n: usize, c: &Chrome) -> Div {
         .justify_center()
         .min_w(px(21.))
         .px_1p5()
-        .rounded(px(6.))
-        .ui_small()
+        .rounded(px(4.))
+        .ui_count()
         .bg(c.fg.opacity(0.075))
         .text_color(c.muted)
         .child(ruqoku_core::i18n::format_int(n))
+}
+
+/// The strip a side panel starts with, over the ink line the page's own top
+/// line runs into: its name, then its tools.
+pub fn panel_head(c: &Chrome) -> Div {
+    div()
+        .flex_none()
+        .h(px(PANEL_HEAD))
+        .mx(px(14.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .border_b(px(1.5))
+        .border_color(c.edge)
+}
+
+/// The name in a [`panel_head`] that is only a name.
+pub fn panel_name(text: impl Into<SharedString>, cx: &App) -> Div {
+    bold(div().ui_panel().min_w_0().truncate(), cx).px_1().child(text.into())
 }
 
 /// Panels share a fixed strip; only the content below it moves.
@@ -1692,19 +1467,19 @@ pub fn panel_tabs() -> Div {
     div().flex().h_full().min_w_0().overflow_hidden()
 }
 
+/// One tab of a side panel: a word over the panel's ink line, and a bar of the
+/// accent on the line under the open one.
 pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
-    use gpui_kit::{linear_color_stop, linear_gradient};
     let c = crate::theme::chrome(cx);
     let clear = c.accent.opacity(0.0);
-    let wash = c.panel_wash();
-    let ink = c.panel_ink();
+    let ink = if chosen { c.fg } else { c.muted };
     let b = b
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(clear)
-                .foreground(if chosen { ink } else { c.muted })
-                .hover_foreground(if chosen { ink } else { c.fg })
-                .hover(if chosen { clear } else { c.fg.opacity(0.055) })
+                .foreground(ink)
+                .hover_foreground(c.fg)
+                .hover(clear)
                 .active(clear),
         )
         .selected(chosen)
@@ -1717,84 +1492,39 @@ pub fn panel_tab(b: Button, chosen: bool, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .when(chosen, |d| {
-            d.bg(linear_gradient(180., linear_color_stop(clear, 0.), linear_color_stop(wash, 1.)))
-                .child(div().absolute().left_1().right_1().bottom_0().h(px(2.0)).rounded_full().bg(c.accent_text))
-        })
         .child(b)
+        .when(chosen, |d| {
+            d.child(div().absolute().left(px(4.0)).right(px(4.0)).bottom(px(-3.0)).h(px(4.0)).bg(c.accent))
+        })
 }
 
-/// Styles `b` as one segment of a segmented control: muted in the track,
-/// raised and inked when chosen, so the choice reads at a glance even where
-/// two controls stand side by side. The ink is the accent on light paper; on
-/// the dark browns accent text sinks into the raised fill, so there the fill
-/// takes the accent and the text keeps its own light.
+/// Styles `b` as one segment of a segmented control: on the track, and on a
+/// thumb of its own when chosen.
 pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
-    segment_inked(b, chosen, true, cx)
-}
-
-/// A [`segment`] whose chosen half takes the accent only when `inked`: a
-/// pane's controls are inked while it is the active pane, so the accent
-/// says which pane that is, and sit in the text's own colour behind it.
-/// The text of an unchosen segment or a toggle that is off: the text's
-/// colour, lighter, so it reads as on offer and not as disabled, and a step
-/// behind the chosen one's even where that isn't inked, though still at
-/// 4.5:1 on a track. On the dark track a little further, where the chosen
-/// segment's chip takes some of its text's contrast.
-pub fn offered_ink(c: &Chrome) -> Hsla {
-    c.fg.opacity(if c.dark { 0.66 } else { 0.8 })
-}
-
-/// The text of a toggle or chip that is off. It stands on the panel, not
-/// on a track, so the paper doesn't take its contrast as a track does: it
-/// sits a step lighter than an unchosen segment's, at about 5:1, and so
-/// behind an on toggle's ink in both themes.
-pub fn off_ink(c: &Chrome) -> Hsla {
-    c.fg.opacity(0.66)
-}
-
-/// The text of a chosen segment or a toggle that is on: a tone of the
-/// accent that keeps more than 5:1 on the chip or fill behind it, deeper on
-/// the paper and lighter on the dark browns, so the chosen half never reads
-/// dimmer than the offered ones beside it.
-pub fn chosen_ink(c: &Chrome) -> Hsla {
-    Hsla { l: if c.dark { 0.9 } else { 0.32 }, ..c.accent }
-}
-
-pub fn segment_inked(b: Button, chosen: bool, inked: bool, cx: &App) -> Button {
     let c = crate::theme::chrome(cx);
     let clear = c.track.opacity(0.0);
-    // Inked, the chosen half's text takes a tone of the accent in both
-    // themes, as a chip of paper with colour on it (see chosen_ink).
-    let ink = if inked { chosen_ink(&c) } else { c.fg };
-    let offered = offered_ink(&c);
-    // On the dark browns the raised fill is lighter, so the chosen half
-    // stands well out of the track, and no more, so its text stands out of it.
-    let lifted = if c.dark { blend_hsla(c.raised, c.fg, 0.2) } else { c.raised };
+    let (thumb, ink) = if c.eink { (c.selected, c.selected_ink) } else { (c.thumb, c.fg) };
     b.custom(
         ButtonCustomVariant::new(cx)
-            .color(if chosen { lifted } else { clear })
-            .foreground(if chosen { ink } else { offered })
+            .color(if chosen { thumb } else { clear })
+            .foreground(if chosen { ink } else { c.muted })
             .hover_foreground(if chosen { ink } else { c.fg })
-            .hover(if chosen { lifted } else { segment_hover(&c) })
-            .active(lifted)
-            .shadow(chosen),
+            .hover(if chosen { thumb } else { c.hover })
+            .active(thumb),
     )
-    // Every segmented control is one size, in a pane's header or a form,
-    // its track as tall as the controls beside it.
     .h(scale::SEGMENT)
+    .rounded(px(CONTROL_RADIUS - 1.0))
     .selected(chosen)
-    // Every segment has the edge, so choosing one doesn't shift the others.
-    // On a dark track the raised fill alone lifts the chosen one; a light
-    // edge there would read as an outline instead.
-    .border_1()
-    .border_color(if !chosen {
-        clear
-    } else if c.bg.l < 0.5 {
-        c.fg.opacity(0.06)
-    } else {
-        c.fg.opacity(0.2)
-    })
+}
+
+/// The text of a toggle or chip that is off.
+pub fn off_ink(c: &Chrome) -> Hsla {
+    c.muted
+}
+
+/// The text of a toggle that is on.
+pub fn chosen_ink(c: &Chrome) -> Hsla {
+    c.selected_ink
 }
 
 /// A value picker drawn as a field: an optional colour dot and the value at
@@ -1809,11 +1539,10 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
         .min_w_0()
         .text_color(c.fg)
         .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
-        .child(div().min_w_0().truncate().child(text.clone()));
+        .child(div().min_w_0().truncate().ui_body().child(text.clone()));
     let t = gpui_kit::component::ActiveTheme::theme(cx);
     button(id)
         .ghost()
-        .small()
         .w_full()
         .dropdown_caret(true)
         .accessibility_label(text)
@@ -1848,18 +1577,15 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
     .into_any_element()
 }
 
-/// A form field's name: a step darker than the muted hints and placeholders
-/// beside it, so a label, a hint and an unset value don't read alike.
+/// A form field's name.
 pub fn label_ink(c: &Chrome) -> Hsla {
-    blend_hsla(c.muted, c.fg, 0.35)
+    c.muted
 }
 
 /// The heading over a group of fields: in a side panel, a dialog or the
-/// settings.
+/// settings. It leads by its size alone.
 pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
-    // In bold and near the text's own colour, so a heading leads what it
-    // heads; at the text's own size, as one style heads every section.
-    strong(div().ui_body().text_color(blend_hsla(c.muted, c.fg, 0.5))).child(text.into())
+    div().ui_list().text_color(c.fg).child(text.into())
 }
 
 #[cfg(test)]
