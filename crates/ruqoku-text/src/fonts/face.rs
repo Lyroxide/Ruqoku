@@ -232,6 +232,9 @@ pub struct Face {
     pub ascender: f32,
     pub descender: f32,
     pub has_vmtx: bool,
+    /// Whether it lends its ASCII and leaves every other character to the
+    /// faces after it.
+    pub(super) ascii_only: bool,
 }
 
 impl std::fmt::Debug for Face {
@@ -269,11 +272,30 @@ impl ParsedFace {
             ascender: self.ascender,
             descender: self.descender,
             has_vmtx: self.has_vmtx,
+            ascii_only: false,
         }
     }
 }
 
 impl Face {
+    /// The same face under another id, there only for its ASCII. The framework
+    /// knows both by one name.
+    pub(super) fn ascii(&self, id: FaceId) -> Face {
+        Face {
+            id,
+            family: self.family.clone(),
+            weight: self.weight,
+            private_name: self.private_name.clone(),
+            data: self.data.clone(),
+            font: self.font.clone(),
+            upem: self.upem,
+            ascender: self.ascender,
+            descender: self.descender,
+            has_vmtx: self.has_vmtx,
+            ascii_only: true,
+        }
+    }
+
     pub(super) fn parse(file: &[u8], key: ContentKey, family: FamilyId) -> Result<ParsedFace, FontError> {
         let original = FontRef::from_index(file, key.index).map_err(|_| FontError::NotAFont)?;
         if !has_outlines(&original) {
@@ -303,6 +325,9 @@ impl Face {
     }
 
     pub fn glyph_for(&self, c: char) -> Option<u32> {
+        if self.ascii_only && !c.is_ascii() {
+            return None;
+        }
         self.font.charmap().map_unicode(c).map(|g| g.to_u32()).filter(|&g| g != 0)
     }
 

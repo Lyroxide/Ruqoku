@@ -10,6 +10,9 @@ use ruqoku_text::fonts::LATIN_FAMILY;
 
 use crate::config::EditorConfig;
 
+/// The bundled family whose Latin the gothics take.
+const LATIN_FROM: &str = "noto-sans-jp";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Typeface {
     /// Everything that is read at a glance: buttons, lists, labels, menus. The
@@ -88,7 +91,12 @@ impl Typeface {
     /// characters it lacks.
     pub fn chain(self, cx: &App) -> Vec<FaceId> {
         let (id, weight) = self.bundled(cx);
-        cx.global::<EditorConfig>().font_chain(&FamilyId::Bundled(id.into()), weight)
+        let config = cx.global::<EditorConfig>();
+        let mut chain = config.font_chain(&FamilyId::Bundled(id.into()), weight);
+        if self == Typeface::Gothic && id != LATIN_FROM {
+            chain.splice(0..0, config.engine().fonts.load_ascii(&FamilyId::Bundled(LATIN_FROM.into()), weight));
+        }
+        chain
     }
 }
 

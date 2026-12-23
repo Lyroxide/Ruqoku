@@ -271,6 +271,8 @@ struct Inner {
     by_content: HashMap<ContentKey, FaceId>,
     sources: HashMap<SourceKey, Result<FaceId, FontError>>,
     unregistered: Vec<FaceId>,
+    /// The faces there only for their ASCII, by the whole ones.
+    ascii: HashMap<FaceId, FaceId>,
 }
 
 impl Inner {
@@ -437,6 +439,26 @@ impl FontRegistry {
         let mut inner = self.write();
         let ids = std::mem::take(&mut inner.unregistered);
         ids.into_iter().map(|id| inner.faces[&id].clone()).collect()
+    }
+
+    /// The face of a family closest to `weight`, for its ASCII alone: set before
+    /// a face whose own is all one width, it leaves it every other character.
+    pub fn load_ascii(&self, family: &FamilyId, weight: u16) -> Result<FaceId, FontError> {
+        let whole = self.load(family, weight)?;
+        if let Some(&id) = self.read().ascii.get(&whole) {
+            return Ok(id);
+        }
+        let mut inner = self.write();
+        if let Some(&id) = inner.ascii.get(&whole) {
+            return Ok(id);
+        }
+        let id = FaceId(inner.next_face);
+        inner.next_face += 1;
+        let face = inner.faces[&whole].ascii(id);
+        inner.faces.insert(id, Arc::new(face));
+        inner.ascii.insert(whole, id);
+        inner.unregistered.push(id);
+        Ok(id)
     }
 
     /// The primary face and the fallback chain for a family: the

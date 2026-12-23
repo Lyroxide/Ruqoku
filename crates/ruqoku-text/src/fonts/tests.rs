@@ -406,6 +406,21 @@ fn a_latin_face_leaves_japanese_to_the_next_one() {
 }
 
 #[test]
+fn a_face_there_for_its_ascii_leaves_the_rest_to_the_next_one() {
+    let r = registry();
+    let family = bundled("noto-sans-jp");
+    let (whole, id) = (r.load(&family, 400).unwrap(), r.load_ascii(&family, 400).unwrap());
+    assert_eq!((r.load_ascii(&family, 400), whole == id), (Ok(id), false));
+    let face = r.face(id);
+    assert!(face.covers("1,783 A"));
+    for c in ["字", "あ", "…", "é", "\u{3000}"] {
+        assert!(r.face(whole).covers(c) && !face.covers(c), "{c}");
+    }
+    assert!(face.char_advance(',', 14.0) < face.char_advance('7', 14.0), "its own widths");
+    assert!(r.take_unregistered().iter().any(|f| f.id == id), "the framework is told of it");
+}
+
+#[test]
 fn bundled_fonts_pass_vertical_checks() {
     let r = registry();
     let fonts_root = assets_dir().unwrap().join("fonts");
