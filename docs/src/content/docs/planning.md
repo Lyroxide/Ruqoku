@@ -17,8 +17,8 @@ In **Details**, write a short summary under **Synopsis**. This also appears on t
 
 Click the dashed **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
-- Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. **Remove image**, the button on the picture, detaches it.
-- To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**.
+- Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. It closes when you press **Esc** or go back to the text. **Remove image**, the button on the picture, detaches it.
+- To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**, which puts the memo back where it was.
 
 ### Keep a memo beside the text
 
@@ -33,6 +33,8 @@ A memo can leave the inspector and lie on the page as a slip of paper, or be tuc
 From the keyboard, **Tab** to the strip of a slip. The arrow keys move the slip, **Shift** with the arrow keys resizes it, **Enter** starts writing in it, and **Esc** returns to your text.
 
 When the page has no room left for every slip, Ruqoku tucks the rest into the band and says how many.
+
+While you [follow foreshadowing](../writing/), slips move aside from the passages you are shown. They go back to their places when you are done. The memos of an item in the **Trash** lie on the page only while you look at that item.
 
 ## Set a label, status and keywords
 
@@ -51,7 +53,7 @@ The status stands beside the title in **Details**. Click it to change it. All th
 
 A new project has six labels and four statuses. The labels are **Red**, **Orange**, **Yellow**, **Green**, **Blue** and **Purple**. The statuses are **To do**, **First draft**, **Revising** and **Done**. You can rename and change all of them in project settings.
 
-A small round mark shows how far along the list a status is: a dashed ring for the first, a circle that fills with each stage, and a tick for the last. The tree, the cards and the outline show the same mark.
+A small round mark shows how far along the list a status is: a dashed ring for the first, a ring that fills with each stage, and a ring with a tick for the last. The tree, the cards and the outline show the same mark.
 
 You can also set a label or a status from the tree. Right-click an item and open the **Label** or **Status** submenu.
 

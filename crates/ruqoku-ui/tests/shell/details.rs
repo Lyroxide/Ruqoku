@@ -11,7 +11,7 @@ fn inspector(cx: &mut TestAppContext, win: &Win) -> Entity<Inspector> {
 }
 
 /// A window with room for every part of the details, and a document open.
-fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
+pub(super) fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
@@ -28,7 +28,7 @@ fn with_memo(cx: &mut TestAppContext, words: &str) -> (Fixture, Win) {
     (f, win)
 }
 
-fn write_memo(cx: &mut TestAppContext, win: &Win, words: &str) {
+pub(super) fn write_memo(cx: &mut TestAppContext, win: &Win, words: &str) {
     win.click_on(cx, "add-memo");
     win.type_text(cx, words);
     win.settle(cx);
@@ -56,7 +56,7 @@ fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'sta
 }
 
 /// Presses at `from` and carries what is there to `to`, still in the hand.
-fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
     let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     win.with(cx, |w, cx| {
         let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
@@ -73,7 +73,7 @@ fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixe
     }
 }
 
-fn let_go(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
+pub(super) fn let_go(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
     win.with(cx, |w, cx| {
         let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
         w.dispatch_event(up.to_platform_input(), cx);
@@ -94,13 +94,13 @@ fn right_click(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
 }
 
 /// Where a slip is taken hold of, clear of the buttons on its strip.
-fn hold(cx: &mut TestAppContext, win: &Win, strip: &'static str) -> Point<Pixels> {
+pub(super) fn hold(cx: &mut TestAppContext, win: &Win, strip: &'static str) -> Point<Pixels> {
     let strip = win.bounds_of(cx, strip);
     point(strip.left() + px(12.0), strip.center().y)
 }
 
 /// Whether two boxes are the same but for what rounding makes of them.
-fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+pub(super) fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     let near = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() < 1.0;
     near(a.left(), b.left()) && near(a.top(), b.top()) && near(a.right(), b.right()) && near(a.bottom(), b.bottom())
 }
@@ -111,7 +111,7 @@ fn caret_box(cx: &mut TestAppContext, win: &Win) -> Bounds<Pixels> {
     page.expect("a painted page").caret.expect("a caret in view")
 }
 
-fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
+pub(super) fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("a document");
     editor.update(cx, |e, cx| e.set_mode(mode, cx));
     win.settle(cx);
@@ -275,6 +275,41 @@ fn a_memo_is_dragged_between_its_three_places(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// Presses Undo on the notice of the memo deleted as the `nth`.
+fn undo_deletion(cx: &mut TestAppContext, win: &Win, nth: u64) {
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let undo = NoticeAction::UndoMemo(nth);
+    let offered = notices.read_with(cx, |n, _| n.list().iter().any(|n| n.action.as_ref() == Some(&undo)));
+    assert!(offered, "the notice offers Undo");
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
+    win.settle(cx);
+}
+
+#[gpui::test]
+fn the_only_memo_of_a_document_comes_back_alone_after_another_was_deleted(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "一枚目");
+    for (id, words) in [(&f.a, None), (&f.b, Some("二枚目"))] {
+        win.open_item(cx, id);
+        win.settle(cx);
+        if let Some(words) = words {
+            write_memo(cx, &win, words);
+        }
+        win.ws(cx, |ws, w, cx| ws.show_memo(id.clone(), 0, w, cx));
+        win.settle(cx);
+        let strip = hold(cx, &win, "memo-strip-0");
+        right_click(cx, &win, strip);
+        win.choose_from_menu(cx, &["Tuck into the band", "Back to Details", "Add images…", "Delete"]);
+        win.settle(cx);
+        assert!(!win.shown(cx, "slip-0"));
+        assert_eq!(notes_of(cx, &win, id), "");
+    }
+    undo_deletion(cx, &win, 1);
+    assert!(win.shown(cx, "slip-0"));
+    assert_eq!(notes_of(cx, &win, &f.a), "一枚目", "with no empty memo after it");
+    assert_eq!(notes_of(cx, &win, &f.b), "");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn a_deleted_memo_comes_back_from_its_notice_to_where_it_lay(cx: &mut TestAppContext) {
     let (f, win) = with_memo(cx, "一枚目");
@@ -297,13 +332,7 @@ fn a_deleted_memo_comes_back_from_its_notice_to_where_it_lay(cx: &mut TestAppCon
     assert!(same(win.bounds_of(cx, "slip-0"), second), "the other one is the first now, in its own place");
     assert!(win.notice_texts(cx).contains(&"Memo deleted".to_string()));
 
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    let undo = notices.read_with(cx, |n, _| {
-        n.list().iter().find_map(|n| n.action.clone().filter(|a| matches!(a, NoticeAction::UndoMemo(_))))
-    });
-    let undo = undo.expect("the notice offers Undo");
-    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
-    win.settle(cx);
+    undo_deletion(cx, &win, 1);
     assert!(same(win.bounds_of(cx, "slip-0"), first) && same(win.bounds_of(cx, "slip-1"), second));
     win.close(cx);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
@@ -411,6 +440,23 @@ fn another_pages_memo_comes_onto_the_page_without_leaving_the_scene(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_memos_of_a_document_in_the_trash_are_out_only_while_it_is_looked_at(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "石段");
+    win.open_item(cx, &f.b);
+    win.ws(cx, |ws, w, cx| ws.show_memo(f.a.clone(), 0, w, cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "slip-0"));
+    win.tree(cx).update(cx, |t, cx| t.trash(std::slice::from_ref(&f.a), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "slip-0"));
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [f.a.clone()]);
+    assert!(win.shown(cx, "slip-0"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     let (f, win) = with_memo(cx, "見取り図");
     let path = f.root.join("plan.png");
@@ -425,10 +471,25 @@ fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     win.press(cx, "secondary-=");
     win.settle(cx);
     assert!(win.bounds_of(cx, "memo-zoom-picture").size.width > small.size.width);
+
+    // What was asked for over it is closed again, and Esc is the picture's.
+    win.press(cx, "secondary-shift-p");
+    win.settle(cx);
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(win.shown(cx, "memo-zoom") && !win.editor_focused(cx, 0));
     win.press(cx, "escape");
     win.settle(cx);
     assert!(!win.shown(cx, "memo-zoom"));
     assert!(win.editor_focused(cx, 0), "the keys go to the text again");
+
+    // Nobody writes under a picture.
+    win.click_on(cx, "memo-picture-0");
+    win.settle(cx);
+    assert!(win.shown(cx, "memo-zoom"));
+    win.focus_pane(cx, 0);
+    win.settle(cx);
+    assert!(!win.shown(cx, "memo-zoom"));
     win.close(cx);
 }
 
@@ -457,6 +518,34 @@ fn a_slip_is_moved_sized_and_written_on_from_the_keyboard(cx: &mut TestAppContex
     win.close(cx);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     assert!(p.plain_file(&f.a, TextKind::Notes).read().unwrap().contains('。'));
+}
+
+#[gpui::test]
+fn a_note_is_changed_in_its_list_and_the_shortcuts_still_work(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = wide(cx, &f);
+    let model = win.doc(cx, 0);
+    let said = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.comments()[0].body.clone());
+    let was = said(cx);
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    win.settle(cx);
+    for (key, kept) in [("escape", was.as_str()), ("enter", "雨の匂いを足す")] {
+        win.click_on(cx, "comment-menu-0");
+        win.settle(cx);
+        win.choose_from_menu(cx, &["Edit note"]);
+        win.settle(cx);
+        win.type_text(cx, "雨の匂いを足す");
+        win.press(cx, key);
+        win.settle(cx);
+        assert_eq!(said(cx), kept);
+        win.press(cx, "secondary-shift-p");
+        assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_some()), "after {key}");
+        win.press(cx, "escape");
+        win.settle(cx);
+    }
+    win.close(cx);
 }
 
 #[gpui::test]

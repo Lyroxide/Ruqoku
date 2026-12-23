@@ -6,7 +6,6 @@ use std::rc::Rc;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
@@ -34,7 +33,8 @@ use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
 use crate::actions::*;
 use crate::cards::label_tone;
-use crate::notices::{NoticeAction, Notices};
+use crate::notices::{NoticeAction, NoticeKind, Notices};
+use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
@@ -1568,7 +1568,8 @@ impl OutlineView {
                 self.rebuild_projection(cx);
                 self.select_at_or_clear(first_idx, cx);
                 self.notices.update(cx, |n, cx| {
-                    n.post_with(cx.t("tree.trashed"), Vec::new(), false, false, Some(NoticeAction::UndoTree), cx)
+                    let undo = Some(NoticeAction::UndoTree);
+                    n.post_with(cx.t("tree.trashed"), Vec::new(), NoticeKind::Done, false, undo, cx)
                 });
             }
             Err(e) => self.refused(e, cx),
@@ -2316,27 +2317,14 @@ impl OutlineView {
                                         }),
                                 );
                                 for (lid, lname, lcol) in &labels {
-                                    let (w_pick, id_pick, val, name_el, col_el) =
-                                        (weak_m.clone(), id_m.clone(), lid.clone(), lname.clone(), *lcol);
+                                    let (w_pick, id_pick, val) = (weak_m.clone(), id_m.clone(), lid.clone());
                                     let is_checked = check == widgets::MenuCheck::Selected(Some(lid.as_str()));
-                                    menu = menu.item(
-                                        PopupMenuItem::element(move |_, _| {
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .when_some(col_el, |d, col| {
-                                                    d.child(div().size(px(8.0)).flex_none().rounded_full().bg(col))
-                                                })
-                                                .child(name_el.clone())
-                                        })
-                                        .checked(is_checked)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w_pick.update(cx, |v, cx| {
-                                                v.apply_meta(&id_pick, MetaChange::Label(Some(val.clone())), cx)
-                                            });
-                                        }),
-                                    );
+                                    let item = PopupMenuItem::new(lname.clone()).dot(*lcol).checked(is_checked);
+                                    menu = menu.item(item.on_click(move |_, _, cx| {
+                                        let _ = w_pick.update(cx, |v, cx| {
+                                            v.apply_meta(&id_pick, MetaChange::Label(Some(val.clone())), cx)
+                                        });
+                                    }));
                                 }
                                 menu
                             }),

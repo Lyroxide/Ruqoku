@@ -16,7 +16,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject};
-use crate::app::{Screen, install_interface_font};
+use crate::app::{Screen, install_interface_font, remember};
 use crate::menus;
 use crate::settings_page::AppFiles;
 use crate::start::StartEvent;
@@ -335,6 +335,46 @@ fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).writing_history().is_some()));
+    one.request_quit(cx);
+}
+
+/// From a board the cover goes on with the scene before it, but never with one
+/// that has been thrown away.
+#[gpui_kit::test]
+fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let quoted = |cx: &mut TestAppContext| {
+        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), None, cx));
+        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.unwrap().last_line
+    };
+    one.document(false, cx);
+    one.edit("朝になった", false, cx);
+    one.document(false, cx);
+    one.edit("霧が出た", false, cx);
+    assert_eq!(quoted(cx), "霧が出た");
+    let last = one.with(cx, |app, _, cx| {
+        let ws = app.workspace().unwrap().read(cx);
+        let (tree, model) = (ws.tree().clone(), ws.project().clone());
+        let (board, scenes) = {
+            let project = model.read(cx).project();
+            (project.manifest().manuscript.clone(), project.manuscript_documents())
+        };
+        tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenCards(vec![board])));
+        scenes[1].clone()
+    });
+    cx.run_until_parked();
+    one.with(cx, |app, _, cx| {
+        assert_eq!(app.workspace().unwrap().read(cx).active_pane().read(cx).item(), None, "a board");
+    });
+    assert_eq!(quoted(cx), "霧が出た");
+    one.with(cx, |app, _, cx| {
+        let model = app.workspace().unwrap().read(cx).project().clone();
+        model.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(&[last]).unwrap()));
+    });
+    assert_eq!(quoted(cx), "朝になった");
     one.request_quit(cx);
 }
 

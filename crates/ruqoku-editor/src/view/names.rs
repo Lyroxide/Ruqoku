@@ -196,9 +196,11 @@ impl EditorView {
     }
 }
 
-/// How thick the dots under a name are, in whole pixels of the screen.
-fn thickness(g: &Geom) -> f32 {
-    (1.5 * g.scale).floor().max(1.0) / g.scale
+/// How thick the line under a name is, in whole pixels of the screen. Dots
+/// of a single one would hardly be seen.
+fn thickness(g: &Geom, line: NameLine) -> f32 {
+    let wanted = if line == NameLine::Solid { 2.0 } else { 1.5 };
+    g.thick_after((wanted * g.scale).ceil().max(2.0))
 }
 
 pub(super) fn hit_area(
@@ -211,7 +213,8 @@ pub(super) fn hit_area(
     scroll: f32,
 ) -> Bounds<Pixels> {
     let (_, e1) = l.line_em(line);
-    g.rect(i0, i1, pb + line as f32 * l.pitch, pb + e1 + 2.0 + thickness(g), scroll)
+    let under = HAIR + thickness(g, NameLine::Dotted) / g.scale + 1.0;
+    g.rect(i0, i1, pb + line as f32 * l.pitch, pb + e1 + under, scroll)
 }
 
 fn without_own_page(m: NameMatch, page: &ItemId) -> Option<NameMatch> {
@@ -256,13 +259,11 @@ pub(super) fn emit_names(
     type Ends = (DocPos, DocPos);
     let mut push_run = |ln: usize, i0: f32, i1: f32, (start, end): Ends, names: &Arc<[Name]>, line: NameLine| {
         let em = l.line_em(ln);
-        let b = pb + em.1 + HAIR;
-        let thick = if line == NameLine::Solid { 2.0 } else { thickness(g) };
-        let bounds = g.rect(i0, i1, b, b + thick, scroll);
+        let bounds = g.line(i0, i1, pb + em.1 + HAIR, thickness(g, line), scroll);
         if c.cull.intersects(&bounds) {
             if line == NameLine::Solid {
                 let (b0, b1) = g.marked(em);
-                f.fill(g.rect(i0, i1, pb + b0, pb + b1, scroll), film);
+                f.fill(g.band(i0, i1, (pb + b0, pb + b1), scroll), film);
             }
             let (names, hit_area) = (names.clone(), hit_area(g, l, ln, i0, i1, pb, scroll));
             f.names.push(NameMark { start, end, names, line, bounds, hit_area });

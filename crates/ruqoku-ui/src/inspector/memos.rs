@@ -188,6 +188,7 @@ impl Inspector {
             return;
         }
         let (id, file) = (id.clone(), project.plain_file(id, TextKind::Notes));
+        self.memos.reading.insert(id.clone());
         let read = cx.background_spawn(async move { file.read() });
         cx.spawn_in(window, async move |this, cx| {
             let notes = read.await;
@@ -324,6 +325,7 @@ impl Inspector {
     pub(crate) fn insert_memo(&mut self, at: MemoRef, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.memos.kept = Some(at.item.clone());
         let item = at.item.clone();
+        let had_been_read = self.memos.books.contains_key(&item);
         self.with_memos(&item, window, cx, move |this, window, cx| {
             let mut memo = this.new_memo(&at.item, window, cx);
             let parsed = parse(&text);
@@ -333,8 +335,10 @@ impl Inspector {
                 this.load_picture(image.clone(), cx);
             }
             let Some(book) = this.memos.books.get_mut(&at.item) else { return };
-            // The field an item without memos keeps gives way to it.
-            book.retain(|m| m.visible);
+            // The field an item without memos keeps gives way to it. One that
+            // was read just now shows already, as this memo is out.
+            let empty = !had_been_read && matches!(book.as_slice(), [only] if only.is_blank(cx));
+            book.retain(|m| m.visible && !empty);
             book.insert(at.index.min(book.len()), memo);
             this.follow_first(&at.item);
             this.save_memos(&at.item, cx);
@@ -361,24 +365,30 @@ impl Inspector {
     }
 
     /// Selects what a search found in the notes of `id`, a `line` of them and
-    /// a range on it, and asks for the memo it is on to be put on the page.
+    /// a range on it, where the memo it is on is now: on its card while
+    /// `cards` says those of the item shown are in sight, and else on its
+    /// slip, which is asked for to be put on the page.
     pub(crate) fn show_match(
         &mut self,
         id: &ItemId,
         line: usize,
         range: Range<usize>,
+        cards: bool,
         shown_while: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.memos.kept = Some(id.clone());
         let item = id.clone();
-        self.with_memos(id, window, cx, move |this, _, cx| {
+        self.with_memos(id, window, cx, move |this, window, cx| {
             this.unreveal(cx);
-            let Some((index, line)) = this.memo_of_line(&item, line, cx) else { return };
+            let Some((index, on)) = this.memo_of_line(&item, line, cx) else { return };
             let at = MemoRef::new(item, index);
+            if cards && this.texts_of.as_ref() == Some(&at.item) && !this.memos.out.contains_key(&at) {
+                return this.reveal(at.item, TextKind::Notes, line, range, shown_while, window, cx);
+            }
             let Some(memo) = this.memos.at(&at) else { return };
-            memo.input.clone().update(cx, |s, cx| select(s, line, range, shown_while, cx));
+            memo.input.clone().update(cx, |s, cx| select(s, on, range, shown_while, cx));
             cx.emit(InspectorEvent::Memo(at, MemoAct::Out));
         });
     }

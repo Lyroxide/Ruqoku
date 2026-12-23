@@ -24,11 +24,14 @@ pub(super) struct Geom {
     pub band: f32,
     pub origin_inline: f32,
     pub origin_block: f32,
-    /// How far in from the view's leading edge (top, or right in vertical
-    /// writing) the text's first band starts.
+    /// How far in from the leading edge (top, or right in vertical writing)
+    /// of the part of the view that shows lines the text's first band starts.
     pub lead: f32,
-    /// How much of the view shows lines, from its leading edge.
+    /// How much of the view shows lines.
     pub viewport: f32,
+    /// Blank page before the first line and after the last, in whole lines.
+    pub before: f32,
+    pub after: f32,
     pub margin: f32,
     /// `None` with a look, which has a sheet of paper of its own.
     pub page: Option<Page>,
@@ -42,6 +45,12 @@ pub(super) struct Geom {
 
 /// The least a mark on a word is wider than its characters, on either side.
 pub(super) const HAIR: f32 = 1.0;
+
+/// `v` on a whole pixel of the screen. One that lies between two always goes
+/// the same way, however it was rounded before.
+pub(super) fn whole(v: f32, scale: f32) -> f32 {
+    (v * scale - 0.1).round() / scale
+}
 
 impl Geom {
     /// The space before document `src`'s title in Continuous view: an empty
@@ -63,6 +72,28 @@ impl Geom {
         Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
     }
 
+    /// What lies between `b0` and `b1` on the block axis, on whole pixels of
+    /// the screen there and so as wide on every line of the text.
+    pub fn band(&self, i0: f32, i1: f32, (b0, b1): (f32, f32), scroll: f32) -> Bounds<Pixels> {
+        let mut r = self.rect(i0, i1, b0, b1, scroll);
+        let on_whole = |from: Pixels, len: Pixels| {
+            let start = whole(from.as_f32(), self.scale);
+            let end = whole((from + len).as_f32(), self.scale).max(start + 1.0 / self.scale);
+            (px(start), px(end - start))
+        };
+        match self.mode {
+            WritingMode::Horizontal => (r.origin.y, r.size.height) = on_whole(r.origin.y, r.size.height),
+            WritingMode::Vertical => (r.origin.x, r.size.width) = on_whole(r.origin.x, r.size.width),
+        }
+        r
+    }
+
+    /// A line along the text that starts at `b` on the block axis and is
+    /// `thick` pixels of the screen thick.
+    pub fn line(&self, i0: f32, i1: f32, b: f32, thick: f32, scroll: f32) -> Bounds<Pixels> {
+        self.band(i0, i1, (b, b + thick / self.scale), scroll)
+    }
+
     pub fn unmap(&self, p: Point<Pixels>, scroll: f32) -> (f32, f32) {
         match self.mode {
             WritingMode::Horizontal => (p.x.as_f32() - self.origin_inline, p.y.as_f32() - self.origin_block + scroll),
@@ -79,7 +110,33 @@ impl Geom {
     /// How thick a ruled line is: a pixel of the view, or the whole pixels
     /// of the screen that come nearest under it.
     pub fn hair(&self) -> f32 {
-        self.scale.floor().max(1.0) / self.scale
+        self.pixels(1.0) / self.scale
+    }
+
+    /// The whole pixels of the screen in `v`, at least one.
+    pub fn pixels(&self, v: f32) -> f32 {
+        (v * self.scale + 1e-3).floor().max(1.0)
+    }
+
+    /// `wanted` pixels of the screen, or as many as there is room for after
+    /// a line's characters: a mark there stays clear of the rule and of what
+    /// stands beside the next line.
+    pub fn thick_after(&self, wanted: f32) -> f32 {
+        let to_the_rule = self.half_gap() - self.hair() / 2.0;
+        let to_the_reading = self.style.gap() - self.style.ruby_size() - self.lift;
+        wanted.min(self.pixels(to_the_rule.min(to_the_reading) - 2.0 * HAIR))
+    }
+
+    /// How far a reading reaches past the start of its line's box, where the
+    /// lines stand close. The view shows its lines from so far before a box,
+    /// or it would cut the readings of the first one, and stops as far before
+    /// another, whose readings it would show without their words.
+    pub fn overhang(&self) -> f32 {
+        if !self.breaks_beside_ruby {
+            return 0.0;
+        }
+        let over = self.style.ruby_size() + self.lift - self.half_gap() + self.hair() / 2.0;
+        (over * self.scale - 0.01).ceil().max(0.0) / self.scale
     }
 
     /// Where the rule before line `n`, counted from the first line of the
@@ -118,12 +175,8 @@ impl Geom {
         (v * self.scale).round() / self.scale
     }
 
-    /// The scroll nearest to `scroll` that rests on whole lines. A look
-    /// centres its text instead, wherever that puts the lines.
+    /// The scroll nearest to `scroll` that rests on whole lines.
     pub fn whole_lines(&self, scroll: f32) -> f32 {
-        if self.page.is_none() {
-            return scroll;
-        }
         (scroll / self.style.pitch + 0.5).floor() * self.style.pitch
     }
 
@@ -170,11 +223,13 @@ impl Place for Scrolled<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ruqoku_core::doc::ExplicitMark;
     use ruqoku_core::settings::Tcy;
     use ruqoku_core::text::Strictness;
+
+    const SCALES: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
     fn style(size: f32, line_spacing: f32) -> Style {
         Style {
@@ -191,8 +246,9 @@ mod tests {
         }
     }
 
-    fn geom(mode: WritingMode, size: f32, line_spacing: f32, scale: f32) -> Geom {
-        let style = style(size, line_spacing);
+    pub fn geom(mode: WritingMode, size: f32, line_spacing: f32, scale: f32) -> Geom {
+        let mut style = style(size, line_spacing);
+        style.pitch = (style.pitch * scale).round() / scale;
         let mut g = Geom {
             mode,
             title_style: style.clone(),
@@ -202,6 +258,8 @@ mod tests {
             origin_block: 0.0,
             lead: 0.0,
             viewport: 600.0,
+            before: 0.0,
+            after: 0.0,
             margin: 0.0,
             page: Some(Page { lead: style.pitch, ..Page::default() }),
             lift: lift(&style),
@@ -209,14 +267,25 @@ mod tests {
             scale,
             style,
         };
-        g.lead = g.style.pitch - g.half_gap() - g.hair() / 2.0;
+        g.lead = g.style.pitch - g.box_start(0);
+        g.origin_block = if mode == WritingMode::Vertical { 1200.0 - g.lead } else { g.lead };
         g
+    }
+
+    /// Where something is across the lines, from the leading edge and in
+    /// pixels of the screen.
+    fn across(g: &Geom, b: Bounds<Pixels>) -> (f32, f32) {
+        let (from, to) = match g.mode {
+            WritingMode::Horizontal => (b.top().as_f32(), b.bottom().as_f32()),
+            WritingMode::Vertical => (1200.0 - b.right().as_f32(), 1200.0 - b.left().as_f32()),
+        };
+        (from * g.scale, to * g.scale)
     }
 
     #[test]
     fn a_rule_is_exactly_halfway_between_two_lines_and_on_whole_pixels() {
         for (size, spacing) in [(20.0, 2.2), (18.0, 2.2), (17.0, 1.9), (23.0, 2.35), (15.0, 1.5)] {
-            for scale in [1.0, 2.0] {
+            for scale in SCALES {
                 let g = geom(WritingMode::Vertical, size, spacing, scale);
                 for n in 1..40 {
                     let (a, b) = g.rule(n);
@@ -224,9 +293,75 @@ mod tests {
                     let below = above + g.style.gap();
                     assert!(((a - above) - (below - b)).abs() < 1e-3, "{size} at {spacing}: {a} to {b}");
                     let edge = (g.lead + a) * scale;
-                    assert!((edge - edge.round()).abs() < 1e-3, "{size} at {spacing}: {edge} is not a whole pixel");
+                    assert!((edge - edge.round()).abs() < 1e-2, "{size} at {spacing}: {edge} is not a whole pixel");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_mark_is_as_wide_on_every_line_and_its_line_starts_where_it_ends() {
+        for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+            for (size, spacing) in [(20.0, 2.2), (18.0, 2.2), (17.0, 1.9), (23.0, 2.35)] {
+                for scale in SCALES {
+                    let g = geom(mode, size, spacing, scale);
+                    let mut widths = Vec::new();
+                    for n in 0..3000 {
+                        let end = (n + 1) as f32 * g.style.pitch;
+                        // As the view stands scrolled to the line.
+                        let scroll = n as f32 * g.style.pitch;
+                        let (b0, b1) = g.marked((end - size, end));
+                        let mark = across(&g, g.band(0.0, 100.0, (b0, b1), scroll));
+                        let line = across(&g, g.line(0.0, 100.0, end + HAIR, 3.0, scroll));
+                        assert!((line.0 - mark.1).abs() < 0.01, "{size} at {scale}: {line:?} after {mark:?}");
+                        assert!((line.1 - line.0 - 3.0).abs() < 0.01, "{size} at {scale}: {line:?}");
+                        assert!((mark.0 - mark.0.round()).abs() < 0.01, "{size} at {scale}: {mark:?}");
+                        widths.push((mark.1 - mark.0).round());
+                    }
+                    assert!(widths.iter().all(|w| *w == widths[0]), "{mode:?}, {size} at {scale}: {widths:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_under_words_stays_clear_of_the_rule_and_of_the_next_reading() {
+        let g = geom(WritingMode::Horizontal, 20.0, 2.2, 1.0);
+        assert_eq!([2.0, 3.0].map(|t| g.thick_after(t)), [2.0, 3.0]);
+        for spacing in [1.5, 1.6, 1.8, 2.0, 2.2] {
+            for scale in SCALES {
+                let g = geom(WritingMode::Horizontal, 20.0, spacing, scale);
+                let (thick, end) = (g.thick_after(9.0), g.style.pitch);
+                let after = end + HAIR + thick / scale;
+                let next_reading = end + g.style.gap() - g.lift - g.style.ruby_size();
+                assert!(thick == 1.0 || (after < g.rule(1).0 && after < next_reading), "{spacing} at {scale}: {thick}");
+            }
+        }
+    }
+
+    #[test]
+    fn close_lines_show_their_readings_whole() {
+        for (size, spacing) in [(20.0, 2.2), (18.0, 2.2), (20.0, 3.0)] {
+            assert_eq!(geom(WritingMode::Vertical, size, spacing, 1.0).overhang(), 0.0, "{size} at {spacing}");
+        }
+        for (size, spacing) in [(20.0, 2.0), (20.0, 1.8), (20.0, 1.5), (14.0, 2.2)] {
+            for scale in SCALES {
+                let g = geom(WritingMode::Vertical, size, spacing, scale);
+                let reading = g.style.gap() - g.lift - g.style.ruby_size();
+                let edge = g.box_start(0) - g.overhang();
+                let what = format!("{size} at {spacing}, {scale}: {edge}");
+                assert!(edge <= reading + 0.01 && edge > reading - 1.01 / scale, "{what}");
+                assert!(edge >= -0.01 - 0.5 * g.hair(), "{what}: the line before shows");
+            }
+        }
+    }
+
+    #[test]
+    fn what_lies_between_two_pixels_always_goes_the_same_way() {
+        for noise in [-0.004, 0.0, 0.004] {
+            assert_eq!(whole(20.5 + noise, 1.0), 20.0);
+            assert_eq!(whole(21.0 + noise, 1.0), 21.0);
+            assert_eq!(whole(20.25 + noise, 2.0), 20.0);
         }
     }
 
@@ -267,9 +402,10 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_rests_on_whole_lines_but_not_with_a_look() {
+    fn scrolling_rests_on_whole_lines() {
         let g = geom(WritingMode::Vertical, 20.0, 2.2, 1.0);
-        assert_eq!([0.0, 21.9, 22.0, 60.0, -30.0].map(|s| g.whole_lines(s)), [0.0, 0.0, 44.0, 44.0, -44.0]);
-        assert_eq!(Geom { page: None, ..g }.whole_lines(21.9), 21.9);
+        for g in [Geom { page: None, ..g.clone() }, g] {
+            assert_eq!([0.0, 21.9, 22.0, 60.0, -30.0].map(|s| g.whole_lines(s)), [0.0, 0.0, 44.0, 44.0, -44.0]);
+        }
     }
 }

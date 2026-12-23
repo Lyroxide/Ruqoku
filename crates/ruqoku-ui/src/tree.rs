@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::{Icon, Sizable, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
@@ -33,6 +32,7 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 use crate::notices::Notices;
+use crate::popup::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
@@ -809,7 +809,7 @@ impl TreeView {
                         cx.emit(TreeEvent::SelectionChanged);
                     }
                 }
-                self.notices.update(cx, |n, cx| n.text(cx.t("tree.trashed"), cx));
+                self.notices.update(cx, |n, cx| n.done(cx.t("tree.trashed"), cx));
             }
             Err(e) => self.refused(e, cx),
         }
@@ -1168,7 +1168,7 @@ impl TreeView {
         match self.command(cx, |p| p.import_documents(docs, place)) {
             Ok(o) => {
                 let msg = lang.t_args("tree.imported", &[("n", &i18n::format_int(o.items.len()))]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                self.notices.update(cx, |n, cx| n.done(msg, cx));
                 o.items
             }
             Err(e) => {
@@ -1330,7 +1330,7 @@ impl TreeView {
             }
             Ok(n) => {
                 let msg = cx.t_args("collection.added", &[("n", &i18n::format_int(n)), ("name", &name)]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                self.notices.update(cx, |n, cx| n.done(msg, cx));
             }
             Err(e) => self.refused(e, cx),
         }
@@ -1630,21 +1630,7 @@ pub(crate) fn context_menu(
         menu = menu.submenu(lang.t("collection.add_to"), window, cx, move |mut m, _, _| {
             for (col_id, name, color) in &manuals {
                 let (col_id, ids) = (col_id.clone(), ids_col.clone());
-                let item = match *color {
-                    Some(dot) => {
-                        let label = name.clone();
-                        PopupMenuItem::element(move |_, _| {
-                            div()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
-                                .child(gpui_kit::Text::new("label".into(), label.clone().into()))
-                        })
-                    }
-                    None => PopupMenuItem::new(name.clone()),
-                };
+                let item = PopupMenuItem::new(name.clone()).dot(*color);
                 m = m.item(item.on_click(act(&tree_col, move |t, _, cx| t.add_to_collection(&col_id, &ids, cx))));
             }
             if !manuals.is_empty() {
@@ -1770,16 +1756,20 @@ fn dispatch<A: gpui_kit::Action + Clone>(
 fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) -> PopupMenuItem {
     match reason {
         None => widgets::menu_item(label, cmd_id, cx),
-        Some(why) => PopupMenuItem::element(move |_, cx| {
-            let c = chrome(cx);
-            div()
-                .py_0p5()
-                .flex()
-                .flex_col()
-                .child(label.clone())
-                .child(div().ui_small().text_color(c.muted).child(why.clone()))
-        })
-        .disabled(true),
+        Some(why) => {
+            let said = format!("{label}. {why}");
+            PopupMenuItem::element(move |_, cx| {
+                let c = chrome(cx);
+                div()
+                    .py_0p5()
+                    .flex()
+                    .flex_col()
+                    .child(label.clone())
+                    .child(div().ui_small().text_color(c.muted).child(why.clone()))
+            })
+            .accessibility_label(said)
+            .disabled(true)
+        }
     }
 }
 

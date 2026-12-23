@@ -118,6 +118,40 @@ fn the_band_is_as_tall_as_the_window_has_room_for(cx: &mut TestAppContext) {
         assert!(share.right() <= strip.left() && strip.right() <= readouts.left(), "{chosen:?} in a small window");
         assert!(readouts.right() <= px(MIN_WINDOW.0) && strip.size.width > px(60.0), "{chosen:?}: {strip:?}");
     }
+
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.language = Some(Lang::Ja)));
+    set_mode(cx, &win, WritingMode::Vertical);
+    let [share, strip, readouts] = ["band-share", "band-strip", "band-readouts"].map(|part| win.bounds_of(cx, part));
+    assert!(readouts.left() >= px(0.0) && readouts.right() <= strip.left(), "{readouts:?} beside {strip:?}");
+    assert!(strip.right() <= share.left() && share.right() <= px(MIN_WINDOW.0), "{strip:?} beside {share:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_strip_has_what_the_readouts_leave_and_keeps_still(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, &format!("　{}", "あ".repeat(30)), "四五");
+    let win = wide(cx, &f);
+    win.open_item(cx, &f.a);
+    for (width, height) in [(1100.0, 700.0), (1440.0, 1000.0)] {
+        resize(cx, &win, width, height);
+        let strip = win.bounds_of(cx, "band-strip");
+        if height < 800.0 {
+            let room = win.bounds_of(cx, "band-readouts").size.width;
+            assert!(room < px(260.0), "two short lines take {room:?}");
+        }
+        win.press(cx, "home shift-end");
+        win.settle(cx);
+        assert_eq!(win.bounds_of(cx, "band-strip"), strip, "beside the length of a selection");
+        win.press(cx, "home delete");
+        win.settle(cx);
+        assert!(win.shown(cx, "status-warnings"), "a paragraph without its indent");
+        assert_eq!(win.bounds_of(cx, "band-strip"), strip, "beside a warning");
+        win.press(cx, "secondary-z");
+        win.settle(cx);
+        assert!(!win.shown(cx, "status-warnings"));
+    }
     win.close(cx);
 }
 

@@ -117,10 +117,7 @@ impl Room {
     /// The part of a view `len` long that whole lines fill, at least `least`
     /// short of it. One too small for a line is used to its edge.
     fn whole(&self, len: f32, least: f32) -> f32 {
-        // A hair more than nothing, so that a view an exact number of lines
-        // long isn't robbed of one by the rounding of its size.
-        let n = ((len - least) / self.pitch + 1e-3).floor();
-        if n < 2.0 { len } else { n * self.pitch }
+        lines_in(len - least, self.pitch).map_or(len, |n| n * self.pitch)
     }
 
     fn mode(&self, tight: bool) -> HeadMode {
@@ -231,6 +228,24 @@ impl Page {
     pub fn least(&self) -> f32 {
         (self.shown - self.lead - self.trail).max(0.0)
     }
+}
+
+/// How many whole lines fill `len`, or `None` where there aren't even two.
+fn lines_in(len: f32, pitch: f32) -> Option<f32> {
+    // A hair more than nothing, so that a view an exact number of lines long
+    // isn't robbed of one by the rounding of its size.
+    let n = (len / pitch + 1e-3).floor();
+    (n >= 2.0).then_some(n)
+}
+
+/// Where a look shows its lines in a view `len` long: how much stays blank
+/// at either end, and how much the whole lines between take. Where the
+/// caret's line keeps to the middle there is an odd number of them, so that
+/// it stands in the very middle.
+pub fn centred_lines(len: f32, pitch: f32, odd: bool) -> (f32, f32) {
+    let Some(n) = lines_in(len, pitch) else { return (0.0, len) };
+    let n = if odd && n > 2.0 && n % 2.0 == 0.0 { n - 1.0 } else { n };
+    ((len - n * pitch) / 2.0, n * pitch)
 }
 
 /// Whether notes of `kind` are written in the margin.
@@ -369,6 +384,21 @@ mod tests {
         assert_eq!(Page::new(&Room { pitch: 30.0, ..COLUMNS }).lead, 60.0);
         assert_eq!(Page::new(&LINES).lead, 40.0);
         assert_eq!(Page::new(&Room { pitch: 90.0, ..LINES }).lead, 90.0);
+    }
+
+    #[test]
+    fn a_look_shows_whole_lines_in_the_middle_of_its_view() {
+        for len in (100..900).map(|n| n as f32) {
+            for odd in [false, true] {
+                let (blank, lines) = centred_lines(len, 40.0, odd);
+                assert!((2.0 * blank + lines - len).abs() < 1e-3, "{len}: as much blank at both ends");
+                let n = lines / 40.0;
+                assert!((n - n.round()).abs() < 1e-3 && blank >= 0.0 && blank < 40.0, "{len}: {blank}, {n} lines");
+                assert!(!odd || n % 2.0 == 1.0 || n == 2.0, "{len}: none of {n} lines is in the middle");
+                assert!(odd || blank < 20.0, "{len}: room for one more line");
+            }
+        }
+        assert_eq!(centred_lines(60.0, 40.0, true), (0.0, 60.0), "too small for two");
     }
 
     #[test]

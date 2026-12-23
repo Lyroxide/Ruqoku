@@ -1,10 +1,8 @@
 //! The names on the band: the chapters' down its height, the scenes' under
-//! their lines. Each opens what it names, and has the menu the tree has for it.
+//! their lines. Each opens what it names, and has the menu the panel has for it.
 
 use std::rc::Rc;
 
-use gpui_kit::component::Side;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::*, px,
@@ -17,6 +15,7 @@ use ruqoku_editor::{Translate, tategaki};
 
 use super::paint::Drawing;
 use super::strip::Band;
+use crate::popup::{ContextMenuExt, PopupMenu};
 use crate::scale::{self, TypeScale};
 use crate::tree::{OnSpine, context_menu};
 use crate::widgets;
@@ -101,7 +100,7 @@ impl Band {
         };
         // A label's colour may be as pale or as deep as the band is.
         let dot = scene.label.filter(|_| uses.is_none()).map(|color| {
-            div().flex_none().size(px(10.0)).border_1().border_color(c.obi_ink.opacity(0.5)).bg(color)
+            div().flex_none().size(px(10.0)).border_1().border_color(c.obi_ink.opacity(0.5)).bg(c.label(color))
         });
         let count = uses.filter(|n| *n > 0).map(|n| div().flex_none().ui_count().child(i18n::format_int(n)));
         let words = div().min_w_0().truncate().child(title.clone());
@@ -144,7 +143,7 @@ impl Band {
         d.off_binding(x, top).child(self.with_menu(label, id)).into_any_element()
     }
 
-    /// Opens an item as a click on it in the tree does, and leaves the writer
+    /// Opens an item as a click on it in the panel does, and leaves the writer
     /// in it.
     fn opens(&self, id: &ItemId) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
         let (band, id) = (self.itself().clone(), id.clone());
@@ -159,7 +158,7 @@ impl Band {
     }
 }
 
-/// All that the tree offers for an item, where the panel may be closed or
+/// All that the panel offers for an item, though it may be closed or
 /// list another folder.
 pub(super) fn item_menu(
     ws: &WeakEntity<Workspace>,
@@ -190,5 +189,5 @@ pub(super) fn item_menu(
         }),
         focus,
     };
-    context_menu(&tree, id, Some(&on_band), menu.check_side(Side::Right), window, cx)
+    context_menu(&tree, id, Some(&on_band), menu, window, cx)
 }

@@ -152,7 +152,7 @@ pub(super) fn small(whole: Colors, rest: Option<Colors>, c: &Chrome) -> Div {
         .border_1()
         .border_color(c.border_faint)
         .child(picture.absolute().inset_0())
-        // The seal is a picture of its own, red on every theme.
+        // The seal is a picture of its own, in the colours of the theme shown.
         .child(
             div()
                 .absolute()
@@ -160,7 +160,7 @@ pub(super) fn small(whole: Colors, rest: Option<Colors>, c: &Chrome) -> Div {
                 .top(gpui_kit::relative(6.0 / WINDOW.1))
                 .size(px(8.0))
                 .overflow_hidden()
-                .child(crate::widgets::seal(8.0)),
+                .child(crate::widgets::seal(8.0, &Chrome::new(&whole))),
         )
 }
 

@@ -2,7 +2,6 @@
 use std::rc::Rc;
 
 use gpui_kit::component::input as text_input;
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{InteractiveElementExt, Selectable};
 use gpui_kit::{
@@ -14,22 +13,41 @@ use ruqoku_core::export::Profile;
 use ruqoku_core::project::{ItemId, ItemKind, WritingMode};
 use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::Platform;
-use ruqoku_core::workspace::{ViewKind, WorkspaceState};
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, ViewKind, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
-use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, WorkspaceEvent};
+use super::spine::SPINE;
+use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, TREE_WIDTHS, Workspace, WorkspaceEvent};
 use crate::actions::*;
 use crate::finder::FinderKind;
 use crate::motion;
 use crate::notices::{self, Notices};
 use crate::pane::{Around, ItemMenu};
+use crate::popup::PopupMenu;
 use crate::scale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
 use crate::toolbar::fit::{Part, Ruler, Turn};
 use crate::tree::{self, OnSpine};
 use crate::widgets::{self, IconButton, Named, panel};
+
+/// What two open panels leave of the page at the least.
+const PAGE: f32 = 240.0;
+
+/// The widths of the panel and the details side by side in a window `window`
+/// wide. Both give way when what was chosen for them would leave no room to
+/// write in.
+fn panel_widths(window: f32, side: f32, details: f32) -> (f32, f32) {
+    let least = TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0;
+    let (chosen, room) = (side + details, (window - SPINE - PAGE).max(least));
+    if chosen <= room {
+        return (side, details);
+    }
+    let kept = (room - least) / (chosen - least);
+    let width = |chosen: f32, least: f32| (least + (chosen - least) * kept).floor();
+    (width(side, TREE_WIDTHS.0), width(details, INSPECTOR_WIDTHS.0))
+}
 
 impl Workspace {
     /// The bar along the top: the way back, where the active pane is and its
@@ -38,7 +56,8 @@ impl Workspace {
         let ink = self.writing_fade();
         let details = self.details_part(window, cx);
         let (first, last) = if right { (vec![details], Vec::new()) } else { (Vec::new(), vec![details]) };
-        let around = Around { first, readout: Vec::new(), last, ink, item_menu: Some(self.item_menu(cx)) };
+        let (item_menu, landing) = (Some(self.item_menu(cx)), self.landing);
+        let around = Around { first, readout: Vec::new(), last, ink, item_menu, landing };
         let bar = self.active_pane().clone().update(cx, |p, cx| p.bar(around, window, cx));
         crate::toolbar::bar_in_ink(true, ink, bar, window, cx).into_any_element()
     }
@@ -64,9 +83,9 @@ impl Workspace {
         Part::new(width, button(false, cx)).or(Turn::Word, scale::CONTROL.as_f32(), button(true, cx))
     }
 
-    /// The menu on a name in the place field: the tree's own, for a panel
-    /// that may be closed or show another folder. The name is changed where
-    /// it stands.
+    /// The menu on a name in the place field: the panel's own, though that
+    /// may be closed or show another folder. The name is changed where it
+    /// stands.
     fn item_menu(&self, cx: &Context<Self>) -> ItemMenu {
         let (ws, tree, focus) = (cx.weak_entity(), self.tree.downgrade(), self.focus.clone());
         Rc::new(move |id: &ItemId, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -175,6 +194,10 @@ impl Workspace {
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
         };
+        let (side_width, details_width) = match sidebar.is_some() && self.state.inspector_visible {
+            true => panel_widths(window.viewport_size().width.as_f32(), self.tree_width(), self.inspector_width()),
+            false => (self.tree_width(), self.inspector_width()),
+        };
         let head = self.panel_head(cx);
         self.inspector.update(cx, |i, cx| i.set_place(head, right, cx));
         let memos = self.state.memos.iter().map(|out| out.memo.clone()).collect();
@@ -186,7 +209,7 @@ impl Workspace {
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
-                .w(px(self.inspector_width()))
+                .w(px(details_width))
                 .flex_none()
                 .h_full()
                 .relative()
@@ -227,7 +250,7 @@ impl Workspace {
             div()
                 .debug_selector(|| "tree".into())
                 .relative()
-                .w(px(self.tree_width()))
+                .w(px(side_width))
                 .flex_none()
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
@@ -269,12 +292,16 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.tile_preview = None;
+            self.landing = false;
         }
         self.check_thread(window, cx);
+        self.check_zoom(window, cx);
         self.step_writing(window, cx);
-        let searching = self.state.tree_visible && self.sidebar == SidebarTab::Search;
+        // Focus mode shows the text alone.
+        let searching =
+            self.focus_mode.is_none() && self.state.tree_visible && self.sidebar == SidebarTab::Search;
         for pane in self.panes() {
-            pane.update(cx, |p, cx| p.set_search_beside(searching, cx));
+            pane.update(cx, |p, cx| p.set_search_beside(searching, window, cx));
         }
         let c = chrome(cx);
         let focused = self.focus_mode.is_some();
@@ -305,7 +332,7 @@ impl Render for Workspace {
         div()
             .key_context(WORKSPACE)
             .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" && (ws.tile_preview.is_some() || ws.holds_memo()) {
+                if e.keystroke.key == "escape" && (ws.tile_preview.is_some() || ws.landing || ws.holds_memo()) {
                     cx.stop_active_drag(window);
                     ws.tile_preview = None;
                     ws.put_memo_back(window, cx);
@@ -510,5 +537,20 @@ impl Render for Workspace {
             .when_some(history, |d, h| d.child(h))
             .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_wide_panels_leave_a_page_in_a_small_window() {
+        assert_eq!(panel_widths(1520.0, 480.0, 520.0), (480.0, 520.0));
+        assert_eq!(panel_widths(960.0, 304.0, 336.0), (304.0, 336.0), "as they come, they fit in the smallest");
+        let (side, details) = panel_widths(960.0, 480.0, 520.0);
+        assert!((160.0..480.0).contains(&side) && (300.0..520.0).contains(&details), "{side} and {details}");
+        assert!(960.0 - SPINE - side - details >= PAGE, "{side} and {details}");
+        assert_eq!(panel_widths(300.0, 480.0, 520.0), (160.0, 300.0), "never narrower than they can be dragged");
     }
 }

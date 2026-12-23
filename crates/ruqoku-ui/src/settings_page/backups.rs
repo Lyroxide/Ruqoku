@@ -57,7 +57,6 @@ impl SettingsPage {
         };
         let choices = widgets::page_choices("backup-schedule", options, schedule, cx, choose);
         let button = widgets::button("backup-folder")
-            .large()
             .debug_selector(|| "backup-folder".into())
             .named(lang.t("backup.choose"))
             .on_click(cx.listener(move |page, _, w, cx| page.choose_backup_folder(schedule, w, cx)));

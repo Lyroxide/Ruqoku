@@ -52,7 +52,7 @@ The toolbar shows **Read-only** when the document's text file isn't valid UTF-8,
 
 ## Settings or shortcuts aren't saved
 
-- A notice says **Some settings could not be read**, and the tabs in **Settings**, except **Keyboard** and **Project**, show at the top what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes you make apply until you quit. Fix the file in a text editor, or remove it, and restart Ruqoku.
+- A notice says **Some settings could not be read**, and every tab in **Settings** shows at the top what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes to the app's settings apply until you quit but aren't saved. Shortcuts and project settings are still saved. Fix the file in a text editor, or remove it, and restart Ruqoku.
 - **Settings > Keyboard** says **keymap.toml could not be read**. Fix or remove `keymap.toml` and restart Ruqoku to change shortcuts again.
 
 Both files are in Ruqoku's settings folder. See [The project folder](../project-files/).

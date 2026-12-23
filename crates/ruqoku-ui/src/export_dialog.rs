@@ -8,12 +8,11 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName, Side};
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, StatefulInteractiveElement, Styled,
+    Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::comments::Comment;
@@ -28,6 +27,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::posting::{problem_line, problem_text, read_notes};
 use crate::project::{ExportComments, ExportText};
 use crate::scale::{self, TypeScale};
@@ -272,6 +272,18 @@ impl ExportDialog {
         }
     }
 
+    /// Shows the file after the one shown, or the one before it. In a field
+    /// the arrows are the field's.
+    fn step_file(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        let Some(p) = self.preview.as_ref().filter(|_| self.focus.is_focused(window)) else { return cx.propagate() };
+        let last = p.files.as_ref().map_or(0, |files| files.len()).saturating_sub(1);
+        let next = self.peek.min(last).saturating_add_signed(by).min(last);
+        if let Some(row) = p.rows.iter().position(|row| matches!(row, Row::File(i) if *i == next)) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        self.peek(next, cx);
+    }
+
     /// The first lines of the file the preview shows, as they will be
     /// written, once the files are made.
     pub fn opening(&self) -> Option<Vec<String>> {
@@ -387,6 +399,9 @@ impl ExportDialog {
                     div()
                         .id(("export-file", i))
                         .debug_selector(move || format!("export-file-{i}"))
+                        .role(Role::ListBoxOption)
+                        .aria_label(files[i].name.clone())
+                        .aria_selected(chosen)
                         .w_full()
                         .h(px(ROW))
                         .px(px(8.0))
@@ -529,8 +544,7 @@ impl ExportDialog {
             let cols = self.collections.clone();
             let weak = cx.entity().downgrade();
             let picker = widgets::field_select("export-collection-picker", chosen_name, None, cx);
-            picker.dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.check_side(Side::Right);
+            picker.dropdown_menu(move |mut menu, _, _| {
                 for (id, name) in &cols {
                     let id_click = id.clone();
                     let w = weak.clone();
@@ -589,12 +603,18 @@ impl Render for ExportDialog {
             cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.scroll)
-        // As tall as its files, up to five, so one file leaves no hole
-        // between it and the opening under it.
-        .h(px((rows as f32).clamp(1.0, ROWS) * ROW))
-        .flex_none()
-        // A row's ground reaches past the words above it and under it.
-        .mx(px(-8.0));
+        .size_full();
+        let list = div()
+            .id("export-files")
+            .role(Role::ListBox)
+            .aria_label(lang.t("export.preview"))
+            // As tall as its files, up to five, so one file leaves no hole
+            // between it and the opening under it.
+            .h(px((rows as f32).clamp(1.0, ROWS) * ROW))
+            .flex_none()
+            // A row's ground reaches past the words above it and under it.
+            .mx(px(-8.0))
+            .child(list);
         // The chosen file's opening as it will be written, so the
         // title, separator and notation chosen above show in the text.
         // Captioned with the file's name, so it's plain which file's text
@@ -713,8 +733,7 @@ impl Render for ExportDialog {
                 .w(px(14.0))
                 .icon(IconName::ChevronDown)
                 .accessibility_label(presets_tip.clone())
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.check_side(Side::Right);
+                .dropdown_menu(move |mut menu, _, _| {
                     for line in SEPARATOR_PRESETS {
                         let label = if line.is_empty() { none_label.clone() } else { line.to_string() };
                         let w = weak.clone();
@@ -804,6 +823,8 @@ impl Render for ExportDialog {
                 // A button that has the keyboard answers Enter itself.
                 if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
             }))
+            .on_action(cx.listener(|this, _: &ChooserUp, window, cx| this.step_file(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &ChooserDown, window, cx| this.step_file(1, window, cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ExportEvent::Cancel)))
             // The fields pass Enter on once they have taken it; nothing below may act on it.

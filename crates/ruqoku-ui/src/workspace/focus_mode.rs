@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Context, DispatchPhase, FocusHandle, ImgResourceLoader,
@@ -24,6 +23,7 @@ use super::Workspace;
 use crate::focus;
 use crate::focus::frame::{self, Layout};
 use crate::pane::Pane;
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 use crate::widgets::Named;

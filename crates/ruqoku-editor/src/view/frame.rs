@@ -17,8 +17,8 @@ use ruqoku_core::warnings;
 use ruqoku_text::layout::{GlyphKind, Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
-use super::element::{Frame, InvisibleDraw, InvisibleKind, InvisibleMark};
-use super::geom::{self, Geom, Scrolled};
+use super::element::{Frame, InvisibleDraw, InvisibleKind, InvisibleMark, Wave};
+use super::geom::{self, Geom, HAIR, Scrolled};
 use super::heads::Passage;
 use super::page::{self, Page, Room};
 use super::place::Held;
@@ -176,7 +176,15 @@ impl EditorView {
     }
 
     /// Where `m` puts the text in a view at `bounds`.
-    fn place(&self, m: Measure, title: Vec<FaceId>, show_title: bool, bounds: Bounds<Pixels>, scale: f32) -> Geom {
+    fn place(
+        &self,
+        m: Measure,
+        title: Vec<FaceId>,
+        show_title: bool,
+        typewriter: bool,
+        bounds: Bounds<Pixels>,
+        scale: f32,
+    ) -> Geom {
         let snap = |v: f32| (v * scale).round() / scale;
         let edge = |v: Pixels| snap(v.as_f32());
         let (left, top, right) = (edge(bounds.left()), edge(bounds.top()), edge(bounds.right()));
@@ -184,6 +192,13 @@ impl EditorView {
         let (along, across) = match self.mode {
             WritingMode::Horizontal => ((left, width), (top, height)),
             WritingMode::Vertical => ((top, height), (right, width)),
+        };
+        // A look has the lines it shows in the middle of the view, with what
+        // is left over blank at both ends.
+        let pitch = m.style.pitch;
+        let (blank, viewport) = match &m.page {
+            Some(p) => (0.0, p.shown),
+            None => page::centred_lines(across.1, pitch, typewriter),
         };
         let mut g = Geom {
             mode: self.mode,
@@ -196,7 +211,9 @@ impl EditorView {
             },
             origin_block: 0.0,
             lead: 0.0,
-            viewport: m.page.as_ref().map_or(across.1, |p| p.shown),
+            viewport,
+            before: 0.0,
+            after: 0.0,
             margin: m.margin,
             page: m.page,
             lift: geom::lift(&m.style),
@@ -204,13 +221,22 @@ impl EditorView {
             scale,
             style: m.style,
         };
+        let (into_the_band, overhang) = (g.box_start(0), g.overhang());
+        // The lines themselves are in the middle, whatever shows before them.
+        let blank = snap((blank - overhang).max(0.0));
+        (g.before, g.after) = match &g.page {
+            Some(p) => (p.lead, p.trail),
+            None => {
+                let lines = |v: f32| (v / pitch).round().max(0.0) * pitch;
+                (lines(m.margin * 0.5 + into_the_band - blank), lines(m.margin * 1.5).max(pitch))
+            }
+        };
         // The box round the first line starts on a whole pixel, and so do
         // the rules after it.
-        let into_the_band = g.box_start(0);
-        g.lead = snap(m.page.as_ref().map_or(m.margin * 0.5 + into_the_band, |p| p.lead)) - into_the_band;
+        g.lead = snap(g.before + overhang) - into_the_band;
         g.origin_block = match self.mode {
-            WritingMode::Horizontal => across.0 + g.lead,
-            WritingMode::Vertical => across.0 - g.lead,
+            WritingMode::Horizontal => across.0 + blank + g.lead,
+            WritingMode::Vertical => across.0 - blank - g.lead,
         };
         g
     }
@@ -396,11 +422,8 @@ impl EditorView {
 
     pub(super) fn scroll_limits(&self, g: &Geom, typewriter: bool) -> (f32, f32) {
         let total = self.rows.total();
-        let end = match &g.page {
-            Some(p) => p.lead + total.max(p.least()) + p.trail - p.shown,
-            None => total + 2.0 * g.margin - g.viewport,
-        };
-        let end = end.max(0.0);
+        let flow = g.page.as_ref().map_or(total, |p| total.max(p.least()));
+        let end = (g.before + flow + g.after - g.viewport).max(0.0);
         if !typewriter {
             return (0.0, end);
         }
@@ -427,16 +450,8 @@ impl EditorView {
             return;
         }
         // Two lines show past the caret's own, where there is room.
-        let (top, bottom) = match &g.page {
-            Some(p) => {
-                let past = (g.viewport / pitch / 3.0).floor().clamp(0.0, 2.0) * pitch;
-                (p.lead + cb0 - past, p.lead + cb1 + past - g.viewport)
-            }
-            None => {
-                let past = (pitch * 2.0).min(g.viewport / 3.0);
-                (cb0 - past, cb1 + past - g.viewport + g.margin)
-            }
-        };
+        let past = (g.viewport / pitch / 3.0).floor().clamp(0.0, 2.0) * pitch;
+        let (top, bottom) = (g.before + cb0 - past, g.before + cb1 + past - g.viewport);
         let h = self.sel.head;
         let on_the_first_line = h.pos.para == 0 && line == 0;
         let top = if on_the_first_line { top.min(self.rows.start(self.rows.heading_row(h.src))) } else { top };
@@ -545,7 +560,7 @@ impl EditorView {
         let multi = self.sources.len() > 1;
         let show_title = if multi { settings.continuous_titles } else { settings.show_title };
         let boundary = settings.continuous_boundary;
-        let g = Rc::new(self.place(measure, title_chain, show_title, bounds, scale));
+        let g = Rc::new(self.place(measure, title_chain, show_title, typewriter, bounds, scale));
         let key = {
             let mut h = DefaultHasher::new();
             (g.style.key(), g.title_style.key(), g.show_title, g.band.to_bits()).hash(&mut h);
@@ -657,12 +672,14 @@ impl EditorView {
             }),
         };
         // The part of the view with lines in it. Past the last whole one the
-        // page stays blank.
+        // page stays blank. A look is blank before the first one too, and has
+        // room there for the rule that line starts at.
+        let rule = if look.is_some() { g.hair() } else { 0.0 };
         let clip = match self.mode {
             WritingMode::Horizontal => {
                 let top = g.origin_block - g.lead;
                 Bounds::from_corners(
-                    point(bounds.left(), px(top)),
+                    point(bounds.left(), px(top - rule)),
                     point(bounds.right(), px(top + g.viewport)),
                 )
             }
@@ -670,7 +687,7 @@ impl EditorView {
                 let right = g.origin_block + g.lead;
                 Bounds::from_corners(
                     point(px(right - g.viewport), bounds.top()),
-                    point(px(right), bounds.bottom()),
+                    point(px(right + rule), bounds.bottom()),
                 )
             }
         }
@@ -692,6 +709,7 @@ impl EditorView {
             links: Vec::new(),
             name_ink: hsla(colors.name),
             lines: Vec::new(),
+            waves: Vec::new(),
             passages: Vec::new(),
             margin,
             caret: None,
@@ -740,7 +758,7 @@ impl EditorView {
             let past = g.page.as_ref().map_or(g.margin * 0.5, Page::pad);
             let mut band = ink_c;
             band.a = if dark { 0.08 } else { 0.05 };
-            f.fill(g.rect(-past, g.style.line_length + past, b0, b0 + pitch - g.hair(), scroll), band);
+            f.fill(g.band(-past, g.style.line_length + past, (b0, b0 + pitch - g.hair()), scroll), band);
         }
         if underline_names && !every_name {
             // The last paragraph in view of each document.
@@ -798,12 +816,10 @@ impl EditorView {
                     // lines on either side of the empty one do as well.
                     let ruled_off = title.is_some() && ruling.ink.is_some() && look.is_none();
                     if boundary == BoundaryStyle::Line && band > 0.0 && !ruled_off {
-                        let (b0, color) = match &look {
-                            Some(_) => (pb + band / 2.0, secondary_c),
-                            None => (pb + g.box_start(0) + band / 2.0, hsla(colors.line_firm)),
-                        };
-                        let b0 = g.snap(b0 - g.hair() / 2.0);
-                        f.fill(g.rect(0.0, g.style.line_length, b0, b0 + g.hair(), scroll), color);
+                        let color = if look.is_some() { secondary_c } else { hsla(colors.line_firm) };
+                        // Halfway between the rules, and so between the texts.
+                        let b0 = pb + g.rule(0).0 + band / 2.0;
+                        f.fill(g.line(0.0, g.style.line_length, b0, g.pixels(1.0), scroll), color);
                     }
                     if let Some(l) = title {
                         let unwritten = self.rows.paras(src) == 1 && self.rows.row(row + 1).para.text.is_empty();
@@ -834,7 +850,7 @@ impl EditorView {
             // clear of the readings and of the next line.
             let on_line = |line: usize, i0: f32, i1: f32| {
                 let (b0, b1) = g.marked(l.line_em(line));
-                g.rect(i0, i1, pb + b0, pb + b1, scroll)
+                g.band(i0, i1, (pb + b0, pb + b1), scroll)
             };
             let break_rect = || {
                 let last = l.line_count() - 1;
@@ -878,19 +894,13 @@ impl EditorView {
                     if c.start == c.end {
                         let caret = l.caret(c.start.off.min(para_len), ruqoku_text::Affinity::Downstream);
                         let (_, e1) = l.line_em(caret.line);
-                        let b = pb + e1 + 2.0;
                         let half = (g.style.size * 0.22).max(3.0);
+                        let (i0, i1) = ((caret.inline - half).max(0.0), caret.inline + half);
                         if noted {
-                            let on = on_line(caret.line, (caret.inline - half).max(0.0), caret.inline + half);
-                            f.passages.push(passage(on));
+                            f.passages.push(passage(on_line(caret.line, i0, i1)));
                         }
-                        f.lines.push(super::element::Stroke {
-                            from: g.point((caret.inline - half).max(0.0), b, scroll),
-                            to: g.point(caret.inline + half, b, scroll),
-                            thickness: if is_active { 3.5 } else { 2.5 },
-                            color: hsla(ink.line),
-                            wavy: false,
-                        });
+                        let thick = g.thick_after(g.pixels(if is_active { 3.5 } else { 2.5 }));
+                        f.lines.push((g.line(i0, i1, pb + e1 + HAIR, thick, scroll), hsla(ink.line)));
                     } else {
                         let a = if i == c.start.para { c.start.off.min(para_len) } else { 0 };
                         let b_off = if i == c.end.para { c.end.off.min(para_len) } else { para_len };
@@ -903,12 +913,11 @@ impl EditorView {
                                 if broken {
                                     let (_, e1) = l.line_em(line);
                                     let b = pb + e1 + 2.0;
-                                    f.lines.push(super::element::Stroke {
+                                    f.waves.push(Wave {
                                         from: g.point(i0, b, scroll),
                                         to: g.point(i1, b, scroll),
                                         thickness: 1.4,
                                         color: hsla(ink.line.film(0.6)),
-                                        wavy: true,
                                     });
                                 }
                                 if let Some(target) = c.target() {
@@ -967,7 +976,8 @@ impl EditorView {
                         Some(span) => {
                             for rb in l.rubies.iter().filter(|rb| rb.span == span) {
                                 let pb = pb - g.lift;
-                                let r = g.rect(rb.inline0, rb.inline1, pb + rb.block0, pb + rb.block1, scroll);
+                                let across = (pb + rb.block0, pb + rb.block1);
+                                let r = g.band(rb.inline0, rb.inline1, across, scroll);
                                 quads.push((r, color));
                             }
                         }
@@ -1022,20 +1032,13 @@ impl EditorView {
             }
             if let Some(c) = comp {
                 let base = c.range.start;
-                let em_end_off = 1.5;
                 // The marked text underlined, and the clause being converted more heavily.
                 let selected = c.selected.clone().filter(|s| s.end > s.start).map(|s| (s, 2.5));
                 for (r, thickness) in std::iter::once((0..c.text.len(), 1.0)).chain(selected) {
                     for (line, i0, i1) in l.range_rects(base + r.start..base + r.end) {
                         let (_, e1) = l.line_em(line);
-                        let b = pb + e1 + em_end_off;
-                        f.lines.push(super::element::Stroke {
-                            from: g.point(i0, b, scroll),
-                            to: g.point(i1, b, scroll),
-                            thickness,
-                            color: ink_c,
-                            wavy: false,
-                        });
+                        let thick = g.thick_after(g.pixels(thickness));
+                        f.lines.push((g.line(i0, i1, pb + e1 + HAIR, thick, scroll), ink_c));
                     }
                 }
             } else {
@@ -1046,12 +1049,11 @@ impl EditorView {
                     for (line, i0, i1) in l.range_rects(w.start..w.end) {
                         let (_, e1) = l.line_em(line);
                         let b = pb + e1 + 2.0;
-                        f.lines.push(super::element::Stroke {
+                        f.waves.push(Wave {
                             from: g.point(i0, b, scroll),
                             to: g.point(i1, b, scroll),
                             thickness: 1.0,
                             color: f.warning,
-                            wavy: true,
                         });
                     }
                 }

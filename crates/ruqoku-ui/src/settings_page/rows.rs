@@ -149,8 +149,7 @@ impl SettingsPage {
 
     /// A text field at the page's size.
     pub(crate) fn field(state: &Entity<InputState>) -> Input {
-        // A large field's text and padding, at the page's field height.
-        Input::new(state).large().h(scale::CONTROL).py_0()
+        widgets::input(state)
     }
 
     /// The title over a group's card, on a line with the card's edge.
@@ -232,7 +231,7 @@ impl SettingsPage {
 
     /// A note on a card in place of its rows, as when there is nothing to list.
     pub(crate) fn note(c: &Chrome, text: String) -> AnyElement {
-        Self::line().ui_list().text_color(c.muted).child(text).into_any_element()
+        Self::line().ui_body().text_color(c.muted).child(text).into_any_element()
     }
 
     /// A notice over the cards that a file could not be read: what, why in
@@ -296,7 +295,7 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().ui_list().child(label))
+                    .child(div().ui_body().child(label))
                     .children(hint),
             )
             .child(div().flex_none().flex().items_center().gap_2().children(lead).child(control))
@@ -403,10 +402,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
-        Switch::new(SharedString::from(id.to_string()))
-            .large()
-            .accessibility_label(name.to_string())
-            .checked(checked)
+        widgets::switch(SharedString::from(id.to_string()), name.to_string(), checked)
             .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
                 let v = *v;
                 if let Some(e) = entity.upgrade() {
@@ -446,7 +442,6 @@ impl SettingsPage {
             .child(
                 widgets::button(SharedString::from(minus.clone()))
                     .debug_selector(|| minus)
-                    .large()
                     .ghost()
                     .size(scale::SEGMENT)
                     .disabled(disabled)
@@ -467,14 +462,13 @@ impl SettingsPage {
                     .items_center()
                     .justify_center()
                     .whitespace_nowrap()
-                    .ui_list()
+                    .ui_body()
                     .when(disabled, |d| d.text_color(c.muted))
                     .child(value),
             )
             .child(
                 widgets::button(SharedString::from(plus.clone()))
                     .debug_selector(|| plus)
-                    .large()
                     .ghost()
                     .size(scale::SEGMENT)
                     .disabled(disabled)

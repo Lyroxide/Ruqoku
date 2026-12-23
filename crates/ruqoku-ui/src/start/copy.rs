@@ -4,7 +4,6 @@
 
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, IntoElement, ParentElement, Role, Styled, Window, div, prelude::*, px,
 };
@@ -21,6 +20,7 @@ use super::cover::{self, Rank, section, tag, tool};
 use super::room::Room;
 use super::setting::{Fitted, Hand, TITLE, side_by_side};
 use super::{Book, StartEvent, StartScreen, burst, label, shelf};
+use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use crate::theme::{Chrome, Jacket, chrome};
 use crate::widgets;
 

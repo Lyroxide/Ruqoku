@@ -9,11 +9,11 @@ use gpui_kit::{
     App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Global, Hsla, InspectorElementId, LayoutId,
     Pixels, Point, Refineable, Role, SharedString, Size, StyleRefinement, Styled, Window, point, px, size,
 };
-use ruqoku_core::doc::Paragraph;
+use ruqoku_core::doc::{Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::Tcy;
 use ruqoku_core::text::prev_boundary;
-use ruqoku_text::{FaceId, ParagraphLayout, Style};
+use ruqoku_text::{Engine, FaceId, Layer, ParagraphLayout, Style};
 
 use crate::config::{self, EditorConfig};
 use crate::glyphs::{self, GlyphCtx, Place};
@@ -165,12 +165,33 @@ pub(crate) fn set(
         return l.clone();
     }
     let engine = cx.global::<EditorConfig>().engine().clone();
-    let layout = Arc::new(cut(text, columns, |t| engine.layout(&Paragraph::new(t), style)));
+    let layout = Arc::new(cut(text, columns, |t| lay(&engine, t, style)));
     let kept = cx.default_global::<Set>();
     if kept.0.len() >= KEPT {
         kept.0.clear();
     }
     kept.0.insert(key, layout.clone());
+    layout
+}
+
+/// The text as the engine sets it, but with a number like 94,429 turned as one:
+/// the engine takes the two digits before the comma for a pair, which stands
+/// upright in one cell. It leaves alone a pair that a span ends in the middle
+/// of, so each digit beside a comma or a point gets a span of its own, whose
+/// mark is not drawn.
+fn lay(engine: &Engine, text: &str, style: &Style) -> ParagraphLayout {
+    let bytes = text.as_bytes();
+    let digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let point = |i: usize| i > 0 && matches!(bytes.get(i), Some(b',' | b'.')) && digit(i - 1) && digit(i + 1);
+    let spans: Vec<Span> = (0..bytes.len())
+        .filter(|&i| digit(i) && (point(i + 1) || (i > 0 && point(i - 1))))
+        .map(|i| Span::new(i, i + 1, SpanKind::Emphasis(Mark::Standard)))
+        .collect();
+    let marked = !spans.is_empty();
+    let mut layout = engine.layout(&Paragraph { text: text.to_owned(), spans }, style);
+    if marked {
+        layout.glyphs.retain(|g| g.layer == Layer::Base);
+    }
     layout
 }
 
@@ -304,7 +325,11 @@ impl Element for Tategaki {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruqoku_core::doc::ExplicitMark;
+    use ruqoku_core::font::FamilyId;
+    use ruqoku_core::text::Strictness;
     use ruqoku_text::layout::Line;
+    use ruqoku_text::{FontRegistry, GlyphKind};
 
     /// Five characters to a column, one byte each.
     fn five(text: &str) -> ParagraphLayout {
@@ -336,5 +361,39 @@ mod tests {
         assert_eq!(ends("海辺の町で暮らす", Some(1)), ("海辺の町…".into(), 1));
         assert_eq!(ends("海辺の町で暮らす人々の話", Some(2)), ("海辺の町で暮らす人…".into(), 2));
         assert_eq!(ends("海辺の　町で暮らす", Some(1)), ("海辺の…".into(), 1));
+    }
+
+    #[test]
+    fn a_number_with_a_comma_turns_as_one() {
+        let engine = Engine::new(Arc::new(FontRegistry::bundled().unwrap()));
+        let style = Style {
+            mode: WritingMode::Vertical,
+            chain: engine.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), None, 400),
+            size: 14.0,
+            pitch: 20.0,
+            letter_spacing: 0.0,
+            line_length: 1e6,
+            strictness: Strictness::Strict,
+            hanging: false,
+            tcy: Tcy::TwoDigits,
+            standard_mark: ExplicitMark::SesameFilled,
+        };
+        // The digits that share a cell, and how many characters are turned.
+        let set = |text: &str| -> (String, usize) {
+            let l = lay(&engine, text, &style);
+            assert!(l.glyphs.iter().all(|g| g.layer == Layer::Base), "{text} has marks");
+            let paired = l.clusters.iter().filter(|c| c.tcy.is_some());
+            let turned = l.glyphs.iter().filter(|g| g.kind == GlyphKind::Sideways).count();
+            (paired.map(|c| &text[c.start as usize..c.end as usize]).collect(), turned)
+        };
+        assert_eq!(set("12月14日"), ("1214".into(), 0));
+        assert_eq!(set("ほか13作、8話"), ("13".into(), 1));
+        assert_eq!(set("2026年、100字"), (String::new(), 7));
+        assert_eq!(set("94,429字"), (String::new(), 6));
+        assert_eq!(set("6,342字"), (String::new(), 5));
+        assert_eq!(set("1,234,567字"), (String::new(), 9));
+        assert_eq!(set("10,11,12"), (String::new(), 8), "both digits of a pair are beside a comma");
+        assert_eq!(set("3.14"), (String::new(), 4));
+        assert_eq!(set("14, 15").0, "1415", "a comma that isn't within a number");
     }
 }

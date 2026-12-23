@@ -155,6 +155,8 @@ const MEASURE: f32 = 720.0;
 const BETWEEN: f32 = 30.0;
 
 pub(crate) struct Guide {
+    /// The language the topics are in.
+    lang: Lang,
     topics: Vec<Topic>,
     active: usize,
     tabs: Vec<FocusHandle>,
@@ -173,7 +175,8 @@ pub(crate) struct Guide {
 
 impl Guide {
     pub fn new(project: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let topics = topics(cx.lang());
+        let lang = cx.lang();
+        let topics = topics(lang);
         let tabs: Vec<_> = CHAPTERS.iter().map(|_| cx.focus_handle()).collect();
         tabs[0].focus(window, cx);
         let search = cx.new(|cx| InputState::new(window, cx));
@@ -192,6 +195,7 @@ impl Guide {
         // of that is long enough for a whole stroke.
         let longest = topics.iter().flat_map(|t| &t.sections).map(|s| s.plain.len()).max().unwrap_or(1);
         let mut guide = Self {
+            lang,
             topics,
             tabs,
             search,
@@ -213,6 +217,20 @@ impl Guide {
         let topic = &self.topics[self.active];
         self.lead = (!topic.lead.is_empty()).then(|| cx.new(|cx| TextViewState::markdown(topic.lead, cx)));
         self.sections = topic.sections.iter().map(|s| cx.new(|cx| TextViewState::markdown(s.body, cx))).collect();
+    }
+
+    /// Turns the page into the app's language, which another window may have
+    /// changed.
+    fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        self.topics = topics(lang);
+        self.set_type(cx);
+        if self.results.is_some() {
+            self.results = Some(search(&self.topics, &self.search.read(cx).value()));
+        }
     }
 
     fn chapter(&self) -> usize {
@@ -408,7 +426,7 @@ impl Guide {
                     .flex()
                     .items_baseline()
                     .gap(px(16.0))
-                    .child(div().flex_1().min_w_0().ui_list().child(heading))
+                    .child(div().flex_1().min_w_0().ui_body().child(heading))
                     .when(!hit.lead, |d| {
                         d.child(div().flex_none().ui_small().text_color(c.muted).child(topic.title))
                     }),
@@ -547,6 +565,7 @@ impl Guide {
 
 impl Render for Guide {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.set_lang(cx.lang(), cx);
         let remaining =
             motion::change("guide-section", self.results.is_none().then_some(self.active), motion::PANEL, window, cx);
         // Where a section is, a rising page would get wrong.
@@ -748,6 +767,23 @@ mod tests {
             .update(cx, |guide, _, _| {
                 assert!(!guide.body.is_waiting());
                 assert!(guide.body.scroll.offset().y < px(0.), "the page scrolled to the section");
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_open_page_turns_into_the_language_chosen_in_another_window(cx: &mut gpui_kit::TestAppContext) {
+        let window = open(cx);
+        window.update(cx, |guide, w, cx| guide.show(3, None, w, cx)).unwrap();
+        cx.update(|cx| {
+            cx.global_mut::<ruqoku_editor::EditorConfig>().update_settings(|s| s.language = Some(Lang::Ja))
+        });
+        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+        window
+            .update(cx, |guide, _, _| {
+                let ja = &topics(Lang::Ja)[3];
+                assert_eq!((guide.active, guide.topics[3].title), (3, ja.title));
+                assert_eq!(guide.sections.len(), ja.sections.len());
             })
             .unwrap();
     }

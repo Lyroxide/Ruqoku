@@ -6,7 +6,6 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{
     Disableable, Icon, IconName, Selectable, Sizable, VirtualListScrollHandle, v_virtual_list,
 };
@@ -26,6 +25,7 @@ use ruqoku_core::search::{
 };
 use ruqoku_editor::Translate;
 
+use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
@@ -112,9 +112,10 @@ pub(crate) fn history_input(
     let tip = cx.t(id);
     let project = project.clone();
     let target = input.clone();
-    let menu = widgets::button(id)
+    let menu = widgets::mini_icon(id)
         .debug_selector(move || id.into())
-        .ghost()
+        .with_size(px(16.0 / 0.75))
+        .text_color(chrome(cx).muted)
         .icon(IconName::ChevronDown)
         .accessibility_label(tip.clone())
         .dropdown_menu(move |mut menu, _, cx| {
@@ -287,6 +288,9 @@ pub struct SearchPanel {
     searched: Option<Arc<Request>>,
     pending: Option<Arc<Request>>,
     current: Option<(usize, usize)>,
+    /// The document that stayed in the pane when the current result, a memo,
+    /// was shown.
+    stayed: Option<ItemId>,
     keep: Option<(ItemId, usize)>,
     revision: u64,
     items: Vec<ItemId>,
@@ -364,6 +368,7 @@ impl SearchPanel {
             searched: None,
             pending: None,
             current: None,
+            stayed: None,
             keep: None,
             revision: 0,
             items: Vec::new(),
@@ -701,6 +706,7 @@ impl SearchPanel {
         let (Some(r), Some(request)) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
         self.current = Some((i, k));
+        self.stayed = None;
         remember(&self.project, &self.query, false, cx);
         cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: request.query.clone() });
         cx.notify();
@@ -730,13 +736,17 @@ impl SearchPanel {
     /// another field is visited at that match. It becomes the current
     /// result. `from` is the document the pane shows; when it is not a
     /// result (a folder opened in the Continuous view shows its children),
-    /// the steps go on from the current result.
+    /// or stayed there while a memo was shown, the steps go on from the
+    /// current result.
     pub fn next_item(&mut self, from: Option<&ItemId>, forward: bool, cx: &mut Context<Self>) -> Option<(ItemId, Hit)> {
         let n = self.results.len();
         if n == 0 {
             return None;
         }
-        let at = from.and_then(|id| self.results.iter().position(|r| r.id == *id)).or(self.current.map(|(i, _)| i));
+        let current = self.current.map(|(i, _)| i);
+        let stayed = self.stayed.take();
+        let from = from.filter(|id| current.is_none() || stayed.as_ref() != Some(*id));
+        let at = from.and_then(|id| self.results.iter().position(|r| r.id == *id)).or(current);
         let i = match (at, forward) {
             (Some(a), true) => (a + 1) % n,
             (Some(a), false) => (a + n - 1) % n,
@@ -750,6 +760,11 @@ impl SearchPanel {
         self.scroll.scroll_to_item(self.rows.hit(i, k), ScrollStrategy::Nearest);
         cx.notify();
         Some((self.results[i].id.clone(), self.results[i].hits[k].clone()))
+    }
+
+    /// A memo was shown without opening its page: `shown` is still in the pane.
+    pub(crate) fn stay_at(&mut self, shown: Option<ItemId>) {
+        self.stayed = shown;
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
@@ -1055,6 +1070,7 @@ impl SearchPanel {
                 // Level with the first field.
                 div().flex_none().h(scale::CONTROL).flex().items_center().child(
                     widgets::mini_icon("search-toggle-replace")
+                        .text_color(c.muted)
                         .toggled(replacing)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.replacing = !this.replacing;
@@ -1091,6 +1107,7 @@ impl SearchPanel {
             let tip = lang.t("search.save_as_collection");
             let (as_items, as_rules) = (lang.t("search.save_manual"), lang.t("search.save_rules"));
             let button = widgets::mini_icon("search-save-collection")
+                .text_color(c.muted)
                 .icon(AssetIcon::BookmarkPlus)
                 .accessibility_label(tip.clone())
                 .dropdown_menu(move |menu, _, _| {
@@ -1130,7 +1147,12 @@ impl SearchPanel {
         let mut out: Vec<AnyElement> = rules
             .map(|col| {
                 let id = col.id.clone();
-                let ink = col.color.as_deref().and_then(crate::theme::parse_hex).unwrap_or(c.muted);
+                let ink = match col.color.as_deref().and_then(crate::theme::parse_hex) {
+                    // Thin strokes need a lighter shade on dark surfaces.
+                    Some(color) if c.dark => c.label(widgets::blend_hsla(color, c.fg, 0.3)),
+                    Some(color) => c.label(color),
+                    None => c.muted,
+                };
                 div()
                     .id(SharedString::from(format!("search-rule-{id}")))
                     .debug_selector(|| format!("search-rule-{id}"))

@@ -54,6 +54,9 @@ impl Side {
 pub struct Labels {
     pub older: String,
     pub newer: String,
+    /// Whether the one was written after the other. Of two texts in conflict
+    /// neither is said to be the newer.
+    pub by_age: bool,
 }
 
 /// Two texts compared: one read-only text with what changed marked,
@@ -380,7 +383,7 @@ impl Version<'_> {
             .pt(px(12.0))
             .px(px(20.0))
             .child(div().truncate().ui_body().text_color(c.fg).child(self.name.clone()))
-            .child(div().truncate().ui_small().text_color(c.muted).child(self.detail.clone()));
+            .child(div().ui_small().line_height(px(20.0)).text_color(c.muted).child(self.detail.clone()));
         let page = div()
             .relative()
             .flex_1()
@@ -407,7 +410,7 @@ impl Version<'_> {
 impl DiffView {
     fn render_texts(&self, cx: &App) -> Div {
         let (lang, c) = (cx.lang(), chrome(cx));
-        let Labels { older, newer } = (self.labels)(lang);
+        let Labels { older, newer, by_age } = (self.labels)(lang);
         let [inline_text, older_text, newer_text] = &self.numbered;
         let body = div().flex_1().min_h_0().flex();
         if self.presentation == ComparePresentation::Inline {
@@ -425,14 +428,14 @@ impl DiffView {
             editor: &self.older,
             text: older_text,
             name: older,
-            detail: lang.t("compare.older_detail"),
+            detail: lang.t(if by_age { "compare.older_detail" } else { "compare.removed_detail" }),
         };
         let newer = Version {
             id: "compare-newer",
             editor: &self.newer,
             text: newer_text,
             name: newer,
-            detail: lang.t("compare.newer_detail"),
+            detail: lang.t(if by_age { "compare.newer_detail" } else { "compare.added_detail" }),
         };
         // The older version is where reading begins: at the right in
         // vertical writing, at the left in horizontal.

@@ -4,9 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::{AnyElement, App, Context, Font, IntoElement, SharedString, Window, WindowTextSystem};
+use gpui_kit::{AnyElement, App, Context, Font, IntoElement, Pixels, SharedString, Window, WindowTextSystem};
 
+use crate::popup::PopupMenu;
 use crate::scale;
 
 /// The room between two parts of a toolbar.
@@ -159,6 +159,15 @@ impl Ruler {
 
     /// A word in the size of the controls.
     pub(crate) fn word(&self, text: &str) -> f32 {
+        self.measure(text, scale::BODY)
+    }
+
+    /// A word in the size of what stands on the band.
+    pub(crate) fn small(&self, text: &str) -> f32 {
+        self.measure(text, scale::SMALL)
+    }
+
+    fn measure(&self, text: &str, size: Pixels) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
@@ -171,7 +180,7 @@ impl Ruler {
             strikethrough: None,
         };
         let text = SharedString::from(text.replace('\n', " "));
-        self.text.shape_line(text, scale::BODY, &[run], None).width.as_f32().ceil()
+        self.text.shape_line(text, size, &[run], None).width.as_f32().ceil()
     }
 
     /// A button of a word, with an icon before it or without.

@@ -4,7 +4,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
@@ -176,6 +176,18 @@ impl ShortcutEditor {
         self.page_search = q.map(str::to_string);
     }
 
+    /// Has the menu at `at` listed, for the page to go to: a search of this
+    /// list that leaves it out ends.
+    pub(crate) fn uncover(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_search = None;
+        if self.menus.get(at).is_none_or(|m| !self.rows_of(m, cx).is_empty()) {
+            return;
+        }
+        self.by_keys = None;
+        self.query.update(cx, |q, cx| q.set_value("", window, cx));
+        cx.notify();
+    }
+
     /// A stroke for each menu, for the page's band.
     pub(crate) fn strokes(&self, cx: &App) -> Vec<StrokeGroup> {
         let k = active(cx);
@@ -342,7 +354,6 @@ impl ShortcutEditor {
         } else {
             widgets::button(SharedString::from(format!("sc-{i}-add")))
                 .ghost()
-                .large()
                 .disabled(locked)
                 .on_click(cx.listener(move |this, _, window, cx| this.record(Recording::Add(row), window, cx)))
                 .icon_tip(IconName::Plus, lang.t("shortcuts.add"))
@@ -360,7 +371,7 @@ impl ShortcutEditor {
             .flex()
             .items_center()
             .gap_3()
-            .child(div().flex_1().min_w_0().ui_list().child(lang.t(row.command.label)))
+            .child(div().flex_1().min_w_0().ui_body().child(lang.t(row.command.label)))
             .child(div().w(px(132.0)).flex_none().ui_small().text_color(c.muted).child(lang.t(row.scope.label())))
             .child(div().w(scale::CONTROL).flex_none().when(changed && !locked, |d| {
                 d.child(
@@ -387,7 +398,6 @@ impl ShortcutEditor {
                 .child(
                     widgets::button("sc-clear-keys")
                         .ghost()
-                        .large()
                         .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx)))
                         .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys")),
                 )
@@ -400,7 +410,6 @@ impl ShortcutEditor {
             }
             None => widgets::button("sc-by-keys")
                 .outline()
-                .large()
                 .named(lang.t("shortcuts.by_keys"))
                 .on_click(cx.listener(|this, _, window, cx| this.record(Recording::Search, window, cx)))
                 .into_any_element(),
@@ -415,7 +424,6 @@ impl ShortcutEditor {
             .child(
                 widgets::button("sc-reset-all")
                     .ghost()
-                    .large()
                     .named(lang.t("shortcuts.reset_all"))
                     .disabled(nothing_to_reset)
                     .on_click(cx.listener(|this, _, window, cx| this.reset_all(window, cx))),
@@ -444,14 +452,12 @@ impl ShortcutEditor {
             .child(widgets::readout("sc-conflict", msg, true).flex_1().ui_body().text_color(c.warning))
             .child(
                 widgets::button("sc-reassign")
-                    .large()
                     .named(lang.t("shortcuts.reassign"))
                     .on_click(cx.listener(|this, _, _, cx| this.reassign(cx))),
             )
             .child(
                 widgets::button("sc-cancel")
                     .ghost()
-                    .large()
                     .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
@@ -469,7 +475,8 @@ impl Render for ShortcutEditor {
         let searching = self.page_search.is_some();
         let mut col = div().track_focus(&self.focus).flex().flex_col().gap(px(26.0));
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
-        if !problems.is_empty() && !searching {
+        // Under a search too it says why no shortcut can be changed.
+        if !problems.is_empty() && (!searching || locked_now) {
             let mut lines: Vec<AnyElement> = Vec::new();
             for (n, p) in problems.into_iter().enumerate() {
                 let problem = widgets::readout(format!("sc-problem-{n}"), p, false);

@@ -1,5 +1,4 @@
-use gpui_kit::{
-    Action, App, Global, Menu, MenuItem, OsAction, };
+use gpui_kit::{Action, App, Global, Menu, MenuItem, OsAction};
 
 use ruqoku_core::recent::{RecentList, RecentProject};
 use ruqoku_editor::actions as ed;
@@ -369,7 +368,7 @@ pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
             .role(Role::Image)
             .aria_label(cx.t("app.name"))
             .flex_none()
-            .child(crate::widgets::seal(27.0))
+            .child(crate::widgets::seal(27.0, &crate::theme::chrome(cx)))
             .into_any_element()
     }
     #[cfg(not(target_os = "macos"))]
@@ -380,10 +379,8 @@ pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
 #[cfg(not(target_os = "macos"))]
 mod popup {
     use gpui_kit::component::button::ButtonVariants;
-    use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
     use gpui_kit::{
-        AnyElement, App, Context, FocusHandle, InteractiveElement,
-        IntoElement, MouseButton, ParentElement, Styled, Window, div,
+        AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, div,
     };
 
     use ruqoku_core::recent::RecentList;
@@ -391,6 +388,7 @@ mod popup {
 
     use super::{Entry, TOP_MENUS};
     use crate::actions::OpenRecentProject;
+    use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
     use crate::widgets;
 
     pub(super) fn menu_button(cx: &App) -> AnyElement {
@@ -407,22 +405,15 @@ mod popup {
                     .ghost()
                     .w(crate::scale::CONTROL)
                     .px_0()
-                    .child(widgets::seal(27.0))
+                    .child(widgets::seal(27.0, &crate::theme::chrome(cx)))
                     .accessibility_label(tip.clone())
-                    .dropdown_menu(|mut menu, window, cx| {
-                        let context = window.focused(cx);
-                        if let Some(prev) = context.clone() {
-                            menu = menu.action_context(prev);
-                        }
+                    .dropdown_menu(|menu, window, cx| {
                         let lang = cx.lang();
-                        for top in TOP_MENUS {
-                            let items = top.items;
-                            let context = context.clone();
-                            menu = menu.submenu(lang.t(top.label_key), window, cx, move |sub, window, cx| {
-                                build_popup_entries(sub, items, context.clone(), window, cx)
-                            });
-                        }
-                        menu
+                        TOP_MENUS.iter().fold(menu.commands().acts_on_focus(), |menu, top| {
+                            menu.submenu(lang.t(top.label_key), window, cx, |sub, window, cx| {
+                                build_popup_entries(sub, top.items, window, cx)
+                            })
+                        })
                     }),
                 tip,
             ))
@@ -432,7 +423,6 @@ mod popup {
     fn build_popup_entries(
         mut menu: PopupMenu,
         entries: &'static [Entry],
-        context: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
@@ -441,28 +431,15 @@ mod popup {
             match entry {
                 Entry::Command { label_key, action, checked, .. } => {
                     let cmd_id = (action)().name();
-                    let action = *action;
-                    let context = context.clone();
-                    // Dispatch through `on_click` rather than `PopupMenuItem::action`:
-                    // GPUI Kit draws its own plain-text shortcut next to any item that
-                    // carries an action, which would duplicate `widgets::menu_item`'s
-                    // key caps.
-                    let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).on_click(move |_, window, cx| {
-                        if let Some(handle) = &context {
-                            handle.focus(window, cx);
-                        }
-                        window.dispatch_action(action(), cx);
-                    });
+                    let mut item = widgets::menu_item(lang.t(label_key), cmd_id, cx).action(action());
                     if let Some(f) = checked {
                         item = item.checked(f(cx));
                     }
                     menu = menu.item(item);
                 }
                 Entry::Submenu { label_key, items } => {
-                    let items = *items;
-                    let context = context.clone();
-                    menu = menu.submenu(lang.t(label_key), window, cx, move |sub, window, cx| {
-                        build_popup_entries(sub, items, context.clone(), window, cx)
+                    menu = menu.submenu(lang.t(label_key), window, cx, |sub, window, cx| {
+                        build_popup_entries(sub, items, window, cx)
                     });
                 }
                 Entry::Recent => {

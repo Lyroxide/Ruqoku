@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
@@ -29,7 +28,8 @@ use ruqoku_editor::keymap::context::CARDS;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
-use crate::notices::{NoticeAction, Notices};
+use crate::notices::{NoticeAction, NoticeKind, Notices};
+use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
@@ -192,6 +192,8 @@ pub struct CardsView {
     board_bounds: Rc<Cell<Bounds<Pixels>>>,
     lanes_board_bounds: Rc<Cell<Bounds<Pixels>>>,
     freeform_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The memos that lie over the window, which cards are kept clear of.
+    slips: Vec<Bounds<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -268,6 +270,7 @@ impl CardsView {
             board_bounds: Rc::new(Cell::new(Bounds::default())),
             lanes_board_bounds: Rc::new(Cell::new(Bounds::default())),
             freeform_bounds: Rc::new(Cell::new(Bounds::default())),
+            slips: Vec::new(),
             _subs: subs,
         };
         view.follow_binding(cx);
@@ -440,7 +443,7 @@ impl CardsView {
         }
     }
 
-    /// Returns `(card_count, total_chars, selected_count)` for the status bar.
+    /// Returns `(card_count, total_chars, selected_count)` for the band.
     pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         let total = self.project.update(cx, |m, cx| {
@@ -974,7 +977,9 @@ impl CardsView {
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "", place))) {
             Ok(id) => {
                 if let Some((existing, anchor)) = freeform_anchor {
-                    let spot = cards::freeform_next_free_spot(&existing, anchor, self.layout, BOARD_PAD, self.rtl);
+                    let slips = self.slips_on_board();
+                    let spot =
+                        cards::freeform_clear_spot(&existing, &slips, anchor, self.layout, BOARD_PAD, self.rtl);
                     self.move_freeform_cards(&[(id.clone(), spot)], cx);
                     self.refresh_cards(cx);
                     self.select_only(&id, cx);
@@ -1128,7 +1133,8 @@ impl CardsView {
                     None => self.clear_selection(cx),
                 }
                 self.notices.update(cx, |n, cx| {
-                    n.post_with(cx.t("tree.trashed"), Vec::new(), false, false, Some(NoticeAction::UndoTree), cx)
+                    let undo = Some(NoticeAction::UndoTree);
+                    n.post_with(cx.t("tree.trashed"), Vec::new(), NoticeKind::Done, false, undo, cx)
                 });
             }
             Err(e) => self.refused(e, cx),

@@ -18,8 +18,10 @@ use ruqoku_text::proof::{Proof, ProofError, Typesetter};
 
 /// The room the bar needs to hold the settings of the pages beside the rest.
 const ONE_BAR: f32 = 1210.0;
-/// How tall the bar at the foot is.
+/// How tall the bar at the foot is, and how much taller while a collection is
+/// chosen in it.
 const FOOT: f32 = 49.0;
+const COLLECTION: f32 = 38.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -460,7 +462,8 @@ impl ExportDialog {
                                     .icon_tip(IconName::Plus, lang.t("book.zoom_in")),
                             ),
                     );
-                paper_view(proof.clone(), p, above + FOOT, &c, window)
+                let foot = if self.choice.scope.collection_id().is_some() { FOOT + COLLECTION } else { FOOT };
+                paper_view(proof.clone(), p, above + foot, &c, window)
             }
             Some(Ok(Output::Epub(_, book) | Output::Docx { book, .. })) => {
                 let subtitle = if p.format == Format::Epub { "book.epub" } else { "book.docx" };

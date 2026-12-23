@@ -238,7 +238,6 @@ impl SettingsPage {
                     .child(
                         widgets::button("ebackdrop-choose")
                             .debug_selector(|| "ebackdrop-choose".into())
-                            .large()
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| this.choose_editor_image(window, cx)))
                             .icon_tip(IconName::FolderOpen, lang.t("focus.choose_image")),

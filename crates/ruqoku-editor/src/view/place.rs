@@ -446,7 +446,9 @@ impl EditorView {
             .debug_selector(|| "back-to-caret".into())
             .role(Role::Button)
             .aria_label(cx.t("editor.back_to_caret_tip"))
-            .occlude()
+            // The wheel goes on over it: it comes up under a pointer that
+            // is scrolling.
+            .block_mouse_except_scroll()
             .cursor_pointer()
             .flex()
             .items_center()

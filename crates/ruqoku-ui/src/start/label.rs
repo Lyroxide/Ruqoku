@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
     Styled, WeakEntity, Window, canvas, div, fill, point, px, size,
@@ -21,6 +20,7 @@ use ruqoku_editor::Translate;
 use super::cover;
 use super::room::Room;
 use super::{StartEvent, StartScreen};
+use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::scale::TypeScale;
 use crate::theme::{self, Jacket, chrome};
 use crate::widgets;

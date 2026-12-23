@@ -219,6 +219,7 @@ impl Render for Zoom {
                 let room = self.room.get().size;
                 let shade = c.dark.then(|| div().absolute().inset_0().bg(black().opacity(0.14)));
                 let picture = img(image.clone())
+                    .grayscale(c.eink)
                     .debug_selector(|| "memo-zoom-picture".into())
                     .absolute()
                     .inset_0()

@@ -459,11 +459,12 @@ impl PaneWindow {
                 FinderEvent::Search(words) => {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.clone())));
                 }
-                FinderEvent::Run(id) => {
-                    if let Ok(action) = cx.build_action(id, None) {
-                        window.dispatch_action(action, cx);
-                    }
-                }
+                // The list has every command, and some need the main window.
+                FinderEvent::Run(id) => match cx.build_action(id, None) {
+                    Ok(action) if window.is_action_available(&*action, cx) => window.dispatch_action(action, cx),
+                    _ => main_only(&(), window, cx),
+                },
+                FinderEvent::Layout(_) => main_only(&(), window, cx),
                 _ => {}
             }
             cx.notify();
@@ -544,6 +545,7 @@ impl Render for PaneWindow {
                 last: Vec::new(),
                 ink: 1.0,
                 item_menu: None,
+                landing: false,
             };
             let parts = self.pane.update(cx, |p, cx| p.bar(around, window, cx));
             crate::toolbar::bar(false, parts, window, cx)

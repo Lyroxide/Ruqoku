@@ -101,7 +101,7 @@ impl SettingsPage {
             .flex()
             .items_center()
             .gap_4()
-            .child(img(crate::app::SEAL).flex_none().w(px(SEAL_H / 2.0)).h(px(SEAL_H)))
+            .child(img(crate::app::SEAL).grayscale(c.eink).flex_none().w(px(SEAL_H / 2.0)).h(px(SEAL_H)))
             .child(
                 div()
                     .flex_1()
@@ -151,7 +151,6 @@ impl SettingsPage {
                 Some(
                     widgets::button("about-download")
                         .debug_selector(|| "about-download".into())
-                        .large()
                         .primary()
                         .icon(gpui_kit::assets::IconName::Download)
                         .named(lang.t("about.download"))
@@ -211,7 +210,7 @@ impl SettingsPage {
                     "about-licence",
                     lang.t("about.licence"),
                     Some(Self::hint(c, lang.t("about.licence_hint"))),
-                    div().ui_list().text_color(c.muted).child(env!("CARGO_PKG_LICENSE")),
+                    div().ui_body().text_color(c.muted).child(env!("CARGO_PKG_LICENSE")),
                     None,
                 ),
             },
@@ -221,7 +220,7 @@ impl SettingsPage {
                     "about-fonts",
                     lang.t("about.fonts"),
                     Some(Self::hint(c, fonts.join(&lang.t("common.list_sep")))),
-                    div().ui_list().text_color(c.muted).child(lang.t("about.fonts_licence")),
+                    div().ui_body().text_color(c.muted).child(lang.t("about.fonts_licence")),
                     None,
                 ),
             },
@@ -255,8 +254,8 @@ impl SettingsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().ui_list().child(m.name))
-                            .child(div().ui_body().text_color(c.muted).child(lang.t(m.role))),
+                            .child(div().ui_body().child(m.name))
+                            .child(div().ui_small().text_color(c.muted).child(lang.t(m.role))),
                     );
                 let mut terms = terms_of(&["settings.team", m.role]);
                 terms.push(m.name.to_string());

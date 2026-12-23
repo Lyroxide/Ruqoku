@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
@@ -134,7 +136,7 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.button_foreground = ink;
     k.ring = accent;
     k.caret = hsla(c.accent);
-    k.selection = hsla(c.pick);
+    k.selection = selection_ground(c);
     k.link = accent;
     k.link_hover = accent;
     k.link_active = accent;
@@ -143,10 +145,6 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.warning = read(c.warning);
     k.tab_bar = page;
     k.tab_bar_segmented = hsla(c.track);
-    // A switch that's off is a plain recess, so it reads apart from one that's
-    // on, which fills with the dye.
-    k.switch = if c.eink { hsla(c.thumb) } else { hsla(c.ink.film(if c.dark { 0.24 } else { 0.22 })) };
-    k.switch_thumb = if c.dark && !c.eink { hsla(c.page) } else { hsla(ruqoku_core::theme::Color::WHITE) };
     k.tab = page;
     k.tab_active = page;
     k.tab_foreground = ink2;
@@ -164,6 +162,13 @@ fn dye(t: &mut Theme, c: &Colors) {
         (_, true) => gpui_kit::black().opacity(0.62),
         (_, false) => hsla(c.ink.film(0.34)),
     };
+}
+
+/// What selected text lies on in the kit's fields and texts, which don't change
+/// its colour. The editor turns it round on e-paper, and that would be ink on
+/// ink here.
+fn selection_ground(c: &Colors) -> Hsla {
+    hsla(if c.eink { c.thumb } else { c.pick })
 }
 
 /// `top` painted over `under`, as one colour: opaque where `under` is.
@@ -257,9 +262,8 @@ pub struct Chrome {
     pub hover: Hsla,
     pub selected: Hsla,
     pub selected_hover: Hsla,
-    /// What a selection of text lies on, and the writing on it.
+    /// What a selection of text lies on, in the colour it had.
     pub text_selection: Hsla,
-    pub text_selection_ink: Hsla,
     /// What a search found: the match it stands at, and the others.
     pub found: FindColors,
     pub found_other: FindColors,
@@ -280,6 +284,9 @@ pub struct Chrome {
     pub warning: Hsla,
     /// The line beside a name.
     pub name: Hsla,
+    /// Ruqoku's seal, and the character cut in it.
+    pub seal: Hsla,
+    pub seal_ink: Hsla,
 
     /// A paper slip, its top edge and its rules.
     pub memo: Hsla,
@@ -334,8 +341,7 @@ impl Chrome {
             hover,
             selected: hsla(c.selected),
             selected_hover: hsla(c.selected_hover),
-            text_selection: hsla(c.pick),
-            text_selection_ink: hsla(c.pick_ink),
+            text_selection: selection_ground(c),
             found: find_colors(c, true),
             found_other: find_colors(c, false),
             primary: hsla(c.primary),
@@ -348,6 +354,8 @@ impl Chrome {
             danger: read(c.danger),
             warning: read(c.warning),
             name: hsla(c.name),
+            seal: hsla(c.seal),
+            seal_ink: hsla(c.seal_ink),
             memo: hsla(c.memo),
             memo_top: hsla(c.memo_top),
             memo_line: hsla(c.memo_line),
@@ -385,6 +393,16 @@ impl Chrome {
         c
     }
 
+    /// A colour the writer gave a label, a keyword or a status, as this theme
+    /// can show it: e-paper has the grey that is as light.
+    pub fn label(&self, color: Hsla) -> Hsla {
+        if !self.eink {
+            return color;
+        }
+        let c = color.to_rgb();
+        hsla(ruqoku_core::theme::Color { r: c.r, g: c.g, b: c.b, a: c.a }.grey())
+    }
+
     /// Reverse the ink for the current match. Both fills are opaque so
     /// links and inline code read as clearly as the surrounding prose.
     pub fn reading_highlight(&self, range: std::ops::Range<usize>, current: bool) -> gpui_kit::base::RangeHighlight {
@@ -411,7 +429,20 @@ impl Chrome {
 }
 
 pub fn chrome(cx: &App) -> Chrome {
-    Chrome::new(cx.global::<EditorConfig>().colors())
+    thread_local! {
+        /// The last ones made. Every control asks for them each time it is
+        /// drawn, and finding the shades that can be read takes a while.
+        static LAST: RefCell<Option<(Colors, Chrome)>> = const { RefCell::new(None) };
+    }
+    let colors = cx.global::<EditorConfig>().colors();
+    LAST.with_borrow_mut(|last| {
+        let kept = last.as_ref().filter(|(of, _)| of == colors).map(|(_, chrome)| chrome.clone());
+        kept.unwrap_or_else(|| {
+            let chrome = Chrome::new(colors);
+            *last = Some((*colors, chrome.clone()));
+            chrome
+        })
+    })
 }
 
 /// The colours of the start screen, which are on nothing else: see
@@ -471,4 +502,35 @@ pub fn rgb_of(c: Hsla) -> u32 {
 
 pub fn to_hex(c: Hsla) -> String {
     format!("#{:06X}", rgb_of(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruqoku_core::theme::{BuiltIn, Theme as Worn};
+
+    fn of(theme: BuiltIn, dark: bool, black: bool) -> Chrome {
+        Chrome::new(&Colors::new(&Worn::BuiltIn(theme), dark, black, None))
+    }
+
+    #[test]
+    fn selected_text_can_be_read_in_the_fields_of_every_theme() {
+        for theme in BuiltIn::ALL {
+            for (dark, black) in [(false, false), (true, false), (true, true)] {
+                let c = of(theme, dark, black);
+                let got = contrast(c.fg, c.text_selection);
+                assert!(got >= 4.5, "{theme:?} dark={dark} black={black}: {got:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_labels_colour_is_a_grey_on_e_paper_and_its_own_elsewhere() {
+        let red: Hsla = rgb(0xC8372D).into();
+        assert_eq!(of(BuiltIn::Wara, false, false).label(red), red);
+        let eink = of(BuiltIn::Eink, false, false);
+        let grey = rgb_of(eink.label(red));
+        assert!(grey >> 16 == grey & 0xFF && (grey >> 8) & 0xFF == grey & 0xFF, "{grey:06X}");
+        assert_eq!(rgb_of(eink.label(eink.label(red))), grey, "and stays the same grey");
+    }
 }

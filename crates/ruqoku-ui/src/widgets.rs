@@ -1,7 +1,6 @@
 use gpui_kit::assets::{IconName as Glyph, IconNamed};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
@@ -23,6 +22,7 @@ pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
+use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 
@@ -54,9 +54,11 @@ impl Named for Button {
     }
 }
 
-/// A field of one line, as tall as the buttons beside it.
+/// A field of one line, as tall as the buttons beside it. Give it another
+/// height with `Styled::h(field, height)`: `field.h(height)` is the field's
+/// own, which is for several lines and does nothing here.
 pub fn input(state: &Entity<InputState>) -> Input {
-    Input::new(state).small().h(scale::CONTROL).px(px(9.0)).ui_body()
+    Styled::h(Input::new(state).small().px(px(9.0)).ui_body(), scale::CONTROL)
 }
 
 /// An icon button's own box: a square as tall as it is, unless it has a width
@@ -91,7 +93,9 @@ where
 }
 
 fn style_tooltip(tip: Tooltip, cx: &App) -> Tooltip {
-    tip.font(crate::app::interface_font(cx)).py(px(3.0)).line_height(px(20.0))
+    let c = crate::theme::chrome(cx);
+    let tip = tip.font(crate::app::interface_font(cx)).py(px(3.0)).line_height(px(20.0));
+    if c.eink { tip.border(px(1.5)).border_color(c.fg).shadow(Vec::new()) } else { tip }
 }
 
 /// Wraps any trigger element in a styled tooltip drawn by [`tooltip_element`].
@@ -168,13 +172,6 @@ impl IconButton for Button {
     }
 }
 
-/// The height of a band that ends in a hairline: the title bar and the
-/// headers along the top of the sidebars and the inspector. Odd, so the
-/// space inside the hairline is even and the band's middle falls on a whole
-/// pixel. On a half pixel, icons snap up and a line's baseline snaps down,
-/// and text sits a pixel under the icons beside it.
-pub const BAND: f32 = 37.0;
-
 /// The height of the bar along the window's top, which has no hairline: the
 /// page goes on under it.
 pub const TOOLBAR: f32 = 46.0;
@@ -182,14 +179,11 @@ pub const TOOLBAR: f32 = 46.0;
 /// The height of a side panel's heading above its ink line.
 pub const PANEL_HEAD: f32 = 50.0;
 
-/// The height of the status bar above its hairline, odd as [`BAND`] is.
-pub const FOOTER_BAND: f32 = 27.0;
-
-/// How far each level of a hierarchy steps in, in the tree and the outline
-/// alike, so an item sits as deep in one as in the other.
+/// How far each level of the side panel's folders steps in.
 pub const INDENT: f32 = 16.0;
 
-/// The common row height for the tree, collections, search results and palette.
+/// The height of a row in the side panel, collections, search results and
+/// the palette.
 pub const LIST_ROW: f32 = 34.0;
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
@@ -323,11 +317,11 @@ pub(crate) fn item_label_color(p: &Project, item: &Item) -> Option<Hsla> {
     crate::theme::parse_hex(&label.color)
 }
 
-/// The same label ink in the tree and the pane header. Thin strokes need
+/// The same label ink wherever an item's icon is drawn. Thin strokes need
 /// a lighter shade on dark surfaces; a whole row's tint does not.
 pub(crate) fn item_icon_color(p: &Project, item: &Item, c: &Chrome) -> Option<Hsla> {
     let color = item_label_color(p, item)?;
-    Some(if c.dark { blend_hsla(color, c.fg, 0.3) } else { color })
+    Some(c.label(if c.dark { blend_hsla(color, c.fg, 0.3) } else { color }))
 }
 
 /// The first live keyboard shortcut bound to `cmd_id`, if any.
@@ -447,24 +441,9 @@ pub fn act<V: 'static>(
 }
 
 /// A popup menu item showing `label` and, when bound, the live shortcut for
-/// `cmd_id` as key caps at its end. The label is accessible
-/// text, which names the item for assistive technology.
+/// `cmd_id` as key caps at its end.
 pub fn menu_item(label: String, cmd_id: &str, cx: &App) -> PopupMenuItem {
-    let Some(keys) = shortcut(cx, cmd_id) else {
-        return PopupMenuItem::new(label);
-    };
-    let platform = key_platform(cx);
-    PopupMenuItem::element(move |_, cx| {
-        let c = crate::theme::chrome(cx);
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(gpui_kit::Text::new("label".into(), label.clone().into()))
-            .child(key_caps(&keys, platform, &c))
-    })
+    PopupMenuItem::new(label).keys(shortcut(cx, cmd_id), key_platform(cx))
 }
 
 /// A tooltip naming a command, with its live shortcut drawn as key caps.
@@ -682,7 +661,7 @@ pub const DIALOG_WIDE: f32 = 900.0;
 pub fn lifted<E: Styled>(e: E, c: &Chrome) -> E {
     let e = e.bg(c.raised).text_color(c.fg).rounded(px(CONTROL_RADIUS));
     if c.eink {
-        return e.border(px(1.5)).border_color(c.fg);
+        return e.border(px(1.5)).border_color(c.fg).shadow(Vec::new());
     }
     let shade = gpui_kit::black().opacity(if c.dark { 0.48 } else { 0.2 });
     let shadow = gpui_kit::BoxShadow::new(px(0.0), px(6.0), shade).blur_radius(px(22.0));
@@ -1033,21 +1012,7 @@ pub fn choice_menu(
     for (id, name, color) in options {
         let (pick, value) = (pick.clone(), Some(id.clone()));
         let is_checked = checked == MenuCheck::Selected(Some(id.as_str()));
-        let item = match *color {
-            Some(dot) => {
-                let label = name.clone();
-                PopupMenuItem::element(move |_, _| {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
-                        .child(gpui_kit::Text::new("label".into(), label.clone().into()))
-                })
-            }
-            None => PopupMenuItem::new(name.clone()),
-        };
+        let item = PopupMenuItem::new(name.clone()).dot(*color);
         menu = menu.item(item.checked(is_checked).on_click(move |_, _, cx| pick(value.clone(), cx)));
     }
     menu
@@ -1240,29 +1205,6 @@ pub fn placeholder<V: 'static, I: Placeholder>(
     })
 }
 
-/// The colour the status at `rank` of `count` is named in. The first, not
-/// yet started, is muted. Those between are the work in hand, darkening from
-/// a grey toward the text's ink in their order; each is told from the others
-/// by its figure (see [`status_mark`]), so none needs the accent, which
-/// marks what is chosen and would make a stage of the work look like an
-/// alert. The last, done, takes the success colour.
-pub fn status_tone(c: &Chrome, rank: usize, count: usize) -> Hsla {
-    let last = count.saturating_sub(1);
-    if rank == 0 && last > 0 {
-        return c.muted;
-    }
-    if rank >= last {
-        return c.success;
-    }
-    blend_hsla(c.muted, c.fg, 0.45 + 0.4 * status_step(rank, last))
-}
-
-/// How far along the statuses between the first and the last `rank` is, 0 to 1.
-fn status_step(rank: usize, last: usize) -> f32 {
-    let between = last - 1;
-    if between > 1 { (rank - 1) as f32 / (between - 1) as f32 } else { 1.0 }
-}
-
 /// The status at `rank` of `count` by name, led by its [`status_mark`]
 /// `glyph` square, as a label is by its dot: no box around it, so a run of
 /// them reads as a column of words and not as a row of buttons. The name of
@@ -1280,58 +1222,45 @@ pub fn status_pill(c: &Chrome, name: impl Into<SharedString>, rank: usize, count
         .child(name.into())
 }
 
-/// How far along a status is, drawn: a dashed ring before it starts, a ring
-/// whose pie fills by the stage's share of the way while it is in hand, and a
-/// disc with a check when done, each in its [`status_tone`]. Every stage has
-/// its own figure, so the stage reads without the colour.
-pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl IntoElement {
-    let tone = status_tone(c, rank, count);
+/// How far along a status is, drawn in a thin line of the muted ink: a dashed
+/// ring before it starts, a ring whose pie fills by the stage's share of the
+/// way while it is in hand, and a ring with a tick when done.
+pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl IntoElement + use<> {
+    let ink = c.muted;
     let last = count.saturating_sub(1).max(1);
     let share = rank.min(last) as f32 / last as f32;
-    let knock = if c.dark || c.eink { c.bg } else { gpui_kit::white() };
     gpui_kit::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             use gpui_kit::{PathBuilder, point};
             let s = bounds.size.width.min(bounds.size.height).as_f32();
             let (cx, cy) = (bounds.center().x.as_f32(), bounds.center().y.as_f32());
-            let w = (s * 0.11).max(1.0);
+            let w = (s / 16.0).max(1.0);
             let r = s / 2.0 - w / 2.0;
             let at = |x: f32, y: f32| point(px(x), px(y));
-            let circle = |pb: &mut PathBuilder, r: f32| {
-                pb.move_to(at(cx + r, cy));
-                pb.arc_to(at(r, r), px(0.0), false, true, at(cx - r, cy));
-                pb.arc_to(at(r, r), px(0.0), false, true, at(cx + r, cy));
-                pb.close();
-            };
-            if share >= 1.0 {
-                let mut disc = PathBuilder::fill();
-                circle(&mut disc, s / 2.0);
-                if let Ok(path) = disc.build() {
-                    window.paint_path(path, tone);
-                }
-                let mut check = PathBuilder::stroke(px(w * 1.2));
-                let (x0, y0) = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
-                check.move_to(at(x0 + s * 0.29, y0 + s * 0.52));
-                check.line_to(at(x0 + s * 0.44, y0 + s * 0.66));
-                check.line_to(at(x0 + s * 0.72, y0 + s * 0.36));
-                if let Ok(path) = check.build() {
-                    window.paint_path(path, knock);
-                }
-                return;
-            }
             let mut ring = PathBuilder::stroke(px(w));
             if share <= 0.0 {
                 let round = std::f32::consts::TAU * r;
                 ring = ring.dash_array(&[px(round / 16.0), px(round / 16.0)]);
             }
-            circle(&mut ring, r);
+            ring.move_to(at(cx + r, cy));
+            ring.arc_to(at(r, r), px(0.0), false, true, at(cx - r, cy));
+            ring.arc_to(at(r, r), px(0.0), false, true, at(cx + r, cy));
+            ring.close();
             if let Ok(path) = ring.build() {
-                window.paint_path(path, tone);
+                window.paint_path(path, ink);
             }
-            if share > 0.0 {
-                // From twelve o'clock, clockwise, inside the ring with a gap.
-                let ri = r - w * 1.6;
+            if share >= 1.0 {
+                let mut tick = PathBuilder::stroke(px(w * 1.2));
+                tick.move_to(at(cx - s * 0.2, cy + s * 0.02));
+                tick.line_to(at(cx - s * 0.05, cy + s * 0.16));
+                tick.line_to(at(cx + s * 0.21, cy - s * 0.14));
+                if let Ok(path) = tick.build() {
+                    window.paint_path(path, ink);
+                }
+            } else if share > 0.0 {
+                // From twelve o'clock, clockwise, well inside the ring.
+                let ri = r * 0.62;
                 let a = share * std::f32::consts::TAU;
                 let mut pie = PathBuilder::fill();
                 pie.move_to(at(cx, cy));
@@ -1339,7 +1268,7 @@ pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl 
                 pie.arc_to(at(ri, ri), px(0.0), share > 0.5, true, at(cx + ri * a.sin(), cy - ri * a.cos()));
                 pie.close();
                 if let Ok(path) = pie.build() {
-                    window.paint_path(path, tone);
+                    window.paint_path(path, ink);
                 }
             }
         },
@@ -1361,22 +1290,12 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-/// How far an icon button's glyph sits in from its box's edge.
-pub const ICON_INSET: f32 = 4.0;
-
 /// The space between adjacent icon buttons in an [`icon_run`].
 pub const ICON_GAP: f32 = 4.0;
 
 /// A row for a run of icon buttons, [`ICON_GAP`] apart.
 pub fn icon_run() -> Div {
     div().flex_none().flex().items_center().gap(px(ICON_GAP))
-}
-
-/// A run of icon buttons at the end of a sidebar's row, drawn out by the
-/// inset each keeps around its glyph, so the last glyph ends on the edge
-/// the rows' counts end on rather than short of it.
-pub fn trailing_icons(group: Div) -> Div {
-    group.mr(px(-ICON_INSET))
 }
 
 /// The short upright hairline that parts neighbouring groups of controls in
@@ -1391,18 +1310,18 @@ pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {
     div().size(size).flex_none().rounded(size * 0.25).bg(color)
 }
 
-/// The colour of a target's figure: warning over its upper limit, success
-/// once met, and muted until then.
+/// The colour of a target's figure: warning over its upper limit, the
+/// theme's own colour once met, and muted until then.
 pub fn target_tone(status: TargetStatus, c: &Chrome) -> Hsla {
     match status {
         TargetStatus::Over { .. } => c.warning,
-        TargetStatus::Met { .. } => c.success,
+        TargetStatus::Met { .. } => c.accent_text,
         TargetStatus::Progress { .. } => c.muted,
     }
 }
 
 /// Reusable target progress bar: moves from neutral to accent as it fills,
-/// turns success at 100%, and warning when over an optional upper limit.
+/// is full once the target is met, and warns over an optional upper limit.
 pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chrome) -> Div {
     let (fill_ratio, fill_color) = match status {
         TargetStatus::Progress { ratio, .. } => {
@@ -1412,7 +1331,7 @@ pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chr
             // a board of fresh drafts isn't a row of coloured bars.
             (r, blend_hsla(c.muted, c.accent, r * r))
         }
-        TargetStatus::Met { .. } => (1.0, c.success),
+        TargetStatus::Met { .. } => (1.0, c.accent),
         TargetStatus::Over { .. } => (1.0, c.warning),
     };
     // A shade stronger on the dark browns, where the same share sinks in.
@@ -1496,22 +1415,120 @@ pub fn format_signed_chars(lang: i18n::Lang, n: i64) -> String {
     }
 }
 
-/// Ruqoku's seal: 刻 in paper white on vermilion, `size` px square.
-pub fn seal(size: f32) -> Div {
-    div()
-        .size(px(size))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px((size * 0.22).round()))
-        .bg(gpui_kit::rgb(0xA9473C))
-        .child(
-            gpui_kit::svg()
-                .path(crate::app::SEAL_MARK)
-                .size(px((size * 0.78).round()))
-                .text_color(gpui_kit::rgb(0xFBF7F0)),
-        )
+/// Ruqoku's seal, 刻 cut in vermilion, in a place `size` px square with the
+/// margin a pressed seal has.
+pub fn seal(size: f32, c: &Chrome) -> Div {
+    let side = (size * 0.9375).round();
+    let mark = side - 2.0 * (side * 0.094).round();
+    div().size(px(size)).flex_none().flex().items_center().justify_center().child(
+        div()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(side * 0.142))
+            .bg(c.seal)
+            .child(gpui_kit::svg().path(crate::app::SEAL_MARK).size(px(mark)).text_color(c.seal_ink)),
+    )
+}
+
+type Switched = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// See [`switch`].
+#[derive(IntoElement)]
+pub struct Switch {
+    id: ElementId,
+    name: SharedString,
+    on: bool,
+    disabled: bool,
+    switched: Option<Switched>,
+}
+
+/// A pill with a knob, which fills when it is on. It has no words of its own,
+/// so `name` is what assistive technology reads. Who draws it keeps the value.
+pub fn switch(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Switch {
+    Switch { id: id.into(), name: name.into(), on, disabled: false, switched: None }
+}
+
+impl Switch {
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Takes the value asked for, by a click, Space or Enter.
+    pub fn on_click(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.switched = Some(std::rc::Rc::new(f));
+        self
+    }
+}
+
+/// The ground of a [`switch`] and its knob.
+pub fn switch_inks(on: bool, c: &Chrome) -> (Hsla, Hsla) {
+    match (on, c.dark) {
+        (true, true) => (c.primary, c.on_primary),
+        (true, false) => (c.primary, gpui_kit::white()),
+        // The recess of a choice is all but the colour of a dark page.
+        (false, true) => (c.fg.opacity(0.22), gpui_kit::white()),
+        (false, false) => (c.track, gpui_kit::white()),
+    }
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::component::ActiveTheme;
+        let c = crate::theme::chrome(cx);
+        let (ground, knob) = switch_inks(self.on, &c);
+        let travel = cx.theme().motion_tokens().spring_move;
+        let along = if self.on { px(18.0) } else { px(2.0) };
+        let left = gpui_kit::base::spring((self.id.clone(), "knob"), along, travel, window, cx);
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        // On e-paper an empty pill is an outline.
+        let edge = if c.eink && !self.on { 1.0 } else { 0.0 };
+        let shade = gpui_kit::black().opacity(0.25);
+        let under = gpui_kit::BoxShadow::new(px(0.0), px(1.0), shade).blur_radius(px(2.0));
+        gpui_kit::base::Switch::new(self.id)
+            .accessibility_label(self.name)
+            .checked(self.on)
+            .disabled(self.disabled)
+            .when_some(self.switched, |s, f| s.on_change(move |on, _, window, cx| f(&on, window, cx)))
+            .track_focus(&focus)
+            .relative()
+            .flex_none()
+            .w(px(38.0))
+            .h(px(22.0))
+            .rounded(px(11.0))
+            .bg(ground)
+            .border(px(edge))
+            .border_color(c.fg)
+            .when(self.disabled, |s| s.opacity(0.5))
+            .when(!self.disabled, |s| s.cursor_pointer())
+            .child(
+                div()
+                    .absolute()
+                    .left(left - px(edge))
+                    .top(px(2.0 - edge))
+                    .size(px(18.0))
+                    .rounded_full()
+                    .bg(knob)
+                    .border(px(edge))
+                    .border_color(c.fg)
+                    .when(!c.eink, |d| d.shadow(vec![under])),
+            )
+            // The ring stands off the pill, since a pill that is on may have
+            // its colour.
+            .when(focused, |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .inset(px(-4.0 - edge))
+                        .rounded(px(15.0))
+                        .border_2()
+                        .border_color(c.accent_text),
+                )
+            })
+    }
 }
 
 /// The corner of a [`segment_track`], and of a control set beside one.
@@ -1552,7 +1569,9 @@ impl<E: Styled + InteractiveElement> HoverPill for E {
 
 /// The recess a segmented control's segments sit in.
 pub fn segment_track(c: &Chrome) -> Div {
-    div().flex().items_center().gap(px(1.0)).p(px(2.0)).rounded(px(CONTROL_RADIUS)).bg(c.track)
+    let track = div().flex().items_center().gap(px(1.0)).rounded(px(CONTROL_RADIUS));
+    // Flat greys are few on e-paper, so a line stands for the recess.
+    if c.eink { track.p(px(1.0)).border_1().border_color(c.border) } else { track.p(px(2.0)).bg(c.track) }
 }
 
 pub fn count_badge(n: usize, c: &Chrome) -> Div {
@@ -1564,7 +1583,7 @@ pub fn count_badge(n: usize, c: &Chrome) -> Div {
         .px_1p5()
         .rounded(px(4.))
         .ui_count()
-        .bg(c.fg.opacity(0.075))
+        .map(|d| if c.eink { d.border_1().border_color(c.border) } else { d.bg(c.track) })
         .text_color(c.muted)
         .child(ruqoku_core::i18n::format_int(n))
 }
@@ -1686,7 +1705,7 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
         .gap_2()
         .min_w_0()
         .text_color(c.fg)
-        .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(color)))
+        .when_some(dot, |d, color| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(c.label(color))))
         .child(div().min_w_0().truncate().ui_body().child(text.clone()));
     let t = gpui_kit::component::ActiveTheme::theme(cx);
     button(id)
@@ -1713,8 +1732,7 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
 ) -> gpui_kit::AnyElement {
     let text = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
     let weak = cx.entity().downgrade();
-    let field = field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |menu, _, _| {
-        let mut menu = menu.check_side(gpui_kit::component::Side::Right);
+    let field = field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |mut menu, _, _| {
         for (v, label) in &options {
             let (w, on, v) = (weak.clone(), on.clone(), *v);
             menu = menu.item(PopupMenuItem::new(label.clone()).checked(v == current).on_click(move |_, window, cx| {

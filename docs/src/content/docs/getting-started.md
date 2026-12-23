@@ -183,7 +183,7 @@ Your other books are on the back, newest first, with the date you last opened ea
 
 Right-click a book to show its folder in your file manager or to choose **Remove from list**. Removing it leaves your files untouched. If a project folder was moved, click its book and choose **Find the folder…** to show Ruqoku where it is now. Paths that point to the same folder share one entry, even if you open it through a symbolic link.
 
-To open any other project, click **Open project** or press **Ctrl+O**, then select the project folder or the `project.toml` file inside it. **File > Open recent** and the menu of the title on the spine list your recent projects too. See [The project folder](../project-files/) for what lives inside a project.
+To open any other project, click **Open project** or press **Ctrl+O**, then select the project folder or the `project.toml` file inside it. **File > Open recent** and the menu of the title on the spine list your recent projects too. A project you open for the first time starts with the first document of its Manuscript on the page. See [The project folder](../project-files/) for what lives inside a project.
 
 ### The number of a book
 

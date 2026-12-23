@@ -247,3 +247,52 @@ fn a_pages_title_and_address_share_a_line_where_there_is_room(cx: &mut TestAppCo
     assert!(title.bottom() <= address.top(), "the address is under the title in a narrow pane: {title:?} {address:?}");
     win.close(cx);
 }
+
+#[gpui::test]
+fn a_long_address_takes_no_room_from_the_title(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
+    let web = fake_web(cx);
+    let long = format!("{PAGE}?from={}", "a".repeat(400));
+    web.serve(&long, "text/html; charset=utf-8", story_page(""));
+    let mut title = |url: &str| {
+        let id = win.add_page(cx, url);
+        win.open_item(cx, &id);
+        win.settle(cx);
+        win.bounds_of(cx, "web-title").size.width
+    };
+    assert_eq!(title(PAGE), title(&long));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_bar_that_goes_gives_the_keyboard_to_the_text(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬", "犬と鳥");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let toggle = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
+        win.settle(cx);
+    };
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "犬");
+    win.settle(cx);
+    win.press(cx, "enter enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "find-bar"), "the search beside the text says it already");
+    toggle(cx);
+    assert!(win.shown(cx, "find-bar"));
+    let query = win.pane(cx, 0).read_with(cx, |p, _| p.find_input().cloned()).expect("the bar's field");
+    win.with(cx, |w, cx| query.update(cx, |q, cx| q.focus(w, cx)));
+    win.settle(cx);
+    assert!(!win.editor_focused(cx, 0));
+    toggle(cx);
+    assert!(!win.shown(cx, "find-bar") && win.editor_focused(cx, 0));
+    win.press(cx, "f11");
+    win.settle(cx);
+    assert!(win.shown(cx, "find-bar"), "focus mode has no search beside the text");
+    win.close(cx);
+}

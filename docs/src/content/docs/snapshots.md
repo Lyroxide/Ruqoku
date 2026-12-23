@@ -102,10 +102,10 @@ The bar over the comparison holds the controls.
 | **Restore this change** | Takes just the highlighted passage from the snapshot, leaving other changes in the draft. |
 | **Close** | Closes the compare view and shows the document again. |
 
-In both presentations, added text is underlined and tinted blue-green, and removed text is struck through and tinted red. Each change has its number beside it. The change you are at is drawn stronger than the others.
+In both presentations, added text has a green tint and a line under it, or on its right in vertical writing. Removed text has a red tint and is struck through. Each change has its number beside it. The change you are at is drawn stronger than the others.
 
 - **Inline** shows a single text that holds what was removed and what was added.
-- **Side by side** shows the older version and the newer version, each under its name, and they scroll together. In vertical writing the older version is at the right, in horizontal at the left. In a narrow pane, the two stand one above the other.
+- **Side by side** shows the older version and the newer version, and they scroll together. Above each one stands its name, with a line that says which of the two it is and how its changes are marked. In vertical writing the older version is at the right, in horizontal at the left. In a narrow pane, the two stand one above the other.
 
 A change of a ruby reading or an emphasis mark counts as a change. The compared texts can't be edited. Ruqoku remembers the presentation you chose.
 

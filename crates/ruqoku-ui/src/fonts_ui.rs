@@ -205,22 +205,17 @@ pub fn display_family_id(id: &FamilyId, registry: &FontRegistry) -> String {
     }
 }
 
-/// Ensures the font `id` is loaded and registered with GPUI so a Settings
-/// preview renders in that typeface. Of the system fonts, call it only
-/// for the selected one.
+/// Ensures the font `id` is loaded and registered with GPUI so a preview
+/// renders in that typeface, in its regular weight even if another weight was
+/// loaded before. Of the system fonts, call it only for the selected one.
 pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
     let fonts = cx.global::<EditorConfig>().engine().fonts.clone();
-    if let Some(face) = fonts.faces().into_iter().find(|f| &f.family == id) {
-        return Some(face.private_name.clone());
-    }
-    if !fonts.has_family(id) {
-        return None;
-    }
     let style = id.system_family().and_then(|(_, s)| s);
-    let face_id = fonts.load_style(id, style, 400).ok()?;
-    let private_name = fonts.face(face_id).private_name.clone();
-    ruqoku_editor::config::register_pending_fonts(cx);
-    Some(private_name)
+    if let Ok(face) = fonts.load_style(id, style, 400) {
+        ruqoku_editor::config::register_pending_fonts(cx);
+        return Some(fonts.face(face).private_name.clone());
+    }
+    fonts.faces().into_iter().find(|f| &f.family == id).map(|f| f.private_name.clone())
 }
 
 /// Checks whether a path has one of the font extensions Add font accepts.

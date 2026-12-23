@@ -6,7 +6,6 @@ use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
@@ -22,8 +21,9 @@ use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use super::{DraggedItems, FOLDER_GAP, ROW_HEIGHT, TreeEvent, TreeView, context_menu};
+use crate::popup::ContextMenuExt;
 use crate::scale::{self, TypeScale};
-use crate::theme::{Chrome, chrome};
+use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
 /// From the edge of a row to what is on it.
@@ -43,16 +43,6 @@ enum RowBadge {
 /// How far in a row at `depth` starts.
 fn indent(depth: usize) -> f32 {
     LEAD + depth as f32 * widgets::INDENT
-}
-
-/// The lines that join the rows of a folder, one for each folder a row at
-/// `depth` is in, down the middle of that folder's triangle.
-fn guides(depth: usize, c: &Chrome) -> impl Iterator<Item = Div> + use<> {
-    let line = c.border_faint;
-    (0..depth).map(move |d| {
-        let x = indent(d) + TWIST / 2.0 - 1.0;
-        div().absolute().top_0().bottom_0().left(px(x)).w(px(1.0)).bg(line)
-    })
 }
 
 /// A mark at the end of a row that says something of the item.
@@ -233,7 +223,7 @@ impl TreeView {
                 Some(r) => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .child(widgets::input(&r.input).h(scale::SEGMENT).aria_label(lang.t("cmd.tree_rename")))
+                    .child(Styled::h(widgets::input(&r.input), scale::SEGMENT).aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 None => {
                     let dim =
@@ -248,7 +238,7 @@ impl TreeView {
                 }
             };
             let (label_ink, row_tint) = if tint {
-                (None, widgets::item_label_color(p, it))
+                (None, widgets::item_label_color(p, it).map(|color| c.label(color)))
             } else {
                 (widgets::item_icon_color(p, it, &c), None)
             };
@@ -392,6 +382,7 @@ impl TreeView {
                 let id_r = id.clone();
                 row = row.child(
                     widgets::mini_icon(SharedString::from(format!("restore-{id}")))
+                        .text_color(on.muted)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.restore(std::slice::from_ref(&id_r), cx)
@@ -408,7 +399,7 @@ impl TreeView {
             let row = row.context_menu(move |menu, window, cx| {
                 context_menu(&menu_of, &id_menu, None, menu, window, cx)
             });
-            out.push(self.place(id, gap, cx).children(guides(depth, &c)).child(row).into_any_element());
+            out.push(self.place(id, gap, cx).child(row).into_any_element());
         }
         out
     }
@@ -522,6 +513,7 @@ impl TreeView {
             .child(
                 widgets::bar_icon("tree-toggle-filter")
                     .debug_selector(|| "tree-toggle-filter".into())
+                    .text_color(if self.filter_visible { c.accent_text } else { c.muted })
                     .selected(self.filter_visible)
                     .toggled(self.filter_visible)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -540,11 +532,13 @@ impl TreeView {
                 d.child(
                     widgets::bar_icon("tree-new-doc")
                         .debug_selector(|| "tree-new-doc".into())
+                        .text_color(c.muted)
                         .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
                         .icon_key_tip(IconName::Plus, lang.t("item.new_document"), "ruqoku::NewDocument", cx),
                 )
                 .child(
                     widgets::bar_icon("tree-new-folder")
+                        .text_color(c.muted)
                         .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
                         .icon_key_tip(
                             Icon::from(AssetIcon::FolderPlus),

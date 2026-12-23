@@ -289,6 +289,26 @@ fn a_narrow_window_has_the_back_in_a_menu(cx: &mut TestAppContext) {
     assert!(cover.shown(cx, "new-project"));
 }
 
+/// Another window opens the book whose column has the keys, so that it is on
+/// the front now and has no column any more.
+#[gpui::test]
+fn enter_goes_on_with_the_front_after_the_list_has_changed(cx: &mut TestAppContext) {
+    ready(cx, true);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (light, slope) = (book(dir.path(), "灯台"), book(dir.path(), "坂道"));
+    shelve(cx, &[(&light, "灯台", 1783), (&slope, "坂道", 20)]);
+    let cover = jacket(cx, 1520.0, 990.0);
+    let (mut front, mut other) = (&light, &slope);
+    for tabs in 1..=8 {
+        cover.press(cx, vec!["tab"; tabs].join(" ").as_str());
+        (front, other) = (other, front);
+        shelve(cx, &[(front, "一", 1), (other, "二", 2)]);
+        cover.settle(cx);
+        cover.press(cx, "enter");
+        assert_eq!(cover.asked(), opens(front), "after {tabs} tabs");
+    }
+}
+
 #[gpui::test]
 fn books_without_a_column_are_counted_in_the_last(cx: &mut TestAppContext) {
     ready(cx, true);
@@ -413,12 +433,17 @@ fn the_label_says_what_the_number_is_and_gives_it_away(cx: &mut TestAppContext) 
 fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppContext) {
     ready(cx, true);
     let dir = tempfile::TempDir::new().unwrap();
-    let title = "夜明けの灯台守　〜霧の港で待つひと〜";
-    let (long, slope) = (book(dir.path(), title), book(dir.path(), "坂道"));
-    shelve(cx, &[(&long, title, 1783), (&slope, "坂道", 20)]);
-    for (width, height) in
-        [(2560.0, 1440.0), (1520.0, 990.0), (1280.0, 820.0), (1000.0, 700.0), (960.0, 600.0), (700.0, 620.0)]
-    {
+    let slope = book(dir.path(), "坂道");
+    let titles =
+        ["夜明けの灯台守　〜霧の港で待つひと〜", "The Lighthouse Keeper's Daughter and the Northern Sea in Winter"];
+    let books = titles.map(|title| (book(dir.path(), title), title));
+    let sizes = [(2560.0, 1440.0), (1520.0, 990.0), (1280.0, 820.0), (1000.0, 700.0), (960.0, 600.0), (700.0, 620.0)];
+    for ((long, title), (width, height)) in books.iter().flat_map(|book| sizes.map(|size| (book, size))) {
+        // The list is longer than the back is wide.
+        let lost: Vec<PathBuf> = (1..=18).map(|n| PathBuf::from(format!("/no/such/folder/{n}"))).collect();
+        let mut listed = vec![(long.as_path(), *title, 94_429), (slope.as_path(), *title, 1_234_567)];
+        listed.extend(lost.iter().map(|path| (path.as_path(), *title, 20)));
+        shelve(cx, &listed);
         let cover = jacket(cx, width, height);
         let inside = |cx: &mut TestAppContext, parts: &[&str]| {
             for part in parts {
@@ -436,7 +461,9 @@ fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppCont
         if width < 860.0 {
             inside(cx, &["cover-more"]);
         } else {
-            inside(cx, &["cover-number", "start-new", "start-open", "start-sample"]);
+            inside(cx, &["cover-number", "start-new", "start-open", "start-sample", "start-more"]);
+            let (new, more) = (cover.bounds(cx, "start-new").unwrap(), cover.bounds(cx, "start-more").unwrap());
+            assert!(more.left() >= new.right() - px(0.5), "{more:?} over {new:?} at {width} by {height}");
         }
         cover.name_a_book(cx);
         inside(cx, &["new-title", "new-choose", "new-cancel", "new-create"]);

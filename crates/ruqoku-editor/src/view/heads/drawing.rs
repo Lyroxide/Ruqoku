@@ -4,8 +4,9 @@
 use gpui_kit::{App, BorderStyle, Bounds, ContentMask, Hsla, PaintQuad, Pixels, Window, fill, point, px, quad};
 
 use super::leaders::Piece;
-use super::writing::{Paper, whole};
+use super::writing::Paper;
 use crate::glyphs::{self, Draw};
+use crate::view::geom::whole;
 
 /// How wide a dot at the end of a thread is, and one with a number in it.
 const DOT: f32 = 7.0;

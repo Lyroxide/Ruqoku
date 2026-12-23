@@ -4,8 +4,7 @@
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Side};
+use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
     App, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, MouseButton, MouseDownEvent, Pixels, Role, Stateful,
     StatefulInteractiveElement, WeakEntity, Window, canvas, div, prelude::*, px, relative,
@@ -22,6 +21,7 @@ use ruqoku_editor::Translate;
 use super::{DragCardWidth, Pane, PaneContent, PaneEvent, board_tools};
 use crate::cards::CardsView;
 use crate::outline::{self, OutlineView};
+use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 use crate::toolbar::dropdown;
@@ -42,7 +42,7 @@ fn of(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static + use<> {
     let pane = pane.clone();
     move |menu, window, cx| match pane.upgrade() {
-        Some(pane) => fill(&pane, menu.check_side(Side::Right), window, cx),
+        Some(pane) => fill(&pane, menu, window, cx),
         None => menu,
     }
 }
@@ -107,7 +107,7 @@ impl Pane {
         let arrangement = self.cards_board.arrangement;
         let icon = match arrangement {
             CardArrangement::Grid => AssetIcon::Grid2x2,
-            CardArrangement::Lanes => AssetIcon::Columns3,
+            CardArrangement::Lanes => AssetIcon::Rows3,
             CardArrangement::Freeform => AssetIcon::LayoutFreeform,
         };
         let name = lang.t(arrangement.key());
@@ -402,7 +402,7 @@ fn options_menu(
     let menu = CardArrangement::ALL.into_iter().fold(menu, |menu, arrangement| {
         let icon = match arrangement {
             CardArrangement::Grid => AssetIcon::Grid2x2,
-            CardArrangement::Lanes => AssetIcon::Columns3,
+            CardArrangement::Lanes => AssetIcon::Rows3,
             CardArrangement::Freeform => AssetIcon::LayoutFreeform,
         };
         menu.item(
@@ -482,7 +482,7 @@ fn fields_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Co
             menu = menu.item(item(CardField::Custom(field.id.clone()), field.name.clone()));
         }
     }
-    menu.scrollable(true)
+    menu
 }
 
 /// What the lanes stand for.
@@ -604,5 +604,4 @@ fn columns_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut C
         PopupMenuItem::new(lang.t("outline.reset_columns"))
             .on_click(act(&weak, |p, _, cx| p.update_outline_config(|config| config.reset(), cx))),
     )
-    .scrollable(true)
 }

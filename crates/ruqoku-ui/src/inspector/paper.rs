@@ -3,7 +3,6 @@
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::Icon;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
     App, BoxShadow, Div, InteractiveElement, MouseButton, ObjectFit, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Window, black, div, img, prelude::*, px,
@@ -12,6 +11,7 @@ use gpui_kit::{
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::memos::MemoRef;
 
+use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::project::Thumb;
 use crate::theme::Chrome;
 use crate::widgets::{self, IconButton};
@@ -94,6 +94,7 @@ pub(crate) fn picture(p: &Picture, c: &Chrome) -> Div {
             frame
                 .child(
                     img(path.clone())
+                        .grayscale(c.eink)
                         .debug_selector(|| "memo-image".into())
                         .absolute()
                         .inset_0()

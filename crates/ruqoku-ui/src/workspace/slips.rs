@@ -21,13 +21,14 @@ use gpui_kit::{
 use ruqoku_core::i18n;
 use ruqoku_core::memos::{self, MemoRef, OutMemo, OwnSize, Spot};
 use ruqoku_core::project::{ItemId, WritingMode};
+use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{PageBox, Translate};
 
-use self::place::{Desk, LINE, Laid, PICTURE, PICTURE_GAP, Page, Rect, SOURCE, STRIP, Want};
+use self::place::{Desk, Laid, PICTURE, PICTURE_GAP, Page, Rect, SOURCE, STRIP, Want};
 use self::zoom::Zoom;
 use super::Workspace;
 use crate::inspector::{CarriedMemo, MemoAct, Written};
-use crate::notices::NoticeAction;
+use crate::notices::{NoticeAction, NoticeKind};
 
 /// From one line to the next where the page has none of its own.
 const PITCH: f32 = 44.0;
@@ -88,6 +89,20 @@ struct Hands {
     picking: Rc<Cell<Option<usize>>>,
 }
 
+/// A page the slips can lie on, as last painted: a pane's, or an end of the
+/// thread that is shown in place of the panes.
+pub(super) struct Ground {
+    /// Which pane or which end it is.
+    pub nth: usize,
+    pub bounds: Bounds<Pixels>,
+    /// None until its text has been painted, and where there is none.
+    pub page: Option<PageBox>,
+    /// It is the one the keys go to.
+    pub active: bool,
+    /// The words it was opened to show, with a number of their own.
+    pub passage: Option<(u64, Bounds<Pixels>)>,
+}
+
 /// Everything the places of the slips depend on, whatever order they lie in.
 #[derive(PartialEq)]
 struct Room {
@@ -110,6 +125,7 @@ pub(super) struct Slips {
     room: Option<Room>,
     laid: HashMap<MemoRef, Rect>,
     hands: HashMap<EntityId, Hands>,
+    sets: columns::Sets,
     /// Where on a slip the button of the mouse went down.
     grab: Option<(MemoRef, Point<Pixels>)>,
     held: Option<Held>,
@@ -131,14 +147,13 @@ pub(super) struct Slips {
 
 /// How far the writing on a memo and its pictures reach across the lines,
 /// when each line may be so long.
-fn reach(written: &Written, mode: WritingMode, length: f32, cx: &App) -> f32 {
-    let lines = columns::lines(&written.input.read(cx).value(), mode, length, cx) as f32;
+fn reach(sets: &columns::Sets, written: &Written, mode: WritingMode, length: f32, cx: &App) -> f32 {
     let pictures: f32 = written
         .pictures
         .iter()
         .map(|p| PICTURE_GAP + if mode == WritingMode::Vertical { PICTURE } else { length * p.tall })
         .sum();
-    SOURCE + lines * LINE + pictures
+    SOURCE + sets.of(&written.input, mode, length, cx).width() + pictures
 }
 
 impl Workspace {
@@ -148,8 +163,9 @@ impl Workspace {
         self.do_memo(&MemoRef::new(item, index), MemoAct::Out, window, cx);
     }
 
-    /// Puts the memo a search found on the page with the words selected:
-    /// a `range` of a `line` of the item's notes.
+    /// Shows the memo a search found with the words selected: a `range` of a
+    /// `line` of the item's notes. It is shown on its card when that is in
+    /// sight in the details, and on the page otherwise.
     pub fn show_memo_match(
         &mut self,
         item: &ItemId,
@@ -159,7 +175,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = self.focus.clone();
-        self.inspector.update(cx, |i, cx| i.show_match(item, line, range, focus, window, cx));
+        let cards = self.state.inspector_visible && self.inspector.read(cx).tab() == InspectorTab::Details;
+        self.inspector.update(cx, |i, cx| i.show_match(item, line, range, cards, focus, window, cx));
     }
 
     /// The memos that are out, and whether each is tucked into the band.
@@ -239,7 +256,9 @@ impl Workspace {
             self.slips.deleted.remove(0);
         }
         let action = Some(NoticeAction::UndoMemo(key));
-        self.notices.update(cx, |n, cx| n.post_with(cx.t("memo.deleted"), Vec::new(), false, false, action, cx));
+        self.notices.update(cx, |n, cx| {
+            n.post_with(cx.t("memo.deleted"), Vec::new(), NoticeKind::Done, false, action, cx);
+        });
     }
 
     /// Brings back the memo a notice said was deleted.
@@ -267,6 +286,27 @@ impl Workspace {
         zoom.read(cx).focus_handle(cx).focus(window, cx);
         self.slips.zoom = Some((zoom, closed));
         cx.notify();
+    }
+
+    /// Gives the keys to the picture that lies over the page. False when
+    /// there is none.
+    pub(super) fn focus_zoom(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((zoom, _)) = &self.slips.zoom else { return false };
+        zoom.read(cx).focus_handle(cx).focus(window, cx);
+        true
+    }
+
+    /// Takes the picture away once the keys went to the text under it, which
+    /// would be written on unseen.
+    pub(super) fn check_zoom(&mut self, window: &Window, cx: &App) {
+        if self.slips.zoom.is_none() {
+            return;
+        }
+        let in_text = self.panes().iter().any(|p| p.read(cx).pane_focused(window, cx))
+            || self.thread_view().is_some_and(|view| view.read(cx).has_keys(window, cx));
+        if in_text {
+            self.slips.zoom = None;
+        }
     }
 
     /// Tells the details which memos are out. One being carried is, too.
@@ -302,6 +342,7 @@ impl Workspace {
             .filter_map(|o| Some(self.inspector.read(cx).written(&o.memo)?.input.entity_id()))
             .collect();
         self.slips.hands.retain(|key, _| live.contains(key));
+        self.slips.sets.retain(&live);
         cx.notify();
     }
 
@@ -345,29 +386,37 @@ impl Workspace {
     }
 
     /// A memo that can be shown, with what is written on it. None while its
-    /// notes are being read and while its item is in the trash.
+    /// notes are being read, and once its item was put in the trash, unless
+    /// the writer looks at the item there.
     fn on_page(&self, at: &MemoRef, cx: &App) -> Option<Written> {
-        let project = self.project.read(cx).project();
-        if project.item(&at.item).is_none() || project.in_trash(&at.item) {
+        let (project, inspector) = (self.project.read(cx).project(), self.inspector.read(cx));
+        if project.item(&at.item).is_none() || project.in_trash(&at.item) && !inspector.items().contains(&at.item) {
             return None;
         }
-        self.inspector.read(cx).written(at)
+        inspector.written(at)
     }
 
-    /// The panes that show text: which they are, where, and the page in each
-    /// once it has been painted.
-    fn pages(&self, cx: &App) -> Vec<(usize, Bounds<Pixels>, Option<PageBox>)> {
-        let panes = self.layout.panes().into_iter().enumerate();
-        panes
-            .filter_map(|(i, slot)| {
-                let pane = slot.pane.read(cx);
-                Some((i, pane.bounds(), pane.editor()?.read(cx).page_box()))
-            })
-            .filter(|(_, b, _)| b.size.width > px(0.0))
-            .collect()
+    /// The panes that show text, or the ends of a thread while one is
+    /// followed. The panes aren't drawn then.
+    fn pages(&self, cx: &App) -> Vec<Ground> {
+        let mut pages = match self.thread_view() {
+            Some(view) => view.read(cx).grounds(cx),
+            None => {
+                let panes = self.layout.panes().into_iter().enumerate();
+                panes
+                    .filter_map(|(nth, slot)| {
+                        let pane = slot.pane.read(cx);
+                        let page = pane.editor()?.read(cx).page_box();
+                        Some(Ground { nth, bounds: pane.bounds(), page, active: nth == self.active, passage: None })
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        pages.retain(|g| g.bounds.size.width > px(0.0));
+        pages
     }
 
-    /// The panes as the slips over them know them, as last painted.
+    /// The pages as the slips over them know them, as last painted.
     fn desk(&self, mode: WritingMode, cx: &App) -> Desk {
         let area = self.slips.area.get();
         let vertical = mode == WritingMode::Vertical;
@@ -376,19 +425,20 @@ impl Workspace {
             let y = b.top() - area.top();
             Rect::new(x.as_f32(), y.as_f32(), b.size.width.as_f32(), b.size.height.as_f32())
         };
-        let pages = self.pages(cx).into_iter().map(|(i, bounds, page)| {
-            let pane = rect(bounds);
-            let Some(b) = page.filter(|b| b.mode == mode && b.pitch >= 1.0) else {
+        let pages = self.pages(cx).into_iter().map(|ground| {
+            let pane = rect(ground.bounds);
+            let passage = ground.passage.map(|(id, at)| (id, rect(at)));
+            let Some(b) = ground.page.filter(|b| b.mode == mode && b.pitch >= 1.0) else {
                 let first = if vertical { pane.x } else { pane.y };
-                return Page { pitch: PITCH, first: first.rem_euclid(PITCH), text: pane, pane, caret: None };
+                return Page { pitch: PITCH, first: first.rem_euclid(PITCH), text: pane, pane, caret: None, passage };
             };
             let edge = if vertical { area.right().as_f32() - b.first_line } else { b.first_line - area.top().as_f32() };
             // Whole lines away it is the same ruling, and an eighth of a
             // pixel is no movement.
             let first = (edge.rem_euclid(b.pitch) * 8.0).round() / 8.0;
             let first = if first >= b.pitch { 0.0 } else { first };
-            let caret = b.caret.filter(|_| i == self.active).map(rect);
-            Page { pitch: b.pitch, first, text: rect(b.text), pane, caret }
+            let caret = b.caret.filter(|_| ground.active).map(rect);
+            Page { pitch: b.pitch, first, text: rect(b.text), pane, caret, passage }
         });
         Desk { vertical, w: area.size.width.as_f32(), h: area.size.height.as_f32(), pages: pages.collect() }
     }
@@ -396,12 +446,19 @@ impl Workspace {
     /// The page among those of [`Self::desk`] that a new slip belongs to.
     fn page_of(&self, item: &ItemId, cx: &App) -> usize {
         let (panes, pages) = (self.layout.panes(), self.pages(cx));
-        let shows = pages.iter().position(|(i, ..)| panes[*i].pane.read(cx).shows(item));
-        shows.or_else(|| pages.iter().position(|(i, ..)| *i == self.active)).unwrap_or(0)
+        let shows = |g: &Ground| match self.thread_view() {
+            Some(view) => view.read(cx).shows(g.nth, item),
+            None => panes[g.nth].pane.read(cx).shows(item),
+        };
+        pages.iter().position(shows).or_else(|| pages.iter().position(|g| g.active)).unwrap_or(0)
     }
 
     fn waits_for_page(&self, cx: &App) -> bool {
-        self.slips.area.get().size.width <= px(0.0) || self.active_pane().read(cx).is_loading()
+        let opening = match self.thread_view() {
+            Some(view) => view.read(cx).is_opening(),
+            None => self.active_pane().read(cx).is_loading(),
+        };
+        self.slips.area.get().size.width <= px(0.0) || opening
     }
 
     /// Finds the slips their places. They are only worked out again when the
@@ -413,7 +470,7 @@ impl Workspace {
         }
         // Text that was just opened has its page after this frame. Until then
         // the slips stay as they are.
-        let unpainted = self.pages(cx).iter().any(|(.., page)| page.is_none());
+        let unpainted = self.pages(cx).iter().any(|g| g.page.is_none());
         if unpainted && !self.slips.waited {
             self.slips.waited = true;
             let view = cx.entity_id();
@@ -421,7 +478,15 @@ impl Workspace {
         }
         self.slips.waited = unpainted;
         let mut desk = self.desk(mode, cx);
-        if !desk.alike(&self.slips.desk) || std::mem::take(&mut self.slips.rested) {
+        let alike = desk.alike(&self.slips.desk);
+        if alike {
+            // A slip that is off a passage stays where it is when the reader
+            // scrolls on from there.
+            for (now, was) in desk.pages.iter_mut().zip(&self.slips.desk.pages) {
+                now.passage = was.passage;
+            }
+        }
+        if !alike || std::mem::take(&mut self.slips.rested) {
             self.slips.lines = desk.lines();
         } else {
             for (now, was) in desk.pages.iter_mut().zip(&self.slips.desk.pages) {
@@ -445,7 +510,7 @@ impl Workspace {
             }
             let Some(written) = self.on_page(&entry.memo, cx) else { continue };
             let mut spot = *entry.spot(mode);
-            let size = desk.size(&mut spot, |length| reach(&written, mode, length, cx));
+            let size = desk.size(&mut spot, |length| reach(&self.slips.sets, &written, mode, length, cx));
             let page = self.page_of(&entry.memo.item, cx);
             let caret = desk.pages.get(page).and_then(|p| p.caret);
             let near = caret.map_or(0.0, |c| if desk.vertical { c.x } else { c.y });
@@ -701,7 +766,8 @@ impl Workspace {
         let written = self.on_page(&held.memo, cx)?;
         let entry = self.state.memos.iter().find(|o| o.memo == held.memo);
         let mut spot = entry.map(|o| *o.spot(mode)).unwrap_or_default();
-        let (w, h) = self.slips.desk.size(&mut spot, |length| reach(&written, mode, length, cx));
+        let reach = |length: f32| reach(&self.slips.sets, &written, mode, length, cx);
+        let (w, h) = self.slips.desk.size(&mut spot, reach);
         let corner = held.pointer - held.grab.unwrap_or(point(px(w / 2.0), px(STRIP / 2.0)));
         let area = self.slips.area.get();
         let x = if mode == WritingMode::Vertical { area.right() - corner.x - px(w) } else { corner.x - area.left() };

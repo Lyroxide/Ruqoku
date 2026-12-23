@@ -120,6 +120,10 @@ pub struct FocusPreset {
     pub text: u32,
     #[serde(with = "hex")]
     pub paper: u32,
+    /// The writer chose these colours or the backdrop. A copy of a built-in
+    /// preset nobody recoloured goes with the theme, as the original does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recoloured: bool,
     pub frame: FrameStyle,
     #[serde(with = "hex")]
     pub trim: u32,
@@ -202,6 +206,7 @@ fn built_in(id: &str, text: u32, paper: u32, backdrop: Backdrop) -> FocusPreset 
         name: String::new(),
         text,
         paper,
+        recoloured: false,
         frame: FrameStyle::Plain,
         trim: 0xB54A32,
         ruled: false,
@@ -590,6 +595,7 @@ mod tests {
             frame: FrameStyle::Lattice,
             trim: 0xE4D9AA,
             ruled: true,
+            recoloured: true,
         };
         let plain = FocusPreset { id: "plain".into(), name: "Plain".into(), ..FocusPreset::default() };
         let ps = FocusPresets::new(vec![mine.clone(), plain.clone()]);

@@ -2,8 +2,7 @@
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{IconName, Side};
+use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, Role, SharedString, Styled, Subscription, WeakEntity, Window, div, pattern_slash, prelude::*, px,
@@ -21,6 +20,7 @@ use super::{
     containers_in_tree, field_label, kind_label, name_pages_in_tree, op_label, valid_ops, value_control_kind,
 };
 use crate::actions::{ChooserCancel, ChooserConfirm};
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::widgets::{self, IconButton, Named};
@@ -305,14 +305,13 @@ fn field_menu(
         manifest.custom_fields.iter().map(|cf| (RuleField::Custom(cf.id.clone()), cf.name.clone())).collect();
     let id = SharedString::from(format!("col-rule-field-{idx}"));
     let current = current.clone();
-    widgets::field_select(id, field_label(&current, manifest, lang), None, cx).dropdown_menu(move |menu, _, _| {
+    widgets::field_select(id, field_label(&current, manifest, lang), None, cx).dropdown_menu(move |mut menu, _, _| {
         let entry = |field: &RuleField, label: &str| {
             let (weak, picked) = (weak.clone(), field.clone());
             PopupMenuItem::new(label.to_string()).checked(*field == current).on_click(move |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| this.set_rule_field(idx, picked.clone(), window, cx));
             })
         };
-        let mut menu = menu.check_side(Side::Right);
         for (field, label) in &built_in {
             menu = menu.item(entry(field, label));
         }
@@ -338,8 +337,7 @@ fn op_menu(
     let ops: Vec<(RuleOp, String)> =
         valid_ops(&row.field, manifest).iter().map(|&op| (op, op_label(op, lang))).collect();
     let id = SharedString::from(format!("col-rule-op-{idx}"));
-    widgets::field_select(id, op_label(current, lang), None, cx).dropdown_menu(move |menu, _, _| {
-        let mut menu = menu.check_side(Side::Right);
+    widgets::field_select(id, op_label(current, lang), None, cx).dropdown_menu(move |mut menu, _, _| {
         for (op, label) in &ops {
             let (weak, op) = (weak.clone(), *op);
             menu = menu.item(PopupMenuItem::new(label.clone()).checked(op == current).on_click(
@@ -416,25 +414,10 @@ fn value_control(
     let dot = chosen.and_then(|(.., dot)| *dot);
     let current = row.choice.clone();
     let id = SharedString::from(format!("col-rule-val-{idx}"));
-    let menu = widgets::field_select(id, label, dot, cx).dropdown_menu(move |menu, _, _| {
-        let mut menu = menu.check_side(Side::Right);
+    let menu = widgets::field_select(id, label, dot, cx).dropdown_menu(move |mut menu, _, _| {
         for (id, name, dot) in &values {
             let (weak, value) = (weak.clone(), id.clone());
-            let item = match *dot {
-                Some(dot) => {
-                    let text = name.clone();
-                    PopupMenuItem::element(move |_, _| {
-                        div()
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
-                            .child(gpui_kit::Text::new("label".into(), text.clone().into()))
-                    })
-                }
-                None => PopupMenuItem::new(name.clone()),
-            };
+            let item = PopupMenuItem::new(name.clone()).dot(*dot);
             menu = menu.item(item.checked(*id == current).on_click(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| this.set_rule_choice(idx, value.clone(), cx));
             }));

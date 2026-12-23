@@ -79,10 +79,13 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         self.find_mut().as_ref().filter(|b| !b.hidden()).map(|b| b.input.read(cx).value().to_string())
     }
 
-    /// Whether the project search stands beside the page.
-    fn set_search_beside(&mut self, beside: bool) {
-        if let Some(bar) = self.find_mut() {
-            bar.beside = beside;
+    /// Whether the project search stands beside the page. A bar that isn't
+    /// drawn for it can't keep the keyboard: the page takes it.
+    fn set_search_beside(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.find_mut() else { return };
+        bar.beside = beside;
+        if bar.hidden() && bar.input.read(cx).focus_handle(cx).is_focused(window) {
+            self.focus_handle(cx).focus(window, cx);
         }
     }
 

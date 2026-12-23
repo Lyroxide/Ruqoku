@@ -27,7 +27,7 @@ Drag a document from the tree onto a pane:
 - Drop it near an edge of the pane to open it in a new pane on that side. The outline says **New pane**.
 - Drop it in the middle of the pane to open it there. The outline says **Open here**.
 
-Before you let go, the outline shows the layout you will get. Press **Esc** to cancel the drag. With four panes, an edge shows **Four-pane limit** instead. A pane showing Cards, Outline or a comparison uses its own body for drops, so drop at the very top of the pane to open the document there.
+Before you let go, the outline shows the layout you will get. Press **Esc** to cancel the drag. With four panes, an edge shows **Four-pane limit** instead. A pane showing Cards, Outline or a comparison uses its own body for drops, so drop on the pane's header to open the document there. With only one pane, the place field on the toolbar says **Open here** while you drag. Drop on it.
 
 Other ways to open an item in another pane:
 
@@ -46,7 +46,7 @@ To keep a character sheet in view as you change chapters, right-click it in the 
 
 - To move a pane you already have open, choose **Move pane to new window** in its **…** menu or the **Window** menu. Moving the only pane leaves an empty pane in the main window. Empty panes and comparisons stay in the main window.
 - Each separate window holds one pane, with the same toolbar as the main window and the save state on it. It has no spine, panels or band. You can edit, find and replace, zoom and change the writing direction there. **Ctrl+P** opens a document in the window you're in, while a click in the tree opens it in the main window. If the same document is open twice, both views share edits and undo, but each has its own caret and scroll position.
-- Project notices appear in the window you're using. **Add comment…** works in either window. Use the main window for the inspector, print preview, adding links and illustrations, inserting names, creating name pages and splitting or merging documents. **Search in project** and a click on a head note take you to the main window. Right-click the name on the toolbar to rename or lock the document, take a snapshot of it, duplicate it or move it to the trash.
+- Project notices appear in the window you're using. **Add comment…** works in either window. Use the main window for the inspector, print preview, adding links and illustrations, inserting names, creating name pages and splitting or merging documents. If you choose one of these in the separate window, a notice says **Return this pane to the main window to use this command**. **Search in project** and a click on a head note take you to the main window. Right-click the name on the toolbar to rename or lock the document, take a snapshot of it, duplicate it or move it to the trash.
 - To bring a pane back, click the return button on its toolbar or choose **Return to main window** in its **…** menu. If you unplug a monitor, choose **Window > Bring all panes back** in the main window.
 - Closing a separate window closes just that view. Permanently deleting the only item it shows also closes the window. Closing the main window saves that project and closes its panes, leaving [other projects](../getting-started/) open. **Quit** closes all projects.
 
@@ -112,7 +112,7 @@ One toolbar serves every pane in the window. It shows the tools of the active pa
 
 When the window is too narrow for all of them, the tools you need least move into the **…** menu first.
 
-When there are two or more panes, each also has a small header with a grip, its name, a lock, a **…** menu for that pane and **×**. An empty pane says **Choose a document in the tree**.
+When there are two or more panes, each also has a small header with a grip, its name, a lock, a **…** menu for that pane and **×**. An empty pane says **Choose a document from a tab on the spine or from the band**.
 
 ## Reveal in Tree
 

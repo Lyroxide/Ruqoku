@@ -5,7 +5,7 @@
 //! katakana. The score favours consecutive characters and matches at
 //! the start of words, so the most likely candidate comes first.
 //!
-//! [`contains`] is the plainer test of the tree's filter: the query
+//! [`contains`] is the plainer test of the side panel's filter: the query
 //! as one run of characters, folded the same way.
 
 use crate::search::{fold_kana, fold_width, voiced};

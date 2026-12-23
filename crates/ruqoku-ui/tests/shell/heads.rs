@@ -68,3 +68,32 @@ fn a_link_in_the_margin_says_where_it_leads_and_leads_there(cx: &mut TestAppCont
     assert!(win.items(cx).contains(&Some(f.a.clone())), "{:?}", win.items(cx));
     win.close(cx);
 }
+
+#[gpui::test]
+fn the_name_of_a_link_in_the_margin_follows_the_language(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = open_with_notes(cx, &f, &f.b);
+    VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    assert!(win.a11y(cx).contains("“古い鍵” in A"));
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.language = Some(Lang::Ja)));
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("Aの「古い鍵」") && !tree.contains("“古い鍵” in A"), "{tree}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_font_is_named_in_its_regular_weight(cx: &mut TestAppContext) {
+    use ruqoku_core::font::FamilyId;
+    setup(cx);
+    let fonts = cx.read_global::<EditorConfig, _>(|c, _| c.engine().fonts.clone());
+    for family in ["noto-sans-jp", "noto-serif-jp"] {
+        let id = FamilyId::Bundled(family.into());
+        let (bold, regular) = (fonts.load(&id, 700).unwrap(), fonts.load(&id, 400).unwrap());
+        let shown = cx.update(|cx| ruqoku_ui::fonts_ui::ensure_gpui_family(&id, cx)).expect("a face to draw it in");
+        assert_eq!(shown, fonts.face(regular).private_name);
+        assert_ne!(shown, fonts.face(bold).private_name, "though the headings have loaded that one too");
+    }
+}

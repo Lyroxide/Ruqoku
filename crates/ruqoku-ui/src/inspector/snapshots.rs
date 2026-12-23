@@ -70,7 +70,7 @@ impl Inspector {
                     } else {
                         this.list_snapshots(window, cx);
                     }
-                    this.notices.update(cx, |n, cx| n.text(cx.t("snapshot.taken"), cx));
+                    this.notices.update(cx, |n, cx| n.done(cx.t("snapshot.taken"), cx));
                     cx.notify();
                 }
                 Err(e) => this.read_failed(&e, cx),
@@ -159,7 +159,7 @@ impl Inspector {
                 match r {
                     Ok(_) => {
                         this.restored = this.project.read(cx).project().next_undo().map(|e| (id.clone(), e));
-                        this.notices.update(cx, |n, cx| n.text(cx.t("snapshot.restored"), cx));
+                        this.notices.update(cx, |n, cx| n.done(cx.t("snapshot.restored"), cx));
                         this.list_snapshots(window, cx);
                     }
                     Err(e) => this.refused(e, cx),
@@ -315,31 +315,49 @@ impl Inspector {
         let open = selected && self.selected.len() == 1;
         let on = if selected { ink_when_picked(c) } else { c.clone() };
         let title = snapshot_title(s, lang);
-        let when = s.taken.map(|t| lang.format_timestamp(t)).unwrap_or_default();
+        let when = s.taken.map(|t| lang.format_timestamp_short(t));
         let kind = lang.t(match s.kind {
             SnapshotKind::Manual => "inspector.snapshot_manual",
             SnapshotKind::Auto => "inspector.snapshot_auto",
         });
         let chars = lang.format_chars(s.chars);
-        let detail = match now.map(|n| difference(n, s.chars, lang)) {
-            Some(diff) => lang.t_args(
-                "inspector.snapshot_detail_diff",
-                &[("when", &when), ("chars", &chars), ("diff", &diff), ("kind", &kind)],
-            ),
-            None => {
-                lang.t_args("inspector.snapshot_detail", &[("when", &when), ("chars", &chars), ("kind", &kind)])
+        let size = match now.map(|n| difference(n, s.chars, lang)) {
+            Some(diff) => {
+                lang.t_args("inspector.snapshot_detail_diff", &[("chars", &chars), ("diff", &diff), ("kind", &kind)])
             }
+            None => lang.t_args("inspector.snapshot_detail", &[("chars", &chars), ("kind", &kind)]),
         };
+        let detail = when.iter().chain([&size]).cloned().collect::<Vec<_>>().join("　");
         let group = SharedString::from(format!("snap-{}", s.id.as_str()));
         let (pressed, asked) = (s.id.clone(), s.id.clone());
         let inspector = cx.weak_entity();
         let tools = self.snapshot_tools(i, s, open, cx);
-        let words = div()
-            .debug_selector(move || format!("snap-row-{i}"))
-            .flex_1()
-            .min_w_0()
-            .child(div().truncate().ui_body().text_color(on.fg).child(title.clone()))
-            .child(div().ui_small().line_height(px(20.0)).text_color(on.muted).child(detail.clone()));
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().truncate().ui_body().text_color(on.fg).child(title.clone()));
+        // They come up beside the title, so that the line below has the whole
+        // width. Those of a row that is one of several stay in sight.
+        let (heading, below) = if open {
+            (heading, Some(tools))
+        } else {
+            let shown = group.clone();
+            let tools = tools.when(!selected, |t| t.opacity(0.0).group_hover(shown, |t| t.opacity(1.0)));
+            (heading.child(tools), None)
+        };
+        // A long line breaks between the time and the size.
+        let facts = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(12.0))
+            .ui_small()
+            .line_height(px(20.0))
+            .whitespace_nowrap()
+            .text_color(on.muted)
+            .children(when.map(|when| div().child(when)))
+            .child(div().child(size));
+        let words = div().debug_selector(move || format!("snap-row-{i}")).child(heading).child(facts);
         div()
             .id(group.clone())
             .group(group.clone())
@@ -369,14 +387,8 @@ impl Inspector {
             .on_a11y_action(accesskit::Action::Click, move |_, _, cx| {
                 let _ = inspector.update(cx, |this, cx| this.toggle_selected(&asked, cx));
             })
-            .map(|d| {
-                if open {
-                    return d.child(words).child(tools);
-                }
-                // Those of a row that is one of several stay in sight.
-                let tools = tools.when(!selected, |t| t.opacity(0.0).group_hover(group, |t| t.opacity(1.0)));
-                d.flex().items_center().gap_2().child(words).child(tools)
-            })
+            .child(words)
+            .children(below)
     }
 
     /// How two are compared, and the button for it once two are chosen.

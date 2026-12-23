@@ -157,6 +157,28 @@ pub fn sheet_rect(card: Rect, within: Rect, rtl: bool) -> Rect {
     (keep(x, within.0, within.2, w), keep(card.1, within.1, within.3, h), w, h)
 }
 
+/// The place in `view` nearest to `want` where something as large lies clear
+/// of everything at `covered`. None where there is no such room.
+pub fn clear_of(want: Rect, view: Rect, covered: &[Rect]) -> Option<(f32, f32)> {
+    let (x, y, w, h) = want;
+    let clear = |&(x, y): &(f32, f32)| {
+        !covered.iter().any(|c| x < c.0 + c.2 && x + w > c.0 && y < c.1 + c.3 && y + h > c.1)
+    };
+    // The nearest is level with `want`, or against an edge of the view or of
+    // what is in the way.
+    let along = |at: f32, len: f32, (start, room): (f32, f32), side: fn(&Rect) -> (f32, f32)| {
+        let end = start + room - len;
+        let edges = covered.iter().map(side).flat_map(|(from, to)| [from - len, to]);
+        let places = [at, start, end].into_iter().chain(edges);
+        places.filter(|p| *p >= start - 0.5 && *p <= end + 0.5).collect::<Vec<_>>()
+    };
+    let across = along(x, w, (view.0, view.2), |c| (c.0, c.0 + c.2));
+    let down = along(y, h, (view.1, view.3), |c| (c.1, c.1 + c.3));
+    let off = |&(px, py): &(f32, f32)| (px - x).powi(2) + (py - y).powi(2);
+    let places = across.iter().flat_map(|&x| down.iter().map(move |&y| (x, y)));
+    places.filter(clear).min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
 /// A sheet part of the way open: `folded` is 1 over the card itself and 0 at
 /// its own size.
 pub fn unfolding(card: Rect, open: Rect, folded: f32) -> Rect {
@@ -217,6 +239,21 @@ mod tests {
         assert_eq!(run_in("雨が降る。\n傘がない。", 7), "雨が降る。　傘");
         assert_eq!(run_in("雨", 1), "雨");
         assert_eq!(run_in(" \n　\n", 80), "");
+    }
+
+    #[test]
+    fn what_is_put_down_goes_beside_what_lies_there() {
+        let view = (0.0, 0.0, 900.0, 700.0);
+        let want = (300.0, 100.0, 200.0, 300.0);
+        assert_eq!(clear_of(want, view, &[]), Some((300.0, 100.0)));
+        assert_eq!(clear_of(want, view, &[(500.0, 0.0, 200.0, 700.0)]), Some((300.0, 100.0)), "side by side");
+        assert_eq!(clear_of(want, view, &[(450.0, 0.0, 200.0, 700.0)]), Some((250.0, 100.0)));
+        // Between two there isn't room, so it goes past the nearer one.
+        let two = [(450.0, 0.0, 200.0, 700.0), (150.0, 0.0, 150.0, 700.0)];
+        assert_eq!(clear_of(want, view, &two), Some((650.0, 100.0)));
+        assert_eq!(clear_of(want, view, &[(0.0, 0.0, 900.0, 390.0)]), Some((300.0, 390.0)));
+        assert_eq!(clear_of(want, view, &[(0.0, 0.0, 900.0, 450.0)]), None);
+        assert_eq!(clear_of(want, (0.0, 0.0, 100.0, 700.0), &[]), None, "larger than the view");
     }
 
     #[test]

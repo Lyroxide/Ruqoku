@@ -303,7 +303,7 @@ impl SettingsPage {
                 pre,
                 lang.t("fonts.current"),
                 None,
-                div().ui_list().text_color(c.muted).child(current_label),
+                div().ui_body().text_color(c.muted).child(current_label),
                 reset,
             ),
         }];

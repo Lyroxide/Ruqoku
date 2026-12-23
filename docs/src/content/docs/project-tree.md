@@ -7,7 +7,7 @@ The tree holds every item in your project: documents, folders, pictures, PDFs an
 
 ## Open a folder from the spine
 
-Click a tab on the spine to open its panel. Click the same tab again, press **Ctrl+Shift+L**, or choose **View > Show or hide the tree** to close it. The open tab has a mark in the accent colour. When you are writing in another folder, that folder's tab has a smaller mark.
+Click a tab on the spine to open its panel. Click the same tab again, press **Ctrl+Shift+L**, or choose **View > Show or hide the panel beside the spine** to close it. The open tab has a mark in the accent colour. When you are writing in another folder, that folder's tab has a smaller mark.
 
 At the top of the panel is the folder's name, which you can click to open the folder itself. Beside it are buttons for **Filter by title**, **New document** and **New folder**.
 

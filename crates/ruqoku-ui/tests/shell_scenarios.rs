@@ -34,7 +34,7 @@ use ruqoku_ui::app::toggle_language;
 use ruqoku_ui::compare_view::{CompareView, Versions};
 use ruqoku_ui::diff_view::{DiffView, Side};
 use ruqoku_ui::finder::FinderKind;
-use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent};
+use ruqoku_ui::notices::{Jump, NoticeAction, NoticeEvent, NoticeKind};
 use ruqoku_ui::pane::{Pane, PaneEvent};
 use ruqoku_ui::placement;
 use ruqoku_ui::project::ProjectModel;
@@ -59,6 +59,8 @@ mod dialogs;
 mod heads;
 #[path = "shell/history.rs"]
 mod history;
+#[path = "shell/panels.rs"]
+mod panels;
 #[path = "shell/settings.rs"]
 mod settings;
 #[path = "shell/spine.rs"]
@@ -114,7 +116,7 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 assert!(contrast(current.background(), other.background()) >= 3.0, "{theme:?}: current vs other");
                 assert!(contrast(current.background(), c.bg) >= 3.0, "{theme:?}: current vs page");
                 assert_eq!(c.reading_style().selection(), t.selection);
-                assert!(contrast(c.text_selection_ink, t.selection) >= 6.0, "{accent:?}: text on selection");
+                assert!(contrast(c.fg, t.selection) >= 6.0, "{accent:?}: text on selection");
                 for ground in [c.bg, c.sidebar, c.card, t.popover] {
                     let apart = contrast(t.selection, ground);
                     assert!(apart >= 1.4, "{accent:?}: a selection is {apart:.2}:1 from {ground:?}");
@@ -151,14 +153,13 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     });
 }
 
-/// A switch that's off sits in a plain grey recess and one that's on fills
-/// with the accent, so the two never share a colour, in either theme and
-/// with any accent.
+/// A switch that's off is a pale recess and one that's on fills with the dye,
+/// so the two never look alike, on paper or in the dark.
 #[gpui_kit::test]
-fn a_switch_that_is_off_is_grey_and_one_that_is_on_takes_the_accent(cx: &mut TestAppContext) {
-    use gpui_kit::component::ActiveTheme;
+fn a_switch_that_is_off_is_pale_and_one_that_is_on_takes_the_dye(cx: &mut TestAppContext) {
     use ruqoku_core::settings::{Accent, ThemeChoice};
     use ruqoku_ui::theme::{chrome, over};
+    use ruqoku_ui::widgets::switch_inks;
     let chroma = |c: gpui_kit::Hsla| {
         let c = c.to_rgb();
         c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
@@ -172,11 +173,10 @@ fn a_switch_that_is_off_is_grey_and_one_that_is_on_takes_the_accent(cx: &mut Tes
                     s.accent = accent;
                 });
                 ruqoku_ui::theme::apply(None, cx);
-                let page = chrome(cx).bg;
-                let tokens = cx.theme().tokens;
-                let (off, on) = (over(tokens.switch.color, page), over(tokens.primary.color, page));
-                assert!(chroma(off) < 0.1, "{theme:?} {accent:?}: an off switch is grey, not {off:?}");
-                assert!(chroma(on) > 0.2, "{theme:?} {accent:?}: an on switch takes the accent, not {on:?}");
+                let c = chrome(cx);
+                let (off, on) = (over(switch_inks(false, &c).0, c.bg), switch_inks(true, &c).0);
+                assert!(chroma(off) < 0.2, "{theme:?} {accent:?}: an off switch is pale, not {off:?}");
+                assert!(chroma(on) > 0.3, "{theme:?} {accent:?}: an on switch takes the dye, not {on:?}");
             }
         }
     });
@@ -720,6 +720,27 @@ fn detached_windows_follow_platform_removal_of_a_child_or_its_owner(cx: &mut Tes
     cx.run_until_parked();
     assert!(win.detached(cx).is_empty());
     assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn a_command_a_panes_window_cannot_run_says_so(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let (window, pane) = win.open_window(cx, &f.b);
+    let child = Win { window, ws: win.ws.clone() };
+    child.with(cx, |w, _| w.activate_window());
+    child.settle(cx);
+    for (command, told) in [(">Zoom in", 0), (">Statistics", 1)] {
+        child.press(cx, "ctrl-p");
+        child.type_text(cx, command);
+        child.press(cx, "enter");
+        child.settle(cx);
+        assert!(!child.shown(cx, "finder"));
+        assert_eq!(child.with(cx, |w, cx| w.notifications(cx).len()), told, "{command}");
+    }
+    assert!(pane.read_with(cx, |p, cx| p.state(cx).zoom) > 1.0);
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -1344,7 +1365,7 @@ fn the_window_opens_where_the_project_left_it(cx: &mut TestAppContext) {
         let pane = |s| placement::pane_bounds(s, room, 0, cx);
         assert_eq!(pane(None), WindowBounds::Windowed(b(-1000., 40., 720., 760.)));
         let second = placement::pane_bounds(None, room, 1, cx);
-        assert_eq!(second, WindowBounds::Windowed(b(-963., 60., 720., 760.)));
+        assert_eq!(second, WindowBounds::Windowed(b(-954., 60., 720., 760.)));
         assert_eq!(pane(at(2200.0, 0.0, 500.0, 780.0, false)), WindowBounds::Windowed(b(710.0, 150.0, 500.0, 780.0)));
         assert_eq!(pane(at(120.0, 0.0, 500.0, 780.0, true)), WindowBounds::Maximized(b(120.0, 0.0, 500.0, 780.0)));
     });
@@ -1861,7 +1882,7 @@ fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
     cx.run_until_parked();
     win.ws.read_with(cx, |ws, cx| {
         let last = ws.notices().read(cx).list().last().unwrap();
-        assert!(last.error);
+        assert_eq!(last.kind, NoticeKind::Error);
         assert!(last.text.contains("Skipped: 1"));
         assert!(last.detail[0].0.starts_with("B:"));
     });
@@ -2314,8 +2335,8 @@ fn a_copy_for_posting_with_an_unreadable_document_copies_nothing(cx: &mut TestAp
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
     cx.run_until_parked();
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
-    let shown = notices.read_with(cx, |n, _| n.list().iter().map(|n| (n.error, n.text.clone())).collect::<Vec<_>>());
-    assert!(matches!(shown.as_slice(), [(true, text)] if text.contains('B')), "{shown:?}");
+    let shown = notices.read_with(cx, |n, _| n.list().iter().map(|n| (n.kind, n.text.clone())).collect::<Vec<_>>());
+    assert!(matches!(shown.as_slice(), [(NoticeKind::Error, text)] if text.contains('B')), "{shown:?}");
 }
 
 #[gpui::test]
@@ -2324,7 +2345,8 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     notices.update(cx, |n, cx| {
         n.text("first", cx);
-        n.post_with("problems".into(), vec![("a ruby too long".into(), None)], false, true, None, cx);
+        let detail = vec![("a ruby too long".into(), None)];
+        n.post_with("problems".into(), detail, NoticeKind::Information, true, None, cx);
     });
     let point_at = |cx: &mut TestAppContext, x: f32, y: f32| {
         win.with(cx, |w, cx| {
@@ -4039,9 +4061,9 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     assert_eq!(names(cx), ["01_A.txt", "02_B.txt"], "the whole manuscript, a file per top-level item");
     let opening = |cx: &mut TestAppContext| dialog(cx).unwrap().read_with(cx, |d, _| d.opening()).unwrap();
     assert_eq!(opening(cx), ["一二三四"], "the first file's opening as it will be written");
-    dialog(cx).unwrap().update(cx, |d, cx| d.peek(1, cx));
+    win.press(cx, "down");
     assert_eq!(opening(cx), ["四五"], "the file chosen in the list");
-    dialog(cx).unwrap().update(cx, |d, cx| d.peek(0, cx));
+    win.press(cx, "up");
     dialog(cx).unwrap().update(cx, |d, cx| {
         d.choose(cx, |c| c.files.split = Split::One);
         d.choose(cx, |c| c.files.titles = Titles::Every);
@@ -7961,7 +7983,8 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
     win.type_text(cx, "z");
     cx.executor().advance_clock(Duration::from_secs(5 * 60));
     cx.run_until_parked();
-    let errors = win.ws.read_with(cx, |ws, cx| ws.notices().read(cx).list().iter().filter(|n| n.error).count());
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let errors = notices.read_with(cx, |n, _| n.list().iter().filter(|n| n.kind == NoticeKind::Error).count());
     assert_eq!(errors, 1, "the writer is told once, though both appends failed");
 
     win.with(cx, |w, cx| {
@@ -10096,7 +10119,7 @@ fn focus_mode_shows_the_text_alone_and_leaves_it_as_it_was(cx: &mut TestAppConte
     win.press(cx, "end shift-left");
     let selected = win.selection(cx, 0);
     let chrome = ["band", "tree"].map(|s| win.shown(cx, s));
-    assert_eq!(chrome, [true, true], "the status bar and the tree to begin with");
+    assert_eq!(chrome, [true, true], "the band and the panel to begin with");
     assert!(!win.fullscreen(cx));
 
     for (enter, leave) in [("ctrl-shift-enter", "escape"), ("f11", "ctrl-shift-enter"), ("ctrl-shift-enter", "f11")] {
@@ -10906,7 +10929,8 @@ fn a_new_preset_starts_as_paper_and_can_be_changed(cx: &mut TestAppContext) {
     let field = page.read_with(cx, |p, _| p.preset_name_field().cloned()).unwrap().expect("a name to type");
     assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "New preset");
     assert!(sw.shown(cx, "focus-preset-3") && sw.shown(cx, "focus-delete"), "after the built-in ones");
-    assert_eq!(preview(cx).ink, ruqoku_editor::Look::from(&p).ink, "the preview wears it");
+    let worn = cx.update(|cx| ruqoku_ui::focus::worn(&p, cx));
+    assert_eq!(preview(cx).ink, ruqoku_editor::Look::from(&worn).ink, "the preview wears it");
     sw.click_on(cx, "pwidth-plus");
     assert_eq!(preset(cx, &new).paper_width, 41);
     assert_eq!(preview(cx).line_length, 41, "and shows a change at once");

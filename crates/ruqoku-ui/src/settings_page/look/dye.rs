@@ -14,7 +14,7 @@ use gpui_kit::{
     transparent_black,
 };
 use ruqoku_core::settings::AppSettings;
-use ruqoku_core::theme::{BuiltIn, Color, Colors, NAME_LIMIT, Oklch, OwnTheme, Theme};
+use ruqoku_core::theme::{BuiltIn, Color, Colors, Oklch, OwnTheme, Theme};
 use ruqoku_editor::{EditorConfig, Translate};
 
 use super::picture;
@@ -154,19 +154,6 @@ impl Render for DragDye {
     }
 }
 
-/// An id no theme has, nor one of the settings still points at.
-fn fresh_id<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
-    let last = taken.into_iter().filter_map(|id| id.strip_prefix("own")?.parse::<u64>().ok()).max();
-    format!("own{}", last.unwrap_or(0).saturating_add(1))
-}
-
-/// A name as a theme can have it: short enough for its cover, and without the
-/// slash that parts a written theme.
-fn clean_name(raw: &str) -> String {
-    let name: String = raw.trim().chars().filter(|c| !['/', '／'].contains(c)).take(NAME_LIMIT).collect();
-    name.trim_end().to_string()
-}
-
 /// Why a written theme can't be read: a key of the locale file, and the piece
 /// that is in the way. `None` for one that can.
 fn fault(code: &str) -> Option<(&'static str, String)> {
@@ -239,12 +226,13 @@ fn proofs(theme: &OwnTheme, s: &AppSettings, c: &Chrome, cx: &Context<SettingsPa
 }
 
 impl SettingsPage {
+    /// An id no theme has, nor one of the settings still points at.
     fn fresh_theme_id(&self, cx: &Context<Self>) -> String {
         let s = cx.global::<EditorConfig>().settings();
         let kept = s.own_themes.iter().map(|t| t.id.as_str());
         let worn = [Some(s.theme_light.as_str()), s.theme_dark.as_deref()].into_iter().flatten();
         let deleted = self.look.deleted.iter().map(|(_, t)| t.id.as_str());
-        fresh_id(kept.chain(worn).chain(deleted))
+        OwnTheme::fresh_id(kept.chain(worn).chain(deleted))
     }
 
     /// Opens the dialog that makes a theme.
@@ -256,7 +244,7 @@ impl SettingsPage {
     /// The same, starting from the colours of one that comes with the app.
     pub(super) fn copy_theme(&mut self, theme: BuiltIn, window: &mut Window, cx: &mut Context<Self>) {
         let mut copy = OwnTheme::from_built_in(theme, self.fresh_theme_id(cx));
-        copy.name = clean_name(&cx.lang().t_args("look.copy_of", &[("name", theme.name())]));
+        copy.name = OwnTheme::clean_name(&cx.lang().t_args("look.copy_of", &[("name", theme.name())]));
         self.dye(copy, true, false, window, cx);
     }
 
@@ -298,7 +286,7 @@ impl SettingsPage {
         let Some(Open::Dye(d)) = &mut self.look.open else { return };
         match ev {
             InputEvent::Change => {
-                let name = clean_name(&input.read(cx).value());
+                let name = OwnTheme::clean_name(&input.read(cx).value());
                 if name == d.theme.name {
                     return;
                 }
@@ -350,19 +338,25 @@ impl SettingsPage {
     /// Takes what the dialog has: a changed theme changes, and a new one goes
     /// on the shelf and is worn on the side the writer is looking at.
     fn keep_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = match &self.look.open {
-            Some(Open::Dye(d)) => Some(d.theme.clone()),
-            Some(Open::Load(l)) => OwnTheme::from_code(&l.field.read(cx).value(), self.fresh_theme_id(cx)),
-            None => None,
+        // Another window may have made one since the dialog opened, so a new
+        // theme gets its id only now.
+        let fresh = self.fresh_theme_id(cx);
+        let (theme, old) = match &self.look.open {
+            Some(Open::Dye(d)) if d.old => (Some(d.theme.clone()), true),
+            Some(Open::Dye(d)) => (Some(OwnTheme { id: fresh, ..d.theme.clone() }), false),
+            Some(Open::Load(l)) => (OwnTheme::from_code(&l.field.read(cx).value(), fresh), false),
+            None => (None, false),
         };
         let Some(theme) = theme else { return };
         let dark = cx.global::<EditorConfig>().dark();
         self.look.deleted = None;
-        self.set(cx, |s| match s.own_themes.iter().position(|t| t.id == theme.id) {
-            Some(at) => s.own_themes[at] = theme,
-            None => {
+        self.set(cx, |s| {
+            if !old {
                 s.wear(&theme.id, dark);
-                s.own_themes.push(theme);
+            }
+            match s.own_themes.iter().position(|t| t.id == theme.id) {
+                Some(at) => s.own_themes[at] = theme,
+                None => s.own_themes.push(theme),
             }
         });
         self.close_look_dialog(window, cx);
@@ -383,7 +377,12 @@ impl SettingsPage {
 
     /// Puts the theme deleted last back in its place.
     pub(super) fn restore_theme(&mut self, cx: &mut Context<Self>) {
-        let Some((at, theme)) = self.look.deleted.take() else { return };
+        let Some((at, mut theme)) = self.look.deleted.take() else { return };
+        // Another window doesn't know of it and may have given its id away.
+        let own = &cx.global::<EditorConfig>().settings().own_themes;
+        if own.iter().any(|t| t.id == theme.id) {
+            theme.id = self.fresh_theme_id(cx);
+        }
         self.set(cx, |s| s.own_themes.insert(at.min(s.own_themes.len()), theme));
     }
 
@@ -661,19 +660,6 @@ impl SettingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_new_theme_never_takes_an_id_something_still_points_at() {
-        assert_eq!(fresh_id([]), "own1");
-        assert_eq!(fresh_id(["wara", "own2", "own10", "ownership"]), "own11");
-    }
-
-    #[test]
-    fn a_name_fits_its_cover_and_its_written_line() {
-        assert_eq!(clean_name("  夜明け "), "夜明け");
-        assert_eq!(clean_name("朝/夕／夜"), "朝夕夜");
-        assert_eq!(clean_name("とても長い名前の配色"), "とても長い名前の");
-    }
 
     #[test]
     fn a_slider_gives_every_number_and_its_ends_are_reached() {

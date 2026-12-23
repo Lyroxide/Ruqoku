@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, WeakEntity,
     Window, div, prelude::*, px,
@@ -21,6 +20,7 @@ use super::room::Room;
 use super::setting::{Hand, side_by_side};
 use super::{Book, StartEvent, StartScreen};
 use crate::menus;
+use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, Jacket, chrome};
 use crate::widgets;

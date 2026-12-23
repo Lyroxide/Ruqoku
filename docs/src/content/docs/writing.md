@@ -89,7 +89,7 @@ Ruby is the small reading beside a word, such as さぎさか beside 鷺坂.
 
 1. Select the base text, for example 鷺坂.
 2. Press **Ctrl+R**, or choose **Edit > Ruby**. The **Ruby** box opens beside the selection. As you type, it shows the base with the reading over it.
-3. Type the reading, for example しおまち, with your input method.
+3. Type the reading, for example さぎさか, with your input method.
 4. Press **Enter**. The reading appears beside the base, and the caret moves to after it.
 
 To close the box without a change, press **Esc** or click outside it.
@@ -370,7 +370,7 @@ To see the full-width spaces only, turn on **Settings > Editor > Show full-width
 **Text 20 · 2.2** on the toolbar shows the size and the line spacing of the text in the active pane. Click it to change them. The page changes behind the menu as you choose.
 
 - Choose a font, and set **Size**, **Line spacing**, **Letter spacing** and **Longest line**. When the window has room for fewer characters than **Longest line**, the menu says how many fit.
-- Tick **Typewriter scrolling**, **Show invisible characters**, **Underline names** or **Ruled lines** to turn them on.
+- Tick **Typewriter scrolling**, **Show invisible characters**, **Underline names** or **Ruled lines** to turn them on. While **Underline names** is on, **Underline every time a name appears** is below it.
 - **Editor settings…** opens the rest in **Settings > Editor**.
 
 The font, the size and the spacing apply to every pane in the same writing direction, in every project. To set the other direction, switch to it first, or choose it in **Settings > Editor > Settings for**. [Settings](../settings/) and [Fonts](../fonts/) have the details.

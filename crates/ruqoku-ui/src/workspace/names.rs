@@ -10,7 +10,7 @@ use ruqoku_editor::Translate;
 
 use super::Workspace;
 use crate::finder::FinderKind;
-use crate::notices::NoticeAction;
+use crate::notices::{NoticeAction, NoticeKind};
 use crate::replace_preview::{PreviewEvent, PreviewItem, PreviewLine, ReplacePreview, Tick, Wording};
 
 const RUBY: Wording = Wording { title: "name_ruby.title", summary: "name_ruby.summary", confirm: "name_ruby.confirm" };
@@ -70,7 +70,8 @@ impl Workspace {
             let title = m.project().item(&page).map(|it| display_title(it, lang)).unwrap_or_default();
             let msg = lang.t_args("name_page.exists", &[("name", &text), ("page", &title)]);
             let open = Some(NoticeAction::OpenPage(page));
-            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, false, open, cx));
+            let kind = NoticeKind::Information;
+            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), kind, false, open, cx));
             return;
         }
         let folders = m.project().name_folders();
@@ -96,7 +97,7 @@ impl Workspace {
                 };
                 let msg = lang.t_args("name_page.made", &[("name", &name), ("folder", &folder)]);
                 let open = Some(NoticeAction::OpenPage(page));
-                self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, false, open, cx));
+                self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), NoticeKind::Done, false, open, cx));
             }
             Err(e) => self.refused(e, cx),
         }
@@ -244,7 +245,7 @@ impl Workspace {
             let (n, items) = (i18n::format_int(n), i18n::format_int(items));
             let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
             let undo = Some(NoticeAction::UndoTree);
-            self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), false, false, undo, cx));
+            self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), NoticeKind::Done, false, undo, cx));
         }
         self.overlay_closed(true, window, cx);
     }

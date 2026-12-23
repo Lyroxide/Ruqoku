@@ -3,9 +3,8 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use gpui_kit::{Bounds, Hsla, Pixels, px};
+use gpui_kit::{Bounds, Hsla, Pixels};
 
-use ruqoku_core::project::WritingMode;
 use ruqoku_text::layout::{Layer, ParagraphLayout};
 
 use super::EditorView;
@@ -40,8 +39,11 @@ impl EditorView {
         let flow = g.page.as_ref().map_or(0.0, |p| self.rows.total().max(p.least()));
         let mut out = Vec::new();
         if let Some(ink) = ruling.ink {
-            // One more at either end, which the view cuts off.
-            let mut shown = (top / pitch).floor() as i64 - 1..=(bottom / pitch).ceil() as i64;
+            // From the line whose box is the first in view. The rule before it
+            // is at the very edge of a page, and shows only in a look.
+            let first = ((top + g.overhang() - g.box_start(0)) / pitch + 1e-3).floor() as i64;
+            let first = if g.page.is_some() { first + 1 } else { first };
+            let mut shown = first..=(bottom / pitch).ceil() as i64;
             if !ruling.endless {
                 shown = 1i64.max(*shown.start())..=((flow / pitch).round() as i64).min(*shown.end());
             }
@@ -50,7 +52,7 @@ impl EditorView {
                 None => (-g.style.size * 0.35, g.style.line_length + g.style.size * 0.35),
             };
             self.rules(g, shown, ends, ruling.spaced, visible, |n, (i0, i1)| {
-                out.push((rule_rect(g, n, i0, i1, scroll), ink));
+                out.push((g.line(i0, i1, g.rule(n).0, g.pixels(1.0), scroll), ink));
             });
         }
         if let Some(p) = &g.page {
@@ -119,7 +121,7 @@ impl EditorView {
 
 /// The readings and the emphasis marks of a paragraph: the line each stands
 /// beside, and from where to where along it.
-fn beside_lines(l: &ParagraphLayout) -> impl Iterator<Item = (u32, (f32, f32))> {
+pub(super) fn beside_lines(l: &ParagraphLayout) -> impl Iterator<Item = (u32, (f32, f32))> {
     let clear = |i0: f32, i1: f32| (i0 - HAIR, i1 + HAIR);
     let readings = l.rubies.iter().map(move |rb| (rb.line, clear(rb.inline0, rb.inline1)));
     let marks = l.glyphs.iter().filter(|m| m.layer == Layer::Mark);
@@ -127,26 +129,8 @@ fn beside_lines(l: &ParagraphLayout) -> impl Iterator<Item = (u32, (f32, f32))> 
     readings.chain(marked.map(move |c| (c.line, clear(c.inline0, c.inline1))))
 }
 
-fn rule_rect(g: &Geom, n: i64, i0: f32, i1: f32, scroll: f32) -> Bounds<Pixels> {
-    let (b0, b1) = g.rule(n);
-    let mut r = g.rect(i0, i1, b0, b1, scroll);
-    // It is a whole pixel already, but for the rounding of its place in a
-    // long text.
-    match g.mode {
-        WritingMode::Horizontal => {
-            r.origin.y = px(g.snap(r.origin.y.as_f32()));
-            r.size.height = px(g.hair());
-        }
-        WritingMode::Vertical => {
-            r.origin.x = px(g.snap(r.origin.x.as_f32()));
-            r.size.width = px(g.hair());
-        }
-    }
-    r
-}
-
 /// What is left of a line from `i0` to `i1` without `gaps`.
-fn segments((i0, i1): (f32, f32), mut gaps: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+pub(super) fn segments((i0, i1): (f32, f32), mut gaps: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut left = Vec::with_capacity(gaps.len() + 1);
     let mut from = i0;

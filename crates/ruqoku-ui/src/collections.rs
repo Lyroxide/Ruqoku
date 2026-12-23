@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
@@ -30,15 +30,20 @@ use ruqoku_core::workspace::ViewKind;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::notices::Notices;
+use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
 
-/// How many of the chosen collection's items stand in the panel at once; the
+/// How many of the chosen collection's items stand in the panel at once, and
+/// how many are left of them where the panel is too low for all it holds. The
 /// others are scrolled to.
 const MEMBERS_SHOWN: usize = 10;
+const MEMBERS_KEPT: usize = 5;
+/// The line over a list of the panel, as tall as its buttons ask for.
+const SECTION_HEAD: f32 = 42.0;
 
 /// What the panel's row for a collection shows.
 struct CollectionRow {
@@ -419,7 +424,7 @@ impl CollectionsPanel {
                     self.select_collection(CollectionRef::RecentlyEdited, cx);
                 }
                 let msg = cx.t_args("collection.deleted", &[("name", name)]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                self.notices.update(cx, |n, cx| n.done(msg, cx));
                 cx.notify();
             }
             Err(e) => self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx)),
@@ -435,7 +440,7 @@ impl CollectionsPanel {
             }
             Ok(n) => {
                 let msg = cx.t_args("collection.added", &[("n", &i18n::format_int(n)), ("name", &name)]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
+                self.notices.update(cx, |n, cx| n.done(msg, cx));
             }
             Err(e) => self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx)),
         }
@@ -723,9 +728,10 @@ impl CollectionsPanel {
         let ink = match color {
             // On e-paper a chosen row has one ink.
             Some(_) if selected && c.eink => on.fg,
+            Some(color) if selected => widgets::blend_hsla(on.fg, color, 0.6),
             // Thin strokes need a lighter shade on dark surfaces.
-            Some(color) if c.dark => widgets::blend_hsla(color, c.fg, 0.3),
-            Some(color) => color,
+            Some(color) if c.dark => c.label(widgets::blend_hsla(color, c.fg, 0.3)),
+            Some(color) => c.label(color),
             None if selected => on.fg,
             None => on.muted,
         };
@@ -796,6 +802,7 @@ impl CollectionsPanel {
             widgets::mini_icon(id)
                 .debug_selector(move || id.into())
                 .disabled(count == 0)
+                .when(count > 0, |b| b.text_color(c.muted))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(CollectionsEvent::OpenCollection { collection: of.clone(), view: Some(view) });
                 }))
@@ -804,6 +811,7 @@ impl CollectionsPanel {
         let edit = user.map(|id| {
             widgets::mini_icon("col-edit-current")
                 .debug_selector(|| "col-edit-current".into())
+                .text_color(c.muted)
                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx)))
                 .icon_tip(AssetIcon::Settings2, lang.t("collection.edit"))
         });
@@ -813,6 +821,12 @@ impl CollectionsPanel {
             .child(open("col-open-cards", ViewKind::Cards, AssetIcon::LayoutGrid, "tree.open_cards"))
             .child(open("col-open-outline", ViewKind::Outline, AssetIcon::ListTree, "tree.open_outline"))
             .children(edit);
+        // Where there are more, the last row is cut in half, which says that
+        // the list goes on.
+        let tall = |most: usize| {
+            let rows = if count > most { most as f32 - 0.5 } else { count as f32 };
+            px(rows * widgets::LIST_ROW)
+        };
         let body = if count == 0 {
             let manual = self.selected_manual_id(cx);
             let into = c.accent.opacity(0.12);
@@ -833,9 +847,6 @@ impl CollectionsPanel {
                 })
                 .into_any_element()
         } else {
-            // Where there are more, the last row is cut in half, which says
-            // that the list goes on.
-            let rows = if count > MEMBERS_SHOWN { MEMBERS_SHOWN as f32 - 0.5 } else { count as f32 };
             let list = uniform_list(
                 "col-member-rows",
                 count,
@@ -843,15 +854,33 @@ impl CollectionsPanel {
             )
             .track_scroll(&self.scroll)
             .size_full();
+            let scroll = self.scroll.clone();
             div()
                 .id("col-members")
+                .debug_selector(|| "col-members".into())
                 .role(Role::ListBox)
                 .aria_label(lang.t("collection.title"))
-                .h(px(rows * widgets::LIST_ROW))
+                .h(tall(MEMBERS_SHOWN))
+                .min_h(tall(MEMBERS_KEPT))
+                // The panel stands still while the list has more to show that way.
+                .on_scroll(move |_, _, cx| {
+                    let list = scroll.0.borrow().base_handle.clone();
+                    let (at, end) = (list.offset().y, -list.max_offset().y);
+                    if at < px(0.0) && at > end {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(list)
                 .into_any_element()
         };
-        div().flex_none().w_full().flex().flex_col().child(head).child(body)
+        // The list gives way to what is under it before the panel scrolls.
+        div()
+            .map(|d| if count == 0 { d.flex_none() } else { d.min_h(px(SECTION_HEAD) + tall(MEMBERS_KEPT)) })
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(body)
     }
 
     fn render_member_rows(
@@ -913,6 +942,7 @@ impl CollectionsPanel {
             let ink = match widgets::item_icon_color(p, it, &c) {
                 // On e-paper a chosen row has one ink.
                 Some(_) if selected && c.eink => on.fg,
+                Some(ink) if selected => widgets::blend_hsla(on.fg, ink, 0.6),
                 Some(ink) => ink,
                 None if selected => on.fg,
                 None => on.muted,
@@ -1078,7 +1108,16 @@ fn member_context_menu(
 
 /// The line over a list of the panel.
 fn section_head() -> Div {
-    div().flex_none().pt(px(14.0)).pb(px(4.0)).pl(px(8.0)).pr(px(6.0)).flex().items_center().gap_1()
+    div()
+        .flex_none()
+        .h(px(SECTION_HEAD))
+        .pt(px(14.0))
+        .pb(px(4.0))
+        .pl(px(8.0))
+        .pr(px(6.0))
+        .flex()
+        .items_center()
+        .gap_1()
 }
 
 impl Render for CollectionsPanel {
@@ -1091,6 +1130,7 @@ impl Render for CollectionsPanel {
             "col-new",
             widgets::mini_icon("col-new")
                 .debug_selector(|| "col-new".into())
+                .text_color(c.muted)
                 .icon(IconName::Plus)
                 .accessibility_label(lang.t("collection.new"))
                 .dropdown_menu(move |menu, _, _| {
@@ -1112,7 +1152,7 @@ impl Render for CollectionsPanel {
         }
         let chosen = self.chosen_collection(&c, cx);
         let references = self.references(&c, cx);
-        div()
+        let sections = div()
             .id("collections-view")
             .role(Role::Group)
             .aria_label(lang.t("collection.title"))
@@ -1131,7 +1171,8 @@ impl Render for CollectionsPanel {
             .child(section_head().child(widgets::section_label(lang.t("collection.title"), &c)).child(new))
             .children(rows)
             .child(chosen)
-            .child(references)
+            .child(references);
+        div().relative().size_full().child(sections).vertical_scrollbar(&self.sections)
     }
 }
 

@@ -65,7 +65,7 @@ These work anywhere in a project window. They are grouped by the menu that holds
 | Command | Shortcut |
 |---|---|
 | Toggle vertical / horizontal | **Ctrl+Shift+T** |
-| Show or hide the tree | **Ctrl+Shift+L** |
+| Show or hide the panel beside the spine | **Ctrl+Shift+L** |
 | Show or hide the inspector | **Ctrl+Shift+I** |
 | Switch between the editor and the continuous view | **Ctrl+1** |
 | Cards view | **Ctrl+2** |
@@ -285,6 +285,7 @@ These work in the Cards view. See [Views](../views/).
 | Undo in cards | **Ctrl+Z** |  |
 | Redo in cards | **Ctrl+Shift+Z**, **Ctrl+Y** | **Command+Shift+Z** |
 | Select all cards | **Ctrl+A** |  |
+| Cancel arrow selection | **Esc** |  |
 
 ## Outline
 

@@ -92,7 +92,7 @@ pub struct PaneState {
     /// Caret and scroll per document, in this pane.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub carets: HashMap<ItemId, CaretState>,
-    /// The pane ignores requests from the tree to open something.
+    /// The pane ignores requests from the side panel to open something.
     #[serde(skip_serializing_if = "is_false")]
     pub locked: bool,
     /// Opening a card in this pane targets another pane instead of replacing it.

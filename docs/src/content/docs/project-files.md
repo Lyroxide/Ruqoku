@@ -183,6 +183,6 @@ Your settings belong to Ruqoku on each computer, not to a project. None of them 
 - `keymap.toml` holds the shortcuts you changed.
 - `fonts/` holds the fonts you imported.
 - `focus/` holds your focus-mode presets and their backdrop pictures.
-- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it. It also keeps what the covers show without opening the project: when the book was begun, its target, deadline and writing days, the scene you were last in and the last line of that scene. **Remove from list** on the start screen removes a project's entry.
+- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it. It also keeps what the covers show without opening the project: when the book was begun, its target, deadline and writing days, the scene you were last in and the last line of that scene. If you had no scene open, it keeps the one before, or else the first scene of the book. **Remove from list** on the start screen removes a project's entry.
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` take the place of `~/.config` and `~/.local/state` when they are set. The environment variables `RUQOKU_CONFIG_DIR` and `RUQOKU_STATE_DIR` move the two folders anywhere you like. To take your settings to another computer, copy the settings folder. [Fonts](../fonts/) explains what happens to a font that the other computer doesn't have. [Troubleshooting](../troubleshooting/) says where the log is.

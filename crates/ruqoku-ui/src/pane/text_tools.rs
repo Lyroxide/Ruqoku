@@ -3,9 +3,8 @@
 //! stay while the writer ticks and drags, with the page changing behind them.
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Disableable, Selectable, Side};
+use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
@@ -18,6 +17,7 @@ use ruqoku_editor::{EditorConfig, EditorView, HeadMode, Translate};
 
 use super::{Pane, PaneEvent};
 use crate::fonts_ui;
+use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::settings_page::update_settings;
 use crate::theme::{Chrome, chrome};
@@ -308,7 +308,7 @@ fn margin_is_tight(pane: &WeakEntity<Pane>, cx: &App) -> bool {
 fn head_notes_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let (tight, pane) = (margin_is_tight(pane, cx), pane.clone());
     let mut notes = cx.global::<EditorConfig>().settings().head_notes;
-    let menu = NOTES.into_iter().fold(menu.check_side(Side::Right), |menu, (_, key, field)| {
+    let menu = NOTES.into_iter().fold(menu, |menu, (_, key, field)| {
         let on = *field(&mut notes);
         menu.item(PopupMenuItem::new(cx.t(key)).checked(on).on_click(move |_, _, cx| {
             toggle(cx, |s| *field(&mut s.head_notes) = !on)
@@ -447,10 +447,11 @@ impl Render for TypePanel {
                 .h(scale::CONTROL)
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(div().flex_none().w(px(112.0)).ui_body().child(label.clone()))
+                .gap_2()
+                // Room for the longest name and value of either language.
+                .child(div().flex_none().w(px(120.0)).whitespace_nowrap().ui_body().child(label.clone()))
                 .child(div().flex_1().min_w_0().child(Slider::new(state).accessibility_label(label)))
-                .child(small(c.fg).w(px(48.0)).text_right().child(measure.text(&appearance, lang)))
+                .child(small(c.fg).w(px(60.0)).whitespace_nowrap().text_right().child(measure.text(&appearance, lang)))
         });
         let short = self.cut_short(&appearance, cx).map(|n| {
             let text = lang.t_args("type_menu.fits", &[("n", &n.to_string())]);
@@ -480,7 +481,7 @@ impl Render for TypePanel {
             dropdown::tick(id, lang.t(key), on, cx, move |_, cx| toggle(cx, change))
         };
         let every_name = s.underline_names.then(|| {
-            let row = tick("type-every-name", "type_menu.every_name", s.underline_every_name, |s| {
+            let row = tick("type-every-name", "settings.underline_every_name", s.underline_every_name, |s| {
                 s.underline_every_name = !s.underline_every_name
             });
             div().pl(px(15.0)).child(row.text_color(c.muted))

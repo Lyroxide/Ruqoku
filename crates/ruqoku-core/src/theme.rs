@@ -71,6 +71,12 @@ impl Color {
         Color { a: 1.0, ..self }.mixed(self.a, ground)
     }
 
+    /// The grey that is as light as this colour.
+    pub fn grey(self) -> Color {
+        let grey = Oklch { c: 0.0, ..self.oklch() }.color();
+        Color { a: self.a, ..grey }
+    }
+
     fn luminance(self) -> f32 {
         let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
         0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
@@ -439,15 +445,30 @@ impl OwnTheme {
         Some(OwnTheme { id, name, hue, strength: percent(strength), paper: percent(paper), bold })
     }
 
-    /// Kept within the ranges its fields have.
+    /// Kept within the ranges its fields have, under a name.
     pub fn clamped(mut self) -> OwnTheme {
         self.hue %= 360;
         self.strength = self.strength.min(100);
         self.paper = self.paper.min(100);
-        if self.name.chars().count() > NAME_LIMIT {
-            self.name = self.name.chars().take(NAME_LIMIT).collect();
+        self.name = Self::clean_name(&self.name);
+        if self.name.is_empty() {
+            self.name = self.traditional().0.to_owned();
         }
         self
+    }
+
+    /// A name as a theme can have it: short enough for its cover, and without
+    /// the slash that parts a written theme.
+    pub fn clean_name(raw: &str) -> String {
+        let fits = |c: &char| !matches!(c, '/' | '／') && !c.is_control();
+        let name: String = raw.trim().chars().filter(fits).take(NAME_LIMIT).collect();
+        name.trim_end().to_owned()
+    }
+
+    /// An id none of the `taken` ones is.
+    pub fn fresh_id<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
+        let last = taken.into_iter().filter_map(|id| id.strip_prefix("own")?.parse::<u64>().ok()).max();
+        format!("own{}", last.unwrap_or(0).saturating_add(1))
     }
 }
 
@@ -463,6 +484,10 @@ pub struct NoteColors {
     /// Small writing in its colour.
     pub text: Color,
 }
+
+/// The seal's ink and the paper its character is left in, as in the logo.
+const VERMILION: Color = Color::hex(0xC8372D);
+const SEAL_PAPER: Color = Color::hex(0xF8F3EA);
 
 /// Every colour of one side of a theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -545,6 +570,10 @@ pub struct Colors {
     pub success: Color,
     /// The line beside a name.
     pub name: Color,
+    /// Ruqoku's seal, red on every theme but 電子ペーパー, and the character
+    /// cut in it.
+    pub seal: Color,
+    pub seal_ink: Color,
 
     pub revision: NoteColors,
     pub foreshadowing: NoteColors,
@@ -655,6 +684,8 @@ impl Colors {
             danger_fill: Color::hex(0xB3302A),
             success: Color::hex(0x3F7350),
             name: tint(0.62),
+            seal: VERMILION,
+            seal_ink: SEAL_PAPER,
             revision: note(0xB08A1E, 0x735700, 0xF2C72C, 0.24, 0.44),
             foreshadowing: note(0x47618F, 0x3F5785, 0x8FA9DC, 0.22, 0.42),
             link: note(0x1D7F78, 0x17665F, 0x4FB5AC, 0.18, 0.34),
@@ -727,6 +758,8 @@ impl Colors {
             danger_fill: Color::hex(0xB3302A),
             success: Color::hex(0x8FCB9F),
             name: tint(0.62),
+            seal: VERMILION,
+            seal_ink: SEAL_PAPER,
             revision: note(0xF2BD45, 0xF3C65C, 0.19, 0.32),
             foreshadowing: note(0x86B6FB, 0x9CC2FB, 0.21, 0.34),
             link: note(0x55D3C3, 0x6CD8CB, 0.19, 0.31),
@@ -803,6 +836,8 @@ impl Colors {
         self.danger = ink;
         self.danger_fill = ink;
         self.success = ink;
+        self.seal = grey(0x3A);
+        self.seal_ink = grey(0xF3);
         self.revision = NoteColors { line: ink, fill: flat, active: grain, text: ink };
         let textured = NoteColors { line: self.ink2, fill: grain, active: self.ink3, text: ink };
         self.foreshadowing = textured;
@@ -1110,6 +1145,21 @@ mod tests {
     }
 
     #[test]
+    fn a_name_fits_its_cover_and_its_written_line() {
+        assert_eq!(OwnTheme::clean_name("  夜明け "), "夜明け");
+        assert_eq!(OwnTheme::clean_name("朝/夕／\n夜"), "朝夕夜");
+        assert_eq!(OwnTheme::clean_name("とても長い名前の配色"), "とても長い名前の");
+        let nameless = OwnTheme { name: " / ".into(), ..OwnTheme::draft("own1".into()) };
+        assert_eq!(nameless.clamped().name, "菖蒲", "it can always be read out and written down");
+    }
+
+    #[test]
+    fn a_new_theme_never_takes_an_id_something_still_points_at() {
+        assert_eq!(OwnTheme::fresh_id([]), "own1");
+        assert_eq!(OwnTheme::fresh_id(["wara", "own2", "own10", "ownership"]), "own11");
+    }
+
+    #[test]
     fn a_copy_starts_from_the_colours_it_copies() {
         for theme in BuiltIn::ALL.into_iter().filter(|t| *t != BuiltIn::Eink) {
             let copy = OwnTheme::from_built_in(theme, "own1".into());
@@ -1141,7 +1191,22 @@ mod tests {
                 assert!(v.r == v.g && v.g == v.b, "{v:?}");
             }
             assert_eq!((c.pick, c.pick_ink), (c.ink, c.page), "selected text is turned round");
+            assert_eq!((c.seal.to_hex(), c.seal_ink.to_hex()), (0x3A3A3A, 0xF3F3F3));
         }
+        let wara = Colors::new(&Theme::default(), true, false, None);
+        assert_eq!(wara.seal.to_hex(), 0xC8372D, "the seal is red whatever the theme's dye is");
+    }
+
+    #[test]
+    fn a_grey_keeps_how_light_a_colour_is() {
+        let (yellow, blue) = (Color::hex(0xF2C72C).grey(), Color::hex(0x2F5BD0).grey());
+        for v in [yellow, blue] {
+            let v = v.to_hex();
+            assert!((v >> 16) == (v & 0xFF) && ((v >> 8) & 0xFF) == (v & 0xFF), "{v:06X}");
+        }
+        assert!(yellow.r > blue.r + 0.25, "two labels as strong as each other stay apart: {yellow:?} {blue:?}");
+        assert_eq!(Color::hex(0x808080).grey().to_hex(), 0x808080);
+        assert_eq!(Color::hex(0xFF0000).film(0.5).grey().a, 0.5);
     }
 
     #[test]

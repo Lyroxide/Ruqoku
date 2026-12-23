@@ -59,7 +59,7 @@ description: 鏤刻の初期設定ショートカット一覧、それぞれの�
 | コマンド | ショートカット |
 |---|---|
 | 縦書き／横書きを切り替え | **Ctrl+Shift+T** |
-| ツリーの表示を切り替え | **Ctrl+Shift+L** |
+| 背の隣のパネルの表示を切り替え | **Ctrl+Shift+L** |
 | インスペクタの表示を切り替え | **Ctrl+Shift+I** |
 | エディタと連続表示を切り替え | **Ctrl+1** |
 | カード表示 | **Ctrl+2** |
@@ -255,6 +255,7 @@ macOS では、次の移動・編集キーが標準の Command／Option 読み�
 | ごみ箱に移動 | **Delete** | **Delete** | **Command+Backspace**、**Delete** |
 | 元に戻す／やり直す | **Ctrl+Z**／**Ctrl+Shift+Z**・**Ctrl+Y** | 同左 | やり直しは **Command+Shift+Z** |
 | すべて選択 | **Ctrl+A** | **Ctrl+A** |  |
+| 矢印の選択を解除 | **Esc** | — |  |
 
 ## 一覧・設定・入力欄・比較
 

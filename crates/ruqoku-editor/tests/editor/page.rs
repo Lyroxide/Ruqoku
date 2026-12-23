@@ -197,6 +197,117 @@ fn the_page_rests_on_whole_lines(cx: &mut TestAppContext) {
     }
 }
 
+/// How much of the view is blank before its lines and after them.
+fn blank_ends(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode, (width, height): (f32, f32)) -> (f32, f32) {
+    let text = text_box(ed, cx, mode);
+    match mode {
+        WritingMode::Horizontal => (text.b0, height - text.b1),
+        WritingMode::Vertical => (text.b0 + width, -text.b1),
+    }
+}
+
+#[gpui::test]
+fn focus_mode_rests_on_whole_lines_too(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = numbered(cx, 300);
+    for mode in MODES {
+        for typewriter in [false, true] {
+            let ed = open(cx, std::slice::from_ref(&m), mode);
+            look(cx, &ed, |p| p.typewriter = typewriter);
+            for view in [SIZE, (700.0, 455.0), (913.0, 641.0), (1280.0, 720.0)] {
+                let what = format!("{mode:?} at {view:?}, typewriter {typewriter}");
+                cx.simulate_window_resize(ed.window, size(px(view.0), px(view.1)));
+                ed.with(cx, frame);
+                let settled = |cx: &mut TestAppContext| {
+                    rest(&ed, cx);
+                    let (page, text) = (ed.page(cx), text_box(&ed, cx, mode));
+                    assert!(whole((text.b1 - text.b0) / page.pitch), "{what}: {text:?}");
+                    assert!(whole(ed.scroll(cx) / page.pitch), "{what}: at {}", ed.scroll(cx));
+                    let (before, after) = blank_ends(&ed, cx, mode, view);
+                    assert!((before - after).abs() < 1.0 && before >= 0.0, "{what}: {before} and {after}");
+                    assert!(before < page.pitch, "{what}: {before} is left blank");
+                };
+                settled(cx);
+                ed.wheel(cx, 517.0);
+                settled(cx);
+                ed.select(cx, (0, 150, 0), (0, 150, 0));
+                settled(cx);
+                assert!(sees_the_caret(&ed, cx), "{what}");
+                if typewriter {
+                    let across = if mode == WritingMode::Vertical { view.0 } else { view.1 };
+                    let line = ed.caret_line_at(cx, mode);
+                    assert!((line - across / 2.0).abs() < 1.0, "{what}: the line is at {line}, not in the middle");
+                }
+                for keys in ["pagedown", "ctrl-end", "pageup", "ctrl-home"] {
+                    ed.press(cx, keys);
+                    settled(cx);
+                    assert!(sees_the_caret(&ed, cx), "{what}: after {keys}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_click_in_what_focus_mode_leaves_blank_is_on_the_line_beside_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = numbered(cx, 300);
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        look(cx, &ed, |p| p.typewriter = false);
+        let (mut view, mut blank) = (SIZE, (0.0, 0.0));
+        // Some size that leaves a good strip blank.
+        for more in 0..60 {
+            view = (SIZE.0 + more as f32, SIZE.1 + more as f32);
+            cx.simulate_window_resize(ed.window, size(px(view.0), px(view.1)));
+            ed.with(cx, frame);
+            blank = blank_ends(&ed, cx, mode, view);
+            if blank.0 > 8.0 {
+                break;
+            }
+        }
+        assert!(blank.0 > 8.0 && blank.1 > 8.0, "{mode:?}: {blank:?}");
+        ed.wheel(cx, 900.0);
+        rest(&ed, cx);
+        let seen = paras_in_view(&ed, cx);
+        let along = ed.page(cx).text.center();
+        let (first, last) = match mode {
+            WritingMode::Horizontal => ((along.x, px(3.0)), (along.x, px(view.1 - 3.0))),
+            WritingMode::Vertical => ((px(view.0 - 3.0), along.y), (px(3.0), along.y)),
+        };
+        ed.click(cx, gpui_kit::point(first.0, first.1));
+        assert_eq!(ed.caret(cx).0, *seen.start(), "{mode:?}: before the first line");
+        rest(&ed, cx);
+        let seen = paras_in_view(&ed, cx);
+        ed.click(cx, gpui_kit::point(last.0, last.1));
+        assert_eq!(ed.caret(cx).0, *seen.end(), "{mode:?}: after the last");
+    }
+}
+
+#[gpui::test]
+fn close_lines_show_the_readings_of_the_first_one_and_none_of_the_next(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, &["｜漢字《かんじ》"; 120].join("\n"), plain_assists());
+    for spacing in [1.6, 1.8, 2.0, 2.2] {
+        settings(cx, |s| {
+            for mode in MODES {
+                s.appearance_mut(mode).line_spacing = spacing;
+            }
+        });
+        for mode in MODES {
+            let ed = open(cx, std::slice::from_ref(&m), mode);
+            let whole = |para| Mark { para, extent: Extent::Paragraph, kind: MarkKind::Deleted, change: para };
+            ed.mark_changes(cx, (0..120).map(whole).collect(), None);
+            ed.wheel(cx, 1100.0);
+            rest(&ed, cx);
+            let text = text_box(&ed, cx, mode);
+            let tints = ed.change_paint(cx, mode).tints;
+            let cut = |edge: f32| tints.iter().map(|t| t.1).find(|t| t.b0 < edge - 0.5 && t.b1 > edge + 0.5);
+            assert_eq!((cut(text.b0), cut(text.b1)), (None, None), "{mode:?} at {spacing}: in {text:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn the_page_comes_to_rest_at_once_where_nothing_should_move(cx: &mut TestAppContext) {
     setup(cx);
@@ -496,6 +607,19 @@ fn a_button_leads_back_to_a_caret_out_of_view(cx: &mut TestAppContext) {
             rest(&ed, cx);
             assert!(!sees_the_caret(&ed, cx), "{mode:?}: scrolled past it");
             let back = button(&ed, cx).expect("the way back");
+            let scroll = ed.scroll(cx);
+            ed.with(cx, |w, cx| {
+                let ev = gpui_kit::ScrollEvent {
+                    position: back.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-200.0))),
+                    ..Default::default()
+                };
+                w.dispatch_event(ev.to_platform_input(), cx);
+                frame(w, cx);
+            });
+            let gone = ed.scroll(cx) - scroll;
+            assert!((gone - 200.0).abs() < 1.0, "{mode:?}: the wheel goes on over the button, not {gone}");
+            rest(&ed, cx);
             match mode {
                 WritingMode::Horizontal => assert!(back.center().y.as_f32() < SIZE.1 / 2.0, "it went out at the top"),
                 WritingMode::Vertical => assert!(back.center().x.as_f32() > SIZE.0 / 2.0, "it went out at the right"),

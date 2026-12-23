@@ -733,6 +733,19 @@ pub fn freeform_next_free_spot(
     pad: f32,
     rtl: bool,
 ) -> CardPos {
+    freeform_clear_spot(existing, &[], anchor, layout, pad, rtl)
+}
+
+/// [`freeform_next_free_spot`] that also keeps off what lies over the board
+/// at `covered`.
+pub fn freeform_clear_spot(
+    existing: &[CardPos],
+    covered: &[Rect],
+    anchor: Option<CardPos>,
+    layout: CardsLayout,
+    pad: f32,
+    rtl: bool,
+) -> CardPos {
     let (card_w, card_h) = layout.card_size();
     let gap = layout.spacing.px();
     let cw = f64::from(card_w);
@@ -744,14 +757,22 @@ pub fn freeform_next_free_spot(
         Some(a) => (a.x(), a.y()),
         None => (pad64, pad64),
     };
+    let covered: Vec<_> =
+        covered.iter().map(|c| (f64::from(c.0), f64::from(c.1), f64::from(c.2), f64::from(c.3))).collect();
+    let taken = |x: f64, y: f64| {
+        freeform_overlaps(existing, x, y, cw, ch)
+            || covered.iter().any(|c| x < c.0 + c.2 && x + cw > c.0 && y < c.1 + c.3 && y + ch > c.1)
+    };
     if anchor.is_none()
-        && !freeform_overlaps(existing, ax, ay, cw, ch)
+        && !taken(ax, ay)
         && let Some(pos) = CardPos::new(ax, ay)
     {
         return pos;
     }
     let dir: i64 = if rtl { -1 } else { 1 };
-    let max_ring = existing.len() as i64 + 2;
+    // The rings go on past everything that could be in the way.
+    let over = covered.iter().map(|c| (c.2 / step_x).max(c.3 / step_y).ceil() as i64 + 1).sum::<i64>();
+    let max_ring = existing.len() as i64 + 2 + over.min(64);
     let mut ring_pts = Vec::new();
     for r in 1..=max_ring {
         ring_pts.clear();
@@ -771,7 +792,7 @@ pub fn freeform_next_free_spot(
         for &(dx, dy) in &ring_pts {
             let x = ax + dx as f64 * step_x;
             let y = ay + dy as f64 * step_y;
-            if !freeform_overlaps(existing, x, y, cw, ch)
+            if !taken(x, y)
                 && let Some(pos) = CardPos::new(x, y)
             {
                 return pos;
@@ -1448,6 +1469,16 @@ mod tests {
             freeform_next_free_spot(&[anchor], Some(anchor), layout, 20.0, true),
             CardPos::new(100.0 - 210.0, 100.0).unwrap()
         );
+        // What lies over the board is gone round too, however much it covers.
+        let clear = |cards: &[CardPos], over: Rect, anchor| {
+            freeform_clear_spot(cards, &[over], anchor, layout, 20.0, false)
+        };
+        let beside = clear(&[anchor], (305.0, 90.0, 900.0, 170.0), Some(anchor));
+        assert_eq!(beside, CardPos::new(100.0 - 210.0, 100.0).unwrap(), "the place to the right is covered");
+        let past = clear(&[anchor], (-5000.0, -5000.0, 10000.0, 10000.0), Some(anchor));
+        assert!(past.x() >= 5000.0 || past.x() <= -5200.0 || past.y() >= 5000.0 || past.y() <= -5150.0, "{past:?}");
+        let first = clear(&[], (0.0, 0.0, 50.0, 50.0), None);
+        assert_eq!(first, CardPos::new(230.0, 20.0).unwrap(), "nor does a board's first card go under it");
         let blocked = [anchor, CardPos::new(310.0, 100.0).unwrap()];
         let spot = freeform_next_free_spot(&blocked, Some(anchor), layout, 20.0, false);
         for b in &blocked {

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
     Context, Div, ExternalPaths, InteractiveElement, ObjectFit, ParentElement, PathPromptOptions, Role,
@@ -15,6 +14,7 @@ use ruqoku_editor::tategaki::{Align, tategaki};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{CollectionsEvent, CollectionsPanel};
+use crate::popup::{ContextMenuExt, PopupMenuItem};
 use crate::project::Thumb;
 use crate::scale::{COUNT, TypeScale};
 use crate::theme::{Chrome, chrome, over};
@@ -175,7 +175,10 @@ impl CollectionsPanel {
             .hover(|d| d.border_color(c.accent_text))
             .cursor_pointer()
             .map(|d| match path {
-                Some(path) => d.child(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)),
+                Some(path) => {
+                    let picture = img(path).grayscale(c.eink).object_fit(ObjectFit::Cover);
+                    d.child(picture.absolute().inset_0().size_full())
+                }
                 None => d.child(
                     tategaki(title.clone())
                         .face(Typeface::Serif)
@@ -308,10 +311,12 @@ impl CollectionsPanel {
                     (true, "collection.next_characters", IconName::ChevronRight),
                 ] {
                     let id = folder.clone();
+                    let end = page == if next { last } else { 0 };
                     head = head.child(
                         widgets::mini_icon(key)
                             .debug_selector(|| format!("{key}-{id}"))
-                            .disabled(page == if next { last } else { 0 })
+                            .disabled(end)
+                            .when(!end, |b| b.text_color(c.muted))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 let page = this.art.pages.entry(id.clone()).or_default();
@@ -356,9 +361,11 @@ impl CollectionsPanel {
             .bg(c.track)
             .when(c.eink, |d| d.border_1().border_color(c.border))
             .map(|d| match picture {
-                Some(path) => d
-                    .debug_selector(|| format!("portrait-image-{id}"))
-                    .child(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)),
+                Some(path) => {
+                    let picture = img(path).grayscale(c.eink).object_fit(ObjectFit::Cover);
+                    d.debug_selector(|| format!("portrait-image-{id}"))
+                        .child(picture.absolute().inset_0().size_full())
+                }
                 None => {
                     let letter = name[..next_boundary(&name, 0)].to_string();
                     d.ui_heading().face(Typeface::Serif, cx).text_color(c.muted).child(letter)

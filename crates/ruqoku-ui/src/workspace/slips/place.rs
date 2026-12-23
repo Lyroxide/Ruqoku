@@ -72,6 +72,9 @@ pub struct Page {
     pub text: Rect,
     pub pane: Rect,
     pub caret: Option<Rect>,
+    /// The words the page was opened to show, which no slip may hide, where
+    /// they were then. The number tells them from those of another page.
+    pub passage: Option<(u64, Rect)>,
 }
 
 /// The area the slips lie on, with the pages under them.
@@ -148,7 +151,14 @@ impl Desk {
     /// Whether the two differ at most in their carets and in how far their
     /// lines have been scrolled.
     pub fn alike(&self, other: &Desk) -> bool {
-        self.still(|_| 0.0) == other.still(|_| 0.0)
+        let unmoved = |desk: &Desk| {
+            let mut desk = desk.still(|_| 0.0);
+            for p in &mut desk.pages {
+                p.passage = p.passage.map(|(id, _)| (id, Rect::default()));
+            }
+            desk
+        };
+        unmoved(self) == unmoved(other)
     }
 
     /// Where the lines of each page are.
@@ -161,12 +171,17 @@ impl Desk {
         self.pages.iter().filter_map(|p| p.caret).any(|caret| covers_caret(slip, &caret))
     }
 
-    fn page_at(&self, x: f32, y: f32) -> Option<&Page> {
-        self.pages.iter().find(|p| p.pane.holds(x, y)).or(self.pages.first())
+    /// How much a slip hides of the words the pages were opened to show.
+    fn hides(&self, slip: &Rect) -> f32 {
+        self.pages.iter().filter_map(|p| p.passage).map(|(_, at)| at.grown(4.0).overlap(slip)).sum()
     }
 
-    fn page_under(&self, (w, _): (f32, f32), (x, y): (f32, f32)) -> Option<&Page> {
-        self.page_at(x + w / 2.0, y + 20.0)
+    fn nth_under(&self, (w, _): (f32, f32), (x, y): (f32, f32)) -> usize {
+        self.pages.iter().position(|p| p.pane.holds(x + w / 2.0, y + 20.0)).unwrap_or(0)
+    }
+
+    fn page_under(&self, size: (f32, f32), at: (f32, f32)) -> Option<&Page> {
+        self.pages.get(self.nth_under(size, at))
     }
 
     /// A slip grows across the lines with its writing until it scrolls. In
@@ -209,12 +224,13 @@ impl Desk {
     pub fn settle(&self, size: (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
         let (w, h) = size;
         let page = self.page_under(size, (x, y));
-        let (mut near, mut far, mut top) = (0.0, self.w - w, 0.0);
+        let (mut near, mut far, mut top, mut low) = (0.0, self.w - w, 0.0, self.h - h);
         if let Some(p) = page.filter(|p| self.pages.len() > 1 && p.pane.w >= w && p.pane.h >= h) {
             (near, far, top) = (p.pane.x, p.pane.right() - w, p.pane.y);
+            low = low.min(p.pane.bottom() - h);
         }
         let x = x.min(far).max(near);
-        let y = y.min(self.h - h).max(top);
+        let y = y.min(low).max(top);
         let Some(p) = page else { return (x, y) };
         let on = |v: f32, least: f32, most: f32| {
             let line = |v: f32| (v - p.first) / p.pitch;
@@ -222,7 +238,7 @@ impl Desk {
             p.first + k * p.pitch
         };
         if !self.vertical {
-            return (x, on(y, top, self.h - h));
+            return (x, on(y, top, low));
         }
         let level = [p.text.bottom() - h, p.text.y].into_iter().find(|v| (y - v).abs() < STICK);
         (on(x, near - 1.0, far + 1.0), level.unwrap_or(y))
@@ -263,10 +279,13 @@ impl Desk {
         let mut best: Option<(f32, (f32, f32))> = None;
         for &x in &xs {
             for (i, &y) in ys.iter().enumerate() {
+                // Another page has lines of its own, onto which it would go.
+                let (x, y) = self.settle(want.size, (x, y));
                 let slip = Rect::new(x, y, w, h);
                 let crowd: f32 = others.iter().map(|o| o.grown(AIR).overlap(&slip)).sum();
                 let away = if self.vertical { x } else { y } - want.near;
-                let mut cost = page.text.overlap(&slip) + crowd * 3.0 + away.abs() * 8.0;
+                let text: f32 = self.pages.iter().map(|p| p.text.overlap(&slip)).sum();
+                let mut cost = text + crowd * 3.0 + away.abs() * 8.0;
                 if self.vertical && i > 0 {
                     cost += 300.0;
                 }
@@ -277,6 +296,10 @@ impl Desk {
                 if line.is_some_and(|line| line.overlap(&slip) > 0.0) {
                     cost += 60_000.0;
                 }
+                let hidden = self.hides(&slip);
+                if hidden > 0.0 {
+                    cost += 60_000.0 + hidden * 3.0;
+                }
                 if !within(&page.pane, &slip) {
                     cost += 30_000.0;
                 }
@@ -285,7 +308,7 @@ impl Desk {
                 }
             }
         }
-        self.settle(want.size, best.map_or((24.0, 24.0), |(_, at)| at))
+        best.map_or_else(|| self.settle(want.size, (24.0, 24.0)), |(_, at)| at)
     }
 
     /// Lays the slips down again after the window, a panel, the panes or the
@@ -322,9 +345,11 @@ impl Desk {
                     let (x, y) = self.lie(want.size, at, want.foot);
                     let r = rect((x, y));
                     let astride = self.pages.len() > 1 && !self.pages.iter().any(|p| within(&p.pane, &r));
-                    if hidden(&r) > 0.06 || astride {
+                    if hidden(&r) > 0.06 || astride || self.hides(&r) > 0.0 {
+                        // It stays on the page it was put on.
                         let near = if self.vertical { at.0 } else { at.1 };
-                        let (x, y) = self.spot(&Want { near, ..*want }, &put);
+                        let page = self.nth_under(want.size, (x, y));
+                        let (x, y) = self.spot(&Want { near, page, ..*want }, &put);
                         Laid::Aside(x, y)
                     } else {
                         Laid::Chosen(x, y)
@@ -360,8 +385,10 @@ impl Desk {
     }
 }
 
+/// Whether a slip lies in a pane. One higher than the pane may stand out of it.
 fn within(pane: &Rect, slip: &Rect) -> bool {
-    slip.x >= pane.x - 1.0 && slip.right() <= pane.right() + 1.0
+    let across = slip.x >= pane.x - 1.0 && slip.right() <= pane.right() + 1.0;
+    across && (slip.h > pane.h || slip.y >= pane.y - 1.0 && slip.bottom() <= pane.bottom() + 1.0)
 }
 
 #[cfg(test)]
@@ -372,7 +399,8 @@ mod tests {
     /// pixels in.
     fn desk(vertical: bool) -> Desk {
         let text = if vertical { Rect::new(60.0, 80.0, 880.0, 600.0) } else { Rect::new(100.0, 60.0, 800.0, 660.0) };
-        let page = Page { pitch: 44.0, first: 60.0, text, pane: Rect::new(0.0, 0.0, 1000.0, 760.0), caret: None };
+        let pane = Rect::new(0.0, 0.0, 1000.0, 760.0);
+        let page = Page { pitch: 44.0, first: 60.0, text, pane, caret: None, passage: None };
         Desk { vertical, w: 1000.0, h: 760.0, pages: vec![page] }
     }
 
@@ -515,6 +543,71 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(x + 132.0 <= 501.0 || x >= 499.0, "{x} lies across the divider");
+    }
+
+    /// The two ends of a thread, beside each other or one over the other, with
+    /// ten characters of a line marked in the middle of each.
+    fn thread(vertical: bool) -> Desk {
+        let mut d = desk(vertical);
+        let pane = |i: f32| {
+            let (beside, over) = ((i * 500.0, 90.0, 500.0, 670.0), (0.0, 90.0 + i * 335.0, 1000.0, 335.0));
+            let (x, y, w, h) = if vertical { beside } else { over };
+            Rect::new(x, y, w, h)
+        };
+        let page = |i: f32| {
+            let pane = pane(i);
+            let (mid, down) = (pane.x + pane.w / 2.0, pane.y + pane.h / 2.0);
+            let at = if vertical { Rect::new(mid, down, 24.0, 200.0) } else { Rect::new(mid, down, 200.0, 24.0) };
+            let first = if vertical { pane.x + 10.0 } else { pane.y + 10.0 };
+            Page { first, text: pane, pane, passage: Some((i as u64, at)), ..d.pages[0] }
+        };
+        let pages = vec![page(0.0), page(1.0)];
+        d.pages = pages;
+        d
+    }
+
+    #[test]
+    fn no_slip_hides_the_passages_of_a_thread_and_each_lies_on_one_of_its_pages() {
+        for vertical in [true, false] {
+            let d = thread(vertical);
+            let size = if vertical { (132.0, 240.0) } else { (304.0, 132.0) };
+            // One was put over each passage before the thread was shown, one
+            // across the divide, and one is new.
+            let at = |i: usize| d.pages[i].passage.map(|(_, r)| (r.x - 20.0, r.y - 20.0));
+            let across = if vertical { (440.0, 100.0) } else { (40.0, 380.0) };
+            let want = |at| Want { size, at, ..Default::default() };
+            let laid = d.make_room(&[want(at(0)), want(at(1)), want(Some(across)), want(None)]);
+            for l in &laid {
+                let (Laid::Chosen(x, y) | Laid::Aside(x, y) | Laid::New(x, y)) = *l else {
+                    panic!("no room: {laid:?}")
+                };
+                let slip = Rect::new(x, y, size.0, size.1);
+                for p in &d.pages {
+                    let hidden = p.passage.map_or(0.0, |(_, at)| at.overlap(&slip));
+                    assert_eq!(hidden, 0.0, "vertical {vertical}: {slip:?} hides a passage");
+                }
+                assert!(d.pages.iter().any(|p| within(&p.pane, &slip)), "vertical {vertical}: {slip:?} is astride");
+            }
+            let [Laid::Aside(x0, y0), Laid::Aside(x1, y1), ..] = laid[..] else {
+                panic!("their own places are kept: {laid:?}")
+            };
+            for (page, x, y) in [(0, x0, y0), (1, x1, y1)] {
+                assert!(within(&d.pages[page].pane, &Rect::new(x, y, size.0, size.1)), "vertical {vertical}: {laid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_scrolled_is_the_same_page_until_it_shows_another_passage() {
+        let was = thread(true);
+        let mut now = was.clone();
+        now.pages[0].first += 12.0;
+        now.pages[0].passage = Some((0, Rect::new(20.0, 300.0, 24.0, 200.0)));
+        assert!(now.alike(&was));
+        now.pages[0].passage = Some((7, Rect::new(20.0, 300.0, 24.0, 200.0)));
+        assert!(!now.alike(&was));
+        now.pages[0].passage = None;
+        assert!(!now.alike(&was));
     }
 
     #[test]

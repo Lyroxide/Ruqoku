@@ -13,7 +13,7 @@ use ruqoku_editor::Translate;
 use super::Workspace;
 use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember};
 use crate::import_dialog::{ImportDialog, ImportEvent};
-use crate::notices::NoticeAction;
+use crate::notices::{NoticeAction, NoticeKind};
 use crate::pane::{Pane, collection_name};
 use crate::posting::{self, Chooser, ChooserEvent, Converted};
 use crate::project::CaptureOutcome;
@@ -81,8 +81,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Adds picture files, copied or linked, where the tree's selection says,
-    /// and shows them selected in the tree.
+    /// Adds picture files, copied or linked, where the panel's selection says,
+    /// and shows them selected in the panel.
     pub fn import_images_from(
         &mut self,
         paths: Vec<PathBuf>,
@@ -154,7 +154,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Adds the page at `url` where the tree's selection says, selects it,
+    /// Adds the page at `url` where the panel's selection says, selects it,
     /// starts its capture and shows it.
     pub fn add_web_page(&mut self, url: WebUrl, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.tree.update(cx, |t, cx| t.add_web_pages(vec![url], cx));
@@ -175,10 +175,11 @@ impl Workspace {
         let title = display_title(it, lang);
         let title = [("title", title.as_str())];
         self.notices.update(cx, |n, cx| match outcome {
-            CaptureOutcome::Saved(skipped) if skipped.is_empty() => n.text(lang.t_args("webpage.captured", &title), cx),
+            CaptureOutcome::Saved(skipped) if skipped.is_empty() => n.done(lang.t_args("webpage.captured", &title), cx),
             CaptureOutcome::Saved(skipped) => {
                 let notes = skipped.notes(lang).into_iter().map(|s| (s, None)).collect();
-                n.post_with(lang.t_args("webpage.captured_skipped", &title), notes, false, true, None, cx)
+                let text = lang.t_args("webpage.captured_skipped", &title);
+                n.post_with(text, notes, NoticeKind::Information, true, None, cx)
             }
             CaptureOutcome::Bookmark => n.text(lang.t_args("webpage.kept_bookmark", &title), cx),
             CaptureOutcome::Failed(CaptureError::Cancelled) => {}
@@ -410,7 +411,7 @@ impl Workspace {
         cx.write_to_clipboard(ClipboardItem::new_string(converted.text));
         let msg = lang
             .t_args("copy.done", &[("n", &lang.format_chars(converted.chars)), ("profile", &lang.t(profile.key()))]);
-        self.notices.update(cx, |n, cx| n.post_with(msg, converted.detail, false, sticky, None, cx));
+        self.notices.update(cx, |n, cx| n.post_with(msg, converted.detail, NoticeKind::Done, sticky, None, cx));
     }
 
     pub(super) fn open_export(&mut self, selection: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -644,7 +645,8 @@ impl Workspace {
                                 ("profile", &profile),
                             ],
                         );
-                        n.post_with(msg, pending.detail, false, true, Some(NoticeAction::OpenFolder(dir)), cx)
+                        let open = Some(NoticeAction::OpenFolder(dir));
+                        n.post_with(msg, pending.detail, NoticeKind::Done, true, open, cx)
                     }
                     Err(e) => n.error(lang.t_args("export.failed", &[("error", &e)]), cx),
                 })

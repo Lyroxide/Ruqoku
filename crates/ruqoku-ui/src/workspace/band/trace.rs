@@ -21,7 +21,7 @@ use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::book::Book;
-use super::readout::{on_band, pill};
+use super::readout::{PAD, SIDE, on_band, pill};
 use super::strip::Band;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
@@ -175,6 +175,11 @@ impl Tracing {
     }
 }
 
+/// What a click does while the modifier is held.
+pub(super) fn held_key(cx: &App) -> &'static str {
+    if widgets::key_platform(cx) == Platform::Mac { "band.open_held_mac" } else { "band.open_held" }
+}
+
 impl Band {
     /// Stands where the readouts do while a name is shown: which one, how
     /// often it appears, and the way from one place to the next.
@@ -190,20 +195,25 @@ impl Band {
         let lang = cx.lang();
         let held = self.is_held();
         let row = || div().h(px(if slim { 24.0 } else { 26.0 })).flex().items_center().whitespace_nowrap();
-        let count = if uses.list.is_empty() {
-            let looking = self.project().read(cx).finding_names();
-            lang.t(if looking { "band.looking" } else { "band.unused" })
-        } else {
+        let on = caret.filter(|_| !held).and_then(|at| uses.at(at)).map(|i| i18n::format_int(i + 1));
+        let none = uses.list.is_empty();
+        let looking = none && self.project().read(cx).finding_names();
+        // On a thin band it stands beside the name, which needs the room.
+        let count = |short: bool| {
+            if looking || none && !short {
+                return lang.t(if looking { "band.looking" } else { "band.unused" });
+            }
             let n = i18n::format_int(uses.list.len());
             let scenes = lang.t_args("band.scenes", &[("n", &i18n::format_int(uses.scenes))]);
-            match caret.filter(|_| !held).and_then(|at| uses.at(at)) {
-                Some(i) => {
-                    let i = i18n::format_int(i + 1);
-                    lang.t_args("band.use_of", &[("i", &i), ("n", &n), ("scenes", &scenes)])
-                }
-                None => lang.t_args("band.uses", &[("n", &n), ("scenes", &scenes)]),
+            match (&on, short) {
+                (Some(i), false) => lang.t_args("band.use_of", &[("i", i), ("n", &n), ("scenes", &scenes)]),
+                (Some(i), true) => lang.t_args("band.use_of_short", &[("i", i), ("n", &n)]),
+                (None, false) => lang.t_args("band.uses", &[("n", &n), ("scenes", &scenes)]),
+                (None, true) => lang.t_args("band.uses_short", &[("n", &n)]),
             }
         };
+        let said = lang.t_args("band.scene", &[("title", &uses.title), ("rest", &count(false))]);
+        let count = count(slim);
         let name = div().max_w_full().truncate().face(Typeface::SerifBold, cx).child(uses.title.clone());
         let name = if slim { name.text_size(crate::scale::PANEL) } else { name.ui_heading() };
         let step = |id: &'static str, forward: bool, cx: &mut Context<Self>| {
@@ -218,9 +228,8 @@ impl Band {
         };
         let platform = widgets::key_platform(cx);
         let ways = if held {
-            row().child(lang.t(if platform == Platform::Mac { "band.open_held_mac" } else { "band.open_held" }))
+            row().child(lang.t(held_key(cx)))
         } else {
-            let walk = !uses.list.is_empty();
             let end = pill(widgets::text_button("band-trace-end", lang.t("band.end_trace")), c)
                 .debug_selector(|| "band-trace-end".into())
                 .flex()
@@ -230,7 +239,7 @@ impl Band {
             let on = Chrome { raised: c.obi, ..on_band(c) };
             let cap = Keys::parse("escape", platform).ok().map(|k| widgets::key_caps_sized(&k, platform, &on, 18.0));
             let end = end.children(cap);
-            let steps = walk.then(|| {
+            let steps = (!none).then(|| {
                 let (back, on) = (step("band-previous-use", false, cx), step("band-next-use", true, cx));
                 let steps = div().flex().ml(px(-6.0)).mr(px(6.0));
                 // The way the text goes on is on the side it goes on to.
@@ -238,8 +247,7 @@ impl Band {
             });
             row().children(steps).child(end)
         };
-        let said = lang.t_args("band.scene", &[("title", &uses.title), ("rest", &count)]);
-        let count = row().child(count);
+        let count = row().flex_none().child(count);
         let text = div()
             .id("band-trace")
             .debug_selector(|| "band-trace".into())
@@ -248,8 +256,8 @@ impl Band {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(18.0))
-            .right(px(8.0))
+            .left(px(SIDE + PAD))
+            .right(px(SIDE - PAD))
             .flex()
             .flex_col()
             .justify_center()

@@ -11,8 +11,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName, Selectable, Side, Sizable};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, DragMoveEvent, Entity,
     ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -29,6 +28,7 @@ use ruqoku_editor::{EditorConfig, PageBox, Tategaki, Translate, tategaki};
 
 use super::{Workspace, WorkspaceEvent};
 use crate::actions::*;
+use crate::popup::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use crate::scale::TypeScale;
 use crate::search::SidebarTab;
 use crate::settings_page::update_settings;
@@ -368,7 +368,7 @@ impl Workspace {
         let (at, anchor) = beside(spine, spine.top() + px(y), right);
         let weak = cx.weak_entity();
         open_menu(&cx.weak_entity(), Opener::Rest, at, anchor, window, cx, move |menu, _, _| {
-            hidden.into_iter().fold(menu.scrollable(true), |menu, f| {
+            hidden.into_iter().fold(menu, |menu, f| {
                 let (over, id, name) = (weak.clone(), f.id.clone(), SharedString::from(f.name));
                 let label = name.clone();
                 let item = PopupMenuItem::element(move |_, _| {
@@ -636,6 +636,11 @@ impl Workspace {
         .inset_0()
     }
 
+    /// A folder is being carried to another place on the spine.
+    pub(super) fn carries_folder(&self) -> bool {
+        self.spine.lifted.is_some()
+    }
+
     /// How tall the headings of the side panels are.
     pub(super) fn panel_head(&self, cx: &App) -> f32 {
         let page = self.layout.panes().first().and_then(|s| s.pane.read(cx).editor()?.read(cx).page_box());
@@ -860,6 +865,7 @@ fn open_menu(
         let back = replaced.unwrap_or_else(|| window.focused(cx));
         let context = back.clone();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let menu = menu.commands();
             let menu = match context {
                 Some(context) => menu.action_context(context),
                 None => menu,
@@ -910,7 +916,7 @@ fn folder_menu(
 
 fn as_icons(menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let on = cx.global::<EditorConfig>().settings().spine_icons;
-    menu.check_side(Side::Right).item(
+    menu.item(
         PopupMenuItem::new(cx.t("spine.icons"))
             .checked(on)
             .on_click(move |_, _, cx| update_settings(cx, |s| s.spine_icons = !on)),
@@ -920,18 +926,28 @@ fn as_icons(menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
 /// The shade where the paper goes over the edge of the spine. Electronic paper
 /// has a line instead.
 pub(super) fn fold(right: bool, c: &Chrome) -> Div {
-    let strip = div().absolute().top_0().bottom_0();
-    let strip = if right { strip.left_0() } else { strip.right_0() };
+    let strip = |d: Div, wide: f32| {
+        let d = d.top_0().bottom_0().w(px(wide));
+        if right { d.left_0() } else { d.right_0() }
+    };
     if c.eink {
-        return strip.w(px(1.0)).bg(c.edge);
+        return ink_edge(c, strip);
     }
     let shade: Hsla = gpui_kit::black().opacity(if c.dark { 0.3 } else { 0.11 });
     let angle = if right { 90.0 } else { 270.0 };
-    strip.w(px(8.0)).bg(linear_gradient(
+    strip(div().absolute(), 8.0).bg(linear_gradient(
         angle,
         linear_color_stop(shade, 0.0),
         linear_color_stop(shade.opacity(0.0), 1.0),
     ))
+}
+
+/// The edge that electronic paper has for a shade: a line in ink, a pixel and
+/// a half wide. Only whole pixels are drawn, so the half is a paler one.
+/// `lay` puts a line of a width at the edge.
+pub(super) fn ink_edge(c: &Chrome, lay: impl Fn(Div, f32) -> Div) -> Div {
+    let line = |wide: f32, ink: Hsla| lay(div().absolute(), wide).bg(ink);
+    div().absolute().inset_0().child(line(2.0, c.edge.opacity(0.5))).child(line(1.0, c.edge))
 }
 
 /// `on` is the tab of the panel that is open; `here` marks the folder being

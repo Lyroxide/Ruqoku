@@ -5,8 +5,8 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Selectable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Styled, Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -110,6 +110,14 @@ impl Pane {
     /// stands beside the page. It isn't drawn then: it would say the same again.
     fn find_follows(&self) -> bool {
         self.search_beside && self.find.as_ref().is_some_and(|b| b.linked())
+    }
+
+    /// A bar that isn't drawn can't keep the keyboard: the text takes it.
+    pub(super) fn leave_hidden_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = |b: &FindBar| [&b.query, &b.with].iter().any(|f| f.read(cx).focus_handle(cx).is_focused(window));
+        if self.find_follows() && self.find.as_ref().is_some_and(typing) {
+            self.focus(window, cx);
+        }
     }
 
     /// The words in the bar, while it is drawn.
@@ -332,7 +340,7 @@ impl Pane {
         }
         let n = e.update(cx, |e, cx| e.replace_all(&with, cx));
         let msg = cx.t_args("find.replaced", &[("n", &i18n::format_int(n))]);
-        self.notices.update(cx, |nt, cx| nt.text(msg, cx));
+        self.notices.update(cx, |nt, cx| if n > 0 { nt.done(msg, cx) } else { nt.text(msg, cx) });
         cx.notify();
     }
 

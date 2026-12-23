@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
@@ -14,6 +13,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{StoreError, ValueKind, value_colors};
 use ruqoku_editor::Translate;
 
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
@@ -351,7 +351,6 @@ impl ValueSettings {
             line = line.child(
                 widgets::button(key("merge"))
                     .ghost()
-                    .large()
                     .named(lang.t("settings.merge_into"))
                     .disabled(others.is_empty())
                     .dropdown_menu(move |mut menu, _, _| {
@@ -374,7 +373,6 @@ impl ValueSettings {
                 .child(
                     widgets::button(key("up"))
                         .ghost()
-                        .large()
                         .disabled(index == 0)
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx)))
                         .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
@@ -382,7 +380,6 @@ impl ValueSettings {
                 .child(
                     widgets::button(key("down"))
                         .ghost()
-                        .large()
                         .disabled(index + 1 == values.len())
                         .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx)))
                         .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
@@ -393,7 +390,6 @@ impl ValueSettings {
             icons.child(
                 widgets::button(key("delete"))
                     .ghost()
-                    .large()
                     .on_click(cx.listener(move |this, _, window, cx| this.delete(kind, gone.clone(), window, cx)))
                     .icon_tip(gpui_kit::assets::IconName::Trash, lang.t("inspector.delete")),
             ),
@@ -441,7 +437,6 @@ impl ValueSettings {
                     .child(
                         widgets::button(SharedString::from(format!("add-{kind:?}")))
                             .ghost()
-                            .large()
                             .icon(IconName::Plus)
                             .named(label)
                             .on_click(cx.listener(move |this, _, window, cx| {

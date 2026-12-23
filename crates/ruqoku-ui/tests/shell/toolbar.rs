@@ -554,3 +554,97 @@ fn a_panes_own_window_has_the_same_toolbar(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx).len(), 2);
     win.close(cx);
 }
+
+#[gpui::test]
+fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    resize(cx, &win, 1536.0);
+    let named = |cx: &mut TestAppContext, key: &str| -> &'static str {
+        Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
+    };
+    let control = win.bounds_of(cx, "app-menu").size.height;
+    for (button, key) in [
+        ("app-menu", "menu.file"),
+        ("app-menu", "menu.help"),
+        ("pane-view", "pane.view_cards"),
+        ("pane-menu-tip", "pane.split_right"),
+    ] {
+        win.click_on(cx, button);
+        win.settle(cx);
+        let row = named(cx, key);
+        assert_eq!(win.bounds_of(cx, row).size.height, control, "{key} under {button}");
+        win.press(cx, "escape");
+        win.settle(cx);
+        assert!(!win.shown(cx, row), "{button} is closed");
+    }
+    right_click_on(cx, &win, Box::leak(format!("tr-{}", f.b).into_boxed_str()));
+    let row = named(cx, "cmd.tree_rename");
+    assert_eq!(win.bounds_of(cx, row).size.height, control, "the tree's own menu");
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, row));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let named = |cx: &mut TestAppContext, key: &str| -> &'static str {
+        Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
+    };
+    let (file, open) = (named(cx, "menu.file"), named(cx, "cmd.open_project"));
+    win.open_menu(cx, 0);
+    win.settle(cx);
+    assert!(win.shown(cx, file) && win.shown(cx, open));
+    let (menu, under) = (win.bounds_of(cx, file), win.bounds_of(cx, open));
+    assert!(under.left() >= menu.right() || under.right() <= menu.left(), "{under:?} is beside {menu:?}");
+    win.press(cx, "left");
+    win.press(cx, "down");
+    win.settle(cx);
+    assert!(win.shown(cx, file) && !win.shown(cx, open), "the arrows go back to the first menu");
+    win.press(cx, "up right");
+    win.settle(cx);
+    assert!(win.shown(cx, open));
+    let band = win.bounds_of(cx, "band").center();
+    win.click_at(cx, band.x.as_f32(), band.y.as_f32());
+    win.settle(cx);
+    assert!(!win.shown(cx, file) && !win.shown(cx, open));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_notice_says_whether_something_was_done(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let last = |cx: &mut TestAppContext| notices.read_with(cx, |n, _| n.list().last().map(|n| n.kind));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::FollowForeshadowing), cx));
+    win.settle(cx);
+    assert_eq!(last(cx), Some(NoticeKind::Information), "there is no foreshadowing to follow");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TakeSnapshot), cx));
+    win.settle(cx);
+    assert_eq!(win.notice_texts(cx).last(), Some(&say(cx, "snapshot.taken")));
+    assert_eq!(last(cx), Some(NoticeKind::Done));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let doc = win.doc(cx, 0);
+    let before = text(cx, &doc);
+    win.type_text(cx, "雨");
+    assert_ne!(text(cx, &doc), before);
+    win.open_menu(cx, 1); // Edit, which starts with Undo.
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(text(cx, &doc), before, "undone in the text");
+    assert!(win.editor_focused(cx, 0), "which has the keyboard again");
+    win.close(cx);
+}

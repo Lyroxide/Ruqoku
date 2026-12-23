@@ -39,9 +39,12 @@ pub struct Details {
     /// The manuscript's. A session's target says nothing once it is over.
     #[serde(with = "targets")]
     pub targets: ProjectTargets,
-    /// The last line of the scene the writer was in, as it is quoted.
+    /// The scene the writer was in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<ItemId>,
+    /// Its last line, as it is quoted.
     pub last_line: String,
-    /// The scene, after the folders it is in.
+    /// Its name, after those of the folders it is in.
     pub place: String,
     /// Whether the book is set vertically, and so opens at the right.
     pub vertical: bool,
@@ -62,6 +65,7 @@ impl Details {
         Details {
             created: m.created,
             targets: ProjectTargets { session: None, ..m.targets.clone() },
+            scene: scene.map(|(id, _)| id.clone()),
             last_line,
             place,
             vertical: m.default_mode == WritingMode::Vertical,
@@ -205,15 +209,15 @@ impl RecentList {
         }
     }
 
-    /// Updates what a project's cover says. While the writer is in no scene,
-    /// on a board for one, it goes on quoting the last.
-    pub fn update_details(&mut self, path: &Path, mut details: Details) {
+    /// The scene the writer was last in, as far as the list knows.
+    pub fn scene(&self, path: &Path) -> Option<&ItemId> {
+        self.projects[self.index(path)?].details.as_ref()?.scene.as_ref()
+    }
+
+    /// Updates what a project's cover says.
+    pub fn update_details(&mut self, path: &Path, details: Details) {
         if let Some(i) = self.index(path) {
-            let listed = &mut self.projects[i].details;
-            if details.place.is_empty() && let Some(known) = listed.take() {
-                (details.last_line, details.place) = (known.last_line, known.place);
-            }
-            *listed = Some(details);
+            self.projects[i].details = Some(details);
         }
     }
 
@@ -311,6 +315,7 @@ mod tests {
                 writing_days: WeekdaySet::from_toml_names(["mon", "sat"]),
                 session: None,
             },
+            scene: Some(ItemId::generate()),
             last_line: "霧の向こうで、鐘が鳴った。".into(),
             place: "第一章・霧".into(),
             vertical: true,
@@ -319,8 +324,7 @@ mod tests {
         recent.update_details(Path::new("/p/3"), Details::default());
         recent.touch(&at, "灯台", None);
         assert_eq!(recent.projects[0].details.as_ref(), Some(&details), "opening it again keeps what is known");
-        recent.update_details(&at, Details { last_line: String::new(), place: String::new(), ..details.clone() });
-        assert_eq!(recent.projects[0].details.as_ref(), Some(&details), "a board has no last line of its own");
+        assert_eq!((recent.scene(&at), recent.scene(Path::new("/p/2"))), (details.scene.as_ref(), None));
         recent.save_to(&stored).unwrap();
         let read = RecentList::load_from(&stored);
         assert_eq!(read, recent);
@@ -340,7 +344,7 @@ mod tests {
         let scene = project.manuscript_documents()[0].clone();
         let body = crate::notation::read_document("朝。\n「もう行くよ」\n\n");
         let details = Details::new(&project, Some((&scene, &body)), Lang::Ja);
-        assert_eq!(details.last_line, "もう行くよ");
+        assert_eq!((details.scene.as_ref(), details.last_line.as_str()), (Some(&scene), "もう行くよ"));
         assert_eq!(details.place, project.path_titles(&scene, Lang::Ja)[1..].join("・"));
         assert_eq!((details.targets.manuscript, details.targets.session), (NonZeroUsize::new(3000), None));
         assert!(details.vertical && details.created == project.manifest().created && details.created.is_some());

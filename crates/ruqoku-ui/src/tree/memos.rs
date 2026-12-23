@@ -5,8 +5,6 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::Side;
 use gpui_kit::{
     Anchor, AnyElement, AppContext, ClickEvent, Context, Empty, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px,
@@ -19,6 +17,7 @@ use ruqoku_editor::Translate;
 
 use super::{TreeEvent, TreeView};
 use crate::inspector::paper::{CarriedMemo, gist};
+use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets::{self, act};
@@ -219,8 +218,7 @@ impl TreeView {
 
 /// An entry for each memo of `id`, by its first words. Those that are out are
 /// ticked; one of them comes to the front.
-fn memo_items(tree: &WeakEntity<TreeView>, marks: &Marks, id: &ItemId, lang: Lang, menu: PopupMenu) -> PopupMenu {
-    let mut menu = menu.check_side(Side::Right);
+fn memo_items(tree: &WeakEntity<TreeView>, marks: &Marks, id: &ItemId, lang: Lang, mut menu: PopupMenu) -> PopupMenu {
     for memo in marks.of(id) {
         let at = MemoRef::new(id.clone(), memo.index);
         let out = marks.out.contains(&at);

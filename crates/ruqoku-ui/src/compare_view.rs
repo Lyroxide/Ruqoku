@@ -259,6 +259,7 @@ impl CompareView {
         let labels = move |lang: Lang| Labels {
             older: named(&versions.older, lang),
             newer: versions.snapshot(Side::Newer).map_or_else(|| lang.t("compare.current"), |s| named(s, lang)),
+            by_age: true,
         };
         let (presentation, mode, zoom) = (self.presentation, self.mode, self.zoom);
         let title = self.project.read(cx).project().item(&self.item).map(|it| display_title(it, cx.lang()));
@@ -418,11 +419,9 @@ impl CompareView {
 
 fn named(s: &SnapshotInfo, lang: Lang) -> String {
     let title = snapshot_title(s, lang);
-    let Some(when) = s.taken.map(|t| lang.format_timestamp(t)) else { return title };
-    if title.contains(&when) {
-        return title;
-    }
-    lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &when)])
+    // Some are named by the time they were taken.
+    let Some(taken) = s.taken.filter(|t| !title.contains(&lang.format_timestamp(*t))) else { return title };
+    lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &lang.format_timestamp_short(taken))])
 }
 
 /// How the newer version's length differs from the older's, in characters.

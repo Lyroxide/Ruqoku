@@ -63,7 +63,7 @@ impl Workspace {
         });
         editor.update(cx, |e, cx| e.set_selection(ViewSelection::caret(DocPos::new(caret.src, note.start)), cx));
         let msg = cx.t_args("illustration.inserted", &[("title", &title)]);
-        self.notices.update(cx, |n, cx| n.text(msg, cx));
+        self.notices.update(cx, |n, cx| n.done(msg, cx));
     }
 
     pub(super) fn choose_link_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -84,7 +84,7 @@ impl Workspace {
         new.select(ViewSelection::caret(DocPos::new(new.shown.head.src, link.end)), cx);
         let to = self.describe(target, cx);
         let msg = cx.t_args("link.made", &[("phrase", &quoted(&link.quote, cx.lang())), ("target", &to)]);
-        self.notices.update(cx, |n, cx| n.text(msg, cx));
+        self.notices.update(cx, |n, cx| n.done(msg, cx));
     }
 
     pub(super) fn drop_new_link(&mut self, cx: &mut Context<Self>) {

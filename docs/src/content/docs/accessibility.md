@@ -89,13 +89,13 @@ Choose **Automatic**, **Light** or **Dark** and a theme in **Settings > Appearan
 - Selected text and the row you chose in a list stay readable.
 - The colours for success, warnings and errors are darkened or lightened until they can be read.
 
-For the strongest contrast in the dark, turn on **Pure black background in dark**. **E-paper** uses only black, white and greys, and no movement.
+For the strongest contrast in the dark, turn on **Pure black background in dark**. **E-paper** uses only black, white and greys, for labels and pictures too, and no movement.
 
 A backdrop showing through the paper can reduce the contrast. Set **Paper opacity** to 100% or choose **None** for the backdrop in [Settings > Editor](../settings/).
 
 Colour is never the only sign of something:
 
-- In the compare view, added text is underlined and removed text is struck through.
+- In the compare view, added text has a line under it, or on its right in vertical writing. Removed text is struck through.
 - Warnings have a wavy underline, and the band shows how many there are.
 - On the band, narration is filled and dialogue is hollow. An arc joins foreshadowing to its payoff, and a ring marks foreshadowing that isn't paid off yet.
 - The open tab of the spine has a mark at its edge.
@@ -121,6 +121,7 @@ The bundled fonts include BIZ UDMincho and BIZ UDGothic, which are designed to b
 
 Notices appear near the bottom of the window, above the middle of the band, up to four at a time.
 
+- The mark on a notice says what kind it is: a tick for something done, an “i” for information and a triangle for an error.
 - A notice that goes by itself leaves after five seconds.
 - While the pointer moves over the notices, they stay. They leave five seconds after the pointer leaves them. A pointer that is already resting where a notice appears doesn't hold it, so move the pointer a little.
 - When you type in a document, or open Settings or this guide, notices that the pointer was holding start their five seconds again.

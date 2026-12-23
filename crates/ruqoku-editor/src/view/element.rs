@@ -32,12 +32,12 @@ pub(super) struct InvisibleDraw {
     pub polylines: Vec<Vec<Point<Pixels>>>,
 }
 
-pub(super) struct Stroke {
+/// A wavy line along the text.
+pub(super) struct Wave {
     pub from: Point<Pixels>,
     pub to: Point<Pixels>,
     pub thickness: f32,
     pub color: Hsla,
-    pub wavy: bool,
 }
 
 pub(super) struct Frame {
@@ -61,7 +61,9 @@ pub(super) struct Frame {
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
     pub links: Vec<super::links::LinkMark>,
-    pub lines: Vec<Stroke>,
+    /// Straight lines over the text.
+    pub lines: Vec<(Bounds<Pixels>, Hsla)>,
+    pub waves: Vec<Wave>,
     /// The words the notes in the margin are about.
     pub passages: Vec<Passage>,
     pub margin: Option<Margin>,
@@ -214,8 +216,11 @@ impl Element for EditorElement {
                     NameLine::Solid => window.paint_quad(fill(m.bounds, f.ink)),
                 }
             }
-            for s in &f.lines {
-                paint_line(window, s, f.vertical);
+            for (b, c) in &f.lines {
+                window.paint_quad(fill(*b, *c));
+            }
+            for w in &f.waves {
+                paint_wave(window, w, f.vertical);
             }
             if let Some(margin) = &f.margin {
                 margin.paint(window, cx);
@@ -257,7 +262,8 @@ fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, co
     }
 }
 
-/// Square dots three pixels apart, each on whole pixels of the screen.
+/// Square dots with as much left out between them, each on whole pixels of
+/// the screen.
 fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: bool) {
     let scale = window.scale_factor();
     let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
@@ -274,22 +280,13 @@ fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: boo
             Bounds::new(point(b.left() + at, b.top()), gpui_kit::size(dot.min(along - at), dot))
         };
         window.paint_quad(fill(r, color));
-        at += px((3.0 * scale).round() / scale);
+        at += dot * 2.0;
     }
 }
 
-fn paint_line(window: &mut Window, s: &Stroke, vertical: bool) {
-    let (a, b, t, color) = (s.from, s.to, s.thickness, s.color);
-    if !s.wavy {
-        let r = if vertical {
-            Bounds::from_corners(point(a.x - px(t / 2.0), a.y.min(b.y)), point(a.x + px(t / 2.0), a.y.max(b.y)))
-        } else {
-            Bounds::from_corners(point(a.x.min(b.x), a.y - px(t / 2.0)), point(a.x.max(b.x), a.y + px(t / 2.0)))
-        };
-        window.paint_quad(fill(r, color));
-        return;
-    }
-    let mut pb = PathBuilder::stroke(px(t));
+fn paint_wave(window: &mut Window, w: &Wave, vertical: bool) {
+    let (a, b, color) = (w.from, w.to, w.color);
+    let mut pb = PathBuilder::stroke(px(w.thickness));
     let len = if vertical { (b.y - a.y).as_f32().abs() } else { (b.x - a.x).as_f32().abs() };
     let step = 2.5f32;
     let n = (len / step).max(1.0) as usize;

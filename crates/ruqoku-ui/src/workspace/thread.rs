@@ -98,6 +98,11 @@ impl Workspace {
         self.thread.as_ref().map(|t| t.view.read(cx).id().to_string())
     }
 
+    /// The view that shows the thread followed, in place of the panes.
+    pub(super) fn thread_view(&self) -> Option<&Entity<ThreadView>> {
+        self.thread.as_ref().map(|t| &t.view)
+    }
+
     /// The documents of the two ends, and what of each is in view.
     pub(super) fn thread_in_view(&self, cx: &App) -> Option<Vec<(ItemId, Pos, Pos)>> {
         self.thread.as_ref().map(|t| t.view.read(cx).in_view(cx))

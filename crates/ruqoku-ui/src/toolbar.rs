@@ -7,13 +7,13 @@ pub(crate) mod fit;
 
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    App, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, Stateful,
+    App, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 use ruqoku_editor::Translate;
 
 use crate::scale;
-use crate::theme::Chrome;
+use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
 /// The room between the seal and what stands after it.
@@ -69,7 +69,7 @@ pub(crate) fn bar_in_ink(
             .flex()
             .items_center()
             .justify_center()
-            .child(widgets::seal(27.0))
+            .child(widgets::seal(27.0, &chrome(cx)))
             .into_any_element()
     };
     // GPUI Kit's bar never shrinks below what it holds, so the row asks for
@@ -99,6 +99,7 @@ pub(crate) fn bar_in_ink(
 pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::component::TitleBar {
     let mut c = crate::theme::chrome(cx);
     (c.fg, c.hover, c.selected) = (j.ink, j.ink.opacity(0.16), j.ink.opacity(0.28));
+    c.selected_ink = j.ink;
     let bar = gpui_kit::component::TitleBar::new()
         .h(px(widgets::TOOLBAR))
         .pl_0()
@@ -108,12 +109,13 @@ pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::compo
     if !cfg!(target_os = "linux") {
         return bar;
     }
-    let clear = j.ground.opacity(0.72);
-    let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), clear).blur_radius(px(8.0)).spread_radius(px(4.0));
+    // A shadow alone, so the ground fades into the pattern without an edge.
+    let clear = j.ground.opacity(0.85);
+    let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), clear).blur_radius(px(6.0)).spread_radius(px(6.0));
     let behind = if c.eink {
         div().absolute().inset_0().bg(j.ground).border_l_1().border_b_1().border_color(j.ink)
     } else {
-        div().absolute().inset(px(12.0)).rounded(px(11.0)).bg(clear).shadow(vec![halo])
+        div().absolute().inset(px(14.0)).rounded(px(9.0)).shadow(vec![halo])
     };
     let controls = div().relative().flex_none().h_full().child(behind).child(WindowControls(c));
     bar.window_controls(false).child(div().flex_1().w_0().h_full().flex().justify_end().child(controls))
@@ -132,6 +134,11 @@ impl RenderOnce for WindowControls {
         let c = self.0;
         let lang = cx.lang();
         let maximized = window.is_maximized();
+        let t = gpui_kit::component::ActiveTheme::theme(cx);
+        let (danger, on_danger) = (t.button_danger, t.button_danger_foreground);
+        let plain = [(c.hover, c.fg), (c.selected, c.selected_ink)];
+        let close = [(danger, on_danger), (danger.opacity(0.85), on_danger)];
+        let (minimize_tip, close_tip) = (lang.t("window.minimize"), lang.t("cmd.close_window"));
         let (zoom_icon, zoom_tip) = if maximized {
             (IconName::WindowRestore, lang.t("window.restore"))
         } else {
@@ -144,29 +151,28 @@ impl RenderOnce for WindowControls {
             .flex_none()
             .h_full()
             .items_center()
-            .child(window_control("window-minimize", IconName::WindowMinimize, lang.t("window.minimize"), false, &c, |w, _| {
+            .child(window_control("window-minimize", IconName::WindowMinimize, minimize_tip, plain, &c, |w, _| {
                 w.minimize_window()
             }))
-            .child(window_control("window-zoom", zoom_icon, zoom_tip, false, &c, |w, _| w.zoom_window()))
-            .child(window_control("window-close", IconName::WindowClose, lang.t("cmd.close_window"), true, &c, |w, cx| {
+            .child(window_control("window-zoom", zoom_icon, zoom_tip, plain, &c, |w, _| w.zoom_window()))
+            .child(window_control("window-close", IconName::WindowClose, close_tip, close, &c, |w, cx| {
                 w.dispatch_action(Box::new(crate::actions::CloseWindow), cx)
             }))
     }
 }
 
 /// One of [`WindowControls`]: a press on it never starts a window move, as
-/// a press elsewhere on the bar does. Close fills with the danger colour
-/// under the pointer, its glyph white.
+/// a press elsewhere on the bar does. `inks` are its ground and its glyph
+/// under the pointer, and the same while it is pressed.
 fn window_control(
     id: &'static str,
     icon: IconName,
     tip: String,
-    close: bool,
+    inks: [(Hsla, Hsla); 2],
     c: &Chrome,
     on: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (hover, pressed) = if close { (c.danger, c.danger.opacity(0.85)) } else { (c.hover, c.selected) };
-    let glyph = if close { gpui_kit::white() } else { c.fg };
+    let [(hover, pointed), (press, pressed)] = inks;
     let label = tip.clone();
     div()
         .id(id)
@@ -180,8 +186,8 @@ fn window_control(
         .items_center()
         .justify_center()
         .text_color(c.fg)
-        .hover(move |s| s.bg(hover).text_color(glyph))
-        .active(move |s| s.bg(pressed).text_color(glyph))
+        .hover(move |s| s.bg(hover).text_color(pointed))
+        .active(move |s| s.bg(press).text_color(pressed))
         .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();

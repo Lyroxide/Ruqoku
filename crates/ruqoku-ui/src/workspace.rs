@@ -51,7 +51,7 @@ use crate::export_dialog::ExportDialog;
 use crate::history_dialog::{HistoryDialog, HistoryEvent};
 use crate::import_dialog::ImportDialog;
 use crate::inspector::{Inspector, InspectorEvent};
-use crate::notices::{Jump, NoticeAction, NoticeEvent, Notices};
+use crate::notices::{Jump, NoticeAction, NoticeEvent, NoticeKind, Notices};
 use crate::pane::{Pane, PaneEvent, collection_name, is_container};
 use crate::placement;
 use crate::posting::Chooser;
@@ -160,6 +160,10 @@ pub struct Workspace {
     layout: Layout<Slot>,
     detached: Vec<detached::Detached>,
     tile_preview: Option<tiling::Tile>,
+    /// Where the pointer was last pressed, and whether what it has carried
+    /// here from elsewhere can be dropped on the toolbar.
+    pressed_in_panes: bool,
+    landing: bool,
     active: usize,
     recovery: Vec<(RecoveredText, Entity<DiffView>)>,
     recovery_focus: FocusHandle,
@@ -210,6 +214,8 @@ impl Focusable for Workspace {
 impl Workspace {
     pub fn new(project: Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut state = WorkspaceState::load(&project.workspace_path());
+        // A project no window has been left in yet opens where one writes.
+        let first = if state == WorkspaceState::default() { first_document(&project) } else { None };
         state.card_face.prune(project.manifest());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
@@ -341,7 +347,11 @@ impl Workspace {
             let (this, project) = (cx.weak_entity(), project.clone());
             cx.new(|cx| band::Band::new(this, project, cx))
         };
-        let saved = state.layout().unwrap_or_else(|| Layout::single(PaneState::default()));
+        let saved = state.layout().unwrap_or_else(|| {
+            let view = first.is_some().then_some(ViewKind::Editor);
+            let subject = first.iter().cloned().collect();
+            Layout::single(PaneState { item: first, view, subject, ..PaneState::default() })
+        });
         let layout = saved.map_ref(|s| make_slot(&project, &notices, s, &state, window, cx));
         if let Some(e) = cx.try_global::<crate::app::EmergencyWriter>() {
             e.0.register(project.read(cx).project().root(), project.read(cx).queue());
@@ -365,6 +375,8 @@ impl Workspace {
             layout,
             detached: Vec::new(),
             tile_preview: None,
+            pressed_in_panes: false,
+            landing: false,
             active: 0,
             recovery: Vec::new(),
             recovery_focus: cx.focus_handle(),
@@ -446,7 +458,7 @@ impl Workspace {
         let backed_up = backups.get(project).is_some_and(|b| b.schedule != Schedule::Off);
         let text = cx.t(if backed_up { "settings.unreadable_notice" } else { "settings.unreadable_no_backup" });
         let action = Some(NoticeAction::OpenSettings);
-        self.notices.update(cx, |n, cx| n.post_with(text, Vec::new(), true, true, action, cx));
+        self.notices.update(cx, |n, cx| n.post_with(text, Vec::new(), NoticeKind::Error, true, action, cx));
     }
 
     fn rescan_report(&mut self, repairs: &[Repair], cx: &mut Context<Self>) {
@@ -464,14 +476,15 @@ impl Workspace {
         let lang = cx.lang();
         let detail: Vec<(String, Option<Jump>)> = kinds.into_iter().map(|k| (lang.t(k), None)).collect();
         let action = self.project.read(cx).has_unsaved_repairs().then_some(NoticeAction::SaveRepairs);
-        self.notices.update(cx, |n, cx| n.post_with(lang.t(title), detail, false, true, action, cx));
+        let kind = NoticeKind::Information;
+        self.notices.update(cx, |n, cx| n.post_with(lang.t(title), detail, kind, true, action, cx));
     }
 
     fn save_repairs(&mut self, cx: &mut Context<Self>) {
         let n = self.project.update(cx, |m, cx| m.save_repairs(cx));
         if n > 0 {
             let text = cx.t("load.repairs_saved");
-            self.notices.update(cx, |no, cx| no.text(text, cx));
+            self.notices.update(cx, |no, cx| no.done(text, cx));
         }
     }
 
@@ -848,8 +861,8 @@ impl Workspace {
         self.open_item(i, id, focus, true, window, cx);
     }
 
-    /// Opens `item`, picked in the tree or the collections panel, in an
-    /// unlocked pane. A locked active pane that already shows it keeps it.
+    /// Opens `item`, picked in the panel beside the spine, in an unlocked
+    /// pane. A locked active pane that already shows it keeps it.
     fn open_from_sidebar(
         &mut self,
         item: &ItemId,
@@ -1179,7 +1192,7 @@ impl Workspace {
     }
 
     pub fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_thread(window, cx) {
+        if self.focus_zoom(window, cx) || self.focus_thread(window, cx) {
             return;
         }
         let pane = self.active_pane().clone();
@@ -1408,7 +1421,13 @@ impl Workspace {
         }
         self.active = i;
         self.activated(window, cx);
-        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        // The menus on the spine and the band open things too, with no list to
+        // go back to.
+        if self.state.tree_visible && self.sidebar == SidebarTab::Tree {
+            self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.restore_focus(window, cx);
+        }
         self.save_state(cx);
     }
 
@@ -1510,8 +1529,8 @@ impl Workspace {
 
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
         let editing = self.editing(window, cx);
-        self.leave_for_chrome(window, cx);
-        self.state.tree_visible = true;
+        // The name is typed in the list, whatever the panel showed.
+        self.show_sidebar(SidebarTab::Tree, window, cx);
         self.tree.update(cx, |t, cx| t.create(kind, editing, window, cx));
         self.save_state(cx);
         cx.notify();
@@ -1531,8 +1550,7 @@ impl Workspace {
             let open = ws.templates.take().is_some();
             ws.overlay_closed(open, window, cx);
             if let Some(key) = &ev.0 {
-                ws.leave_for_chrome(window, cx);
-                ws.state.tree_visible = true;
+                ws.show_sidebar(SidebarTab::Tree, window, cx);
                 ws.tree.update(cx, |t, cx| t.create_placed(ItemKind::Text, place.clone(), Some(key), window, cx));
                 ws.save_state(cx);
             }
@@ -1823,7 +1841,7 @@ impl Workspace {
 
     fn reset_session(&mut self, cx: &mut Context<Self>) {
         self.project.update(cx, |p, cx| p.reset_session(cx));
-        self.notices.update(cx, |n, cx| n.text(cx.t("target.session_reset"), cx));
+        self.notices.update(cx, |n, cx| n.done(cx.t("target.session_reset"), cx));
         cx.notify();
     }
 
@@ -1843,7 +1861,7 @@ impl Workspace {
                 lang.t_args("target.reached_document", &[("title", &title), ("n", &lang.format_chars(*target))])
             }
         };
-        self.notices.update(cx, |n, cx| n.text(msg, cx));
+        self.notices.update(cx, |n, cx| n.done(msg, cx));
     }
 
     fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<(), Vec<Failure>>> {
@@ -1863,10 +1881,12 @@ impl Workspace {
             let r = flush.await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
                 // A conflict holds the write but doesn't fail the flush.
-                // Its actions stay in the status bar until resolved.
+                // Its actions stay on the band until it is resolved.
                 ws.notices.update(cx, |n, cx| match r {
-                    Ok(()) if !ws.queue(cx).conflicts().is_empty() => n.text(cx.t("save.conflict"), cx),
-                    Ok(()) => n.text(saved, cx),
+                    Ok(()) if !ws.queue(cx).conflicts().is_empty() => {
+                        n.post_with(cx.t("save.conflict"), Vec::new(), NoticeKind::Error, false, None, cx)
+                    }
+                    Ok(()) => n.done(saved, cx),
                     Err(f) => n.error(failure_text(&f, cx.lang()), cx),
                 })
             });
@@ -1937,7 +1957,7 @@ impl Workspace {
                         ws.rescued.insert(path, hash(&bytes));
                     }
                     ws.notices.update(cx, |n, cx| match r {
-                        Ok(()) => n.text(lang.t_args("save.copy_saved", &[("path", &p.display().to_string())]), cx),
+                        Ok(()) => n.done(lang.t_args("save.copy_saved", &[("path", &p.display().to_string())]), cx),
                         Err(e) => n.error(lang.t_args("save.copy_failed", &[("error", &e.to_string())]), cx),
                     });
                 });
@@ -1961,6 +1981,15 @@ fn make_slot(
     // The toolbar and the band show what the active pane is on.
     let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event), cx.observe(&pane, |_, _, cx| cx.notify())];
     Slot { pane, _subs: subs }
+}
+
+/// The first document of the Manuscript, or of another folder where nothing
+/// is in that yet.
+fn first_document(p: &Project) -> Option<ItemId> {
+    let m = p.manifest();
+    let others = p.roots().into_iter().filter(|r| *r != m.manuscript && *r != m.trash);
+    let is_text = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
+    std::iter::once(m.manuscript.clone()).chain(others).flat_map(|root| p.subtree(&root)).find(is_text)
 }
 
 fn failure_text(f: &[Failure], lang: Lang) -> String {

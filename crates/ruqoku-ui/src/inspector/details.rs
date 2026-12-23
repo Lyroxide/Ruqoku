@@ -140,6 +140,7 @@ impl Inspector {
         Some(match thumb {
             Thumb::Ready(path) => frame.child(
                 img(path)
+                    .grayscale(c.eink)
                     .debug_selector(|| "inspector-picture".into())
                     .absolute()
                     .inset_0()
@@ -220,7 +221,6 @@ impl Inspector {
         let (none, pick) = (cx.t("meta.none"), self.pick(cx));
         button.dropdown_menu(move |menu, _, _| {
             let checked = widgets::MenuCheck::from_shared(now.as_ref());
-            let menu = menu.check_side(gpui_kit::component::Side::Right);
             widgets::value_menu(menu, &none, &statuses, checked, MetaChange::Status, pick.clone())
         })
     }
@@ -253,7 +253,7 @@ impl Inspector {
         let field = chooser("insp-label".into(), &m.label_title, text, mark, cx).dropdown_menu(move |menu, _, _| {
             let pick = pick.clone();
             widgets::choice_menu(
-                menu.check_side(gpui_kit::component::Side::Right),
+                menu,
                 &none,
                 &options,
                 widgets::MenuCheck::from_shared(now.as_ref()),
@@ -334,7 +334,7 @@ impl Inspector {
             .accessibility_label(cx.t("inspector.add_keyword"))
             .child(div().ui_body().child(cx.t("inspector.add")));
         Popover::new("insp-keywords")
-            .p(px(8.0))
+            .appearance(false)
             .trigger(button)
             .on_open_change(move |open: &bool, window, cx| {
                 field.update(cx, |s, cx| {
@@ -345,7 +345,8 @@ impl Inspector {
                 });
             })
             .content(move |_, _, cx| {
-                weak.update(cx, |this, cx| this.keyword_list(cx)).unwrap_or_else(|_| div().into_any_element())
+                let list = weak.update(cx, |this, cx| this.keyword_list(cx));
+                widgets::lifted(div().p(px(8.0)), &chrome(cx)).children(list.ok())
             })
     }
 
@@ -432,7 +433,7 @@ impl Inspector {
         match &field.kind {
             CustomFieldKind::Text | CustomFieldKind::Number => {
                 let Some(input) = input else { return Vec::new() };
-                vec![row(widgets::input(&input).h(FIELD).aria_label(field.name.clone()).into_any_element())]
+                vec![row(Styled::h(widgets::input(&input), FIELD).aria_label(field.name.clone()).into_any_element())]
             }
             CustomFieldKind::Date => {
                 let Some(input) = input else { return Vec::new() };
@@ -480,7 +481,7 @@ impl Inspector {
                 let menu = chooser(button, &field.name, text, mark, cx).dropdown_menu(move |menu, _, _| {
                     let (id, pick) = (id.clone(), pick.clone());
                     widgets::choice_menu(
-                        menu.check_side(gpui_kit::component::Side::Right),
+                        menu,
                         &none,
                         &options,
                         widgets::MenuCheck::from_shared(shared.as_ref()),
@@ -517,7 +518,12 @@ impl Inspector {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(div().flex_1().min_w_0().child(widgets::input(input).h(FIELD).aria_label(field.name.clone())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Styled::h(widgets::input(input), FIELD).aria_label(field.name.clone())),
+            )
             .child(
                 widgets::mini_icon(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
                     .selected(month.is_some())
@@ -576,7 +582,7 @@ impl Inspector {
         let lang = cx.lang();
         let row = |key: &'static str, input: &Entity<InputState>, name: String| {
             let filled = !input.read(cx).value().is_empty();
-            let field = widgets::input(input).h(FIELD).aria_label(name.clone());
+            let field = Styled::h(widgets::input(input), FIELD).aria_label(name.clone());
             // An empty field says that nothing is set, which has no unit.
             let field = if filled {
                 field.suffix(div().ui_body().text_color(c.muted).child(lang.t("unit.chars_suffix")))

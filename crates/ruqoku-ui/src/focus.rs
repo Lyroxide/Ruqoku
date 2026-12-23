@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use gpui_kit::{App, Global, ImgResourceLoader, IntoElement, RenderImage};
 
-use ruqoku_core::focus::{Backdrop, Fit, FocusPreset, FocusPresets, PAPER, image_path};
+use ruqoku_core::focus::{BUILT_IN, Backdrop, Fit, FocusPreset, FocusPresets, PAPER, image_path};
 use ruqoku_core::theme::{Color, Colors};
 use ruqoku_editor::{EditorConfig, backdrop::fitted_photo};
 
@@ -56,32 +56,101 @@ pub fn preset(cx: &App) -> &FocusPreset {
     presets(cx).resolve(&cx.global::<EditorConfig>().settings().focus_preset)
 }
 
-/// A preset as it is worn. The built-in Paper is the page of the theme in
-/// use, so that focus mode shows the page the writer came from; in the dark
-/// it lies on a darker ground. The pond is seen by night in the dark.
+/// A preset as it is worn. Paper is the page of the theme in use, so that
+/// focus mode shows the page the writer came from; in the dark it lies on a
+/// darker ground. The pond is seen by night in the dark. A copy of either
+/// does the same for as long as nobody recoloured it.
 pub fn worn(preset: &FocusPreset, cx: &App) -> FocusPreset {
+    dressed(preset, cx.global::<EditorConfig>().colors())
+}
+
+/// A preset with the colours it is worn in, and every number as it is kept:
+/// what its settings show.
+pub fn coloured(preset: &FocusPreset, cx: &App) -> FocusPreset {
+    in_colour(preset, cx.global::<EditorConfig>().colors())
+}
+
+/// Whether two presets have the same colours on the same backdrop, however
+/// that lies.
+fn alike(a: &FocusPreset, b: &FocusPreset) -> bool {
+    let same_backdrop = match (&a.backdrop, &b.backdrop) {
+        (Backdrop::Color(a), Backdrop::Color(b)) => a == b,
+        (Backdrop::Image { file: a, .. }, Backdrop::Image { file: b, .. }) => a == b,
+        _ => false,
+    };
+    same_backdrop && (a.text, a.paper) == (b.text, b.paper)
+}
+
+/// Whether a preset is the built-in one `id` or looks like a copy of it. Its
+/// colours tell, as copies made before the originals went with the theme
+/// don't say what they were copied from.
+fn follows(p: &FocusPreset, id: &str) -> bool {
+    !p.recoloured && BUILT_IN.iter().any(|b| b.id == id && alike(b, p))
+}
+
+fn dressed(preset: &FocusPreset, c: &Colors) -> FocusPreset {
     let mut p = preset.clone();
-    let colors = cx.global::<EditorConfig>().colors();
-    match p.id.as_str() {
-        PAPER => on_the_page(&mut p, colors),
-        POND if colors.dark => by_night(&mut p, colors),
-        _ => {}
+    if follows(preset, PAPER) {
+        on_the_page(&mut p, c);
+    } else if c.dark && follows(preset, POND) {
+        (p.text, p.paper) = (c.ink.to_hex(), c.page.to_hex());
+        turn_down(&mut p);
     }
     p
 }
 
-/// The light on the picture is turned down, and the theme's page lies on it.
-fn by_night(p: &mut FocusPreset, c: &Colors) {
+fn in_colour(preset: &FocusPreset, c: &Colors) -> FocusPreset {
+    let seen = dressed(preset, c);
+    let backdrop = match seen.backdrop {
+        Backdrop::Color(_) => seen.backdrop,
+        Backdrop::Image { .. } => preset.backdrop.clone(),
+    };
+    FocusPreset { text: seen.text, paper: seen.paper, backdrop, ..preset.clone() }
+}
+
+/// By night there is half as much light on the picture, and the sheet lets
+/// less of it through.
+fn turn_down(p: &mut FocusPreset) {
     if let Backdrop::Image { dim, .. } = &mut p.backdrop {
-        *dim = 0.5;
+        *dim = 1.0 - (1.0 - *dim) * 0.5;
     }
-    (p.text, p.paper, p.paper_opacity) = (c.ink.to_hex(), c.page.to_hex(), 90);
+    if BUILT_IN.iter().any(|b| b.id == POND && b.paper_opacity == p.paper_opacity) {
+        p.paper_opacity = 90;
+    }
 }
 
 fn on_the_page(p: &mut FocusPreset, c: &Colors) {
     let ground = if c.dark { Color::BLACK.mixed(0.38, c.page) } else { c.page };
     (p.text, p.paper) = (c.ink.to_hex(), c.page.to_hex());
     p.backdrop = Backdrop::Color(ground.to_hex());
+}
+
+/// Changes a preset as the writer sees it. One that goes with the theme goes
+/// on doing so until one of its colours or its backdrop is changed; then the
+/// rest stays as it was on the screen. Given back Paper's colours, it follows
+/// the theme again.
+pub(crate) fn change(p: &mut FocusPreset, c: &Colors, f: impl FnOnce(&mut FocusPreset)) {
+    let kept = p.clone();
+    let seen = in_colour(&kept, c);
+    *p = seen.clone();
+    f(p);
+    if alike(p, &seen) {
+        (p.text, p.paper) = (kept.text, kept.paper);
+        if let Backdrop::Color(_) = kept.backdrop {
+            p.backdrop = kept.backdrop;
+        }
+        return;
+    }
+    let paper = &BUILT_IN[0];
+    if alike(p, &dressed(paper, c)) {
+        (p.text, p.paper, p.backdrop) = (paper.text, paper.paper, paper.backdrop.clone());
+        p.recoloured = false;
+        return;
+    }
+    p.recoloured = true;
+    if c.dark && follows(&kept, POND) {
+        turn_down(p);
+    }
 }
 
 /// Changes the user's presets. A change applies at once, is written to
@@ -160,16 +229,32 @@ pub(crate) fn render_backdrop(image: image::DynamicImage, blur: f32) -> RenderIm
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruqoku_core::i18n::Lang;
     use ruqoku_core::theme::{BuiltIn, Theme};
     use ruqoku_editor::Look;
+
+    fn side(dark: bool) -> Colors {
+        Colors::new(&Theme::BuiltIn(BuiltIn::Kon), dark, false, None)
+    }
+
+    /// What focus mode draws of a preset.
+    fn drawn(p: &FocusPreset) -> (u32, u32, u8, Backdrop) {
+        (p.text, p.paper, p.paper_opacity, p.backdrop.clone())
+    }
+
+    fn dim(p: &FocusPreset) -> f32 {
+        match p.backdrop {
+            Backdrop::Image { dim, .. } => dim,
+            Backdrop::Color(_) => panic!("a picture"),
+        }
+    }
 
     #[test]
     fn paper_is_the_page_of_the_theme_and_lies_on_a_darker_ground_in_the_dark() {
         let theme = Theme::BuiltIn(BuiltIn::Eink);
         let worn = |dark: bool| {
             let colors = Colors::new(&theme, dark, false, None);
-            let mut p = FocusPresets::default().resolve(PAPER).clone();
-            on_the_page(&mut p, &colors);
+            let p = dressed(FocusPresets::default().resolve(PAPER), &colors);
             assert_eq!((p.text, p.paper), (colors.ink.to_hex(), colors.page.to_hex()));
             p
         };
@@ -182,15 +267,70 @@ mod tests {
 
     #[test]
     fn the_pond_is_darker_by_night_under_the_page_of_the_theme() {
-        let colors = Colors::new(&Theme::BuiltIn(BuiltIn::Eink), true, false, None);
-        let mut p = FocusPresets::default().resolve(POND).clone();
-        let by_day = p.clone();
-        by_night(&mut p, &colors);
-        assert_eq!((p.text, p.paper), (colors.ink.to_hex(), colors.page.to_hex()));
-        let dim = |p: &FocusPreset| match p.backdrop {
-            Backdrop::Image { dim, .. } => dim,
-            Backdrop::Color(_) => panic!("the pond is a picture"),
-        };
-        assert!(dim(&p) > dim(&by_day));
+        let by_day = FocusPresets::default().resolve(POND).clone();
+        assert_eq!(dressed(&by_day, &side(false)), by_day);
+        let by_night = dressed(&by_day, &side(true));
+        assert_eq!((by_night.text, by_night.paper), (side(true).ink.to_hex(), side(true).page.to_hex()));
+        assert_eq!((dim(&by_night), by_night.paper_opacity), (0.5, 90));
+    }
+
+    #[test]
+    fn a_copy_goes_with_the_theme_until_it_is_recoloured() {
+        let mut all = FocusPresets::default();
+        let copies = [PAPER, POND].map(|id| (id, all.duplicate(id, Lang::Ja).unwrap()));
+        for (id, copy) in copies {
+            for dark in [false, true] {
+                let seen = |p: &FocusPreset| drawn(&dressed(p, &side(dark)));
+                assert_eq!(seen(all.resolve(&copy)), seen(all.resolve(id)), "{id} dark={dark}");
+            }
+            // A change to anything but its colours is made to the copy as it is kept.
+            let mut p = all.resolve(&copy).clone();
+            change(&mut p, &side(true), |p| p.paper_width = 30);
+            assert_eq!(p, FocusPreset { paper_width: 30, ..all.resolve(&copy).clone() });
+
+            change(&mut p, &side(true), |p| p.text = 0xAABBCC);
+            let night = dressed(all.resolve(id), &side(true));
+            assert_eq!(drawn(&p), (0xAABBCC, night.paper, night.paper_opacity, night.backdrop), "nothing else jumps");
+            assert_eq!(dressed(&p, &side(false)), p, "its colours are the writer's now");
+        }
+        assert_eq!(dressed(all.resolve("night"), &side(false)), *all.resolve("night"), "Night is always dark");
+    }
+
+    #[test]
+    fn a_recoloured_copy_can_be_as_cream_as_paper_was_and_goes_back_to_the_theme() {
+        let mut all = FocusPresets::default();
+        let copy = all.duplicate(PAPER, Lang::Ja).unwrap();
+        let mut p = all.resolve(&copy).clone();
+        let was = p.clone();
+        change(&mut p, &side(true), |p| p.text = was.text);
+        change(&mut p, &side(true), |p| p.paper = was.paper);
+        change(&mut p, &side(true), |p| p.backdrop = was.backdrop.clone());
+        assert_eq!(drawn(&dressed(&p, &side(true))), drawn(&was), "cream in the dark, chosen by hand");
+
+        let reset = dressed(&was, &side(true));
+        change(&mut p, &side(true), |p| p.text = reset.text);
+        change(&mut p, &side(true), |p| p.paper = reset.paper);
+        change(&mut p, &side(true), |p| p.backdrop = reset.backdrop.clone());
+        assert_eq!(p, was, "with Paper's colours it is a copy of Paper again");
+    }
+
+    #[test]
+    fn by_night_a_picture_is_darkened_on_top_of_its_own_setting() {
+        let mut all = FocusPresets::default();
+        let copy = all.duplicate(POND, Lang::Ja).unwrap();
+        let mut p = all.resolve(&copy).clone();
+        change(&mut p, &side(true), |p| {
+            p.paper_opacity = 60;
+            if let Backdrop::Image { dim, .. } = &mut p.backdrop {
+                *dim += 0.2;
+            }
+        });
+        assert_eq!((dim(&p), p.paper_opacity, p.recoloured), (0.2, 60, false));
+        let night = dressed(&p, &side(true));
+        assert!((dim(&night) - 0.6).abs() < 1e-6 && night.paper_opacity == 60);
+        // Another picture keeps the light it was chosen in.
+        change(&mut p, &side(true), |p| p.backdrop = Backdrop::with_image(Some(&p.backdrop), "lake.jpg".into()));
+        assert!((dim(&p) - 0.6).abs() < 1e-6 && p.recoloured);
+        assert_eq!(p.paper, night.paper);
     }
 }

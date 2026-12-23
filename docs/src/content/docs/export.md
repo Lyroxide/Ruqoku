@@ -164,7 +164,7 @@ Ruqoku also flags possible conflicts, such as `&`, `"`, `<` or `>` in 小説家�
 
 1. Choose **File > Export…**, or press **Ctrl+Shift+E**. To export particular items, select them in the tree and choose **Export…** from its context menu.
 2. Leave **Format** at **Text**. Choose the scope, the profile and how the text is cut into files. The right side of the dialog shows the files under **Files to write**.
-3. Read the opening of a file below the list, up to 40 lines, as it will be written. With several files, click one in the list to choose which.
+3. Read the opening of a file below the list, up to 40 lines, as it will be written. With several files, click one in the list or press **Up** or **Down** to choose which.
 4. Click **Export…**, choose a folder, and click **Export here**.
 
 Press **Esc** or click **Cancel** to close the dialog without exporting. Even then, Ruqoku remembers the profile, heading placement and style, separators, split, last valid file name pattern, line endings and encoding for this project. The profile is shared with **Copy for posting**. **Revision notes** always reopens at **Omit**.

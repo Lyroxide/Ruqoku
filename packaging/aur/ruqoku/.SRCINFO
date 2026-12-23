@@ -1,5 +1,5 @@
 pkgbase = ruqoku
-	pkgdesc = A quiet place to write Japanese stories: a novel editor with vertical text, ruby and emphasis marks
+	pkgdesc = A place to write Japanese stories: a novel editor with vertical text, ruby and emphasis marks
 	pkgver = 0.1.0
 	pkgrel = 1
 	url = https://github.com/Lyroxide/Ruqoku

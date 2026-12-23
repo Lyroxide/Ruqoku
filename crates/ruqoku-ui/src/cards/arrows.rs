@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Role,
@@ -17,6 +16,7 @@ use ruqoku_core::project::{CardLinkChange, ItemId};
 use ruqoku_editor::Translate;
 
 use super::{CardEdit, CardsView, FreeformInteraction};
+use crate::popup::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use crate::scale;
 use crate::theme::Chrome;
 use crate::widgets::{self, act};
@@ -446,7 +446,7 @@ impl CardsView {
                 .debug_selector(|| "arrow-editor".into())
                 .absolute()
                 .left(px((x - width * 0.5).clamp(8.0, (vw - width - 8.0).max(8.0))))
-                .top(px((y - 12.0).clamp(6.0, (vh - 30.0).max(6.0))))
+                .top(px((y - 16.0).clamp(6.0, (vh - 38.0).max(6.0))))
                 .w(px(width))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))

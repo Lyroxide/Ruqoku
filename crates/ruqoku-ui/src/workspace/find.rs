@@ -10,6 +10,7 @@ use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
 use super::{InspectSource, PendingReplace, Workspace};
+use crate::notices::NoticeKind;
 use crate::pane::{Pane, Viewer};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
@@ -204,8 +205,9 @@ impl Workspace {
     pub(super) fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             SearchEvent::Reveal(item) => self.reveal_in_tree(item, window, cx),
-            SearchEvent::Open { item, hit, .. } if hit.field == Field::Notes => {
-                self.show_memo_match(item, hit.para, hit.range.clone(), window, cx);
+            SearchEvent::Open { item, hit, query } if hit.field == Field::Notes => {
+                let pane = self.active_pane().clone();
+                self.show_memo_result(&pane, item, hit, query, window, cx);
             }
             SearchEvent::Open { item, hit, query } => {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
@@ -259,12 +261,8 @@ impl Workspace {
                 });
             }
         }
-        let kind = match hit.field {
-            Field::Synopsis => Some(TextKind::Synopsis),
-            Field::Notes => Some(TextKind::Notes),
-            _ => None,
-        };
-        if kind.is_some() {
+        let synopsis = hit.field == Field::Synopsis;
+        if synopsis {
             self.inspect_source = InspectSource::Pane;
             self.inspect_result = Some(item.clone());
             if !self.state.inspector_visible {
@@ -274,10 +272,30 @@ impl Workspace {
             self.inspector.update(cx, |ins, cx| ins.set_tab(InspectorTab::Details, window, cx));
         }
         self.activated(window, cx);
-        if let Some(kind) = kind {
+        if synopsis {
             let (id, line, range, focus) = (item.clone(), hit.para, hit.range.clone(), self.focus.clone());
-            self.inspector.update(cx, |ins, cx| ins.reveal(id, kind, line, range, focus, window, cx));
+            self.inspector
+                .update(cx, |ins, cx| ins.reveal(id, TextKind::Synopsis, line, range, focus, window, cx));
         }
+    }
+
+    /// Shows a memo that was found, wherever it is. `pane` keeps the text it
+    /// shows, and F3 there goes on from the memo.
+    fn show_memo_result(
+        &mut self,
+        pane: &Entity<Pane>,
+        item: &ItemId,
+        hit: &Hit,
+        query: &Query,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if pane.read(cx).editor().is_some() {
+            pane.update(cx, |p, cx| p.find_linked(query, window, cx));
+        }
+        let shown = pane.read(cx).item().cloned();
+        self.search.update(cx, |s, _| s.stay_at(shown));
+        self.show_memo_match(item, hit.para, hit.range.clone(), window, cx);
     }
 
     pub(super) fn find_beyond(&mut self, i: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,10 +304,13 @@ impl Workspace {
         let Some(query) = self.search.read(cx).searched().cloned() else { return };
         let next = self.search.update(cx, |s, cx| s.next_item(from.as_ref(), forward, cx));
         if let Some((item, hit)) = next {
+            if hit.field == Field::Notes {
+                return self.show_memo_result(&pane, &item, &hit, &query, window, cx);
+            }
             let keys = pane.read(cx).focus_handle(cx).contains_focused(window, cx);
             self.open_result(i, &item, &hit, &query, window, cx);
             // What had the keyboard is gone with the document it belonged to.
-            if keys && !matches!(hit.field, Field::Synopsis | Field::Notes) {
+            if keys && hit.field != Field::Synopsis {
                 pane.update(cx, |p, cx| p.focus(window, cx));
             }
         }
@@ -416,7 +437,7 @@ impl Workspace {
         let left = items.len() - made.len();
         if left > 0 {
             let msg = cx.t_args("replace.changed", &[("n", &i18n::format_int(left))]);
-            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), false, true, None, cx));
+            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), NoticeKind::Information, true, None, cx));
         }
         self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
         self.search.update(cx, |s, cx| s.refresh(cx));
@@ -462,7 +483,7 @@ impl Workspace {
         {
             let (n, items) = (i18n::format_int(n), i18n::format_int(items));
             let msg = cx.t_args("replace.done", &[("n", &n), ("items", &items)]);
-            self.notices.update(cx, |nt, cx| nt.text(msg, cx));
+            self.notices.update(cx, |nt, cx| nt.done(msg, cx));
         }
         self.search.read(cx).query_input().read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();

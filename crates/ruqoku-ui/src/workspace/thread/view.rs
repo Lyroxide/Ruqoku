@@ -10,9 +10,9 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, Stateful, Styled, StyledText, Subscription, Task,
-    Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, Stateful, Styled, StyledText,
+    Subscription, Task, Window, canvas, div, prelude::*, px,
 };
 
 use ruqoku_core::comments::{Comment, Kind};
@@ -21,7 +21,7 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{BodyFile, ItemId, Project, WritingMode, display_title};
 use ruqoku_editor::actions::{InsertTab, NewParagraph};
 use ruqoku_editor::keymap::context::COMPARE;
-use ruqoku_editor::{EditorEvent, Translate, Typeface, Typeset};
+use ruqoku_editor::{EditorEvent, PageBox, Translate, Typeface, Typeset};
 
 use super::ends::{self, End, Hit, Thread};
 use super::passage::{Page, Passage, Shown};
@@ -31,10 +31,17 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton, Named};
+use crate::workspace::slips::Ground;
 
 /// The two ends, by their place in [`ThreadView::ends`].
 const PLANTED: usize = 0;
 const PAYOFF: usize = 1;
+
+/// The line over a page that says which scene it is, and how much lower the
+/// small words on it stand than their middle would have them, so that they
+/// share a baseline with the title.
+const HEADING: f32 = 24.0;
+const ON_BASELINE: f32 = 2.0;
 
 /// How the pages are set: as the pane they lie over is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,8 +104,12 @@ pub(in crate::workspace) struct ThreadView {
     /// The look the pane gave last. The zoom may have changed here since.
     given: Look,
     pub(super) focus: FocusHandle,
-    /// How wide the view was when last drawn.
+    /// How wide the view was when last drawn, and where each end's page was,
+    /// or what stands in its place.
     width: Rc<Cell<Option<Pixels>>>,
+    grounds: [Rc<Cell<Bounds<Pixels>>>; 2],
+    /// How many passages were shown so far.
+    pub(super) opened: u64,
     ahead: Ahead,
     /// Moves on with every change to a text.
     edits: u64,
@@ -183,6 +194,8 @@ impl ThreadView {
             given: look,
             focus: cx.focus_handle(),
             width: Rc::default(),
+            grounds: Default::default(),
+            opened: 0,
             ahead: Ahead::default(),
             edits: 0,
             _subs: subs,
@@ -197,7 +210,7 @@ impl ThreadView {
     }
 
     /// Whether the keys are in the view.
-    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+    pub(in crate::workspace) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
             || [PLANTED, PAYOFF].into_iter().filter_map(|which| self.page(which)).any(|p| {
                 p.editor.read(cx).focus_handle(cx).is_focused(window)
@@ -218,6 +231,40 @@ impl ThreadView {
             Some((editor.source(0).read(cx).item().clone(), from.pos, to.pos))
         });
         shown.collect()
+    }
+
+    /// The two ends as the slips that lie on them know them, as last painted.
+    pub(in crate::workspace) fn grounds(&self, cx: &App) -> Vec<Ground> {
+        let ground = |which: usize| {
+            let passage = self.ends[which].as_ref();
+            let page = self.page(which).and_then(|p| p.editor.read(cx).page_box());
+            Ground {
+                nth: which,
+                bounds: self.grounds[which].get(),
+                // Nothing is written here, so no slip makes way for a caret.
+                page: page.map(|p| PageBox { caret: None, ..p }),
+                active: which == self.side,
+                passage: passage.and_then(|p| Some((p.nth, p.seen()?))),
+            }
+        };
+        [PLANTED, PAYOFF].map(ground).into()
+    }
+
+    /// Whether an end is still being read, or was never painted.
+    pub(in crate::workspace) fn is_opening(&self) -> bool {
+        self.ends.iter().flatten().any(|p| matches!(p.shown, Shown::Reading))
+            || self.grounds.iter().any(|g| g.get().size.width <= px(0.0))
+    }
+
+    /// Whether the end `which` is a page of `item`.
+    pub(in crate::workspace) fn shows(&self, which: usize, item: &ItemId) -> bool {
+        self.ends[which].as_ref().is_some_and(|p| p.end.doc == *item)
+    }
+
+    /// Keeps where the end `which` is, below its heading.
+    fn watch(&self, which: usize) -> impl IntoElement + use<> {
+        let ground = self.grounds[which].clone();
+        canvas(move |bounds, _, _| ground.set(bounds), |_, _, _, _| {}).absolute().inset_0()
     }
 
     /// How often a text changed since the view was opened.
@@ -472,19 +519,22 @@ impl ThreadView {
         let id = if which == PLANTED { "thread-go-planted" } else { "thread-go-payoff" };
         let go = widgets::text_link(id, lang.t("thread.go"), c)
             .debug_selector(move || id.into())
+            .text_color(c.fg)
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(which, cx)));
+        let small = || div().relative().top(px(ON_BASELINE)).ui_small();
         div()
             .flex_none()
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(px(10.0))
             .px(px(20.0))
             .pt(px(12.0))
-            .child(div().flex_none().ui_small().text_color(c.foreshadowing.text).child(name_of(which, lang)))
+            .line_height(px(HEADING))
+            .child(small().flex_none().text_color(c.foreshadowing.text).child(name_of(which, lang)))
             .child(widgets::bold(div().ui_panel().min_w_0().truncate(), cx).child(title))
-            .children(chapter.map(|t| div().min_w_0().truncate().ui_small().text_color(c.muted).child(t)))
+            .children(chapter.map(|t| small().min_w_0().truncate().text_color(c.muted).child(t)))
             .child(div().flex_1())
-            .child(go)
+            .child(go.relative().top(px(ON_BASELINE)))
     }
 
     /// The places that pay the thread off, when there are several.
@@ -520,12 +570,14 @@ impl ThreadView {
             .flex()
             .flex_col()
             .bg(c.bg);
-        let Some(passage) = &self.ends[which] else { return section.child(self.render_open(thread, c, cx)) };
+        let ground = self.watch(which);
+        let Some(passage) = &self.ends[which] else {
+            return section.child(self.render_open(thread, c, cx).relative().child(ground));
+        };
         let heading = self.render_heading(which, &passage.end, c, cx);
         let choice = (which == PAYOFF).then(|| self.render_payoffs(thread, cx)).flatten();
         let body = match &passage.shown {
             Shown::Page(page) => div()
-                .relative()
                 .flex_1()
                 .min_h_0()
                 // Tab goes on to the next button, as it writes nothing here,
@@ -560,7 +612,7 @@ impl ThreadView {
                 middle(c).child(widgets::standstill(id, lang.t("thread.failed"), error.clone(), [again], c, cx))
             }
         };
-        section.child(heading).children(choice).child(body)
+        section.child(heading).children(choice).child(body.relative().child(ground))
     }
 
     /// The second place of a thread that no link says is paid off: where its

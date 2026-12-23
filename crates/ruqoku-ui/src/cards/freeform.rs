@@ -3,23 +3,26 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
-    AnyElement, App, Context, CursorStyle, DragMoveEvent, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, Styled,
-    Window, canvas, div, point, px,
+    AnyElement, App, Bounds, Context, CursorStyle, DragMoveEvent, InteractiveElement, IntoElement, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent,
+    Styled, Window, canvas, div, point, px,
 };
 
 use ruqoku_core::cards::{self, BoardKey, FreeformBoard, GridMove};
 use ruqoku_core::project::{CardPos, ItemId, Place};
 use ruqoku_editor::Translate;
 
+use crate::popup::ContextMenuExt;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
 
 use super::arrows::{Arrow, DrawnArrow, arrow_menu};
 use super::face::CardDraw;
 use super::{BOARD_PAD, CardsView, FreeformFit, FreeformInteraction};
+
+/// What is left free round a memo that lies over the board.
+const AIR: f32 = 8.0;
 
 impl CardsView {
     fn all_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
@@ -221,11 +224,43 @@ impl CardsView {
             dy = (vh - margin) - (sy + sh);
         }
         if dx.abs() > 0.5 || dy.abs() > 0.5 {
+            // Not under a memo either, if there is room beside it.
+            let view = (margin, margin, vw - 2.0 * margin, vh - 2.0 * margin);
+            let (x, y) = (sx + dx, sy + dy);
+            let (x, y) = cards::clear_of((x, y, sw, sh), view, &self.slips_in_view()).unwrap_or((x, y));
             self.freeform.fit = FreeformFit::Manual;
-            self.freeform.pan.0 += dx;
-            self.freeform.pan.1 += dy;
+            self.freeform.pan.0 += x - sx;
+            self.freeform.pan.1 += y - sy;
             cx.notify();
         }
+    }
+
+    /// Takes in where memos lie in the window.
+    pub(crate) fn set_slips(&mut self, slips: Vec<Bounds<Pixels>>) {
+        self.slips = slips;
+    }
+
+    pub(crate) fn slips(&self) -> &[Bounds<Pixels>] {
+        &self.slips
+    }
+
+    /// The memos over the board where it is drawn, each with some air.
+    pub(super) fn slips_in_view(&self) -> Vec<cards::Rect> {
+        let view = self.freeform_bounds.get();
+        let over = self.slips.iter().filter(|s| s.intersects(&view));
+        over.map(|s| {
+            let at = s.origin - view.origin;
+            let (w, h) = (s.size.width.as_f32(), s.size.height.as_f32());
+            (at.x.as_f32() - AIR, at.y.as_f32() - AIR, w + 2.0 * AIR, h + 2.0 * AIR)
+        })
+        .collect()
+    }
+
+    /// What they cover of the board itself, as it is panned and zoomed now.
+    pub(super) fn slips_on_board(&self) -> Vec<cards::Rect> {
+        let (zoom, (pan_x, pan_y)) = (self.freeform.zoom.max(cards::FREEFORM_ZOOM.0), self.freeform.pan);
+        let over = self.slips_in_view().into_iter();
+        over.map(|(x, y, w, h)| ((x - pan_x) / zoom, (y - pan_y) / zoom, w / zoom, h / zoom)).collect()
     }
 
     pub(super) fn freeform_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {

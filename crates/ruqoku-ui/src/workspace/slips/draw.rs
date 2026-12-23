@@ -1,29 +1,28 @@
 //! How a slip is drawn: the strip it is moved by, whose memo it is, the
 //! writing and the pictures.
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::Escape;
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Empty, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PathBuilder, Role, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, relative,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Empty, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PathBuilder, Role, ScrollEvent,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, deferred, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, size,
 };
 
 use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{WritingMode, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset, tategaki};
 
-use super::columns::{self, Columns};
+use super::columns;
 use super::place::{LINE, PAPER, PICTURE, PICTURE_GAP, Rect, SOURCE, STRIP, column};
 use super::{Over, PulledMemo};
 use crate::inspector::{CarriedMemo, Lift, MemoAct, Picture, Written, memo_menu, picture, pinned, sheet, writing};
 use crate::motion::Timeline;
+use crate::popup::ContextMenuExt;
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
@@ -143,6 +142,7 @@ impl Workspace {
                 slips.push(self.render_slip(&slip, vertical, c, window, cx));
             }
         }
+        self.tell_boards(&lying, cx);
         let carried = self.render_carried(mode, c, cx);
         let zoom = self.slips.zoom.as_ref().map(|(zoom, _)| zoom.clone());
         div()
@@ -157,6 +157,23 @@ impl Workspace {
             .children(carried)
             .children(zoom)
             .into_any_element()
+    }
+
+    /// Tells the boards of cards where the slips lie, so that a new card isn't
+    /// put under one.
+    fn tell_boards(&self, lying: &[MemoRef], cx: &mut Context<Self>) {
+        let boards: Vec<_> =
+            self.layout.panes().into_iter().filter_map(|slot| slot.pane.read(cx).cards().cloned()).collect();
+        if boards.is_empty() {
+            return;
+        }
+        let laid = lying.iter().filter_map(|at| self.slips.laid.get(at));
+        let slips: Vec<_> = laid.map(|r| Bounds::new(self.corner(r), size(px(r.w), px(r.h)))).collect();
+        for board in boards {
+            if board.read(cx).slips() != slips {
+                board.update(cx, |board, _| board.set_slips(slips.clone()));
+            }
+        }
     }
 
     /// How far above its place a slip that was called to the front is.
@@ -389,7 +406,7 @@ impl Workspace {
     ) -> AnyElement {
         let input = &slip.written.input;
         let (key, length) = (input.entity_id(), column(slip.rect.h));
-        let set = Rc::new(Columns::new(&input.read(cx).value(), length, cx));
+        let set = self.slips.sets.of(input, WritingMode::Vertical, length, cx);
         let pictures = &slip.written.pictures;
         let all = set.width() + pictures.len() as f32 * (PICTURE + PICTURE_GAP);
         let view = (slip.rect.w - PAPER * 2.0 - SOURCE).max(1.0);
@@ -550,7 +567,7 @@ impl Workspace {
         let whole = div().size_full().flex().flex_col().overflow_hidden().child(head);
         if vertical {
             let length = column(slip.rect.h);
-            let width = columns::lines(&text, WritingMode::Vertical, length, cx) as f32 * LINE;
+            let width = self.slips.sets.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
             let scrolled = hands.map_or(0.0, |h| h.scrolled);
             let pictures = pictures
                 .iter()

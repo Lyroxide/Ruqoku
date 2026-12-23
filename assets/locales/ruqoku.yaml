@@ -324,7 +324,7 @@ save.copy_saved: {en: "A copy was saved to {path}", ja: "コピーを{path}に�
 save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保存できませんでした：{error}"}
 
 # Workspace
-pane.no_document: {en: "Choose a document in the tree", ja: "ツリーから文書を選んでください"}
+pane.no_document: {en: "Choose a document from a tab on the spine or from the band", ja: "背のタブか下の帯から文書を選んでください"}
 pane.split_right: {en: "Split right", ja: "右に分割"}
 pane.drag: {en: "Drag to an edge to split or move, or to another pane’s center to swap", ja: "端へドラッグして分割・移動、別のペインの中央で入れ替え"}
 pane.duplicate: {en: "Split view", ja: "表示を分割"}
@@ -547,7 +547,7 @@ settings.close: {en: "Close settings", ja: "設定を閉じる"}
 settings.unreadable: {en: "{path} could not be read in full. Settings that could not be read are at their defaults.", ja: "{path} の一部または全部を読み込めませんでした。読み込めなかった設定は既定値になっています。"}
 settings.unreadable_notice: {en: "Some settings could not be read and are at their defaults.", ja: "一部の設定を読み込めなかったため、既定値を使っています。"}
 settings.unreadable_no_backup: {en: "Some settings could not be read. This project is not being backed up automatically.", ja: "一部の設定を読み込めませんでした。このプロジェクトの自動バックアップは行われていません。"}
-settings.unsaved: {en: "Changes here apply until you quit but are not saved, so the file is not overwritten. To save settings again, fix or remove the file and restart Ruqoku.", ja: "ここでの変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません。設定を保存できるようにするには、ファイルを直すか削除してから鏤刻を再起動してください。"}
+settings.unsaved: {en: "Changes to the app's settings apply until you quit but are not saved, so the file is not overwritten. Shortcuts and project settings are still saved. To save the app's settings again, fix or remove the file and restart Ruqoku.", ja: "アプリの設定の変更は終了するまで有効ですが、ファイルを上書きしないよう保存されません（ショートカットとプロジェクトの設定は保存されます）。保存できるようにするには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 settings.general: {en: "General", ja: "一般"}
 settings.editor: {en: "Editor", ja: "エディタ"}
 settings.typesetting: {en: "Typesetting", ja: "組版"}
@@ -792,7 +792,7 @@ cmd.previous_settings_tab: {en: "Previous settings tab", ja: "前の設定タブ
 cmd.save_now: {en: "Save now", ja: "今すぐ保存"}
 cmd.new_document: {en: "New document", ja: "新規文書"}
 cmd.new_folder: {en: "New folder", ja: "新規フォルダ"}
-cmd.toggle_tree: {en: "Show or hide the tree", ja: "ツリーの表示を切り替え"}
+cmd.toggle_tree: {en: "Show or hide the panel beside the spine", ja: "背の隣のパネルの表示を切り替え"}
 cmd.show_collections: {en: "Show collections", ja: "コレクションを表示"}
 cmd.next_warning: {en: "Next warning", ja: "次の警告へ"}
 cmd.dismiss_notices: {en: "Dismiss notices", ja: "通知を閉じる"}
@@ -1357,8 +1357,8 @@ inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショット�
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
 inspector.same: {en: "same as now", ja: "現在と同じ"}
-inspector.snapshot_detail: {en: "{when} · {chars} · {kind}", ja: "{when}　{chars}・{kind}"}
-inspector.snapshot_detail_diff: {en: "{when} · {chars} ({diff}) · {kind}", ja: "{when}　{chars}（{diff}）・{kind}"}
+inspector.snapshot_detail: {en: "{chars} · {kind}", ja: "{chars}・{kind}"}
+inspector.snapshot_detail_diff: {en: "{chars} ({diff}) · {kind}", ja: "{chars}（{diff}）・{kind}"}
 inspector.restore: {en: "Restore this snapshot", ja: "このスナップショットに戻す"}
 inspector.undo_restore: {en: "Undo restore", ja: "復元を取り消す"}
 inspector.delete: {en: "Delete", ja: "削除"}
@@ -1391,11 +1391,13 @@ compare.inline: {en: "Inline", ja: "まとめて表示"}
 compare.side_by_side: {en: "Side by side", ja: "並べて表示"}
 compare.snapshot: {en: "{snapshot} ({when})", ja: "{snapshot}（{when}）"}
 compare.current: {en: "Current text", ja: "現在の本文"}
-compare.older_detail: {en: "What the other text does not have is struck through", ja: "もう一方にない箇所に取り消し線が引いてあります"}
-compare.newer_detail: {en: "What the other text does not have is underlined", ja: "もう一方にない箇所に下線が引いてあります"}
+compare.older_detail: {en: "The older version. What the newer one no longer has is struck through", ja: "古い版です。新しい版にない箇所には取り消し線が引いてあります"}
+compare.newer_detail: {en: "The newer version. What the older one did not have has a line beside it", ja: "新しい版です。古い版になかった箇所には線が引いてあります"}
 compare.total: {en: "Changes in all: {n}", ja: "全{n}か所の変更"}
 compare.again: {en: "Compare again", ja: "もう一度比較する"}
 compare.back: {en: "Back to the text", ja: "本文に戻る"}
+compare.removed_detail: {en: "What the other text does not have is struck through", ja: "もう一方にない箇所に取り消し線が引いてあります"}
+compare.added_detail: {en: "What the other text does not have has a line beside it", ja: "もう一方にない箇所に線が引いてあります"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search
@@ -1889,7 +1891,6 @@ type_menu.horizontal: {en: "Horizontal typesetting", ja: "横書きの文字組�
 type_menu.line_length: {en: "Longest line", ja: "1行の最大文字数"}
 type_menu.fits: {en: "{n} characters fit in this window", ja: "今のウィンドウでは{n}字"}
 type_menu.typewriter: {en: "Typewriter scrolling", ja: "タイプライタースクロール"}
-type_menu.every_name: {en: "Names already underlined too", ja: "2回目以降の名前にも引く"}
 type_menu.ruled_lines: {en: "Ruled lines", ja: "行の罫線"}
 type_menu.settings: {en: "Editor settings…", ja: "エディタの設定…"}
 type_menu.zoom: {en: "Zoom {n}%", ja: "表示倍率 {n}%"}
@@ -1987,6 +1988,9 @@ band.key_name_mac: {en: "The lines a name is in, while you hold ⌘ over it", ja
 band.key_caret: {en: "Caret", ja: "カーソル"}
 band.key_laid_open: {en: "The chapter you are in is laid open and the others are closed up", ja: "今いる章を広げ、ほかの章を縮めています"}
 band.key_look: {en: "Appearance settings…", ja: "外観の設定…"}
+band.uses_short: {en: "{n} uses", ja: "{n}か所"}
+band.uses_short.one: {en: "{n} use", ja: "{n}か所"}
+band.use_of_short: {en: "{i} of {n}", ja: "{i} / {n}か所"}
 thread.previous: {en: "Previous foreshadowing", ja: "前の伏線"}
 thread.next: {en: "Next foreshadowing", ja: "次の伏線"}
 thread.nth: {en: "{i} / {n}", ja: "{i} / {n}"}

@@ -4,10 +4,9 @@
 //! small header with its name.
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
@@ -16,6 +15,7 @@ use ruqoku_editor::actions as ed;
 
 use super::place::ItemMenu;
 use super::{DraggedPane, Pane, PaneContent, Viewer, run_in_editor};
+use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
 use crate::toolbar::fit::{self, Part, Ruler, Turn};
@@ -38,6 +38,8 @@ pub(crate) struct Around {
     pub ink: f32,
     /// The menu of an item, where the window has more to offer than the pane.
     pub item_menu: Option<ItemMenu>,
+    /// The place field is where what is being dragged can be dropped.
+    pub landing: bool,
 }
 
 impl Pane {
@@ -50,7 +52,7 @@ impl Pane {
         let across = window.viewport_size().width.as_f32();
         let room = crate::toolbar::room(window);
         let least = fit::place_least(across);
-        let Around { first, readout, last, ink, item_menu } = around;
+        let Around { first, readout, last, ink, item_menu, landing } = around;
         let mut parts = first;
         parts.push(self.way_part(cx));
         let before = parts.len();
@@ -70,7 +72,7 @@ impl Pane {
         let tools: Vec<Div> = parts.by_ref().take(after - before).filter_map(shown).collect();
         let end: Vec<Div> = parts.filter_map(shown).collect();
         let menu = self.pane_menu(widgets::bar_icon("pane-menu"), fitted.rows, cx);
-        let place = self.place(width, &ruler, item_menu, cx);
+        let place = if landing { self.landing(width, cx) } else { self.place(width, &ruler, item_menu, cx) };
         div()
             .size_full()
             .flex()
@@ -190,6 +192,11 @@ impl Pane {
             },
             PaneContent::Empty => Vec::new(),
         }
+    }
+
+    /// How much of the pane its header takes: nothing where it is alone.
+    pub(crate) fn header_height(&self) -> Pixels {
+        px(if self.can_close && !self.detached { HEADER } else { 0.0 })
     }
 
     /// The strip over a pane that has others beside it: a grip to move it by,

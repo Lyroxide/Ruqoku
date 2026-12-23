@@ -359,7 +359,7 @@ impl ImageView {
     }
 
     /// Links the picture to `path` once it proves to be one.
-    /// Undoable in the tree.
+    /// Undone like any change to an item.
     pub fn relink(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let checked = cx.background_spawn({
             let path = path.clone();
@@ -397,8 +397,8 @@ impl ImageView {
         }
     }
 
-    /// What the status bar says of the picture: its format, its own
-    /// size and the zoom.
+    /// What the band says of the picture: its format, its own size and the
+    /// zoom.
     pub fn summary(&self) -> Vec<String> {
         let Load::Shown(s) = &self.load else { return Vec::new() };
         let (w, h) = s.reduced_from.unwrap_or(s.size);
@@ -671,6 +671,7 @@ impl Render for ImageView {
                     let left = vw / 2.0 + self.view.pan.x - g.shown.0 / 2.0;
                     let top = vh / 2.0 + self.view.pan.y - g.shown.1 / 2.0;
                     let picture = img(s.image.clone())
+                        .grayscale(c.eink)
                         .debug_selector(|| "image-picture".into())
                         .absolute()
                         .left(px(left))

@@ -438,8 +438,9 @@ mod tests {
         let long = "長い題名".repeat(12);
         for title in titles.into_iter().chain([long.as_str()]) {
             for folders in 2..16 {
-                // A window 600 px tall leaves the spine about 520.
-                for height in (520..1400).step_by(20) {
+                // A window 600 px tall leaves the spine about 500, and 438
+                // under the tallest band.
+                for height in (430..1400).step_by(20) {
                     for icons in [false, true] {
                         for open in [None, Some(folders - 2)] {
                             let mut w = Wanted { icons, ..wanted(height as f32, title, folders) };

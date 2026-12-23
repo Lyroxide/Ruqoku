@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, EntityId, FocusHandle, HitboxBehavior, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
@@ -31,6 +30,7 @@ use super::trace::{Tracing, Uses};
 use super::{Rows, Seen};
 use crate::motion;
 use crate::pane::Pane;
+use crate::popup::ContextMenuExt;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
@@ -171,7 +171,7 @@ impl Band {
     }
 
     /// Goes to a document: to `at` in it with the caret, or as a click on it
-    /// in the tree would.
+    /// in the panel would.
     pub(super) fn go_to(&mut self, id: ItemId, at: Option<Pos>, focus: bool, window: &Window, cx: &mut Context<Self>) {
         self.pointer = None;
         cx.notify();
@@ -695,7 +695,7 @@ impl Render for Band {
         let right = self.seen.right;
         let lit = self.lit(window, cx);
         self.bring(self.area.size.width.as_f32().floor().max(0.0), cx);
-        let readouts = ws.update(cx, |ws, cx| ws.render_readouts(tall, &c, cx));
+        let readouts = ws.update(cx, |ws, cx| ws.render_readouts(tall, &c, window, cx));
         // They keep their room under what stands in for them, so that the
         // strip doesn't move.
         let traced = self.shown_uses(cx).map(|(uses, _)| {

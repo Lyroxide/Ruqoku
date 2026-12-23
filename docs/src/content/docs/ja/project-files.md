@@ -160,6 +160,6 @@ UTF-8 の本文 `.txt` は外部エディタでも編集できます（変更停
 | 設定・ショートカット・インポートフォント・集中モードプリセット | `~/.config/ruqoku` | `~/Library/Application Support/Ruqoku` | `%APPDATA%\Ruqoku` |
 | 最近のプロジェクト一覧（`recent.json`） | `~/.local/state/ruqoku` | `~/Library/Application Support/Ruqoku` | `%LOCALAPPDATA%\Ruqoku` |
 
-設定フォルダ内には `settings.toml`（設定と自分でつくった配色）、`keymap.toml`、`fonts/`、`focus/` が置かれます。`recent.json` には、作品ごとのタイトル・フォルダ・文字数・最後に開いた日時のほか、開かなくても表紙に表示できるように、書きはじめた日時、目標・締切・執筆日、最後にいた場面とその最後の一行も保存されます。スタート画面の「**一覧から削除**」で、その作品の記録が消えます。
+設定フォルダ内には `settings.toml`（設定と自分でつくった配色）、`keymap.toml`、`fonts/`、`focus/` が置かれます。`recent.json` には、作品ごとのタイトル・フォルダ・文字数・最後に開いた日時のほか、開かなくても表紙に表示できるように、書きはじめた日時、目標・締切・執筆日、最後にいた場面とその最後の一行も保存されます（場面を開いていなかったときは、前に記録した場面か、作品の最初の場面）。スタート画面の「**一覧から削除**」で、その作品の記録が消えます。
 
 Linux では `$XDG_CONFIG_HOME`・`$XDG_STATE_HOME`、全 OS で環境変数 `RUQOKU_CONFIG_DIR`・`RUQOKU_STATE_DIR` による変更に対応しています。設定を別パソコンへ移すときは設定フォルダごとコピーしてください（フォントの扱いは「[フォント](../fonts/)」、ログの場所は「[困ったとき](../troubleshooting/)」参照）。

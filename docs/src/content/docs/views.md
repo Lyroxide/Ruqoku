@@ -123,7 +123,7 @@ Drag a card to another lane to change its value. Moving it to **Unassigned** cle
 
 ### Lay out cards freely
 
-**Freeform** opens with the whole board in view, just like **Fit**. Drag cards anywhere on the board without changing the manuscript. The positions are saved with the folder or collection. For a selection of several items, they last only while the view is open.
+**Freeform** opens with the whole board in view, just like **Fit**. Drag cards anywhere on the board without changing the manuscript. The positions are saved with the folder or collection. For a selection of several items, they last only while the view is open. A new card takes a free place, clear of the other cards and of the memos on the page.
 
 | To | Do this |
 |---|---|

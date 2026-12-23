@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
@@ -14,6 +13,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, StoreError, VALUE_COLORS};
 use ruqoku_editor::Translate;
 
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
@@ -443,7 +443,6 @@ impl CustomFieldSettings {
                 .child(
                     widgets::button(key("clear-color"))
                         .ghost()
-                        .large()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.recolor_option(&f_clear, &o_clear, None, cx);
                         }))
@@ -454,7 +453,6 @@ impl CustomFieldSettings {
             line = line.child(
                 widgets::button(key("set-color"))
                     .ghost()
-                    .large()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_default_option_color(&f_set, &o_set, cx);
                     }))
@@ -478,7 +476,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("up"))
                             .ghost()
-                            .large()
                             .disabled(index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx)))
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
@@ -486,7 +483,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("down"))
                             .ghost()
-                            .large()
                             .disabled(index + 1 == options.len())
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx)))
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
@@ -494,7 +490,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
-                            .large()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_option(f_del.clone(), o_del.clone(), window, cx);
                             }))
@@ -546,7 +541,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("up"))
                             .ghost()
-                            .large()
                             .disabled(index == 0)
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx)))
                             .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
@@ -554,7 +548,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("down"))
                             .ghost()
-                            .large()
                             .disabled(index + 1 == fields.len())
                             .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx)))
                             .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
@@ -562,7 +555,6 @@ impl CustomFieldSettings {
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
-                            .large()
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.delete_field(del.clone(), window, cx)),
                             )
@@ -577,7 +569,7 @@ impl CustomFieldSettings {
                 let mut opts_col = div().pl_10().pr_4().pb_3().flex().flex_col().gap_2();
                 if options.is_empty() {
                     opts_col =
-                        opts_col.child(div().py_1().ui_list().text_color(c.muted).child(lang.t("settings.no_options")));
+                        opts_col.child(div().py_1().ui_body().text_color(c.muted).child(lang.t("settings.no_options")));
                 } else {
                     for i in 0..options.len() {
                         opts_col = opts_col.child(self.render_option(&field.id, i, options, c, cx));
@@ -588,7 +580,6 @@ impl CustomFieldSettings {
                     div().child(
                         widgets::button(key("add-opt"))
                             .ghost()
-                            .large()
                             .icon(IconName::Plus)
                             .named(lang.t("settings.add_option"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -637,7 +628,6 @@ impl Render for CustomFieldSettings {
                 .child(
                     widgets::button("add-custom-field")
                         .ghost()
-                        .large()
                         .icon(IconName::Plus)
                         .named(lang.t("settings.add_custom_field"))
                         .dropdown_menu(move |mut menu, _, _| {

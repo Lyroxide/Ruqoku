@@ -52,6 +52,8 @@ const MARGIN: f32 = 24.0;
 const SHEET_MARGIN: f32 = 64.0;
 /// The narrowest viewer whose bar names the way to the original in words.
 const ROOMY: f32 = 720.0;
+/// The room a page's address and date keep beside a long title.
+const ADDRESS: f32 = 240.0;
 /// The most pixels a page's picture is decoded with. A reading column never
 /// shows more, so a larger picture is reduced.
 const PICTURE_PIXELS: u64 = 4_000_000;
@@ -428,7 +430,7 @@ impl WebView {
         let Some(url) = self.url(cx) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url.as_str().to_string()));
         let msg = cx.t("webpage.url_copied");
-        self.notices.update(cx, |n, cx| n.text(msg, cx));
+        self.notices.update(cx, |n, cx| n.done(msg, cx));
     }
 
     /// "Capture again": a saved copy is replaced only once the writer
@@ -475,7 +477,7 @@ impl WebView {
         cx.notify();
     }
 
-    /// What the status bar says of the page: its length and the zoom.
+    /// What the band says of the page: its length and the zoom.
     pub fn summary(&self, cx: &App) -> Vec<String> {
         let Body::Page { counted: Some((_, chars)), .. } = &self.body else { return Vec::new() };
         let lang = cx.lang();
@@ -533,8 +535,18 @@ impl WebView {
             let icon = gpui_kit::assets::IconName::ExternalLink;
             original(widgets::bar_icon("web-open-original")).icon_tip(icon, named).into_any_element()
         };
+        // The address gives way before the date, and never takes from the title.
+        let from = div()
+            .flex()
+            .gap_3()
+            .child(div().debug_selector(|| "web-url".into()).flex_shrink(100.0).min_w_0().truncate().child(address))
+            .children(captured.map(|t| div().min_w_0().truncate().child(t)));
         let names = div().flex_1().min_w_0().flex();
-        let names = if self.roomy() { names.items_center().gap_3() } else { names.flex_col() };
+        let (names, from) = if self.roomy() {
+            (names.items_center().gap_3(), from.flex_1().min_w(px(ADDRESS)))
+        } else {
+            (names.flex_col(), from.min_w_0())
+        };
         div()
             .id("web-header")
             .flex_none()
@@ -562,14 +574,7 @@ impl WebView {
                             .text_color(c.fg)
                             .child(self.title(cx)),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .gap_3()
-                            .child(div().debug_selector(|| "web-url".into()).min_w_0().truncate().child(address))
-                            .children(captured.map(|t| div().min_w_0().truncate().child(t))),
-                    ),
+                    .child(from),
             )
             .child(
                 div().flex_none().debug_selector(|| "web-capture-again".into()).child(

@@ -309,7 +309,7 @@ fn jacket_spine(s: &StartScreen, room: &Room, j: &Jacket, c: &Chrome, cx: &App) 
         .child(crease(true, room.px(9.0), 0.2, c.edge, c.eink))
         .child(crease(false, room.px(9.0), 0.2, c.edge, c.eink))
         .child(name.face(Typeface::SerifBold).ink(j.ink).columns(1).h(room.px(tall)))
-        .child(widgets::seal(room.px(34.0).as_f32()))
+        .child(widgets::seal(room.px(34.0).as_f32(), c))
 }
 
 /// The obi, and the strip at its foot with what belongs to the app.
@@ -353,15 +353,28 @@ fn round_the_foot(
     }
 }
 
+/// How large a number of characters can stand on the spine, and its unit where
+/// that has room beside it.
+fn counted(written: &str) -> (f32, &'static str) {
+    // The comma counts for a digit.
+    match written.len() {
+        0..=3 => (30.0, "字"),
+        4..=5 => (19.0, "字"),
+        6 => (19.0, ""),
+        7 => (17.0, ""),
+        8..=9 => (14.0, ""),
+        _ => (13.0, ""),
+    }
+}
+
 /// How far the book has come, on the spine of the obi.
 fn share(s: &StartScreen, room: &Room, c: &Chrome, cx: &App) -> Div {
     let figure = |figure: String, unit: &'static str, size: f32| {
         let large = div().face(Typeface::Figures, cx).text_size(room.em(size)).line_height(room.px(size));
-        div()
-            .flex()
-            .items_baseline()
-            .child(large.child(figure))
-            .child(div().text_size(room.em(15.0)).line_height(room.px(size)).child(unit))
+        // In lines of one height the smaller text stands higher by this much.
+        let sunk = room.px((size - 15.0) * 0.38);
+        let small = div().relative().top(sunk).text_size(room.em(15.0)).line_height(room.px(size));
+        div().flex().items_baseline().child(large.child(figure)).child(small.child(unit))
     };
     let said = match s.front().filter(|_| s.form.is_none()) {
         None => {
@@ -376,7 +389,11 @@ fn share(s: &StartScreen, room: &Room, c: &Chrome, cx: &App) -> Div {
                     let percent = TargetStatus::progress(n, target.get(), None).percent().min(100);
                     figure(percent.to_string(), "%", 30.0)
                 }
-                None => figure(format_int(n), "字", if n > 9_999 { 17.0 } else { 30.0 }),
+                None => {
+                    let written = format_int(n);
+                    let (size, unit) = counted(&written);
+                    figure(written, unit, size)
+                }
             };
             div()
                 .flex()
@@ -541,4 +558,21 @@ fn strip(room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
             )
         })
         .child(controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_of_any_length_stays_on_the_spine() {
+        // The advances of the figures' face, in ems.
+        let wide = |c: char| if c == ',' { 0.325 } else { 0.59 };
+        for n in [0, 999, 1_783, 9_999, 94_429, 104_556, 1_234_567, 12_345_678] {
+            let written = format_int(n);
+            let (size, unit) = counted(&written);
+            let long = written.chars().map(wide).sum::<f32>() * size + if unit.is_empty() { 0.0 } else { 15.0 };
+            assert!((13.0..=30.0).contains(&size) && long <= SPINE - 4.0, "{written} is {long} px wide");
+        }
+    }
 }

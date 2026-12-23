@@ -10,7 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, Rect};
+use ruqoku_core::cards::{self, CardArrangement, Rect};
 use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
@@ -75,9 +75,20 @@ impl CardsView {
         }
     }
 
+    /// Where the sheet over the card at `card` lies once it is open. On the
+    /// freeform board that is beside the memos, which would hide the writing.
+    fn sheet_place(&self, card: Rect, within: Rect) -> Rect {
+        let open = cards::sheet_rect(card, within, self.rtl);
+        if self.board.arrangement != CardArrangement::Freeform {
+            return open;
+        }
+        let (x, y) = cards::clear_of(open, within, &self.slips_in_view()).unwrap_or((open.0, open.1));
+        (x, y, open.2, open.3)
+    }
+
     /// The blank sheet on its way back to the card at `card`.
     fn render_folding_sheet(&self, card: Rect, within: Rect, left: f32, c: &Chrome) -> Div {
-        let (x, y, w, h) = cards::unfolding(card, cards::sheet_rect(card, within, self.rtl), 1.0 - left);
+        let (x, y, w, h) = cards::unfolding(card, self.sheet_place(card, within), 1.0 - left);
         let sheet = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
         widgets::lifted(sheet, c).border_2().border_color(c.accent).opacity(left)
     }
@@ -132,7 +143,7 @@ impl CardsView {
     ) -> Option<AnyElement> {
         let id = self.edited_card()?.clone();
         let lang = cx.lang();
-        let open = cards::sheet_rect(card, within, self.rtl);
+        let open = self.sheet_place(card, within);
         let (x, y, w, h) = cards::unfolding(card, open, folded);
 
         let (title, untitled, edge) = {

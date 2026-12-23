@@ -7,7 +7,6 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Hsla, MouseButton, ObjectFit, ParentElement, Role,
@@ -23,6 +22,7 @@ use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{Inspector, InspectorEvent, ink_when_picked, picked, word_button};
+use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::project::{LinkFrom, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, NoteInk, chrome};
@@ -300,8 +300,13 @@ impl Inspector {
             return;
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
-        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_edit_comment(cx),
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                this.commit_edit_comment(cx);
+                // The field goes, and no shortcut would work from it.
+                this.focus.focus(window, cx);
+            }
+            InputEvent::Blur => this.commit_edit_comment(cx),
             _ => {}
         });
         input.update(cx, |s, cx| {
@@ -617,7 +622,10 @@ impl Inspector {
                 div()
                     .w_full()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit_comment(cx)))
+                    .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                        this.cancel_edit_comment(cx);
+                        this.focus.focus(window, cx);
+                    }))
                     .child(
                         widgets::input(&editing.input)
                             .face(Typeface::Pencil, cx)
@@ -698,7 +706,8 @@ impl Inspector {
         }
         match self.project.update(cx, |m, cx| m.thumb(id, cx)) {
             Some(Thumb::Ready(path)) => {
-                img(path).w_full().h(px(128.0)).object_fit(ObjectFit::Contain).into_any_element()
+                let picture = img(path).grayscale(c.eink).object_fit(ObjectFit::Contain);
+                picture.w_full().h(px(128.0)).into_any_element()
             }
             Some(Thumb::Pending) => div().w_full().h(px(128.0)).bg(c.track).into_any_element(),
             Some(Thumb::Failed(err)) => warning(err.message(lang)),

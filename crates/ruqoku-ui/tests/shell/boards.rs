@@ -95,6 +95,12 @@ impl Board {
 
     /// Takes the middle of card `i` to `to` and lets go.
     fn drag(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
+        self.carry(cx, i, to);
+        self.let_go(cx, to);
+    }
+
+    /// Takes the middle of card `i` to `to`, still in the hand.
+    fn carry(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
         let start = self.card(cx, i).center();
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         self.win.with(cx, |w, cx| {
@@ -106,7 +112,13 @@ impl Board {
                 w.dispatch_event(moved.to_platform_input(), cx);
                 frame(w, cx);
             }
-            w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
+        });
+    }
+
+    fn let_go(&self, cx: &mut TestAppContext, position: gpui_kit::Point<gpui_kit::Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.win.with(cx, |w, cx| {
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
             frame(w, cx);
         });
         self.win.settle(cx);
@@ -323,5 +335,61 @@ fn a_sorted_outline_says_so_and_goes_back_to_the_order_of_the_text(cx: &mut Test
     assert!(outline.read_with(cx, |v, _| v.sort().is_none()));
     assert_eq!(rows(cx), b.scenes);
     assert!(!b.win.shown(cx, "outline-restore-order"));
+    b.win.close(cx);
+}
+
+#[gpui::test]
+fn a_card_carried_along_the_top_of_a_board_stays_on_the_board(cx: &mut TestAppContext) {
+    setup(cx);
+    let b = board(cx, WritingMode::Vertical, 3);
+    let (area, first) = (b.win.bounds_of(cx, "tile-area"), b.card(cx, 0));
+    let top = point(first.right() - px(8.0), area.top() + px(12.0));
+    b.carry(cx, 2, top);
+    assert!(!b.win.shown(cx, "tile-preview"), "a pane on its own has no header to drop on");
+    b.let_go(cx, top);
+    let pane = b.win.pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.is_cards()));
+    b.win.close(cx);
+}
+
+#[gpui::test]
+fn a_new_card_lies_clear_of_the_memos_and_the_other_cards(cx: &mut TestAppContext) {
+    use ruqoku_core::project::CardPos;
+    setup(cx);
+    let b = board(cx, WritingMode::Vertical, 2);
+    let project = b.win.project(cx);
+    project.update(cx, |m, cx| m.save_plain(&b.scenes[1], TextKind::Notes, "石段は百十八段", cx));
+    project.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)).unwrap());
+    let pane = b.win.pane(cx, 0);
+    pane.update(cx, |p, cx| p.set_cards_arrangement(CardArrangement::Freeform, cx));
+    b.win.settle(cx);
+    b.win.ws(cx, |ws, w, cx| ws.show_memo(b.scenes[1].clone(), 0, w, cx));
+    b.win.settle(cx);
+
+    // The place that follows the first card is under the memo.
+    let (slip, canvas) = (b.win.bounds_of(cx, "slip-0"), b.win.bounds_of(cx, "cards-freeform-canvas"));
+    let (zoom, pan) = b.cards.read_with(cx, |v, _| (v.freeform_zoom(), v.freeform_pan()));
+    let corner = point(slip.right() - px(20.0), slip.top()) - canvas.origin;
+    let at = CardPos::from_f32((corner.x.as_f32() - pan.0) / zoom, (corner.y.as_f32() - pan.1) / zoom).unwrap();
+    b.cards.update(cx, |v, cx| v.move_freeform_cards(&[(b.scenes[0].clone(), at)], cx));
+    b.select(cx, 0);
+    b.win.with(cx, |w, cx| b.cards.update(cx, |v, cx| v.new_card(w, cx)));
+    b.win.settle(cx);
+
+    let new = b.cards.read_with(cx, |v, _| v.selection()[0].clone());
+    let card = b.win.bounds_of(cx, Box::leak(format!("card-{new}").into_boxed_str()));
+    let slip = b.win.bounds_of(cx, "slip-0");
+    assert!(!card.intersects(&slip), "{card:?} is under {slip:?}");
+    assert!(card.left() >= canvas.left() && card.right() <= canvas.right(), "{card:?} in {canvas:?}");
+    assert!(card.top() >= canvas.top() && card.bottom() <= canvas.bottom(), "{card:?} in {canvas:?}");
+    let sheet = b.win.bounds_of(cx, "card-sheet");
+    assert!(!sheet.intersects(&slip), "what is written on it shows too: {sheet:?} and {slip:?}");
+    let places = b.cards.read_with(cx, |v, cx| v.freeform_positions(cx));
+    let place = places.iter().find(|(id, _)| *id == new).expect("the new card").1;
+    let (w, h) = (f64::from(card.size.width.as_f32() / zoom), f64::from(card.size.height.as_f32() / zoom));
+    for (_, other) in places.iter().filter(|(id, _)| *id != new) {
+        let apart = (place.x() - other.x()).abs() >= w - 1.0 || (place.y() - other.y()).abs() >= h - 1.0;
+        assert!(apart, "{place:?} and {other:?}");
+    }
     b.win.close(cx);
 }

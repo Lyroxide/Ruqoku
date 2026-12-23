@@ -1978,16 +1978,15 @@ fn assert_on(mode: WritingMode, tint: LineBox, i0: f32, i1: f32, text: LineBox) 
     assert!(ok, "{mode:?}: {tint:?} should run from {i0} to {i1} on the characters of {text:?}");
 }
 
-/// A band the whole line stands in, its characters in the middle.
-fn assert_band(mode: WritingMode, band: LineBox, i0: f32, i1: f32, text: LineBox) {
-    let across = near(band.mid(), text.mid()) && band.b0 < text.b0 - 5.0;
-    let ok = near(band.i0, i0) && near(band.i1, i1) && across;
-    assert!(ok, "{mode:?}: {band:?} should run from {i0} to {i1} across the whole line of {text:?}");
-}
-
-fn assert_under(mode: WritingMode, line: LineBox, band: LineBox, text: LineBox) {
-    let ok = near(line.i0, band.i0) && near(line.i1, band.i1) && line.mid() > text.b1 && line.mid() < text.b1 + 3.0;
-    assert!(ok, "{mode:?}: {line:?} should run along {band:?} just past the text {text:?}");
+/// A line right under horizontal text, or right of a column.
+fn assert_beside(mode: WritingMode, line: LineBox, tint: LineBox, text: LineBox) {
+    let past = match mode {
+        WritingMode::Horizontal => line.b0 - text.b1,
+        WritingMode::Vertical => text.b0 - line.b1,
+    };
+    let ok = near(line.i0, tint.i0) && near(line.i1, tint.i1) && past >= 0.0 && past < 1.5;
+    assert!(ok, "{mode:?}: {line:?} should run along {tint:?} just past the text {text:?}");
+    assert!((1.5..3.5).contains(&(line.b1 - line.b0)), "{mode:?}: {line:?} is about two pixels thick");
 }
 
 fn assert_through(mode: WritingMode, line: LineBox, band: LineBox, text: LineBox) {
@@ -1996,7 +1995,7 @@ fn assert_through(mode: WritingMode, line: LineBox, band: LineBox, text: LineBox
 }
 
 #[gpui::test]
-fn an_insertion_is_tinted_green_and_underlined(cx: &mut TestAppContext) {
+fn an_insertion_is_tinted_green_with_a_line_beside_it(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "あいうえお", plain_assists());
     for mode in MODES {
@@ -2007,7 +2006,7 @@ fn an_insertion_is_tinted_green_and_underlined(cx: &mut TestAppContext) {
         let [(Hue::Green, tint, _)] = p.tints[..] else { panic!("{mode:?}: one green tint, not {:?}", p.tints) };
         assert_on(mode, tint, start.i0, end.i0, start);
         let [(Hue::Green, line, _)] = p.lines[..] else { panic!("{mode:?}: one green line, not {:?}", p.lines) };
-        assert_under(mode, line, tint, start);
+        assert_beside(mode, line, tint, start);
     }
 }
 
@@ -2028,7 +2027,7 @@ fn a_deletion_is_tinted_red_and_struck_through(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_added_paragraph_is_tinted_across_every_line_and_underlined_along_its_text(cx: &mut TestAppContext) {
+fn an_added_paragraph_is_marked_along_its_text_like_any_other_words(cx: &mut TestAppContext) {
     setup(cx);
     ten_per_line(cx);
     let m = model(cx, &format!("前\n{}\n後", "あ".repeat(15)), plain_assists());
@@ -2039,38 +2038,33 @@ fn an_added_paragraph_is_tinted_across_every_line_and_underlined_along_its_text(
         let end = first.i0 + 10.0 * (first.i1 - first.i0);
         let p = ed.change_paint(cx, mode);
         let [(Hue::Green, a, _), (Hue::Green, b, _)] = p.tints[..] else {
-            panic!("{mode:?}: a green band for each of the two lines, not {:?}", p.tints)
+            panic!("{mode:?}: a green tint on each of the two lines, not {:?}", p.tints)
         };
-        assert_band(mode, a, first.i0, end, first);
-        assert_band(mode, b, first.i0, end, second);
-        let between = b.b0 - a.b1;
-        assert!(between > 0.0 && between < 1.5, "{mode:?}: a ruled line is all there is between them: {a:?} {b:?}");
+        let after_five = first.i0 + 5.0 * (first.i1 - first.i0);
+        assert_on(mode, a, first.i0, end, first);
+        assert_on(mode, b, first.i0, after_five, second);
         let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
-            panic!("{mode:?}: a green line under each line, not {:?}", p.lines)
+            panic!("{mode:?}: a green line beside each line, not {:?}", p.lines)
         };
-        let five_characters = LineBox { i1: first.i0 + 5.0 * (first.i1 - first.i0), ..b };
-        assert_under(mode, la, a, first);
-        assert_under(mode, lb, five_characters, second);
+        assert_beside(mode, la, a, first);
+        assert_beside(mode, lb, b, second);
     }
 }
 
 #[gpui::test]
-fn a_removed_blank_paragraph_shows_a_marked_band(cx: &mut TestAppContext) {
+fn a_removed_blank_paragraph_shows_as_an_empty_cell(cx: &mut TestAppContext) {
     setup(cx);
     ten_per_line(cx);
     let m = model(cx, "前\n\n後", plain_assists());
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         ed.mark_changes(cx, vec![whole(1, MarkKind::Deleted, 0)], None);
-        let (before, blank, after) =
-            (ed.caret_box(cx, mode, 0, 0), ed.caret_box(cx, mode, 1, 0), ed.caret_box(cx, mode, 2, 0));
-        let end = before.i0 + 10.0 * (before.i1 - before.i0);
+        let (before, blank) = (ed.caret_box(cx, mode, 0, 0), ed.caret_box(cx, mode, 1, 0));
         let p = ed.change_paint(cx, mode);
-        let [(Hue::Red, band, _)] = p.tints[..] else { panic!("{mode:?}: one red band, not {:?}", p.tints) };
-        assert_band(mode, band, before.i0, end, blank);
-        assert!(band.b0 >= before.b1 - 0.5 && band.b1 <= after.b0 + 0.5, "{mode:?}: {band:?} between the paragraphs");
+        let [(Hue::Red, cell, _)] = p.tints[..] else { panic!("{mode:?}: one red cell, not {:?}", p.tints) };
+        assert_on(mode, cell, before.i0, before.i1, blank);
         let [(Hue::Red, line, _)] = p.lines[..] else { panic!("{mode:?}: one red line, not {:?}", p.lines) };
-        assert_through(mode, line, band, blank);
+        assert_through(mode, line, cell, blank);
     }
 }
 
@@ -2111,13 +2105,38 @@ fn a_changed_ruby_is_marked_with_its_reading(cx: &mut TestAppContext) {
             let inside = glyphs.iter().filter(|&&i| i >= tint.i0 - 0.1 && i < tint.i1 - 0.1).count();
             assert_eq!(inside, 5, "{mode:?}: {tint:?} holds the base and the four kana of its reading");
         }
-        let [(Hue::Red, reading, _), (Hue::Red, base, _), (Hue::Green, under, _)] = p.lines[..] else {
+        let of = |hue: Hue| -> Vec<LineBox> { p.lines.iter().filter(|l| l.0 == hue).map(|l| l.1).collect() };
+        let (removed, added) = (of(Hue::Red), of(Hue::Green));
+        let ([reading, base], [beside]) = (&removed[..], &added[..]) else {
             panic!("{mode:?}: two red lines and a green one, not {:?}", p.lines)
         };
-        assert_through(mode, base, red, old);
-        assert_through(mode, reading, over_old, over_old);
-        assert_under(mode, under, green, new);
+        assert_through(mode, *base, red, old);
+        assert_through(mode, *reading, over_old, over_old);
+        // It goes round the reading, which is on the same side of a column.
+        assert_beside(mode, *beside, green, if mode == WritingMode::Vertical { over_new } else { new });
     }
+}
+
+#[gpui::test]
+fn the_line_beside_added_words_keeps_to_them_past_a_reading(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "前後｜漢字《かんじ》前後", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.mark_changes(cx, vec![part(0, 0..18, MarkKind::Inserted, 0)], None);
+    let (first, word, last) = (
+        ed.caret_box(cx, WritingMode::Vertical, 0, 0),
+        ed.caret_box(cx, WritingMode::Vertical, 0, 6),
+        ed.caret_box(cx, WritingMode::Vertical, 0, 12),
+    );
+    let p = ed.change_paint(cx, WritingMode::Vertical);
+    let mut pieces: Vec<LineBox> = p.lines.iter().map(|l| l.1).collect();
+    pieces.sort_by(|a, b| a.i0.partial_cmp(&b.i0).unwrap());
+    let [before, round, after] = pieces[..] else { panic!("one line in three pieces, not {pieces:?}") };
+    assert!(near(before.i0, first.i0) && (before.i1 - word.i0).abs() <= 1.5, "{before:?} up to {word:?}");
+    assert!((after.i0 - last.i0).abs() <= 1.5, "{after:?} from {last:?}");
+    assert!(before.b0 == after.b0 && first.b0 - before.b1 < 1.5, "{before:?} {after:?} beside {first:?}");
+    let reading = p.tints.iter().map(|t| t.1).find(|t| t.b1 < first.b0 + 0.5).expect("a tint on the reading");
+    assert!(near(round.b1, reading.b0) && near(round.i0, before.i1) && near(round.i1, after.i0), "{round:?}");
 }
 
 #[gpui::test]
@@ -2141,8 +2160,8 @@ fn a_change_across_a_line_break_is_marked_on_both_lines(cx: &mut TestAppContext)
         let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
             panic!("{mode:?}: a green line on each line, not {:?}", p.lines)
         };
-        assert_under(mode, la, a, start);
-        assert_under(mode, lb, b, end);
+        assert_beside(mode, la, a, start);
+        assert_beside(mode, lb, b, end);
     }
 }
 

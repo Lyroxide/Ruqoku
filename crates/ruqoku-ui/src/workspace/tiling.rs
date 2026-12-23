@@ -1,8 +1,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    App, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement, ParentElement, Pixels, Point, Styled,
-    Window, div, prelude::*, px, relative,
+    App, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement, IntoElement, MouseDownEvent,
+    ParentElement, Pixels, Point, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 use ruqoku_core::layout::Dir;
 use ruqoku_core::workspace::PaneState;
@@ -13,7 +13,6 @@ use crate::pane::{DraggedPane, PaneEvent};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
-use crate::widgets;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tile {
@@ -49,9 +48,10 @@ impl Workspace {
             }
             Tile::Duplicate(target, edge?)
         } else if pane.is_cards() || pane.is_outline() || pane.compare().is_some() {
-            // These views own their body drops. Keep the header's existing
-            // open-in-place action, even at the pane limit.
-            return (pos.y < bounds.top() + px(widgets::BAND)).then_some(Tile::Open(target, None));
+            // These views own their body drops, which start at the top of a
+            // pane that is alone. A header opens in place, even at the pane
+            // limit.
+            return (pos.y < bounds.top() + pane.header_height()).then_some(Tile::Open(target, None));
         } else {
             Tile::Open(target, edge)
         };
@@ -59,6 +59,33 @@ impl Workspace {
             return Some(Tile::Full(target));
         }
         Some(tile)
+    }
+
+    /// Whether the items being dragged can be dropped on the toolbar, to open
+    /// in the active pane: where its view would keep them for itself, unless
+    /// they are its own.
+    fn lands_on_toolbar(&self, cx: &App) -> bool {
+        let pane = self.active_pane().read(cx);
+        let keeps = pane.is_cards() || pane.is_outline() || pane.compare().is_some();
+        keeps && !self.pressed_in_panes && !self.carries_folder()
+    }
+
+    /// Notes whether the pointer is pressed in the panes.
+    fn press_probe(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workspace = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let inside = bounds.contains(&ev.position);
+                        let _ = workspace.update(cx, |ws, _| ws.pressed_in_panes = inside);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     pub(super) fn swap_neighbour(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
@@ -92,6 +119,11 @@ impl Workspace {
                 let pos = e.event.position;
                 let tile = e.bounds.contains(&pos).then(|| ws.tile_at(None, pos, cx)).flatten();
                 ws.preview_tile(tile, cx);
+                let landing = ws.lands_on_toolbar(cx);
+                if ws.landing != landing {
+                    ws.landing = landing;
+                    cx.notify();
+                }
             }))
             .on_drop(cx.listener(|ws, drag: &DraggedPane, window, cx| {
                 ws.tile_preview = None;
@@ -116,6 +148,7 @@ impl Workspace {
                     pane.update(cx, |_, cx| cx.emit(PaneEvent::Dropped(drag.items.clone())));
                 }
             }))
+            .child(Self::press_probe(cx))
             .children(self.tile_preview.map(|tile| self.render_tile_preview(tile, c, cx)))
     }
 

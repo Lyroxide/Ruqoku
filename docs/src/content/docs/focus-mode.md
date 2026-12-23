@@ -9,7 +9,7 @@ Focus mode fills the screen with the text you are writing and hides everything e
 
 Press **Ctrl+Shift+Enter** or **F11** to enter focus mode, or choose **Focus mode** from the **View** menu or from **…** on the toolbar. On macOS the shortcut is **Command+Shift+Enter**, and **F11** isn't bound.
 
-The window goes full screen and shows the active pane's text alone, on the page of your default preset. The toolbar, the spine and its panel, the inspector, the other panes and the band are hidden. The caret stays where it was.
+The window goes full screen and shows the active pane's text alone, on the page of your default preset. The toolbar, the spine and its panel, the inspector, the other panes and the band are hidden. The caret stays where it was. The page shows whole lines only, with a blank strip of the same size at both ends.
 
 Focus mode needs text to show. In Cards or the outline, select one document first, and focus mode opens it.
 
@@ -71,7 +71,7 @@ To install a local collection, quit Ruqoku and put its `collection` folder insid
 ## Make your own preset
 
 1. Open **Settings > Focus mode**, or choose **Edit presets…** in the bar's **Appearance** menu.
-2. Click **New preset**. The new preset is called **New preset** and starts with dark ink on a cream page. To start from another preset instead, select its card and click **Duplicate**. The copy is called, for example, "Paper copy".
+2. Click **New preset**. The new preset is called **New preset** and starts out looking like **Paper**. To start from another preset instead, select its card and click **Duplicate**. The copy is called, for example, "Paper copy".
 3. Change the preset's settings below **Preview**. Each change takes effect at once, and **Preview** shows it.
 
 The presets are cards, four to a row. Each card has a picture of the preset's page and its name. It also says **Built in** for a built-in preset, and **Default** for your default. To select a preset, click its card. When the cards have the focus, the arrow keys, **Home** and **End** select a preset too.
@@ -82,7 +82,7 @@ A built-in preset shows every setting with its value, but you can't change them.
 
 Click **Make default** to open focus mode with the selected preset. While your default isn't Paper, **Reset to default** beside **Make default** makes Paper the default again. Click **Delete** to remove one of your presets, and confirm. If it was your default, Paper becomes the default.
 
-A preset you made keeps its own colours when the theme changes. Each setting has a reset button that returns it to the value a new preset starts with.
+A new preset and a copy of **Paper** or **Mishima Pond** go with your theme, as the originals do. Once you change one of the colours or the backdrop, the preset keeps the colours it has when the theme changes. To make it go with the theme again, reset its text colour, paper colour and backdrop. Each setting has a reset button that returns it to the value a new preset starts with.
 
 ### Appearance
 

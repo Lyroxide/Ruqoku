@@ -25,6 +25,7 @@ use ruqoku_core::settings::BandHeight;
 use ruqoku_editor::{DocPos, EditorConfig, NameAt};
 
 use super::Workspace;
+use super::spine::ink_edge;
 use crate::theme::Chrome;
 use crate::widgets;
 
@@ -163,7 +164,7 @@ impl Workspace {
                 d.shadow(vec![BoxShadow::new(px(0.0), px(-1.0), shade).blur_radius(px(4.0))])
             })
             .child(widgets::panel(&self.band, window))
-            .when(c.eink, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(1.5)).bg(c.edge)))
+            .when(c.eink, |d| d.child(ink_edge(c, |line, tall| line.top_0().left_0().right_0().h(px(tall)))))
             .into_any_element()
     }
 
@@ -265,7 +266,7 @@ impl Workspace {
     }
 
     /// Goes to a document from the band: to `at` in it with the caret, or as
-    /// a click on it in the tree would.
+    /// a click on it in the panel would.
     fn go_to_place(
         &mut self,
         id: &ItemId,

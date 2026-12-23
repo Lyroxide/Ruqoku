@@ -23,7 +23,6 @@ use gpui_kit::accesskit;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{self as text_input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
@@ -46,6 +45,7 @@ use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 use crate::actions::TreeUndo;
 use crate::compare_view::Versions;
 use crate::notices::Notices;
+use crate::popup::DropdownMenu;
 use crate::project::{ProjectEvent, ProjectModel, Thumb};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};

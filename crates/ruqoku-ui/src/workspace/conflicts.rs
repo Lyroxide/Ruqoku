@@ -33,11 +33,13 @@ struct Heights {
     in_vertical_writing: f32,
 }
 
-const RECOVERY_HEIGHTS: Heights = Heights { in_horizontal_writing: 280.0, in_vertical_writing: 460.0 };
+const RECOVERY_HEIGHTS: Heights = Heights { in_horizontal_writing: 330.0, in_vertical_writing: 460.0 };
 
-const CONFLICT_HEIGHTS: Heights = Heights { in_horizontal_writing: 400.0, in_vertical_writing: 520.0 };
+const CONFLICT_HEIGHTS: Heights = Heights { in_horizontal_writing: 430.0, in_vertical_writing: 520.0 };
 
-const LEAST_HEIGHT: f32 = 200.0;
+/// Room for the name of each text, two lines on what is marked in it, and a
+/// few of its own.
+const LEAST_HEIGHT: f32 = 240.0;
 
 impl Workspace {
     pub(super) fn check_outside(&mut self, cx: &mut Context<Self>) {
@@ -106,8 +108,11 @@ impl Workspace {
         cx.spawn_in(window, async move |ws, cx| {
             let found = found.await;
             let _ = ws.update_in(cx, |ws, window, cx| {
-                let labels =
-                    |lang: Lang| Labels { older: lang.t("recovery.on_disk"), newer: lang.t("recovery.recovered") };
+                let labels = |lang: Lang| Labels {
+                    older: lang.t("recovery.on_disk"),
+                    newer: lang.t("recovery.recovered"),
+                    by_age: true,
+                };
                 let shown: Vec<_> = found
                     .into_iter()
                     .map(|(r, comparison)| (r, ws.dialog_diff(comparison, labels, window, cx)))
@@ -251,8 +256,11 @@ impl Workspace {
             let comparison = compared.await;
             let _ = ws.update_in(cx, |ws, window, cx| {
                 if ws.queue(cx).conflicts().contains(&path) {
-                    let labels =
-                        |lang: Lang| Labels { older: lang.t("conflict.mine"), newer: lang.t("conflict.theirs") };
+                    let labels = |lang: Lang| Labels {
+                        older: lang.t("conflict.mine"),
+                        newer: lang.t("conflict.theirs"),
+                        by_age: false,
+                    };
                     let view = ws.dialog_diff(comparison, labels, window, cx);
                     view.read(cx).focus_handle(cx).focus(window, cx);
                     ws.compare = Some(ConflictCompare { path, title, view });

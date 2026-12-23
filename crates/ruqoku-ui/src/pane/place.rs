@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{self as text_input, Escape};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
@@ -21,10 +20,11 @@ use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{Pane, PaneContent, PaneEvent, collection_name};
 use crate::actions::{QuickOpen, ShowCollections};
+use crate::popup::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
 use crate::toolbar::fit::{self, Ruler};
-use crate::tree::{TreeCommand, lock_change};
+use crate::tree::{DraggedItems, TreeCommand, lock_change};
 use crate::widgets::{self, act};
 
 /// Fills the menu on the name of an item. The main window has the tree's own.
@@ -136,6 +136,33 @@ impl Pane {
                 },
             },
         }
+    }
+
+    /// Stands in the field while something is dragged that the view in the
+    /// pane would keep for itself: dropped here it opens in the pane.
+    pub(super) fn landing(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let c = chrome(cx);
+        let under = c.hover;
+        div()
+            .id("pane-landing")
+            .debug_selector(|| "pane-landing".into())
+            .w(px(width))
+            .h(scale::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .rounded(px(3.0))
+            .border_1()
+            .border_dashed()
+            .border_color(c.accent_text)
+            .ui_body()
+            .text_color(c.accent_text)
+            .child(Icon::from(AssetIcon::FileText).small())
+            .child(cx.t("pane.open_here"))
+            .drag_over::<DraggedItems>(move |s, _, _, _| s.bg(under))
+            .on_drop(cx.listener(|_, d: &DraggedItems, _, cx| cx.emit(PaneEvent::Dropped(d.items.clone()))))
+            .into_any_element()
     }
 
     /// The field, `width` wide.

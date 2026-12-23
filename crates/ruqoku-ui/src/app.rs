@@ -91,17 +91,26 @@ fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
     let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
     let w = ws.read(cx);
     let (root, title) = (w.root(cx), w.title(cx));
+    let at = opened.unwrap_or(&root);
     let model = w.project().read(cx);
     let project = model.project();
-    let scene = w.active_pane().read(cx).item().filter(|id| project.manuscript_documents().contains(id));
-    let body = scene.and_then(|id| Some((id, model.current_body(id, cx).ok()?)));
-    let details = Details::new(project, body.as_ref().map(|(id, body)| (*id, body)), cx.lang());
+    let scenes = project.manuscript_documents();
+    // A board is no scene, so then it is one open beside it, the one listed
+    // before, or the first.
+    let panes = std::iter::once(w.active_pane().clone()).chain(w.panes());
+    let scene = panes
+        .filter_map(|pane| pane.read(cx).item().cloned())
+        .chain(menus::recent(cx).scene(at).cloned())
+        .find(|id| scenes.contains(id))
+        .or_else(|| scenes.first().cloned());
+    let body = scene.and_then(|id| Some((model.current_body(&id, cx).ok()?, id)));
+    let details = Details::new(project, body.as_ref().map(|(body, id)| (id, body)), cx.lang());
     menus::update_recent(cx, |recent| {
         match opened {
             Some(folder) => recent.touch(folder, &title, chars),
             None => recent.update_count(&root, &title, chars),
         }
-        recent.update_details(opened.unwrap_or(&root), details);
+        recent.update_details(at, details);
     });
 }
 
@@ -465,7 +474,7 @@ impl RuqokuApp {
         let Some(ProjectTask::Saving(then)) = self.task.take() else { return };
         ws.update(cx, |w, cx| w.commit_compositions(window, cx));
         let queue = ws.read(cx).queue(cx);
-        // A failed write can mask a separate conflict in the status bar.
+        // A failed write can mask a separate conflict on the band.
         // Discarding the failed write must never discard that conflict.
         if let Some(path) = queue.conflicts().into_iter().next() {
             windows::activate(window, &ws.read(cx).title(cx), "quit.conflict_window", cx);
@@ -771,7 +780,7 @@ impl RuqokuApp {
                             if is_error {
                                 n.error(msg, cx);
                             } else {
-                                n.text(msg, cx);
+                                n.done(msg, cx);
                             }
                         });
                     }
@@ -1169,10 +1178,11 @@ impl AssetSource for AppAssets {
         if let Some(stamp) = crate::stamp::load(path) {
             return Ok(Some(std::borrow::Cow::Owned(stamp)));
         }
-        match ExtraIcons.load(path)? {
-            Some(bytes) => Ok(Some(bytes)),
-            None => gpui_kit::assets::Assets.load(path),
-        }
+        let icon = match ExtraIcons.load(path)? {
+            Some(bytes) => Some(bytes),
+            None => gpui_kit::assets::Assets.load(path)?,
+        };
+        Ok(icon.map(thinned))
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
@@ -1182,6 +1192,16 @@ impl AssetSource for AppAssets {
         paths.dedup();
         Ok(paths)
     }
+}
+
+/// Lucide draws with a line 2 wide on its grid of 24, which is heavy beside
+/// the interface's thin type. Icons drawn with another line keep it. GPUI asks
+/// for an icon only once per size.
+fn thinned(svg: std::borrow::Cow<'static, [u8]>) -> std::borrow::Cow<'static, [u8]> {
+    const HEAVY: &str = "stroke-width=\"2\"";
+    let drawn = std::str::from_utf8(&svg).ok().filter(|s| s.contains(HEAVY));
+    let thin = drawn.map(|s| s.replace(HEAVY, "stroke-width=\"1.5\""));
+    thin.map_or(svg, |s| std::borrow::Cow::Owned(s.into_bytes()))
 }
 
 /// Writes open projects' unsaved texts when the UI thread panics. The
@@ -1408,6 +1428,18 @@ mod tests {
         for path in [SEAL, APP_ICON, ENSO, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
+    }
+
+    #[test]
+    fn icons_are_drawn_with_a_thin_line() {
+        let load = |path: &str| String::from_utf8(AppAssets.load(path).unwrap().unwrap().into_owned()).unwrap();
+        for icon in [IconName::Search, IconName::ChevronDown, IconName::ListOrdered] {
+            let svg = load(&icon.path());
+            assert!(svg.contains("stroke-width=\"1.5\"") && !svg.contains("stroke-width=\"2\""), "{svg}");
+        }
+        assert!(load(TUCK).contains("stroke-width=\"1.5\""), "the app's own icons sit beside them");
+        let close = load(&IconName::WindowClose.path());
+        assert!(close.contains("stroke-width=\"1\""), "a window's buttons are drawn as they are");
     }
 
     /// Help ▸ About opens Settings ▸ General scrolled down to About, past

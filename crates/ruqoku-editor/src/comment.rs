@@ -220,10 +220,11 @@ impl Render for CommentPopover {
             .flex_col()
             .bg(hsla(colors.raised))
             .text_color(hsla(colors.ink))
-            .border_1()
-            .border_color(hsla(colors.line))
+            .map(|d| match colors.eink {
+                true => d.border(px(1.5)).border_color(hsla(colors.ink)),
+                false => d.border_1().border_color(hsla(colors.line)).shadow_lg(),
+            })
             .rounded_md()
-            .shadow_lg()
             .child(kinds)
             .children(quote_line)
             .child(Input::new(&self.input))

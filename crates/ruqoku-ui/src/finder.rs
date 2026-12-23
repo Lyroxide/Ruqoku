@@ -573,8 +573,7 @@ impl Finder {
             .flex()
             .flex_col()
             .child(
-                widgets::input(&self.input)
-                    .h(px(40.0))
+                Styled::h(widgets::input(&self.input), px(40.0))
                     .ui_list()
                     .prefix(Icon::from(icon).with_size(crate::scale::ICON).text_color(c.muted)),
             )

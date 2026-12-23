@@ -155,7 +155,7 @@ impl SettingsPage {
             accent_terms.extend(terms_of(&[a.key()]));
         }
         let (accents, hint) = if c.eink {
-            (div().ui_list().text_color(c.muted).child(lang.t("look.ink")).into_any_element(), "look.ink_hint")
+            (div().ui_body().text_color(c.muted).child(lang.t("look.ink")).into_any_element(), "look.ink_hint")
         } else {
             (Self::accents(&s, c, cx), "look.accent_hint")
         };

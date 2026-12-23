@@ -1,5 +1,6 @@
 //! Following one thread of foreshadowing.
 
+use super::details::{carry, hold, let_go, same, set_mode, wide, write_memo};
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
@@ -173,6 +174,38 @@ fn the_threads_are_gone_through_in_the_order_of_the_book(cx: &mut TestAppContext
     assert!(!win.shown(cx, "thread-hit-1"), "what comes before it is not offered");
     click(cx, &win, "thread-hit-0");
     went_to(cx, &win, &f.b, PAID_OFF_IN_B, "鍵");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_memo_makes_way_for_a_passage_and_is_back_in_its_place_afterwards(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = wide(cx, &f);
+    set_mode(cx, &win, WritingMode::Vertical);
+    write_memo(cx, &win, "石段は百十八段");
+    put_caret(cx, &win, &f.a, phrase(PLANTED_IN_A, "鍵を").start);
+    followed(cx, &win);
+    let page = win.bounds_of(cx, "thread-payoff");
+    press(cx, &win, "escape");
+
+    // Put where the first line of that page will begin, which pays it off.
+    win.ws(cx, |ws, w, cx| ws.show_memo(f.a.clone(), 0, w, cx));
+    win.settle(cx);
+    let slip = win.bounds_of(cx, "slip-0");
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = point(page.right() - slip.size.width, page.top() + px(60.0)) + (from - slip.origin);
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    let place = win.bounds_of(cx, "slip-0");
+
+    followed(cx, &win);
+    let there = win.bounds_of(cx, "slip-0");
+    assert!(there.top() > place.top() + px(100.0), "it goes down the line, off the words: {place:?} {there:?}");
+    assert!(there.left() >= page.left() && there.right() <= page.right() + px(1.0), "{there:?} in {page:?}");
+    press(cx, &win, "escape");
+    assert!(same(win.bounds_of(cx, "slip-0"), place), "the writer's place for it is kept");
     win.close(cx);
 }
 

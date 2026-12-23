@@ -25,11 +25,21 @@ pub struct Jump {
     pub pos: Pos,
 }
 
+/// What a notice tells, which its icon shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// What was asked for is done.
+    Done,
+    /// Something to know, such as why nothing was done.
+    Information,
+    Error,
+}
+
 pub struct Notice {
     pub id: u64,
     pub text: String,
     pub detail: Vec<(String, Option<Jump>)>,
-    pub error: bool,
+    pub kind: NoticeKind,
     pub action: Option<NoticeAction>,
     sticky: bool,
     linger: Option<Task<()>>,
@@ -198,33 +208,41 @@ fn size_of(n: &Notice, action: Option<&str>) -> (f32, f32) {
 impl EventEmitter<NoticeEvent> for Notices {}
 
 impl Notices {
-    /// A message that goes by itself.
+    /// Something to know, which goes by itself.
+    pub fn text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.passing(text.into(), NoticeKind::Information, cx);
+    }
+
+    /// Says that what was asked for is done, and goes by itself.
+    pub fn done(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.passing(text.into(), NoticeKind::Done, cx);
+    }
+
     /// The same message again, as each key typed into a locked document
     /// gives, keeps the one shown for longer rather than stacking up.
-    pub fn text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        let text = text.into();
+    fn passing(&mut self, text: String, kind: NoticeKind, cx: &mut Context<Self>) {
         if let Some(last) = self.list.last_mut()
             && last.text == text
-            && !last.error
+            && last.kind == kind
             && last.detail.is_empty()
             && last.action.is_none()
         {
             last.linger = (!self.hovered).then(|| Self::linger(last.id, cx));
             return;
         }
-        self.post_with(text, Vec::new(), false, false, None, cx);
+        self.post_with(text, Vec::new(), kind, false, None, cx);
     }
 
     /// An error, shown until dismissed.
     pub fn error(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.post_with(text.into(), Vec::new(), true, true, None, cx);
+        self.post_with(text.into(), Vec::new(), NoticeKind::Error, true, None, cx);
     }
 
     pub fn post_with(
         &mut self,
         text: String,
         detail: Vec<(String, Option<Jump>)>,
-        error: bool,
+        kind: NoticeKind,
         sticky: bool,
         action: Option<NoticeAction>,
         cx: &mut Context<Self>,
@@ -232,7 +250,7 @@ impl Notices {
         self.next += 1;
         let id = self.next;
         let linger = (!sticky && !self.hovered).then(|| Self::linger(id, cx));
-        self.list.push(Notice { id, text, detail, error, action, sticky, linger });
+        self.list.push(Notice { id, text, detail, kind, action, sticky, linger });
         if self.list.len() > SHOWN {
             self.list.remove(0);
         }
@@ -307,12 +325,17 @@ impl Notices {
 
     fn card(&self, n: &Notice, ink: &Ink, c: &Chrome, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = n.id;
+        let error = n.kind == NoticeKind::Error;
         let style = |ink: Hsla, cx: &App| {
             ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.14)).active(ink.opacity(0.24))
         };
         let words = div().id("text").role(Role::Label).aria_value(n.text.clone()).child(n.text.clone());
-        let words = widgets::announce(words, if n.error { Live::Assertive } else { Live::Polite });
-        let icon = Icon::from(if n.error { AssetIcon::TriangleAlert } else { AssetIcon::Check });
+        let words = widgets::announce(words, if error { Live::Assertive } else { Live::Polite });
+        let icon = Icon::from(match n.kind {
+            NoticeKind::Done => AssetIcon::Check,
+            NoticeKind::Information => AssetIcon::Info,
+            NoticeKind::Error => AssetIcon::TriangleAlert,
+        });
         let show = cx.t("notice.show");
         let detail = n.detail.iter().enumerate().map(|(k, (text, jump))| {
             let line = div()
@@ -360,7 +383,7 @@ impl Notices {
             .icon_tip(IconName::Close, cx.t("notice.dismiss"));
         widgets::lifted(div().id(SharedString::from(format!("notice-{id}"))), c)
             .debug_selector(move || format!("notice-{id}"))
-            .role(if n.error { Role::Alert } else { Role::Status })
+            .role(if error { Role::Alert } else { Role::Status })
             .max_w(px(WIDEST))
             .bg(ink.ground)
             .text_color(ink.words)
@@ -380,7 +403,7 @@ impl Notices {
                     .h(px(24.0))
                     .flex()
                     .items_center()
-                    .when(n.error, |d| d.text_color(ink.error))
+                    .when(error, |d| d.text_color(ink.error))
                     .child(icon.size(scale::ICON)),
             )
             .child(div().flex_auto().min_w_0().child(words).children(detail))
@@ -518,7 +541,7 @@ mod tests {
             id: 1,
             text: text.into(),
             detail: Vec::new(),
-            error: false,
+            kind: NoticeKind::Done,
             action: None,
             sticky: false,
             linger: None,

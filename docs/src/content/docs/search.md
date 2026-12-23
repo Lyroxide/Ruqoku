@@ -119,7 +119,7 @@ Press **Enter** in the search field for the next result and **Shift+Enter** for 
 
 After you open a result, the pane's find bar holds the same search, with **Whole project** chosen. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. **Shift+F3** goes back the same way. Click **Shown text** in the bar to stay in this text.
 
-When a match is in a synopsis, its item opens and the inspector shows the match in the **Details** tab. When you open a match in **Notes** from the list, the [memo](../planning/) that holds it comes out onto the page with the words selected, and your text stays where it is. **F3** shows such a match in the **Details** tab instead. The results stay up to date as you edit.
+When a match is in a synopsis, its item opens and the inspector shows the match in the **Details** tab. When a match is in **Notes**, Ruqoku selects the words in the [memo](../planning/) that holds them. If the memo's card is in sight in the **Details** tab, you see it there. Otherwise the memo comes out onto the page, from the band too. Your text stays where it is, and **F3** goes on from the memo to the next match. The results stay up to date as you edit.
 
 ### Replace across documents
 

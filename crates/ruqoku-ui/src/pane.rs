@@ -15,7 +15,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Div, Empty, Entity, EntityId, EventEmitter, ExternalPaths,
@@ -35,7 +34,7 @@ use ruqoku_core::project::{
 };
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind, WorkspaceState};
-use ruqoku_editor::{DocModel, DocPos, EditorEvent, EditorView, Look, Meant, Translate, ViewSelection};
+use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorEvent, EditorView, Look, Meant, Translate, ViewSelection};
 
 use crate::actions::{CloseFind, LookUpName, OpenNamePage};
 use crate::cards::{CardsEvent, CardsView};
@@ -48,6 +47,7 @@ use crate::web_view::WebView;
 use crate::notices::Notices;
 use crate::outline::{OutlineEvent, OutlineView};
 use crate::pdf_view::PdfView;
+use crate::popup::ContextMenuExt;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::tree::TreeCommand;
@@ -181,7 +181,7 @@ impl Viewer {
         }
     }
 
-    /// What the status bar says of the item.
+    /// What the band says of the item.
     fn summary(&self, cx: &App) -> Vec<String> {
         match self {
             Viewer::Image(v) => v.read(cx).summary(),
@@ -309,6 +309,15 @@ impl Pane {
                 ProjectEvent::CommentsChanged(id) if this.shows(id) => this.mark_broken_links(cx),
                 _ => {}
             }),
+            cx.observe_global::<EditorConfig>({
+                let mut shown = cx.lang();
+                move |this: &mut Self, cx| {
+                    let lang = cx.lang();
+                    if std::mem::replace(&mut shown, lang) != lang {
+                        this.mark_broken_links(cx);
+                    }
+                }
+            }),
         ];
         let outline_config = workspace.outline.sanitized_for(&project.read(cx).project().manifest().custom_fields);
         Pane {
@@ -373,7 +382,7 @@ impl Pane {
         }
     }
 
-    /// What the tree marks for this pane beside its item: what a Continuous,
+    /// What the panel marks for this pane beside its item: what a Continuous,
     /// Cards or Outline view lays out (its container, or each item of a
     /// multi-selection), and the cards or rows chosen in it.
     pub fn marked(&self, cx: &App) -> Vec<ItemId> {
@@ -473,12 +482,12 @@ impl Pane {
     }
 
     /// Called as the window is drawn, before the pane is.
-    pub(crate) fn set_search_beside(&mut self, beside: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_search_beside(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.search_beside = beside;
         match self.viewer() {
-            Some(Viewer::Page(view)) => view.clone().update(cx, |v, _| v.set_search_beside(beside)),
-            Some(Viewer::Pdf(view)) => view.clone().update(cx, |v, _| v.set_search_beside(beside)),
-            Some(Viewer::Image(_)) | None => {}
+            Some(Viewer::Page(view)) => view.clone().update(cx, |v, cx| v.set_search_beside(beside, window, cx)),
+            Some(Viewer::Pdf(view)) => view.clone().update(cx, |v, cx| v.set_search_beside(beside, window, cx)),
+            Some(Viewer::Image(_)) | None => self.leave_hidden_find(window, cx),
         }
     }
 
@@ -1269,7 +1278,7 @@ impl Pane {
     /// `Alt+PageUp` and `Alt+PageDown`: the Continuous view's caret
     /// goes to the start of the document before or after the one holding
     /// it; the Editor view shows the document before or after its own in
-    /// tree order, under the same root.
+    /// manuscript order, under the same root.
     pub fn step_document(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.item().cloned() else { return };
         if self.is_continuous() {
@@ -2133,10 +2142,10 @@ impl Pane {
         (count, self.project.read(cx).project().item(&id).and_then(|it| it.target))
     }
 
-    /// What the status bar says of this pane while it is the active one:
-    /// the pieces that lead the bar, and the text zoom it ends
-    /// with when the pane holds an editor. One bar serves every pane, so a
-    /// split never stacks a footer under each pane.
+    /// What the band says of this pane while it is the active one: the pieces
+    /// on the pane's line, and the text zoom that ends it when the pane holds
+    /// an editor. One band serves every pane, so a split never stacks a line
+    /// under each.
     pub fn status_readout(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<AnyElement>) {
         let lang = cx.lang();
         match &self.content {
@@ -2217,7 +2226,7 @@ impl Pane {
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_target(window, cx)))
                 // It stands in a row of the band, which is no taller.
-                .child(crate::widgets::input(&t.input).h(px(26.0)).aria_label(lang.t("target.document")))
+                .child(Styled::h(crate::widgets::input(&t.input), px(26.0)).aria_label(lang.t("target.document")))
                 .into_any_element();
         }
         if !editor.read(cx).selection().is_empty() {

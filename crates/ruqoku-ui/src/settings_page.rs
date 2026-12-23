@@ -6,7 +6,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -112,10 +111,6 @@ impl Category {
             Category::Keyboard => Lucide::Keyboard.into(),
             Category::Project => IconName::BookOpen.into(),
         }
-    }
-
-    fn is_app_setting(self) -> bool {
-        !matches!(self, Category::Keyboard | Category::Project)
     }
 
     /// The tab `by` places along the bar from this one, wrapping at its ends.
@@ -827,12 +822,20 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Leads to what stroke `at` of the open tab stands for.
+    fn show_row(&mut self, at: usize, smooth: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.category == Category::Keyboard {
+            self.shortcuts.update(cx, |s, cx| s.uncover(at, window, cx));
+        }
+        self.body.show(at, smooth, cx);
+    }
+
     /// Answers a press on the band.
     fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             Go::Group(g) => {
                 if let Some(&at) = self.starts.get(g) {
-                    self.body.show(at, true, cx);
+                    self.show_row(at, true, window, cx);
                 }
             }
             Go::Tab(i) => {
@@ -844,7 +847,7 @@ impl SettingsPage {
                     let found = self.first_found.get(i).copied().flatten().filter(|_| searching);
                     self.show(category, window, cx);
                     if let Some(at) = found {
-                        self.body.show(at, false, cx);
+                        self.show_row(at, false, window, cx);
                     }
                 }
                 self.tabs[i].focus(window, cx);
@@ -865,12 +868,19 @@ impl SettingsPage {
         });
     }
 
+    /// Shows the tab before or after. A theme being made would be lost by it.
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.look.is_open() {
+            self.show(self.category.step(by), window, cx);
+        }
+    }
+
     fn next_tab(&mut self, _: &NextSettingsTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(self.category.step(1), window, cx);
+        self.step_tab(1, window, cx);
     }
 
     fn previous_tab(&mut self, _: &PreviousSettingsTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(self.category.step(-1), window, cx);
+        self.step_tab(-1, window, cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -1697,7 +1707,7 @@ impl SettingsPage {
         let mut days_row = widgets::segment_track(c).id("tg-writing-days").role(Role::Group);
         for (i, day) in Weekday::ALL.into_iter().enumerate() {
             let on = targets.writing_days.contains(day);
-            let b = widgets::button(SharedString::from(format!("tg-day-{i}"))).large().px_3().min_w(px(40.0));
+            let b = widgets::button(SharedString::from(format!("tg-day-{i}"))).px_3().min_w(px(40.0));
             days_row = days_row.child(
                 widgets::segment(b, on, cx)
                     .h(scale::SEGMENT)
@@ -2181,14 +2191,12 @@ impl SettingsPage {
                     .gap_2()
                     .child(
                         widgets::button("font-col-cancel")
-                            .large()
                             .ghost()
                             .named(lang.t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_collection_import(cx))),
                     )
                     .child(
                         widgets::button("font-col-confirm")
-                            .large()
                             .primary()
                             .disabled(!any_checked)
                             .named(lang.t("fonts.collection_import"))
@@ -2227,7 +2235,6 @@ impl SettingsPage {
                         )
                         .child(
                             widgets::button(SharedString::from(format!("font-remove-{i}")))
-                                .large()
                                 .ghost()
                                 .icon(gpui_kit::assets::IconName::Trash)
                                 .named(remove_label.clone())
@@ -2342,13 +2349,14 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// The notice that settings.toml could not be read, over an
-    /// application setting's cards.
+    /// The notice that settings.toml could not be read, over every tab's
+    /// cards: a change made on any of them may be lost.
     fn settings_unreadable(c: &Chrome, cx: &App) -> Option<AnyElement> {
         let SettingsFile::Unreadable { path, error } = &cx.global::<AppFiles>().settings else { return None };
         let lang = cx.lang();
         let heading = lang.t_args("settings.unreadable", &[("path", &path.display().to_string())]);
-        Some(Self::unreadable_notice(c, heading, error.clone(), lang.t("settings.unsaved"), cx).into_any_element())
+        let notice = Self::unreadable_notice(c, heading, error.clone(), lang.t("settings.unsaved"), cx);
+        Some(notice.debug_selector(|| "settings-unreadable".into()).into_any_element())
     }
 }
 
@@ -2374,7 +2382,6 @@ impl Render for SettingsPage {
         self.look.fit(page::width(window));
         let mut sections = Vec::new();
         let mut strokes = Vec::with_capacity(Category::ALL.len());
-        let mut app_settings = !searching && self.category.is_app_setting();
         for category in Category::ALL {
             let open = !searching && category == self.category;
             self.drawing = open || searching;
@@ -2382,7 +2389,6 @@ impl Render for SettingsPage {
             if searching {
                 let found = only_found(groups);
                 if !found.is_empty() {
-                    app_settings |= category.is_app_setting();
                     sections.push(Self::results(&c, category, found, cx));
                 }
             } else if open {
@@ -2412,7 +2418,6 @@ impl Render for SettingsPage {
             sections.push(none.child(lang.t("settings.search_none")).into_any_element());
         }
 
-        let unreadable = app_settings.then(|| Self::settings_unreadable(&c, cx)).flatten();
         // Where a row is, a rising page would get wrong.
         let remaining = if self.body.is_waiting() { 0.0 } else { remaining };
         let column = div()
@@ -2422,7 +2427,7 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .gap(px(BETWEEN))
-            .children(unreadable)
+            .children(Self::settings_unreadable(&c, cx))
             .children(sections);
         let body = self.body.draw("settings-body", c.surround, crate::motion::rise(column, remaining));
         let tabs = Category::ALL

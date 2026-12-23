@@ -94,6 +94,8 @@ pub struct StartScreen {
     leaving: Option<Leaving>,
     /// The number of a book begun now, on the label until there is one.
     begun: Timestamp,
+    /// Whether the window had room for the front alone.
+    front_only: bool,
     art: art::Art,
     _subs: Vec<Subscription>,
 }
@@ -103,11 +105,11 @@ impl EventEmitter<StartEvent> for StartScreen {}
 impl StartScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subs = vec![
-            cx.observe_global::<menus::RecentMenu>(Self::reload),
+            cx.observe_global_in::<menus::RecentMenu>(window, Self::reload),
             // A folder may have been moved or come back meanwhile.
             cx.observe_window_activation(window, |s: &mut Self, window, cx| {
                 if window.is_window_active() {
-                    s.reload(cx);
+                    s.reload(window, cx);
                 }
             }),
         ];
@@ -118,17 +120,33 @@ impl StartScreen {
             arrived: None,
             leaving: None,
             begun: Timestamp::here(),
+            front_only: false,
             art: art::Art::default(),
             _subs: subs,
         }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let books = Book::all(cx);
-        if books != self.books {
-            self.books = books;
-            cx.notify();
+        if books == self.books {
+            return;
         }
+        let places = |books: &[Book]| -> Vec<(PathBuf, bool)> {
+            books.iter().map(|b| (b.path.clone(), b.here)).collect()
+        };
+        let moved = places(&books) != places(&self.books);
+        self.books = books;
+        // A book that is on the front now, or gone, has no column to keep the
+        // keys on.
+        if moved && self.on_a_button(window, cx) {
+            self.restore_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the keys are on one of the obi's buttons, or in its menu.
+    fn on_a_button(&self, window: &Window, cx: &App) -> bool {
+        self.form.is_none() && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
     }
 
     pub fn restore_focus(&self, window: &mut Window, cx: &mut App) {
@@ -263,6 +281,12 @@ impl Render for StartScreen {
         let (view, edges) = (window.viewport_size(), window_paddings(window));
         let view = size(view.width - edges.left - edges.right, view.height - edges.top - edges.bottom);
         let room = Room::new(view, self.form.is_some());
+        // The back takes its buttons with it.
+        let narrowed = std::mem::replace(&mut self.front_only, room.front_only()) != room.front_only();
+        if narrowed && self.on_a_button(window, cx) {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))

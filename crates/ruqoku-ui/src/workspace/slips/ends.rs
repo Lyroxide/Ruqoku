@@ -2,7 +2,6 @@
 //! from its far end on, where nothing on the band is a place in the book. The
 //! pointer on one shows the memo to read, and a press takes it out.
 
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
     AnyElement, Context, Div, Empty, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
     Styled, Window, deferred, div, prelude::*, px,
@@ -17,6 +16,7 @@ use super::columns;
 use super::draw::{Slip, picture_height};
 use super::place::{LINE, PICTURE, PICTURE_GAP, Rect, WIDTH};
 use crate::inspector::{CarriedMemo, Lift, MemoAct, gist, memo_menu, picture, sheet};
+use crate::popup::ContextMenuExt;
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 use crate::workspace::Workspace;
@@ -167,7 +167,7 @@ impl Workspace {
                 .children(pictures);
         }
         let length = PEEK_HIGH - PEEK_PAPER.1 * 2.0;
-        let width = columns::lines(&text, WritingMode::Vertical, length, cx) as f32 * LINE;
+        let width = self.slips.sets.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
         let all = 20.0 + width + pictures.len() as f32 * (PICTURE + PICTURE_GAP) + PEEK_PAPER.0 * 2.0;
         let pictures = pictures
             .iter()

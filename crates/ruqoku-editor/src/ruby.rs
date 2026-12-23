@@ -107,10 +107,11 @@ impl Render for RubyPopover {
             .flex_col()
             .bg(hsla(colors.raised))
             .text_color(hsla(colors.ink))
-            .border_1()
-            .border_color(hsla(colors.line))
+            .map(|d| match colors.eink {
+                true => d.border(px(1.5)).border_color(hsla(colors.ink)),
+                false => d.border_1().border_color(hsla(colors.line)).shadow_lg(),
+            })
             .rounded_md()
-            .shadow_lg()
             .child(div().ui_small().text_color(hsla(colors.ink2)).child(cx.t("ruby.title")))
             .child(
                 div()

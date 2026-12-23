@@ -3,7 +3,6 @@
 //! its figures level at the foot.
 
 use gpui_kit::component::Icon;
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::{
     AnyElement, AppContext, BoxShadow, ClickEvent, Context, Div, Empty, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ObjectFit, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
@@ -19,6 +18,7 @@ use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset, tategaki};
 
 use super::{CardEdit, CardsEvent, CardsView, card_context_menu};
+use crate::popup::ContextMenuExt;
 use crate::project::Thumb;
 use crate::scale;
 use crate::theme::{Chrome, parse_hex};
@@ -66,7 +66,7 @@ struct Count {
 
 /// A label's colour as the theme can show it: e-paper has only its lightness.
 pub(crate) fn label_tone(color: Hsla, c: &Chrome) -> Hsla {
-    if c.eink { Hsla { s: 0.0, ..color } } else { color }
+    c.label(color)
 }
 
 /// Part of a card that does something of its own on a double click. A single
@@ -223,7 +223,7 @@ impl CardsView {
         let meter = facts.count.as_ref().and_then(|n| n.progress).map(|status| {
             let (reached, ink) = match status {
                 TargetStatus::Progress { ratio, .. } => (ratio.clamp(0.0, 1.0), c.accent),
-                TargetStatus::Met { .. } => (1.0, c.success),
+                TargetStatus::Met { .. } => (1.0, c.accent),
                 TargetStatus::Over { .. } => (1.0, c.warning),
             };
             let thick = (if slip { 5.0 } else { 3.0 } * s).max(1.0);
@@ -578,6 +578,7 @@ impl CardsView {
         }
         let picture: AnyElement = match self.project.update(cx, |m, cx| m.thumb(id, cx))? {
             Thumb::Ready(path) => img(path)
+                .grayscale(c.eink)
                 .debug_selector(|| "card-picture".into())
                 .absolute()
                 .inset_0()

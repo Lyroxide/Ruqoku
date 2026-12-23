@@ -14,6 +14,8 @@ use ruqoku_editor::Translate;
 use super::Workspace;
 use crate::inspector::InspectorEvent;
 use crate::inspector::paper::MemoAct;
+use crate::notices::NoticeKind;
+use crate::search::SidebarTab;
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::widgets;
 
@@ -63,7 +65,7 @@ impl Workspace {
                         let pane = self.active_pane().clone();
                         pane.update(cx, |p, cx| p.focus(window, cx));
                     } else {
-                        self.state.tree_visible = true;
+                        self.show_sidebar(SidebarTab::Tree, window, cx);
                         self.tree.update(cx, |t, cx| t.rename_new(&new, window, cx));
                     }
                 }
@@ -139,7 +141,7 @@ impl Workspace {
                     self.open_in(self.active, &s, true, window, cx);
                 }
                 let n = i18n::format_int(plan.len());
-                self.notices.update(cx, |nt, cx| nt.text(cx.t_args("merge.done", &[("n", &n)]), cx));
+                self.notices.update(cx, |nt, cx| nt.done(cx.t_args("merge.done", &[("n", &n)]), cx));
             }
             Err(e) => self.refused(e, cx),
         }
@@ -214,11 +216,11 @@ impl Workspace {
                     if !skipped.is_empty() {
                         let count = i18n::format_int(skipped.len());
                         let text = lang.t_args("snapshot.skipped", &[("taken", &n), ("skipped", &count)]);
-                        nt.post_with(text, skipped, true, true, None, cx);
+                        nt.post_with(text, skipped, NoticeKind::Error, true, None, cx);
                     } else if taken == 1 {
-                        nt.text(lang.t("snapshot.taken"), cx);
+                        nt.done(lang.t("snapshot.taken"), cx);
                     } else {
-                        nt.text(lang.t_args("snapshot.taken_n", &[("n", &n)]), cx);
+                        nt.done(lang.t_args("snapshot.taken_n", &[("n", &n)]), cx);
                     }
                 });
             });
@@ -285,7 +287,7 @@ impl Workspace {
                     match removed {
                         Ok(removed) => {
                             let msg = lang.t_args("trash.emptied", &[("n", &i18n::format_int(removed))]);
-                            ws.notices.update(cx, |nt, cx| nt.text(msg, cx));
+                            ws.notices.update(cx, |nt, cx| nt.done(msg, cx));
                         }
                         Err(e) => ws.refused(e, cx),
                     }

@@ -122,6 +122,11 @@ fn versions_in_conflict_are_settled_in_the_smallest_window(cx: &mut TestAppConte
     for lang in [Lang::En, Lang::Ja] {
         speak(cx, &win, lang);
         fits(cx, &win, "compare", &["compare-mine", "compare-theirs"]);
+        let answers = win.bounds_of(cx, "compare-mine").top();
+        for text in ["compare-older", "compare-newer"] {
+            let at = win.bounds_of(cx, text);
+            assert!(at.bottom() < answers && at.size.height > px(230.0), "{text} in {lang:?} is cut: {at:?}");
+        }
     }
     win.click_on(cx, "compare-theirs");
     flush(cx, &win);
@@ -199,7 +204,7 @@ fn a_notice_stands_over_the_band_and_offers_to_undo(cx: &mut TestAppContext) {
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     notices.update(cx, |n, cx| {
         n.clear(cx);
-        n.post_with("renamed".into(), Vec::new(), false, false, Some(NoticeAction::UndoTree), cx);
+        n.post_with("renamed".into(), Vec::new(), NoticeKind::Done, false, Some(NoticeAction::UndoTree), cx);
     });
     win.settle(cx);
     let (shown, band) = (win.bounds_of(cx, "notices"), win.bounds_of(cx, "band"));

@@ -42,7 +42,7 @@ pub fn pane_bounds(saved: Option<WindowState>, room: Option<Bounds<Pixels>>, slo
     let want = size(px(default.0), px(default.1));
     let mut bounds = Bounds::centered_at(room.center(), want.min(&room.size));
     // Leave the preceding pane's title bar reachable, if there is room.
-    let offset = px(crate::widgets::BAND * slot as f32);
+    let offset = px(crate::widgets::TOOLBAR * slot as f32);
     bounds.origin.x += offset.min(room.right() - bounds.right());
     bounds.origin.y += offset.min(room.bottom() - bounds.bottom());
     WindowBounds::Windowed(bounds)

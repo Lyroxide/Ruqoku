@@ -15,7 +15,7 @@ Settings holds the choices that shape how Ruqoku looks and behaves. Most apply t
 
 Settings takes the place of the project or the start screen in the window. At the top are **Back** and the search field. Under them is a band with the tabs: **General**, **Appearance**, **Editor**, **Writing**, **Views**, **Targets**, **Focus mode**, **Keyboard** and **Project**. The chosen tab shows its settings below, in titled groups.
 
-To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. On macOS, these keys use Control, not Command.
+To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. On macOS, these keys use Control, not Command. They do nothing while the dialog for making a theme is open.
 
 To find a setting, press **Ctrl+F** or click **Search settings**, and type. The search looks in every tab and matches English and Japanese names. It lists what it finds under the name of each tab. When the title of a group matches, the whole group is shown.
 
@@ -27,7 +27,7 @@ Over the name of each tab is a row of short lines, one for each setting in it. A
 - **A dot** over a line marks a setting you changed from its default.
 - **While you search**, the lines of what was found stay dark and the others fade. A number beside the tab's name says how many there are.
 
-Point at the lines of a group to see its name. In the open tab, click them to go to that group. Click the name of the open tab to go back to its top. During a search, click any tab to open it at the first setting that was found there.
+Point at the lines of a group to see its name. In the open tab, click them to go to that group. On the **Keyboard** tab, this also ends a search for a shortcut that hid the group. Click the name of the open tab to go back to its top. During a search, click any tab to open it at the first setting that was found there.
 
 In a narrow window the lines are left out, and in a narrower one the names too. Point at an icon to see the tab's name.
 
@@ -45,7 +45,7 @@ The application settings are in `settings.toml` in Ruqoku's settings folder:
 - macOS: `~/Library/Application Support/Ruqoku/`
 - Windows: `%APPDATA%\Ruqoku\`
 
-The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If some of `settings.toml` can't be read, Ruqoku uses the defaults for those settings. A notice in the project window says so, and whether the project's [automatic backups](../saving/) are still on. Every tab except **Keyboard** and **Project** shows the error at the top. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
+The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If some of `settings.toml` can't be read, Ruqoku uses the defaults for those settings and keeps the rest. One theme that can't be read doesn't cost you the others. A notice in the project window says so, and whether the project's [automatic backups](../saving/) are still on. Every tab, and a search, shows the error at the top. Changes to the app's settings then apply until you quit but aren't saved, so the file isn't overwritten. Shortcuts and project settings are still saved. Fix or remove the file and restart Ruqoku to save settings again.
 
 The project settings are in the project's `project.toml` file. See [The project folder](../project-files/).
 
@@ -131,7 +131,7 @@ A theme is a colour for the band, the paper and the marks around the text. Each 
 
 The dark side uses the same theme as the light side until you choose a dark book. The arrow beside the title puts both sides back to **Straw** and lets the dark side follow again.
 
-The themes that come with Ruqoku are **Straw**, **Thin ink**, **Pine needle**, **Pale indigo**, **Grey cherry**, **Unbleached**, **Navy**, **Kerria** and **E-paper**. **E-paper** uses only black and white, for e-paper screens. Text is readable in all of them.
+The themes that come with Ruqoku are **Straw**, **Thin ink**, **Pine needle**, **Pale indigo**, **Grey cherry**, **Unbleached**, **Navy**, **Kerria** and **E-paper**. **E-paper** uses only black, white and greys, for labels and pictures too. It is meant for e-paper screens. Text is readable in all of them.
 
 ### Make a theme
 
@@ -324,7 +324,7 @@ This tab shows the focus-mode presets as cards. Each card has a picture of the p
 
 Above the cards are **New preset**, **Duplicate**, **Make default** and, for a preset you made, **Delete**. **Preview** shows sample text in the selected preset's look, on its backdrop. Below it are the preset's settings, in the groups **Appearance**, **Paper** and **Text**. A preset sets the text and paper colours, the backdrop, the paper's width, opacity and margins, the font, size and line spacing, typewriter scrolling, and dimming.
 
-**Paper** and **Night** are built in. Like presets marked **Collection**, they can be duplicated but not changed or deleted. Choose **Duplicate to edit** to customise the frame, ruled lines and other settings on a copy. See [Focus mode](../focus-mode/).
+**Paper**, **Night** and **Mishima Pond** are built in. Like presets marked **Collection**, they can be duplicated but not changed or deleted. Choose **Duplicate to edit** to customise the frame, ruled lines and other settings on a copy. See [Focus mode](../focus-mode/).
 
 ## Keyboard
 

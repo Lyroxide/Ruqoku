@@ -39,7 +39,7 @@ A low or slim band has no room for the document's count. Set the target in **Det
 - Cards and the outline show a bar for each document with a target. See [Views](../views/).
 - The bar of [focus mode](../focus-mode/) shows the count and the target.
 
-The percentage stays below 100% until you reach the target, and above 0% once the document has a character. When you reach the target, the bar is full. In the tree, in Cards and in the outline it also turns green. When the document passes its upper limit, the band adds **over** and the inspector shows **Over limit**.
+The percentage stays below 100% until you reach the target, and above 0% once the document has a character. When you reach the target, the bar is full. When the document passes its upper limit, the band adds **over** and the inspector shows **Over limit**.
 
 ## Set a target for new episodes
 

@@ -91,6 +91,22 @@ impl Lang {
         let t = time::UtcOffset::current_local_offset().map(|o| t.to_offset(o)).unwrap_or(t);
         format!("{} {:02}:{:02}", self.format_date(t.year(), t.month() as u8, t.day()), t.hour(), t.minute())
     }
+
+    /// The same for a narrow place: without the year while it is this one.
+    pub fn format_timestamp_short(self, t: Timestamp) -> String {
+        self.moment(t.to_local(), Timestamp::now().to_local().year())
+    }
+
+    fn moment(self, t: time::OffsetDateTime, this_year: i32) -> String {
+        let (year, month, day) = (t.year(), t.month() as u8, t.day());
+        let date = match self {
+            Lang::Ja if year == this_year => format!("{month}月{day}日"),
+            Lang::Ja => self.format_date(year, month, day),
+            Lang::En if year == this_year => format!("{} {day},", self.format_month_short(month)),
+            Lang::En => format!("{} {day}, {year}", self.format_month_short(month)),
+        };
+        format!("{date} {:02}:{:02}", t.hour(), t.minute())
+    }
 }
 
 fn month_name(month: u8) -> &'static str {
@@ -224,5 +240,14 @@ mod tests {
         assert_eq!(Lang::En.t("no.such.key"), "no.such.key");
         assert_eq!(Lang::Ja.format_date(2026, 11, 13), "2026年11月13日");
         assert_eq!(Lang::En.format_date(2026, 11, 13), "November 13, 2026");
+    }
+
+    #[test]
+    fn a_short_time_names_the_year_only_when_it_is_another_one() {
+        let t = Timestamp::parse("2026-12-02T09:05:00Z").unwrap().datetime();
+        assert_eq!(Lang::Ja.moment(t, 2026), "12月2日 09:05");
+        assert_eq!(Lang::Ja.moment(t, 2027), "2026年12月2日 09:05");
+        assert_eq!(Lang::En.moment(t, 2026), "Dec 2, 09:05");
+        assert_eq!(Lang::En.moment(t, 2027), "Dec 2, 2026 09:05");
     }
 }

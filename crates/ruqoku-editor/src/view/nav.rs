@@ -165,10 +165,7 @@ impl EditorView {
         let Some(l) = self.layout_of(p.src, p.pos.para, cx) else { return (p, self.aff) };
         let c = l.caret(p.pos.off, self.aff);
         // Two lines stay in view, to read on from.
-        let page = match g.page {
-            Some(_) => dir * ((g.viewport / g.style.pitch).round() - 2.0).max(1.0) * g.style.pitch,
-            None => dir * (g.viewport - g.style.pitch * 2.0),
-        };
+        let page = dir * ((g.viewport / g.style.pitch).round() - 2.0).max(1.0) * g.style.pitch;
         let start = self.rows.start(self.rows.para_row(p.src, p.pos.para));
         let block =
             (start + c.line as f32 * g.style.pitch + g.style.pitch / 2.0 + page).clamp(0.0, self.rows.total() - 1.0);
@@ -183,13 +180,12 @@ impl EditorView {
     /// Where a point is in the text: along the line, and on the block axis,
     /// counted from the middle of the gap before a line, since that is where
     /// one line gives way to the next. Past the last line that shows it is
-    /// still that line. On the blank page before the text it is before zero.
+    /// still that line, and in what a look leaves blank before the first one
+    /// still the first. On the blank page before the text it is before zero.
     fn text_under(&self, pos: Point<Pixels>, g: &Geom) -> (f32, f32) {
         let (inline, _) = g.unmap(pos, 0.0);
-        let mut across = g.across(pos);
-        if g.page.is_some() {
-            across = across.min(g.viewport - g.style.pitch / 2.0);
-        }
+        let across = g.across(pos).min(g.viewport - g.style.pitch / 2.0);
+        let across = if g.page.is_none() { across.max(0.0) } else { across };
         let block = across - g.lead + self.scroll;
         (inline, if block < 0.0 { block } else { (block - g.half_gap()).max(0.0) })
     }

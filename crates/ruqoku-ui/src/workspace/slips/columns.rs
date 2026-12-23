@@ -4,7 +4,8 @@
 //! here, and here it is worked out what the pointer and the arrow keys mean
 //! among them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,10 +15,10 @@ use gpui_kit::component::input::{
     TextareaState,
 };
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Div, ElementInputHandler, Entity, EntityInputHandler, Focusable, HitboxBehavior,
-    InputHandler, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, SharedString, Stateful, Styled, TextInputConfiguration, UTF16Selection, Window,
-    canvas, div, fill, point, px, size,
+    App, Bounds, ClipboardItem, Div, ElementInputHandler, Entity, EntityId, EntityInputHandler, Focusable,
+    HitboxBehavior, InputHandler, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful, Styled, TextInputConfiguration, UTF16Selection,
+    Window, canvas, div, fill, point, px, size,
 };
 
 use ruqoku_core::doc::Paragraph;
@@ -49,11 +50,52 @@ fn style(mode: WritingMode, length: f32, cx: &App) -> Style {
     }
 }
 
-/// How many lines a memo takes when each may be so long.
-pub fn lines(text: &str, mode: WritingMode, length: f32, cx: &App) -> usize {
-    let style = style(mode, length, cx);
-    let engine = cx.global::<EditorConfig>().engine();
-    text.split('\n').map(|p| engine.layout(&Paragraph::new(p), &style).line_count()).sum()
+/// How many settings of one memo are kept: that of its slip, and those tried
+/// for the slip before it had a height.
+const KEPT: usize = 4;
+
+/// How a memo was set, its words, and what became of them.
+type Set = (Style, SharedString, Rc<Columns>);
+
+/// The memos as they were last set. Slips are drawn anew with every frame, and
+/// a long memo takes a while to set.
+#[derive(Default)]
+pub struct Sets(RefCell<HashMap<EntityId, Vec<Set>>>);
+
+impl Sets {
+    /// A memo set in lines of `length`, whichever way they run.
+    pub fn of(&self, input: &Entity<TextareaState>, mode: WritingMode, length: f32, cx: &App) -> Rc<Columns> {
+        let engine = cx.global::<EditorConfig>().engine();
+        self.kept(input.entity_id(), input.read(cx).value(), style(mode, length, cx), |text, style| {
+            Columns::set(text, length, |p| engine.layout(&Paragraph::new(p), style))
+        })
+    }
+
+    fn kept(
+        &self,
+        memo: EntityId,
+        text: SharedString,
+        style: Style,
+        set: impl FnOnce(&str, &Style) -> Columns,
+    ) -> Rc<Columns> {
+        let mut memos = self.0.borrow_mut();
+        let sets = memos.entry(memo).or_default();
+        if let Some((.., columns)) = sets.iter().find(|(s, t, _)| *s == style && *t == text) {
+            return columns.clone();
+        }
+        let columns = Rc::new(set(&text, &style));
+        sets.retain(|(_, t, _)| *t == text);
+        if sets.len() == KEPT {
+            sets.remove(0);
+        }
+        sets.push((style, text, columns.clone()));
+        columns
+    }
+
+    /// Lets go of all but the memos in `live`.
+    pub fn retain(&mut self, live: &HashSet<EntityId>) {
+        self.0.get_mut().retain(|memo, _| live.contains(memo));
+    }
 }
 
 struct Part {
@@ -63,7 +105,7 @@ struct Part {
     set: ParagraphLayout,
 }
 
-/// A memo set in columns.
+/// A memo set in columns, or in lines when only its size is asked for.
 pub struct Columns {
     parts: Vec<Part>,
     count: usize,
@@ -82,12 +124,6 @@ enum Go {
 }
 
 impl Columns {
-    pub fn new(text: &str, length: f32, cx: &App) -> Self {
-        let style = style(WritingMode::Vertical, length, cx);
-        let engine = cx.global::<EditorConfig>().engine();
-        Self::set(text, length, |p| engine.layout(&Paragraph::new(p), &style))
-    }
-
     fn set(text: &str, length: f32, lay: impl Fn(&str) -> ParagraphLayout) -> Self {
         let (mut start, mut count) = (0, 0);
         let parts = text
@@ -102,6 +138,7 @@ impl Columns {
         Columns { parts, count, length }
     }
 
+    /// How far the lines reach across.
     pub fn width(&self) -> f32 {
         self.count as f32 * LINE
     }
@@ -445,6 +482,8 @@ fn word(text: &str, at: usize) -> Range<usize> {
 }
 
 fn paragraph(text: &str, at: usize) -> Range<usize> {
+    // The text may have changed since it was painted.
+    let at = (0..=at.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
     start..end
@@ -453,6 +492,8 @@ fn paragraph(text: &str, at: usize) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruqoku_core::doc::ExplicitMark;
+    use ruqoku_core::text::Strictness;
     use ruqoku_text::layout::{ClusterBox, Line};
 
     /// Four characters to a column, ten pixels each.
@@ -503,6 +544,40 @@ mod tests {
     }
 
     #[test]
+    fn a_memo_is_set_again_only_once_it_or_its_length_changed() {
+        let style = |line_length: f32| Style {
+            mode: WritingMode::Vertical,
+            chain: Vec::new(),
+            size: 16.0,
+            pitch: LINE,
+            letter_spacing: 0.0,
+            line_length,
+            strictness: Strictness::Strict,
+            hanging: false,
+            tcy: Tcy::TwoDigits,
+            standard_mark: ExplicitMark::SesameFilled,
+        };
+        let (mut sets, times) = (Sets::default(), Cell::new(0));
+        let (one, two) = (EntityId::from(1u64), EntityId::from(2u64));
+        let set = |sets: &Sets, memo: EntityId, text: &'static str, length: f32| {
+            let columns = sets.kept(memo, text.into(), style(length), |text, _| {
+                times.set(times.get() + 1);
+                Columns::set(text, length, four)
+            });
+            (columns.count, times.get())
+        };
+        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 1));
+        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 1), "the next frame");
+        assert_eq!(set(&sets, one, TEXT, 80.0), (4, 2), "another length");
+        assert_eq!(set(&sets, two, "雨", 40.0), (1, 3), "another memo");
+        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 3), "both lengths are kept");
+        assert_eq!(set(&sets, one, "雨", 40.0), (1, 4), "it was written on");
+        sets.retain(&HashSet::from([two]));
+        assert_eq!(set(&sets, two, "雨", 40.0), (1, 4));
+        assert_eq!(set(&sets, one, "雨", 40.0), (1, 5));
+    }
+
+    #[test]
     fn arrows_go_down_the_column_and_left_to_the_next() {
         let c = set();
         assert_eq!(c.go(TEXT, 0, Go::On), "海".len());
@@ -519,6 +594,8 @@ mod tests {
     fn a_double_click_takes_a_word_and_a_third_the_paragraph() {
         assert_eq!(paragraph(TEXT, 3), 0.."海辺の町で".len());
         assert_eq!(paragraph(TEXT, TEXT.len()), "海辺の町で\n\n".len()..TEXT.len());
+        assert_eq!(paragraph("海", 7), 0..3, "a place in a text that was longer");
+        assert_eq!(paragraph("海", 2), 0..3);
         assert_eq!(word("rain falls", 1), 0..4);
         assert_eq!(word("rain", 4), 4..4);
     }

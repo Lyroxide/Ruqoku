@@ -153,6 +153,54 @@ fn a_theme_is_made_changed_deleted_and_brought_back(cx: &mut TestAppContext) {
     assert_eq!(worn(cx), ["own1", "own1"], "worn again where it was");
 }
 
+/// Two windows can each have a dialog open over the same shelf.
+#[gpui::test]
+fn themes_made_in_two_windows_do_not_replace_each_other(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let other = cx.open_window(size(px(1000.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
+    other.update(cx, |p, w, cx| p.set_category(Category::Look, w, cx)).unwrap();
+    cx.run_until_parked();
+    let (first, second): (AnyWindowHandle, AnyWindowHandle) = (page.into(), other.into());
+    draw(cx, second);
+    let shelf = |cx: &mut TestAppContext| now(cx).own_themes.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    click_in(cx, first, "look-make");
+    click_in(cx, second, "look-make");
+    click_in(cx, first, "look-keep");
+    click_in(cx, second, "look-keep");
+    assert_eq!(shelf(cx), ["own1", "own2"]);
+    assert_eq!(worn(cx), ["own2", "own2"]);
+
+    // One that was deleted while it was being changed is there again once it
+    // is saved, and nothing else is taken off for it.
+    draw(cx, first);
+    click_in(cx, first, "theme-edit-own1");
+    click_in(cx, second, "theme-edit-own1");
+    click_in(cx, second, "look-delete");
+    assert_eq!(shelf(cx), ["own2"]);
+    click_in(cx, first, "look-keep");
+    assert_eq!(shelf(cx), ["own2", "own1"]);
+    assert_eq!(worn(cx), ["own2", "own2"]);
+    draw(cx, second);
+    click_in(cx, second, "look-restore");
+    assert_eq!(shelf(cx), ["own3", "own2", "own1"], "and the one deleted comes back beside it");
+}
+
+#[gpui::test]
+fn a_theme_being_made_is_not_lost_to_the_keys_that_change_tabs(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{NextSettingsTab, PreviousSettingsTab};
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    click_in(cx, window, "look-make");
+    cx.update_window(window, |_, w, cx| w.dispatch_action(Box::new(NextSettingsTab), cx)).unwrap();
+    cx.run_until_parked();
+    draw(cx, window);
+    assert!(bounds(cx, window, "look-dialog").is_some());
+    press_in(cx, window, "escape");
+    cx.update_window(window, |_, w, cx| w.dispatch_action(Box::new(PreviousSettingsTab), cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::General);
+}
+
 #[gpui::test]
 fn a_copy_of_a_built_in_theme_goes_on_the_shelf_beside_it(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
@@ -182,6 +230,94 @@ fn a_theme_is_read_from_a_line_of_text(cx: &mut TestAppContext) {
     let own = now(cx).own_themes;
     assert_eq!(own.iter().map(|t| t.code()).collect::<Vec<_>>(), ["菖蒲/325/60/35/濃"]);
     assert_eq!(worn(cx), ["own1", "own1"]);
+}
+
+/// Whatever tab is open, and under a search too: the file stays as it is until
+/// somebody mends it.
+#[gpui::test]
+fn every_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("settings.toml");
+    fs::write(&path, "reading_speed = \"fast\"\n").unwrap();
+    let (files, _) = AppFiles::load(path, dir.path().join("keymap.toml"));
+    assert!(files.settings_unreadable());
+    cx.update(|cx| cx.set_global(files));
+    let page = cx.open_window(size(px(1000.0), px(800.0)), |w, cx| SettingsPage::new(None, w, cx));
+    cx.run_until_parked();
+    for category in [
+        Category::General,
+        Category::Look,
+        Category::Editor,
+        Category::Writing,
+        Category::Views,
+        Category::Targets,
+        Category::Focus,
+        Category::Keyboard,
+        Category::Project,
+    ] {
+        page.update(cx, |p, w, cx| p.set_category(category, w, cx)).unwrap();
+        draw(cx, page.into());
+        assert!(bounds(cx, page.into(), "settings-unreadable").is_some(), "{category:?}");
+    }
+    search_for(cx, page, "reading");
+    assert!(bounds(cx, page.into(), "settings-unreadable").is_some());
+}
+
+/// Its settings are changed in the dark, where Paper is dark, and it is still
+/// a copy of Paper in the light.
+#[gpui::test]
+fn a_copy_of_paper_goes_with_the_theme_as_paper_does(cx: &mut TestAppContext) {
+    use ruqoku_core::focus::{FocusPreset, PAPER};
+    use ruqoku_ui::focus;
+    let (dir, page) = settings_at(cx, Category::Focus, 1000.0, 3200.0);
+    let window = page.into();
+    let turn = |cx: &mut TestAppContext, theme: ThemeChoice| {
+        cx.update(|cx| {
+            ruqoku_ui::settings_page::update_settings(cx, |s| s.theme = theme);
+            ruqoku_ui::theme::apply(None, cx);
+        });
+        cx.run_until_parked();
+        draw(cx, window);
+    };
+    cx.update(|cx| cx.set_global(focus::Presets::load(dir.path().join("focus"))));
+    turn(cx, ThemeChoice::Dark);
+    let copy = page.update(cx, |p, _, cx| p.duplicate_preset(PAPER, cx)).unwrap().unwrap();
+    draw(cx, window);
+    click_in(cx, window, "pwidth-plus");
+    let shown = |cx: &mut TestAppContext, id: &str| -> FocusPreset {
+        cx.update(|cx| focus::worn(focus::presets(cx).resolve(id), cx))
+    };
+    let mut papers = Vec::new();
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        turn(cx, theme);
+        let (paper, own) = (shown(cx, PAPER), shown(cx, &copy));
+        assert_eq!((own.text, own.paper, &own.backdrop), (paper.text, paper.paper, &paper.backdrop), "{theme:?}");
+        assert_eq!(own.paper_width, paper.paper_width + 1);
+        let look = page.read_with(cx, |p, cx| p.preset_preview().read(cx).look().cloned()).unwrap();
+        assert_eq!(look.expect("a look").paper, ruqoku_editor::Look::from(&own).paper, "the preview wears it");
+        papers.push(own.paper);
+    }
+    assert_ne!(papers[0], papers[1]);
+}
+
+/// A menu the shortcuts' own search leaves out is still on the band.
+#[gpui::test]
+fn the_band_leads_to_a_menu_that_a_search_of_the_shortcuts_hid(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Keyboard, 1520.0, 700.0);
+    let window = page.into();
+    let rows = |cx: &mut TestAppContext| {
+        page.read_with(cx, |p, cx| p.shortcuts().read(cx).rows(cx).len()).unwrap()
+    };
+    let all = rows(cx);
+    let query = page.read_with(cx, |p, cx| p.shortcuts().read(cx).query().clone()).unwrap();
+    page.update(cx, |_, w, cx| query.update(cx, |s, cx| s.set_value("Split pane right", w, cx))).unwrap();
+    cx.run_until_parked();
+    draw(cx, window);
+    assert_eq!(rows(cx), 1);
+    click_in(cx, window, "cat-7-group-0");
+    assert_eq!(rows(cx), all, "the search ends, as the menu is what was asked for");
+    assert_eq!(query.read_with(cx, |s, _| s.value().to_string()), "");
 }
 
 /// A press on a group of strokes brings that group up, and a press on the tab
@@ -253,6 +389,8 @@ fn every_tab_stays_in_a_narrow_window(cx: &mut TestAppContext) {
             let b = bounds(cx, page.into(), tab).unwrap_or_else(|| panic!("{tab} is drawn at {width}px"));
             assert!(b.left() >= px(0.0) && b.right() <= px(width), "{tab} is in the window at {width}px: {b:?}");
         }
+        let search = bounds(cx, page.into(), "page-search").unwrap();
+        assert_eq!(search.size.height, px(32.0), "as tall as the buttons beside it");
         page.update(cx, |_, w, _| w.remove_window()).unwrap();
     }
 }

@@ -278,9 +278,7 @@ pub(crate) fn search(field: &Entity<InputState>, window: &Window, cx: &App) -> D
         .flatten()
         .filter(|_| width >= 260.0)
         .map(|k| widgets::key_caps_sized(&k, widgets::key_platform(cx), &c, 20.0));
-    let input = Input::new(field)
-        .large()
-        .h(scale::CONTROL)
+    let input = Styled::h(Input::new(field).large(), scale::CONTROL)
         .py_0()
         .ui_body()
         .cleanable(true)

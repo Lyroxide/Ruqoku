@@ -153,7 +153,9 @@ fn folders_are_put_in_order_on_the_spine(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_folder_moves_from_its_menu(cx: &mut TestAppContext) {
     setup(cx);
-    let n = novel(cx, None, 990.0);
+    // Tall enough for the whole menu under the tab, so that it doesn't open
+    // with a row under the pointer, which the arrow keys would go on from.
+    let n = novel(cx, None, 1600.0);
     let entries = [
         "Open in",
         "New document",
@@ -252,6 +254,115 @@ fn in_a_low_window_the_last_folders_go_under_one_tab(cx: &mut TestAppContext) {
     assert!(win.shown(cx, tab(&n.folders[3])), "the open folder has a tab");
     apart(cx);
     n.win.close(cx);
+}
+
+/// Opens the project at `root` as the app does, with no more than its last
+/// window left.
+fn open_as_left(cx: &mut TestAppContext, root: &Path) -> Win {
+    let project = Project::open_unlocked(root, Lang::En).unwrap();
+    let handle = cx.open_window(size(px(1280.0), px(820.0)), move |window, cx| Workspace::new(project, window, cx));
+    let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+    let win = Win { window: handle.into(), ws };
+    win.with(cx, |w, _| w.activate_window());
+    win.settle(cx);
+    win
+}
+
+#[gpui::test]
+fn a_new_project_opens_in_its_first_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open_as_left(cx, &f.root);
+    assert!(!win.shown(cx, "tree") && !win.shown(cx, "inspector"), "the panels are closed");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert!(win.editor_focused(cx, 0), "ready to write");
+    win.open_item(cx, &f.b);
+    win.close(cx);
+    let win = open_as_left(cx, &f.root);
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "from then on where it was left");
+    win.close(cx);
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "empty", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+    let win = open_as_left(cx, &root);
+    assert_eq!(win.items(cx), [None], "there is nothing in it yet");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_new_document_is_named_in_the_list_whatever_the_panel_shows(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let manuscript = win.manuscript(cx);
+    for panel in [SidebarTab::Search, SidebarTab::Collections] {
+        win.ws(cx, |ws, w, cx| ws.show_sidebar(panel, w, cx));
+        win.press(cx, "secondary-n");
+        win.settle(cx);
+        assert_eq!(open_folder(cx, &win), Some(manuscript.clone()), "from {panel:?}");
+        win.type_text(cx, "C");
+        win.press(cx, "enter");
+        win.settle(cx);
+        let made = win.items(cx).remove(0).expect("the new document");
+        let title = win.project(cx).read_with(cx, |m, _| m.project().item(&made).unwrap().title.clone());
+        assert_eq!(title, "C", "from {panel:?}");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn what_a_menu_opens_while_no_panel_is_open_has_the_keys(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "tree"));
+    emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::New });
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
+    assert!(win.editor_focused(cx, 1), "there is no list to have them");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_item_can_be_opened_over_a_board_from_the_toolbar(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (manuscript, pane) = (win.manuscript(cx), win.pane(cx, 0));
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![manuscript], w, cx)));
+    win.settle(cx);
+    assert!(!win.shown(cx, "pane-landing"));
+    let from = win.bounds_of(cx, row(&f.b)).center();
+    let to = win.bounds_of(cx, "pane-path").center();
+    carry(cx, &win, from, to);
+    assert!(win.shown(cx, "pane-landing"), "the board would put it in its list");
+    let_go(cx, &win, to);
+    assert!(!win.shown(cx, "pane-landing"));
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn wide_panels_leave_a_page_between_them_in_a_small_window(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::MIN_WINDOW;
+    setup(cx);
+    let f = fixture();
+    let state = WorkspaceState {
+        tree_visible: true,
+        tree_width: 480.0,
+        inspector_visible: true,
+        inspector_width: 520.0,
+        ..WorkspaceState::default()
+    };
+    let project = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    project.save_workspace_state(&state);
+    project.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(project);
+    let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    let [side, page, details] = ["tree", "tile-area", "inspector"].map(|part| win.bounds_of(cx, part));
+    assert!(side.right() <= page.left() && page.right() <= details.left(), "{side:?}, {page:?}, {details:?}");
+    assert!(page.size.width >= px(200.0) && details.right() <= px(MIN_WINDOW.0), "{page:?}, {details:?}");
+    win.close(cx);
 }
 
 #[gpui::test]

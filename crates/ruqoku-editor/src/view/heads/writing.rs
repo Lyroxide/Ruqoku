@@ -17,6 +17,7 @@ use crate::glyphs::{Draw, GlyphCtx, Place, emit_glyphs};
 use crate::scale;
 use crate::tategaki::{extent, set};
 use crate::typeface::Typeface;
+use crate::view::geom::whole;
 
 /// Between the parts of a label, in characters.
 const APART: f32 = 0.6;
@@ -45,12 +46,6 @@ impl Paper {
         let (a, b) = (self.point(across.0, along.0), self.point(across.1, along.1));
         Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
     }
-}
-
-/// `v` on a whole pixel of the screen. One that lies between two always goes
-/// the same way, however it was rounded before.
-pub fn whole(v: f32, scale: f32) -> f32 {
-    (v * scale - 0.1).round() / scale
 }
 
 /// The type of the margin.
@@ -221,14 +216,5 @@ mod tests {
         assert_eq!((b.left(), b.right(), b.top(), b.bottom()), (px(780.0), px(800.0), px(40.0), px(170.0)));
         let lines = Paper { mode: WritingMode::Horizontal, across: 40.0, along: 10.0 };
         assert_eq!(lines.point(100.0, 7.0), point(px(17.0), px(140.0)));
-    }
-
-    #[test]
-    fn what_lies_between_two_pixels_always_goes_the_same_way() {
-        for noise in [-0.004, 0.0, 0.004] {
-            assert_eq!(whole(20.5 + noise, 1.0), 20.0);
-            assert_eq!(whole(21.0 + noise, 1.0), 21.0);
-            assert_eq!(whole(20.25 + noise, 2.0), 20.0);
-        }
     }
 }

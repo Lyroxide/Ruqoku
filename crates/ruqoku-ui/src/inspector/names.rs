@@ -1,6 +1,5 @@
 //! The names a name page stands for: how its title reads, and its aliases.
 
-use gpui_kit::component::switch::Switch;
 use ruqoku_core::project::{Alias, PageNames};
 
 use super::details::{FIELD, metadata_row};
@@ -197,7 +196,7 @@ impl Inspector {
     fn alias_row(&self, i: usize, a: &AliasFields, c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let field = |input: &Entity<InputState>, name: &str| {
-            div().flex_1().min_w_0().child(widgets::input(input).h(FIELD).aria_label(lang.t(name)))
+            div().flex_1().min_w_0().child(Styled::h(widgets::input(input), FIELD).aria_label(lang.t(name)))
         };
         div()
             .id(SharedString::from(format!("row-alias-{i}")))
@@ -240,9 +239,7 @@ impl Inspector {
             )
             .child(
                 div().flex_none().debug_selector(|| "insp-names-on".into()).child(
-                    Switch::new("insp-names-on")
-                        .accessibility_label(switch_label)
-                        .checked(on)
+                    widgets::switch("insp-names-on", switch_label, on)
                         .on_click(cx.listener(|this, on: &bool, _, cx| this.recognise_page(*on, cx))),
                 ),
             );
@@ -254,7 +251,10 @@ impl Inspector {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(widgets::input(&self.names.reading).h(FIELD).aria_label(lang.t("inspector.title_reading"))),
+                    .child(
+                        Styled::h(widgets::input(&self.names.reading), FIELD)
+                            .aria_label(lang.t("inspector.title_reading")),
+                    ),
             )
             .child(self.ruby_toggle("insp-names-ruby".into(), None, self.names.ruby, c, cx));
         let mut aliases = div()

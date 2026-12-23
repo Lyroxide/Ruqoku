@@ -8,7 +8,7 @@ Ruqoku is a desktop editor for novels written in Japanese. It sets your text ver
 
 Chapter folders and UTF-8 text files mirror the project tree on disk. Your story stays on your computer in the same notation as カクヨム and 小説家になろう, so you can read it without Ruqoku.
 
-![The sample story in vertical writing, in the Japanese interface, with the project tree on the left and the scene's synopsis and notes on the right](docs/src/assets/screenshot.png)
+![The sample story in the Japanese interface: a page of vertical Japanese text with notes in the margin above it, a spine at the right with the book's title and tabs, and a band along the foot that shows the whole manuscript](docs/src/assets/screenshot.png)
 
 ## What it does
 
@@ -18,7 +18,7 @@ Chapter folders and UTF-8 text files mirror the project tree on disk. Your story
 - **Revision.** Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
 - **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode. You can share manuscript progress on Discord.
 - **Research.** Text notes, images, PDFs and web pages saved for offline reading. Search or copy text while you write in the next pane.
-- **Posting.** Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説, or export plain text.
+- **Export and posting.** Preview vertical pages and export a PDF, EPUB, DOCX or plain text. Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説.
 - **Private and offline.** No account, no telemetry and no automatic updates. Saving web pages, checking for updates and sharing progress are optional.
 - English and Japanese interface, eight bundled Japanese fonts, and your system's or your own fonts.
 

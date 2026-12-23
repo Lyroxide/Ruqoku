@@ -13,7 +13,7 @@ use crate::i18n::Lang;
 use crate::project::WritingMode;
 use crate::project::backup::BackupSettings;
 use crate::text::Strictness;
-use crate::theme::{Color, Colors, OwnTheme, Theme};
+use crate::theme::{BuiltIn, Color, Colors, OwnTheme, Theme};
 use crate::warnings::Checks;
 
 pub mod paths {
@@ -215,7 +215,7 @@ pub enum TabInserts {
     Nothing,
 }
 
-/// How the tree shows an item's label colour.
+/// How a row of the side panel shows its item's label colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeLabel {
@@ -226,7 +226,7 @@ pub enum TreeLabel {
     Tint,
 }
 
-/// What the trailing badge of a tree row shows.
+/// What the badge at the end of a row of the side panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeBadge {
@@ -499,7 +499,7 @@ pub struct AppSettings {
     /// Each document's title on its boundary in the Continuous view.
     pub continuous_titles: bool,
     pub continuous_boundary: BoundaryStyle,
-    /// Clicking a document in the tree that the active pane's
+    /// Clicking a document in the side panel that the active pane's
     /// Continuous view shows scrolls to it rather than leaving the view.
     pub tree_click_scrolls: bool,
     /// How a card shows its item's label colour.
@@ -578,6 +578,19 @@ impl Default for AppSettings {
     }
 }
 
+/// The writer's themes, each under an id of its own, which one written by hand
+/// may lack or share. `worn` are the ids the settings point at.
+fn told_apart(themes: Vec<OwnTheme>, worn: [Option<&str>; 2]) -> Vec<OwnTheme> {
+    let mut all: Vec<OwnTheme> = themes.into_iter().map(OwnTheme::clamped).collect();
+    for i in 0..all.len() {
+        let id = all[i].id.as_str();
+        if id.is_empty() || BuiltIn::from_id(id).is_some() || all[..i].iter().any(|t| t.id == id) {
+            all[i].id = OwnTheme::fresh_id(all.iter().map(|t| t.id.as_str()).chain(worn.into_iter().flatten()));
+        }
+    }
+    all
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error(transparent)]
@@ -609,20 +622,29 @@ impl AppSettings {
     }
 
     /// The settings of a file in which some are not valid: each that is, and of
-    /// a table that is not, such as the backups, each entry that is.
+    /// a table or a list that is not, such as the backups or the writer's
+    /// themes, each entry that is.
     fn readable_part(s: &str) -> AppSettings {
         use toml::{Table, Value};
         let Ok(table) = toml::from_str::<Table>(s) else { return AppSettings::default() };
         let valid =
             |key: &str, value: Value| Table::from_iter([(key.to_owned(), value)]).try_into::<AppSettings>().is_ok();
         let mut kept = Table::new();
-        for (key, value) in table {
-            if valid(&key, value.clone()) {
-                kept.insert(key, value);
-            } else if let Value::Table(mut entries) = value {
-                entries.retain(|k, v| valid(&key, Value::Table(Table::from_iter([(k.to_owned(), v.clone())]))));
-                kept.insert(key, Value::Table(entries));
+        for (key, mut value) in table {
+            if !valid(&key, value.clone()) {
+                match &mut value {
+                    Value::Table(entries) => {
+                        entries.retain(|k, v| valid(&key, Value::Table(Table::from_iter([(k.to_owned(), v.clone())]))));
+                    }
+                    Value::Array(entries) => entries.retain(|v| valid(&key, Value::Array(vec![v.clone()]))),
+                    _ => continue,
+                }
+                // Where none of it is valid, the setting may be of another kind.
+                if !valid(&key, value.clone()) {
+                    continue;
+                }
             }
+            kept.insert(key, value);
         }
         kept.try_into().unwrap_or_default()
     }
@@ -668,7 +690,8 @@ impl AppSettings {
         for backup in self.backups.values_mut() {
             backup.keep = backup.keep.clamp(1, BackupSettings::MAX_KEEP);
         }
-        self.own_themes = std::mem::take(&mut self.own_themes).into_iter().map(OwnTheme::clamped).collect();
+        let own = std::mem::take(&mut self.own_themes);
+        self.own_themes = told_apart(own, [Some(self.theme_light.as_str()), self.theme_dark.as_deref()]);
         self.day_start_hour = self.day_start_hour.clamp(DAY_START_HOUR.0, DAY_START_HOUR.1);
         self.reading_speed = self.reading_speed.clamp(READING_SPEED.0, READING_SPEED.1);
         self
@@ -778,6 +801,27 @@ mod tests {
         let chosen = AppSettings { accent: Some(Accent::Red), ..AppSettings::default() };
         chosen.save_to(&p).unwrap();
         assert_eq!(AppSettings::load_from(&p).0.accent, Some(Accent::Red), "a red chosen since stays");
+    }
+
+    #[test]
+    fn settings_from_before_themes_keep_what_was_chosen() {
+        let d = tempfile::TempDir::new().unwrap();
+        let p = d.path().join("settings.toml");
+        let old = "theme = \"dark\"\naccent = \"teal\"\npalette_light = \"sepia\"\npalette_dark = \"dark\"\n\
+                   tree_badge = \"none\"\ntree_label = \"tint\"\ncards_direction = \"right_to_left\"\n\
+                   [vertical]\nsize = 24.0\nline_spacing = 2.0\n[horizontal]\nline_spacing = 2.0\n";
+        std::fs::write(&p, old).unwrap();
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_none());
+        assert_eq!((s.theme, s.accent, s.theme_black), (ThemeChoice::Dark, Some(Accent::Teal), false));
+        assert_eq!((s.theme_light.as_str(), s.theme_dark.as_deref()), ("wara", None), "a paper is no theme");
+        assert_eq!((s.tree_badge, s.tree_label), (TreeBadge::None, TreeLabel::Tint), "rows without a badge stay so");
+        assert_eq!(s.cards_direction, GridDirection::RightToLeft);
+        assert_eq!((s.vertical.size, s.vertical.line_spacing), (24.0, 2.0), "the other way of writing had this one");
+        assert_eq!(s.horizontal.line_spacing, DEFAULT_LINE_SPACING);
+        assert_eq!(s.interface_font, InterfaceFont::BizUdGothic);
+        s.save_to(&p).unwrap();
+        assert_eq!(AppSettings::load_from(&p).0, s, "it reads the same once it has been saved as a new file");
     }
 
     #[test]
@@ -907,6 +951,52 @@ keep = 3
         assert_eq!(s.vertical, ModeAppearance { size: 21.0, ..ModeAppearance::default() });
         assert_eq!(s.backups.keys().collect::<Vec<_>>(), ["/novel"]);
         assert_eq!((s.backups["/novel"].schedule, s.backups["/novel"].keep), (Schedule::OnClose, 3));
+    }
+
+    #[test]
+    fn a_theme_written_wrongly_by_hand_costs_none_of_the_others() {
+        let d = tempfile::TempDir::new().unwrap();
+        let p = d.path().join("settings.toml");
+        std::fs::write(
+            &p,
+            r#"language = ["ja"]
+theme_light = "own2"
+reading_speed = 700
+[[own_themes]]
+id = "own1"
+name = "夜明け"
+hue = 700
+strength = 60
+paper = 35
+[[own_themes]]
+id = "own9"
+name = "濃すぎる"
+hue = 20
+strength = 600
+paper = 35
+[[own_themes]]
+id = "own1"
+name = "朝/焼け"
+hue = 20
+strength = 101
+paper = 35
+[[own_themes]]
+id = "wara"
+name = ""
+hue = 325
+strength = 60
+paper = 35
+"#,
+        )
+        .unwrap();
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_some(), "it is reported all the same");
+        assert_eq!((s.language, s.reading_speed), (None, 700));
+        let themes: Vec<_> = s.own_themes.iter().map(|t| (t.id.as_str(), t.name.as_str(), t.hue, t.strength)).collect();
+        // Each can be found by its id, and none is worn in place of one that is gone.
+        assert_eq!(themes, [("own1", "夜明け", 340, 60), ("own3", "朝焼け", 20, 100), ("own4", "菖蒲", 325, 60)]);
+        assert_eq!(s.theme_of(false).id(), "wara");
+        assert_eq!(s.clone().sanitized(), s, "and they keep those ids");
     }
 
     #[test]

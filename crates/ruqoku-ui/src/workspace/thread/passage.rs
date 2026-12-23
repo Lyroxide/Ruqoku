@@ -1,7 +1,9 @@
 //! One end of a thread as a page of its own: its document, read-only and
 //! without its notes, the passage marked and brought to the middle.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -64,6 +66,10 @@ impl Version {
 pub(super) struct Passage {
     pub end: End,
     pub shown: Shown,
+    /// Tells it from those shown before it.
+    pub nth: u64,
+    /// The box around what of its words was last in view.
+    seen: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the words are in the text shown.
     at: Range<Pos>,
     version: Version,
@@ -78,11 +84,17 @@ impl Passage {
         }
     }
 
+    /// The box around its words on the page, as they were last in view.
+    pub fn seen(&self) -> Option<Bounds<Pixels>> {
+        self.page().and(self.seen.get())
+    }
+
     /// The layer over the page that marks the passage. The page has none of
     /// the document's notes, whose margin it would have to keep clear, so the
     /// passage isn't marked by the page itself. It takes no clicks.
     pub fn mark(&self, page: &Page, c: &Chrome, cx: &App) -> impl IntoElement + use<> {
         let (editor, text, at) = (page.editor.clone(), page.text.clone(), self.at.clone());
+        let seen = self.seen.clone();
         let mode = editor.read(cx).mode();
         let about_words = !at.is_empty();
         let tint = if c.eink { c.foreshadowing.fill } else { c.foreshadowing.active };
@@ -92,6 +104,10 @@ impl Passage {
                 editor.update(cx, |e, cx| {
                     let boxes = text.boxes(e, &at, bounds, window, cx);
                     let lines = e.page_box().map_or(bounds, |page| page.text.intersect(&bounds));
+                    let shown = boxes.iter().map(|b| b.intersect(&lines)).filter(|b| !b.is_empty());
+                    if let Some(all) = shown.reduce(|all, b| all.union(&b)) {
+                        seen.set(Some(all));
+                    }
                     (boxes, lines)
                 })
             },
@@ -178,8 +194,10 @@ impl ThreadView {
             }
         } else {
             self.take_keys_from(which, window, cx);
+            self.opened += 1;
+            let (nth, seen) = (self.opened, Rc::default());
             let (at, reading) = (end.note.range(), Task::ready(()));
-            self.ends[which] = Some(Passage { end, shown: Shown::Reading, at, version, reading });
+            self.ends[which] = Some(Passage { end, shown: Shown::Reading, nth, seen, at, version, reading });
         }
         self.read(which, window, cx);
     }

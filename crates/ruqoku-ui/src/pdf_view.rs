@@ -317,7 +317,7 @@ impl PdfView {
         }
     }
 
-    /// One-based, as shown in the header.
+    /// One-based, as shown beside its controls.
     pub fn page(&self) -> usize {
         self.page + 1
     }
@@ -781,6 +781,7 @@ impl PdfView {
         page.when(!layer.glyphs.is_empty(), |d| d.cursor_text())
             .child(
                 img(image.clone())
+                    .grayscale(chrome(cx).eink)
                     .debug_selector(move || format!("pdf-page-{index}"))
                     .size_full()
                     .object_fit(gpui_kit::ObjectFit::Fill),

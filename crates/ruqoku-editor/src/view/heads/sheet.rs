@@ -13,9 +13,10 @@ use super::drawing::{Margin, NUMBER_BACK, Thread, ring};
 use super::leaders::{self, Lead, Zone};
 use super::placing::{LINE, MARK, Spot, TAG};
 use super::plan::{Note, NoteId, Part, Plan, Topic, part};
-use super::writing::{Hand, Label, Paper, Pen, whole};
+use super::writing::{Hand, Label, Paper, Pen};
 use crate::colors::hsla;
 use crate::tategaki::extent;
+use crate::view::geom::whole;
 use crate::view::page::Page;
 
 /// How far past its label a note's thread starts, and with a number there.

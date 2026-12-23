@@ -3,7 +3,6 @@
 
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, ClickEvent, Context, IntoElement, WeakEntity, Window};
 
 use ruqoku_core::collections::Subject;
@@ -13,9 +12,10 @@ use ruqoku_editor::Translate;
 
 use super::{Pane, PaneContent, PaneEvent};
 use crate::actions::{Export, Find, PrintPreview, ToggleFocusMode};
+use crate::popup::PopupMenu;
 use crate::toolbar::dropdown;
 use crate::toolbar::fit::{Part, Rows, Ruler, Turn};
-use crate::widgets::{self, act};
+use crate::widgets::{self, act, menu_item};
 
 /// The views as their menu lists them. The two of the text share a command,
 /// which goes from one to the other.
@@ -25,13 +25,6 @@ const VIEWS: [(ViewKind, &str, &str); 4] = [
     (ViewKind::Cards, "pane.view_cards", "ruqoku::ViewCards"),
     (ViewKind::Outline, "pane.view_outline", "ruqoku::ViewOutline"),
 ];
-
-/// How a menu makes a row of a label and the command whose keys it shows.
-type Row = fn(String, &str, &App) -> PopupMenuItem;
-
-fn tall_row(label: String, command: &str, cx: &App) -> PopupMenuItem {
-    dropdown::row(label, Some(command), cx)
-}
 
 /// A press that runs `action` in the pane, whichever pane was the active one.
 fn run<A: gpui_kit::Action + Clone>(
@@ -56,11 +49,11 @@ impl Pane {
         };
         let document = self.document_shown(cx);
         let pane = cx.entity().downgrade();
-        let rows = move |menu: PopupMenu, row: Row, cx: &App| {
+        let rows = move |menu: PopupMenu, cx: &App| {
             VIEWS.into_iter().fold(menu, |menu, (kind, key, command)| {
                 let target = document.clone();
                 menu.item(
-                    row(cx.t(key), command, cx)
+                    menu_item(cx.t(key), command, cx)
                         .checked(kind == current)
                         .disabled(kind == ViewKind::Editor && target.is_none())
                         .on_click(act(&pane, move |p, window, cx| {
@@ -72,12 +65,12 @@ impl Pane {
         let name = VIEWS.iter().find(|(kind, ..)| *kind == current).map(|(_, key, _)| cx.t(key))?;
         let (on_bar, title) = (rows.clone(), cx.t("pane.view"));
         let button = dropdown::word("pane-view", name.clone()).accessibility_label(format!("{title}: {name}"));
-        let menu = dropdown::menu(button, move |menu, _, cx| on_bar(menu, tall_row, cx));
+        let menu = dropdown::menu(button, move |menu, _, cx| on_bar(menu, cx));
         Some(Part::new(ruler.drop(&name, false), widgets::tip("pane-view", menu, title.clone())).or_rows(
             Turn::View,
             move |menu, window, cx| {
                 let rows = rows.clone();
-                menu.submenu(title.clone(), window, cx, move |menu, _, cx| rows(menu, widgets::menu_item, cx))
+                menu.submenu(title.clone(), window, cx, move |menu, _, cx| rows(menu, cx))
             },
         ))
     }
@@ -117,15 +110,12 @@ impl Pane {
         };
         let button = button.icon(IconName::Ellipsis).accessibility_label(cx.t("pane.menu"));
         dropdown::menu(button, move |mut menu, window, cx| {
-            // Tools that open menus of their own come in the kit's rows, and
-            // a menu has rows of one height.
-            let row: Row = if folded.is_empty() { tall_row } else { widgets::menu_item };
             for rows in &folded {
                 menu = rows(menu, window, cx);
             }
             let emit = |ev: PaneEvent| act(&pane, move |_, _, cx| cx.emit(ev.clone()));
             let selection = open_other.map(|key| {
-                row(cx.t(key), "", cx).checked(on).on_click(act(&pane, move |p, window, cx| {
+                menu_item(cx.t(key), "", cx).checked(on).on_click(act(&pane, move |p, window, cx| {
                     p.set_open_in_other(!on, cx);
                     p.focus(window, cx);
                 }))
@@ -138,25 +128,25 @@ impl Pane {
                 };
                 return menu
                     .item(
-                        row(cx.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx)
+                        menu_item(cx.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx)
                             .on_click(emit(PaneEvent::ToggleWindow)),
                     )
-                    .item(row(cx.t("cmd.close_window"), "ruqoku::ClosePane", cx).on_click(emit(PaneEvent::Close)))
+                    .item(menu_item(cx.t("cmd.close_window"), "ruqoku::ClosePane", cx).on_click(emit(PaneEvent::Close)))
                     .separator()
-                    .item(row(cx.t("cmd.find"), "ruqoku::Find", cx).on_click(run(&pane, Find)));
+                    .item(menu_item(cx.t("cmd.find"), "ruqoku::Find", cx).on_click(run(&pane, Find)));
             }
             let menu = menu
                 .item(
-                    row(cx.t("pane.split_right"), "ruqoku::SplitRight", cx)
+                    menu_item(cx.t("pane.split_right"), "ruqoku::SplitRight", cx)
                         .disabled(!can_split)
                         .on_click(emit(PaneEvent::SplitRight)),
                 )
                 .item(
-                    row(cx.t("pane.split_down"), "ruqoku::SplitDown", cx)
+                    menu_item(cx.t("pane.split_down"), "ruqoku::SplitDown", cx)
                         .disabled(!can_split)
                         .on_click(emit(PaneEvent::SplitDown)),
                 )
-                .item(row(cx.t("pane.lock"), "ruqoku::ToggleLockPane", cx).checked(locked).on_click(act(
+                .item(menu_item(cx.t("pane.lock"), "ruqoku::ToggleLockPane", cx).checked(locked).on_click(act(
                     &pane,
                     |p, window, cx| {
                         p.set_locked(!p.locked, cx);
@@ -164,7 +154,7 @@ impl Pane {
                     },
                 )))
                 .item(
-                    row(cx.t("cmd.move_pane_to_window"), "ruqoku::MovePaneToWindow", cx)
+                    menu_item(cx.t("cmd.move_pane_to_window"), "ruqoku::MovePaneToWindow", cx)
                         .disabled(!movable)
                         .on_click(emit(PaneEvent::ToggleWindow)),
                 );
@@ -173,18 +163,18 @@ impl Pane {
                 None => menu,
             };
             menu.item(
-                row(cx.t("pane.close"), "ruqoku::ClosePane", cx)
+                menu_item(cx.t("pane.close"), "ruqoku::ClosePane", cx)
                     .disabled(!can_close)
                     .on_click(emit(PaneEvent::Close)),
             )
             .separator()
-            .item(row(cx.t("cmd.find"), "ruqoku::Find", cx).on_click(run(&pane, Find)))
-            .item(row(cx.t("cmd.print_preview"), "ruqoku::PrintPreview", cx).on_click(run(&pane, PrintPreview)))
+            .item(menu_item(cx.t("cmd.find"), "ruqoku::Find", cx).on_click(run(&pane, Find)))
+            .item(menu_item(cx.t("cmd.print_preview"), "ruqoku::PrintPreview", cx).on_click(run(&pane, PrintPreview)))
             .item(
-                row(cx.t("cmd.toggle_focus_mode"), "ruqoku::ToggleFocusMode", cx)
+                menu_item(cx.t("cmd.toggle_focus_mode"), "ruqoku::ToggleFocusMode", cx)
                     .on_click(run(&pane, ToggleFocusMode)),
             )
-            .item(row(cx.t("cmd.export"), "ruqoku::Export", cx).on_click(run(&pane, Export)))
+            .item(menu_item(cx.t("cmd.export"), "ruqoku::Export", cx).on_click(run(&pane, Export)))
         })
     }
 }

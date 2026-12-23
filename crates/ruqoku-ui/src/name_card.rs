@@ -579,7 +579,7 @@ impl NameCard {
                 .child(list)
         });
         let label = p.label.clone().map(|(name, color)| {
-            let dot = parse_hex(&color).unwrap_or(c.muted);
+            let dot = parse_hex(&color).map_or(c.muted, |color| c.label(color));
             div()
                 .id("label")
                 .role(Role::Label)

@@ -9,29 +9,37 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::*, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::settings::BandHeight;
 use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::warnings::Checks;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::super::spine::{SPINE, fold};
 use super::super::{Workspace, WorkspaceEvent};
 use super::strip::Band;
+use super::trace;
 use crate::actions::NextWarning;
 use crate::pane::Pane;
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, over};
+use crate::toolbar::fit::Ruler;
 use crate::widgets;
 
 /// What the words have beside them, inside the fill they get under the pointer.
-const PAD: f32 = 6.0;
-/// The readouts are at least this wide, so that the strip doesn't move with
-/// every figure that grows.
-const WIDTH: f32 = 256.0;
+pub(super) const PAD: f32 = 6.0;
+/// The icon before some of them, and the bar of a target after others.
+const ICON: f32 = 16.0;
+const BAR: f32 = 64.0;
+/// What stands between two of them, and between the pane's.
+const GAP: f32 = 7.0;
+const PIECES: f32 = 8.0;
+/// The room beside the rows.
+pub(super) const SIDE: f32 = 12.0;
 
 /// The interface's colours for writing on the band, which is a surface of its
 /// own with its own ink.
@@ -60,7 +68,7 @@ pub(super) fn pill(words: Stateful<Div>, c: &Chrome) -> Stateful<Div> {
         .px(px(PAD))
         .flex()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(GAP))
         .rounded(px(4.0))
         .whitespace_nowrap()
         .tab_index(0)
@@ -82,8 +90,21 @@ fn row() -> Div {
 /// Whether the pane has more to say than the length of its text.
 fn has_news(pane: &Pane, cx: &App) -> bool {
     let selected = pane.selection(cx).is_some_and(|s| !s.is_empty());
-    let zoomed = pane.editor().is_some_and(|e| (e.read(cx).zoom() * 100.0).round() as i32 != 100);
-    selected || zoomed || pane.target_input().is_some() || pane.cards().is_some() || pane.viewer().is_some()
+    selected || zoomed(pane, cx) || pane.target_input().is_some() || pane.cards().is_some() || pane.viewer().is_some()
+}
+
+fn zoomed(pane: &Pane, cx: &App) -> bool {
+    pane.editor().is_some_and(|e| (e.read(cx).zoom() * 100.0).round() as i32 != 100)
+}
+
+/// The room a figure takes while it grows to `most`, whatever its digits are.
+fn roomy(most: usize) -> String {
+    i18n::format_int(most).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
+/// [`roomy`] with its unit.
+fn roomy_chars(most: usize, lang: Lang) -> String {
+    lang.t_args("unit.chars", &[("n", &roomy(most))])
 }
 
 impl Workspace {
@@ -104,7 +125,7 @@ impl Workspace {
                 ),
                 Some(widgets::target_bar(
                     TargetStatus::progress(session_count.max(0) as usize, goal, None),
-                    Some(64.0),
+                    Some(BAR),
                     4.0,
                     c,
                 )),
@@ -137,16 +158,100 @@ impl Workspace {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .child(Icon::from(icon).with_size(px(16.0)).flex_none())
+            .gap(px(GAP))
+            .child(Icon::from(icon).with_size(px(ICON)).flex_none())
             .child(div().min_w_0().truncate().child(text))
+    }
+
+    /// The room the rows need for what they come to say: figures with a
+    /// digit more, a warning, a selection, a name in their place. The strip
+    /// has the rest, and doesn't move with any of them.
+    fn readouts_width(&mut self, tall: BandHeight, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let lang = cx.lang();
+        let ruler = Ruler::new(window, cx);
+        let pane = self.active_pane().clone();
+        let ends = 2.0 * PAD;
+        let (session, goal, checked) = self.project.update(cx, |p, cx| {
+            let session = p.session_count().unsigned_abs() as usize;
+            let checked = p.effective_assists(cx).checks(true) != Checks::default();
+            (session, p.effective_session_target(cx).filter(|&t| t > 0), checked)
+        });
+
+        let saved = ["save.saved", "save.saving"].map(|key| ruler.small(&lang.t(key)));
+        let mut save = ends + ICON + GAP + saved[0].max(saved[1]) + 4.0;
+        if checked {
+            save += 4.0 + ends + ruler.small(&lang.t_args("status.warnings", &[("n", "0")])) - SIDE;
+        }
+        let selected = lang.t_args("count.selection_of", &[("n", &roomy_chars(100_000, lang))]);
+        // Of what stands in for the rows, this is the line that can't be cut.
+        let held = ruler.small(&lang.t(trace::held_key(cx)));
+        let mut widest = save.max(ends + ruler.small(&selected)).max(held);
+
+        if tall != BandHeight::Slim {
+            let n = roomy(session.max(goal.unwrap_or(0)).max(1000));
+            let (text, bar) = match goal {
+                Some(goal) => {
+                    let target = roomy_chars(goal, lang);
+                    (lang.t_args("status.session_target", &[("n", &n), ("target", &target)]), GAP + BAR)
+                }
+                None => (lang.t_args("status.session", &[("n", &lang.t_args("unit.chars", &[("n", &n)]))]), 0.0),
+            };
+            widest = widest.max(ends + ruler.small(&text) + bar);
+        }
+        widest = widest.max(match manuscript_target(self.project.read(cx).project().manifest()) {
+            Some(goal) => {
+                let n = roomy(self.manuscript_chars(cx).unwrap_or(0).max(goal));
+                let target = roomy_chars(goal, lang);
+                ends + ruler.small(&lang.t_args("status.manuscript_target", &[("n", &n), ("target", &target)]))
+            }
+            None => ends + ICON + GAP + ruler.small(&lang.t("band.set_target")),
+        });
+        widest.max(ends + self.pane_room(pane.read(cx), tall, &ruler, cx)).ceil()
+    }
+
+    /// The room for [`status_readout`](Pane::status_readout), which goes by
+    /// what kind of thing the pane shows rather than by which.
+    fn pane_room(&self, pane: &Pane, tall: BandHeight, ruler: &Ruler, cx: &App) -> f32 {
+        // The name of the document in view is cut to what is left of this.
+        const CONTINUOUS: f32 = 244.0;
+        const VIEWER: f32 = 200.0;
+        let lang = cx.lang();
+        if pane.cards().is_some() {
+            let counts = ["cards.n_cards", "cards.n_selected"].map(|key| lang.t_args(key, &[("n", "000")]));
+            let chars = roomy_chars(100_000, lang);
+            return ruler.small(&counts[0]) + ruler.small(&chars) + ruler.small(&counts[1]) + 2.0 * PIECES;
+        }
+        if pane.viewer().is_some() {
+            return VIEWER;
+        }
+        let zoom = if zoomed(pane, cx) { PIECES + ICON + 4.0 + ruler.small("000%") } else { 0.0 };
+        // A lower band has this row for a selection, which has its room
+        // already, and for the zoom.
+        if pane.editor().is_none() || tall != BandHeight::Full && zoom == 0.0 {
+            return 0.0;
+        }
+        if pane.is_continuous() {
+            return CONTINUOUS + zoom;
+        }
+        let target = pane.item().and_then(|id| self.project.read(cx).project().item(id)?.target);
+        let Some(target) = target else { return ruler.small(&roomy_chars(10_000, lang)) + zoom };
+        let counts = format!("{} / {}", roomy(target.chars()), roomy_chars(target.chars(), lang));
+        let over = target.max_chars().map_or(String::new(), |_| format!(" ({})", lang.t("target.over_short")));
+        ruler.small(&counts) + PIECES + BAR + PIECES + ruler.small(&format!("000%{over}")) + zoom
     }
 
     /// A row under another, as many as the band has room for. What the pane
     /// says of its own text comes last; on a lower band it takes a row from
     /// the others, once it is more than the text's length.
-    pub(super) fn render_readouts(&mut self, tall: BandHeight, c: &Chrome, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_readouts(
+        &mut self,
+        tall: BandHeight,
+        c: &Chrome,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let c = &on_band(c);
+        let width = self.readouts_width(tall, window, cx);
         let pane = self.active_pane().clone();
         let news = has_news(pane.read(cx), cx);
         let rows = match tall {
@@ -168,8 +273,8 @@ impl Workspace {
         div()
             .debug_selector(|| "band-readouts".into())
             .h_full()
-            .min_w(px(WIDTH + 2.0 * 12.0))
-            .px(px(12.0))
+            .min_w(px(width + 2.0 * SIDE))
+            .px(px(SIDE))
             .flex()
             .flex_col()
             .justify_center()
@@ -220,7 +325,9 @@ impl Workspace {
                 .aria_description(lang.t("cmd.next_warning"))
                 .text_color(c.warning);
             let next = cx.listener(|ws, _, window, cx| ws.next_warning(&NextWarning, window, cx));
-            alarm(div().flex_none().ml(px(4.0)), c).child(pill(words, c).on_click(next))
+            // They come and go while one types, and take the room beside the
+            // rows rather than that of the strip.
+            alarm(div().flex_none().ml(px(4.0)).mr(px(-SIDE)), c).child(pill(words, c).on_click(next))
         });
         row().child(save).children(warnings)
     }
@@ -249,7 +356,7 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(text.clone())
                 .cursor_pointer()
-                .child(Icon::from(AssetIcon::Target).with_size(px(16.0)))
+                .child(Icon::from(AssetIcon::Target).with_size(px(ICON)))
                 .child(text);
             return row()
                 .child(pill(words, c).on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::OpenTargets))));
@@ -350,7 +457,8 @@ impl Band {
             .focus_visible(move |d| d.bg(ground))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
-            .child(fold(self.seen.right, c))
+            // On electronic paper only the band's own edge is drawn.
+            .when(!c.eink, |d| d.child(fold(self.seen.right, c)))
             .child(if slim { label.ui_count() } else { label.ui_small() })
             .child(
                 div()
@@ -359,7 +467,8 @@ impl Band {
                     .line_height(size)
                     .whitespace_nowrap()
                     .child(div().text_size(size).face(Typeface::Figures, cx).child(figure))
-                    .child(div().ui_small().child(unit)),
+                    // In lines of one height the smaller text stands higher.
+                    .child(div().relative().top((size - scale::SMALL) * 0.38).ui_small().child(unit)),
             )
             .on_click(cx.listener(|b, _, window, cx| b.open_key(window, cx)))
             .into_any_element()
