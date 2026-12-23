@@ -20,7 +20,7 @@ use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source
 use ruqoku_core::project::{
     Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
     Repair, Replacement, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
-    display_title,
+    WritingMode, display_title,
 };
 use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -151,6 +151,8 @@ const HISTORY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct ProjectModel {
     project: Project,
+    /// The writing mode the book is bound for, as its workspace last drew it.
+    binding: WritingMode,
     saved_layouts: Option<SavedLayouts>,
     pub(crate) paper: Entity<EditorPaper>,
     backdrop_load: Option<Task<()>>,
@@ -297,6 +299,7 @@ impl ProjectModel {
         let today = targets::history_day(now, day_start_hour);
         let mut m = ProjectModel {
             names: Arc::new(NameIndex::build(&project)),
+            binding: project.manifest().default_mode,
             saved_layouts: Self::read_layouts(&project),
             backups: Source::new(&project),
             daily_backup: None,
@@ -389,6 +392,21 @@ impl ProjectModel {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// The writing mode the book is bound for: at the right for 縦, at the
+    /// left for 横.
+    pub(crate) fn binding(&self) -> WritingMode {
+        self.binding
+    }
+
+    /// Takes the binding a workspace is about to draw. Nothing drawn in this
+    /// frame can be told to draw again, so its boards are told after it.
+    pub(crate) fn bind(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.binding, mode) != mode {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+        }
     }
 
     fn read_layouts(project: &Project) -> Option<SavedLayouts> {
@@ -1544,6 +1562,12 @@ impl ProjectModel {
 
     pub fn open_doc(&self, id: &ItemId) -> Option<&Entity<DocModel>> {
         self.docs.get(id)
+    }
+
+    /// Whether a pane shows the document. One closed a moment ago is still
+    /// loaded, but not shown.
+    pub(crate) fn is_shown(&self, id: &ItemId) -> bool {
+        self.docs.contains_key(id) && !self.hidden.contains(id)
     }
 
     pub fn open_items(&self) -> impl Iterator<Item = &ItemId> {

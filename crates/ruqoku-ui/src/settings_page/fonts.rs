@@ -76,7 +76,7 @@ pub(super) fn sample_frame(c: &Chrome, id: &'static str, view: &Entity<EditorVie
         .w_full()
         .h(px(height))
         .flex_none()
-        .rounded(px(8.0))
+        .rounded(px(widgets::CONTROL_RADIUS))
         .border_1()
         .border_color(c.card_edge)
         .overflow_hidden()
@@ -91,11 +91,11 @@ impl SettingsPage {
         Entry {
             terms: terms_of(&["settings.preview", "settings.theme", "focus.backdrop"]),
             element: div()
-                .px_4()
-                .pt_1()
-                .pb_4()
+                .px(px(GUTTER))
+                .py(px(14.0))
                 .child(sample_frame(c, "settings-preview", &self.preview, height))
-                .into_any_element(),
+                .into_any_element()
+                .into(),
         }
     }
 
@@ -217,14 +217,14 @@ impl SettingsPage {
                 let check = div()
                     .size(px(16.0))
                     .flex_none()
-                    .when(*selected, |d| d.child(Icon::new(IconName::Check).text_color(c.accent_text)));
+                    .when(*selected, |d| d.child(Icon::new(IconName::Check)));
                 let label = div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .ui_title()
                     .when_some(face.clone(), |d, face| d.font_family(face))
-                    .text_color(if unusable.is_some() { c.muted } else { c.fg })
+                    .when(unusable.is_some(), |d| d.text_color(c.muted))
                     .child(name.clone());
                 let badge = imported.then(|| {
                     div()
@@ -247,11 +247,11 @@ impl SettingsPage {
                     .w_full()
                     .h(px(ROW))
                     .px_3()
-                    .rounded(px(6.0))
+                    .rounded(px(widgets::CONTROL_RADIUS))
                     .flex()
                     .items_center()
                     .gap_3()
-                    .when(*selected, |d| d.bg(c.selected))
+                    .when(*selected, |d| d.bg(c.selected).text_color(c.selected_ink))
                     .child(check)
                     .child(label)
                     .children(badge)
@@ -308,10 +308,12 @@ impl SettingsPage {
             ),
         }];
 
-        let items = std::rc::Rc::new(self.font_items(&target, &current, &query, cx));
+        // The band only needs to know that there is a list.
+        let items = if self.drawing { self.font_items(&target, &current, &query, cx) } else { Vec::new() };
+        let items = std::rc::Rc::new(items);
         // The chosen font comes into sight when it is first shown, and
         // whenever it changes.
-        if self.fonts_revealed.get(pre) != Some(&current) {
+        if self.drawing && self.fonts_revealed.get(pre) != Some(&current) {
             let at = items.iter().position(|i| matches!(i, Item::Font { selected: true, .. }));
             if let Some(at) = at {
                 scroll.scroll_to_item(at, ScrollStrategy::Nearest);
@@ -339,7 +341,7 @@ impl SettingsPage {
         out.push(Entry {
             terms: list_terms,
             element: div()
-                .px_4()
+                .px(px(GUTTER))
                 .py_3()
                 .flex()
                 .flex_col()
@@ -355,7 +357,8 @@ impl SettingsPage {
                         .child(list)
                         .vertical_scrollbar(&scroll),
                 )
-                .into_any_element(),
+                .into_any_element()
+                .into(),
         });
 
         let show_all = lang.t("fonts.show_all_system");
@@ -365,13 +368,18 @@ impl SettingsPage {
         });
         out.push(Entry {
             terms: terms_of(&["fonts.show_all_system", "fonts.section.system"]),
-            element: Self::row(&show_all_id, show_all, switch),
+            element: Self::named_row(&show_all_id, show_all, switch),
         });
         out.extend(self.weight_entry(pre, &target, &current, cx));
         if let Some((name, issues)) = &self.font_validation {
             out.push(Entry {
                 terms: terms_of(&["settings.font"]),
-                element: div().px_4().py_3().child(Self::render_validation_banner(c, name, issues)).into_any_element(),
+                element: div()
+                    .px(px(GUTTER))
+                    .py_3()
+                    .child(Self::render_validation_banner(c, name, issues))
+                    .into_any_element()
+                    .into(),
             });
         }
         out
@@ -407,6 +415,6 @@ impl SettingsPage {
         });
         let mut terms = terms_of(&["fonts.weight"]);
         terms.push(found.family.clone());
-        Some(Entry { terms, element: Self::row(&id, cx.t("fonts.weight"), control) })
+        Some(Entry { terms, element: Self::named_row(&id, cx.t("fonts.weight"), control) })
     }
 }

@@ -2,11 +2,12 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Stateful, Styled, Window, div, px,
 };
 
 use ruqoku_core::compare::{self, Comparison};
@@ -16,17 +17,16 @@ use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, WritingMode, display_title};
 use ruqoku_core::recovery;
 use ruqoku_core::workspace::ComparePresentation;
-use ruqoku_editor::Translate;
 use ruqoku_editor::actions::InsertTab;
 use ruqoku_editor::keymap::context::CHOOSER;
+use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{ConflictCompare, Workspace};
 use crate::actions::ChooserCancel;
 use crate::diff_view::{DiffView, Labels};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
-use crate::widgets;
-use crate::widgets::Named;
+use crate::widgets::{self, IconButton, Named};
 
 struct Heights {
     in_horizontal_writing: f32,
@@ -36,6 +36,8 @@ struct Heights {
 const RECOVERY_HEIGHTS: Heights = Heights { in_horizontal_writing: 280.0, in_vertical_writing: 460.0 };
 
 const CONFLICT_HEIGHTS: Heights = Heights { in_horizontal_writing: 400.0, in_vertical_writing: 520.0 };
+
+const LEAST_HEIGHT: f32 = 200.0;
 
 impl Workspace {
     pub(super) fn check_outside(&mut self, cx: &mut Context<Self>) {
@@ -161,7 +163,11 @@ impl Workspace {
         }
         let focus = self.recovery_focus.clone();
         let lang = cx.lang();
-        let mut list = div().flex().flex_col().gap_4();
+        let title = lang.t("recovery.title");
+        let explain = div().flex_none().text_color(c.muted).child(lang.t("recovery.explain"));
+        let mut body = dialog_texts("recovery-texts").child(explain);
+        let mut foot = None;
+        let only = self.recovery.len() == 1;
         for (i, (r, diff)) in self.recovery.iter().enumerate() {
             let p = self.project.read(cx).project();
             let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
@@ -177,60 +183,51 @@ impl Workspace {
                 }
             };
             let status = widgets::readout(("recovery-status", i), diff.read(cx).status(lang), false);
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(heading))
-                            .child(status.flex_none().ui_small().text_color(c.muted)),
-                    )
-                    .child(framed(diff, RECOVERY_HEIGHTS, c, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                widgets::button(("recovery-use", i))
-                                    .primary()
-                                    .named(lang.t("recovery.use"))
-                                    .on_click(cx.listener(move |ws, _, window, cx| {
-                                        ws.settle_recovery(i, true, window, cx)
-                                    })),
-                            )
-                            .child(
-                                widgets::button(("recovery-discard", i))
-                                    .ghost()
-                                    .named(lang.t("recovery.discard"))
-                                    .on_click(cx.listener(move |ws, _, window, cx| {
-                                        ws.settle_recovery(i, false, window, cx)
-                                    })),
-                            ),
-                    ),
+            let answers = answers(
+                widgets::button(("recovery-use", i))
+                    .primary()
+                    .named(lang.t("recovery.use"))
+                    .on_click(cx.listener(move |ws, _, window, cx| ws.settle_recovery(i, true, window, cx))),
+                widgets::button(("recovery-discard", i))
+                    .named(lang.t("recovery.discard"))
+                    .on_click(cx.listener(move |ws, _, window, cx| ws.settle_recovery(i, false, window, cx))),
             );
+            let heading = div().flex_1().min_w_0().truncate().ui_title().face(Typeface::Serif, cx).child(heading);
+            let mut section = div()
+                .min_h(px(LEAST_HEIGHT + 36.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(heading)
+                        .child(status.flex_none().text_color(c.muted)),
+                )
+                .child(framed(diff, RECOVERY_HEIGHTS, c, cx));
+            // One text is answered at the dialog's foot, where answers stand;
+            // of several, each has its own under it.
+            if only {
+                foot = Some(widgets::footer_bar(c).justify_end().child(answers));
+            } else {
+                section = section.flex_none().child(answers);
+            }
+            body = body.child(section);
         }
-        let body = div().ui_heading().child(lang.t("recovery.title"));
-        let explain = div().ui_body().text_color(c.muted).child(lang.t("recovery.explain"));
-        let focus_panel = focus.clone();
-        let focus_backdrop = focus.clone();
-        let panel = dialog_panel("recovery", c, body, explain, list.into_any_element())
-            .key_context(CHOOSER)
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&focus_panel, window, cx))
+        // Nothing but an answer closes it, so its header has no button for that.
+        let panel = dialog_panel("recovery", title.clone(), &focus, c)
             .on_action(|_: &ChooserCancel, _, _| {})
-            .on_action(|_: &Escape, _, _| {});
+            .on_action(|_: &Escape, _, _| {})
+            .child(widgets::header(c, title, div(), cx))
+            .child(body)
+            .children(foot);
         Some(
-            widgets::modal(
+            widgets::centred_modal(
                 "recovery-backdrop",
-                widgets::MODAL_TOP,
-                true,
-                true,
-                move |_, window, cx| keep_keyboard_in(&focus_backdrop, window, cx),
+                move |_, window, cx| keep_keyboard_in(&focus, window, cx),
                 panel,
             )
             .into_any_element(),
@@ -294,59 +291,45 @@ impl Workspace {
         let cmp = self.compare.as_ref()?;
         let lang = cx.lang();
         let (mine, theirs) = (cmp.path.clone(), cmp.path.clone());
-        let title = cmp.title.clone();
+        let title = lang.t_args("conflict.title", &[("title", &cmp.title)]);
         let status = widgets::readout("conflict-status", cmp.view.read(cx).status(lang), false);
-        let diff_view = framed(&cmp.view, CONFLICT_HEIGHTS, c, cx);
-        let focus = self.compare_focus.clone();
-        let buttons = div()
-            .flex()
-            .gap_2()
-            .child(
-                widgets::button("compare-mine")
-                    .primary()
-                    .named(lang.t("save.keep_mine"))
-                    .on_click(cx.listener(move |ws, _, window, cx| {
-                        ws.resolve_conflict(mine.clone(), true, cx);
-                        ws.restore_focus(window, cx);
-                    })),
-            )
-            .child(
-                widgets::button("compare-theirs")
-                    .named(lang.t("save.use_theirs"))
-                    .on_click(cx.listener(move |ws, _, window, cx| {
-                        ws.resolve_conflict(theirs.clone(), false, cx);
-                        ws.restore_focus(window, cx);
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                widgets::button("compare-close")
-                    .ghost()
-                    .named(lang.t("conflict.close"))
-                    .on_click(cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx))),
-            );
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(status.ui_small().text_color(c.muted))
-            .child(diff_view)
-            .child(buttons);
-        let head = div().ui_heading().child(lang.t_args("conflict.title", &[("title", &title)]));
-        let explain = div().ui_body().text_color(c.muted).child(lang.t("conflict.explain"));
-        let focus_panel = focus.clone();
-        let panel = dialog_panel("compare", c, head, explain, content.into_any_element())
-            .key_context(CHOOSER)
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&focus_panel, window, cx))
+        let explain = div().flex_none().text_color(c.muted).child(lang.t("conflict.explain"));
+        let texts = dialog_texts("compare-texts").child(explain).child(framed(&cmp.view, CONFLICT_HEIGHTS, c, cx));
+        let answers = answers(
+            widgets::button("compare-mine")
+                .debug_selector(|| "compare-mine".into())
+                .primary()
+                .named(lang.t("save.keep_mine"))
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.resolve_conflict(mine.clone(), true, cx);
+                    ws.restore_focus(window, cx);
+                })),
+            widgets::button("compare-theirs")
+                .debug_selector(|| "compare-theirs".into())
+                .named(lang.t("save.use_theirs"))
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.resolve_conflict(theirs.clone(), false, cx);
+                    ws.restore_focus(window, cx);
+                })),
+        );
+        // Tab goes from the texts to the answers, and only then here.
+        let close = widgets::bar_icon("compare-close")
+            .tab_index(1)
+            .on_click(cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx)))
+            .icon_tip(IconName::Close, lang.t("conflict.close"));
+        let panel = dialog_panel("compare", title.clone(), &self.compare_focus, c)
             .on_action(cx.listener(|ws, _: &ChooserCancel, window, cx| ws.close_conflict(window, cx)))
-            .on_action(cx.listener(|ws, _: &Escape, window, cx| ws.close_conflict(window, cx)));
+            .on_action(cx.listener(|ws, _: &Escape, window, cx| ws.close_conflict(window, cx)))
+            .child(widgets::header(c, title, close, cx))
+            .child(texts)
+            .child(
+                widgets::footer_bar(c)
+                    .child(status.flex_1().min_w_0().text_color(c.muted))
+                    .child(answers.flex_none()),
+            );
         Some(
-            widgets::modal(
+            widgets::centred_modal(
                 "compare-backdrop",
-                widgets::MODAL_TOP,
-                true,
-                true,
                 cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx)),
                 panel,
             )
@@ -367,15 +350,36 @@ fn plain_lines(text: &str) -> Document {
     Document::from_plain(text.strip_suffix('\n').unwrap_or(&text))
 }
 
-fn framed(diff: &Entity<DiffView>, heights: Heights, c: &Chrome, cx: &App) -> gpui_kit::Div {
+/// The two texts in a box as tall as they read well in, or less where the
+/// window is short.
+fn framed(diff: &Entity<DiffView>, heights: Heights, c: &Chrome, cx: &App) -> Div {
     let height = match diff.read(cx).keyboard_editor().read(cx).mode() {
         WritingMode::Horizontal => heights.in_horizontal_writing,
         WritingMode::Vertical => heights.in_vertical_writing,
     };
-    div().flex_none().h(px(height)).rounded_md().border_1().border_color(c.border).overflow_hidden().child(diff.clone())
+    div()
+        .h(px(height))
+        .min_h(px(LEAST_HEIGHT))
+        .rounded(px(widgets::CONTROL_RADIUS - 1.0))
+        .border_1()
+        .border_color(c.border)
+        .overflow_hidden()
+        .child(diff.clone())
 }
 
-fn keep_keyboard_in(panel: &gpui_kit::FocusHandle, window: &mut Window, cx: &mut App) {
+/// The two answers of a dialog at the end of their line, `first` at the very
+/// end. Tab comes to `first` first.
+fn answers(first: Button, other: Button) -> Div {
+    div().flex().flex_row_reverse().gap_2().child(first).child(other)
+}
+
+/// What stands between a dialog's header and its foot. The texts in it give
+/// way before it scrolls.
+fn dialog_texts(id: &'static str) -> Stateful<Div> {
+    widgets::dialog_body(id).gap(px(14.0)).line_height(px(24.0))
+}
+
+fn keep_keyboard_in(panel: &FocusHandle, window: &mut Window, cx: &mut App) {
     if !panel.contains_focused(window, cx) {
         panel.focus(window, cx);
     }
@@ -386,32 +390,11 @@ fn tab_leaves_the_text(_: &InsertTab, window: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
-fn dialog_panel(
-    id: &'static str,
-    c: &Chrome,
-    head: gpui_kit::Div,
-    explain: gpui_kit::Div,
-    content: AnyElement,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .debug_selector(|| id.to_string())
-        .occlude()
-        .w(px(880.0))
-        .max_w(gpui_kit::relative(0.94))
-        .max_h(gpui_kit::relative(0.9))
-        .overflow_y_scroll()
-        .p_4()
-        .rounded_lg()
-        .bg(c.bg)
-        .border_1()
-        .border_color(c.border)
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .gap_3()
+fn dialog_panel(id: &'static str, title: String, focus: &FocusHandle, c: &Chrome) -> Stateful<Div> {
+    let keep = focus.clone();
+    widgets::dialog(id, title, widgets::DIALOG_WIDE, c)
+        .key_context(CHOOSER)
+        .track_focus(focus)
         .capture_action(tab_leaves_the_text)
-        .child(head)
-        .child(explain)
-        .child(content)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&keep, window, cx))
 }

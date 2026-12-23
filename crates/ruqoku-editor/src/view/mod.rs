@@ -5,18 +5,25 @@ mod element;
 mod find;
 mod frame;
 mod geom;
+mod heads;
 mod input;
 mod links;
 mod mouse;
 mod names;
 mod nav;
+mod page;
+mod place;
 mod pos;
 mod rows;
+mod ruling;
+mod trace;
 
 pub use element::{InvisibleKind, InvisibleMark};
 pub use find::{FindMatch, FindQuery};
+pub use heads::HeadNote;
 pub use links::{LinkAt, Meant};
-pub use names::{NameAt, NameMark};
+pub use names::{NameAt, NameLine, NameMark};
+pub use page::{Head, HeadMode};
 pub use pos::{DocPos, ViewSelection};
 
 use std::collections::{HashMap, HashSet};
@@ -61,8 +68,9 @@ pub enum EditorEvent {
     SelectionChanged,
     ModeChanged(WritingMode),
     ZoomChanged(f32),
-    /// The writer moved the view: with the wheel, the page keys, or by
-    /// taking the caret out of it. The view never announces a move made by
+    /// The writer moved the view: with the wheel, the page keys, by taking
+    /// the caret out of it, or by asking for a place
+    /// ([`EditorView::reveal`]). The view never announces a move made by
     /// [`EditorView::scroll_to`], [`EditorView::jump_to`] or
     /// [`EditorView::set_selection`].
     Scrolled,
@@ -180,9 +188,14 @@ pub struct EditorView {
     traced: Option<Arc<HashSet<ruqoku_core::project::ItemId>>>,
     /// Each document's synopsis, for the head of its text.
     synopses: Vec<Option<SharedString>>,
+    heads: heads::Heads,
+    /// Where each document first names each page.
+    first_uses: Vec<names::FirstUses>,
     painted_names: Vec<NameMark>,
     painted_links: Vec<links::LinkMark>,
     pointed: links::Pointed,
+    trace: trace::Trace,
+    reading: place::Reading,
     look: Option<Look>,
     paper: Option<Entity<EditorPaper>>,
     a11y: a11y::Cache,
@@ -216,10 +229,8 @@ impl EditorView {
         assert!(!docs.is_empty(), "a view shows at least one document");
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
-        subs.push(cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-            this.autoscroll = Some(By::Host);
-            cx.notify();
-        }));
+        subs.push(cx.observe_global::<EditorConfig>(|_: &mut Self, cx| cx.notify()));
+        subs.push(cx.observe_keystrokes(|this: &mut Self, ev, _, cx| this.on_any_key(ev, cx)));
         subs.push(cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
             this.is_focused = false;
             this.on_blur(cx);
@@ -262,11 +273,15 @@ impl EditorView {
             find: None,
             changes: changes::Changes::default(),
             names: Arc::new(NameIndex::default()),
+            first_uses: Vec::new(),
             painted_names: Vec::new(),
             painted_links: Vec::new(),
             traced: None,
             synopses: Vec::new(),
+            heads: heads::Heads::default(),
             pointed: links::Pointed::Nothing,
+            trace: trace::Trace::default(),
+            reading: place::Reading::default(),
             look: None,
             paper: None,
             a11y: a11y::Cache::default(),
@@ -279,21 +294,21 @@ impl EditorView {
     }
 
     /// Replaces the documents shown — reordered, added or removed members of
-    /// the subject — keeping the caret on the same text where its document
-    /// is still shown.
+    /// the subject — keeping the caret on the same text, and the same text in
+    /// view, where its document is still shown.
     pub fn set_sources(&mut self, docs: Vec<Entity<DocModel>>, cx: &mut Context<Self>) {
         assert!(!docs.is_empty(), "a view shows at least one document");
         self.composing = None;
-        let remap = |p: DocPos, old: &[Source]| -> DocPos {
-            let id = old[p.src].model.entity_id();
-            match docs.iter().position(|d| d.entity_id() == id) {
-                Some(src) => DocPos::new(src, p.pos),
-                None => DocPos::default(),
-            }
+        let old: Vec<_> = self.sources.iter().map(|s| s.model.entity_id()).collect();
+        let still_at = |p: DocPos| {
+            let src = docs.iter().position(|d| d.entity_id() == old[p.src])?;
+            Some(DocPos::new(src, p.pos))
         };
-        let sel = ViewSelection::new(remap(self.sel.anchor, &self.sources), remap(self.sel.head, &self.sources));
+        let remap = |p: DocPos| still_at(p).unwrap_or_default();
+        let sel = ViewSelection::new(remap(self.sel.anchor), remap(self.sel.head));
         let within = self.find.as_ref().and_then(|f| f.query.within.clone());
-        let within = within.map(|w| remap(w.start, &self.sources)..remap(w.end, &self.sources));
+        let within = within.map(|w| remap(w.start)..remap(w.end));
+        self.reading.remap(still_at);
         self.attach(docs, cx);
         self.painted_names.clear();
         self.painted_links.clear();
@@ -304,7 +319,9 @@ impl EditorView {
             f.query.within = within;
             f.invalidate();
         }
-        self.autoscroll = Some(By::Host);
+        if self.reading.held().is_none() {
+            self.autoscroll = Some(By::Host);
+        }
         cx.notify();
     }
 
@@ -349,6 +366,8 @@ impl EditorView {
         self.comp_layout = None;
         self.comp_rows.clear();
         self.lens16 = None;
+        self.first_uses.clear();
+        self.heads.put_away();
     }
 
     fn start_blink(&mut self, cx: &mut Context<Self>) {
@@ -359,7 +378,9 @@ impl EditorView {
                     if !v.is_focused {
                         return;
                     }
-                    let blink = cx.global::<EditorConfig>().settings().caret_blink;
+                    // Every change on electronic paper leaves a ghost.
+                    let cfg = cx.global::<EditorConfig>();
+                    let blink = cfg.settings().caret_blink && !cfg.colors().eink && !cx.reduce_motion();
                     if v.last_input.elapsed() < BLINK || !blink {
                         if !v.blink_on {
                             v.blink_on = true;
@@ -439,6 +460,7 @@ impl EditorView {
             .chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head]))
             .chain(self.selecting.as_mut().into_iter().flat_map(|(_, r)| [&mut r.start, &mut r.end]))
             .chain(within.into_iter().flat_map(|r| [&mut r.start, &mut r.end]))
+            .chain(self.reading.positions())
             .filter(move |p| p.src == src)
             .map(|p| &mut p.pos)
     }
@@ -462,7 +484,7 @@ impl EditorView {
         for ch in delta.changes() {
             let anchor = self.anchor_row();
             if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
-                self.after_splice(s, anchor, caret_row);
+                self.after_splice(src, s, anchor, caret_row);
             }
             if let Some((ls, _, idx)) = &mut self.lens16
                 && *ls == src
@@ -496,7 +518,7 @@ impl EditorView {
             let anchor = self.anchor_row();
             let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
             if let Some(s) = self.rows.sync(src, doc) {
-                self.after_splice(s, anchor, caret_row);
+                self.after_splice(src, s, anchor, caret_row);
             }
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
                 self.composing = None;
@@ -506,9 +528,12 @@ impl EditorView {
 
     /// Keeps the text at the view's leading edge in place when rows above it
     /// change, and has the idle pass measure new rows unless only the caret's changed.
-    fn after_splice(&mut self, s: Splice, anchor: Option<usize>, caret_row: usize) {
+    fn after_splice(&mut self, src: usize, s: Splice, anchor: Option<usize>, caret_row: usize) {
         if anchor.is_some_and(|a| s.at + s.removed <= a) {
-            self.scroll += s.new_extent - s.old_extent;
+            self.move_on(s.new_extent - s.old_extent);
+        }
+        if let Some(uses) = self.first_uses.get_mut(src) {
+            uses.forget_from(s.at - self.rows.para_row(src, 0));
         }
         if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
             self.idle_row = self.idle_row.min(s.at);
@@ -524,8 +549,14 @@ impl EditorView {
         let before = self.rows.start(row + count);
         f(&mut self.rows);
         if above {
-            self.scroll += self.rows.start(row + count) - before;
+            self.move_on(self.rows.start(row + count) - before);
         }
+    }
+
+    /// Follows the text in view when what is before it grows by `by`.
+    fn move_on(&mut self, by: f32) {
+        self.scroll += by;
+        self.reading.moved_on(by);
     }
 
     fn set_row_extent(&mut self, row: usize, v: f32) {
@@ -622,6 +653,9 @@ impl EditorView {
     pub fn set_scroll(&mut self, s: f32) {
         self.scroll = if s.is_finite() { s } else { 0.0 };
         self.autoscroll = None;
+        self.reading.stop();
+        self.reading.let_go();
+        self.reading.opening = false;
     }
 
     /// The place at the view's leading edge: its top in horizontal writing,
@@ -634,7 +668,8 @@ impl EditorView {
     }
 
     /// Scrolls `pos` to the view's leading edge, as far as the text lets it.
-    /// A paragraph past the end of its document is that document's end.
+    /// A paragraph past the end of its document is that document's end. Once
+    /// no more of these come, the view goes on to a whole line.
     pub fn scroll_to(&mut self, pos: ScrollPos, cx: &mut Context<Self>) {
         self.sync(cx);
         let src = pos.src.min(self.sources.len() - 1);
@@ -642,27 +677,15 @@ impl EditorView {
         let (para, into) = if pos.para > last { (last, 1.0) } else { (pos.para, pos.into.clamp(0.0, 1.0)) };
         self.layout_of(src, para, cx);
         let (start, extent) = self.para_span(src, para);
-        self.scroll = start + into * extent;
-        self.autoscroll = None;
+        self.set_scroll(start + into * extent);
+        self.rest_soon(false, cx);
         cx.notify();
     }
 
-    /// The first and the last place in view, as last painted.
-    pub fn visible_text(&self) -> Option<(DocPos, DocPos)> {
-        let g = self.geom.as_ref()?;
-        let (src, para) = self.para_at_block(self.scroll);
-        let first = DocPos::new(src, Pos::new(para, 0));
-        let (src, para) = self.para_at_block(self.scroll + g.viewport);
-        Some((first, DocPos::new(src, Pos::new(para, 0))))
-    }
-
-    /// Brings a place into view without moving the caret.
-    pub fn reveal(&mut self, at: DocPos, cx: &mut Context<Self>) {
-        self.scroll_to(ScrollPos { src: at.src, para: at.pos.para, into: 0.0 }, cx);
-    }
-
-    pub fn page_box(&self) -> Option<PageBox> {
-        None
+    /// The margin the notes about the text are written in, as last painted.
+    /// `None` before that, and in a look, which has none.
+    pub fn head(&self) -> Option<Head> {
+        Some(self.geom.as_ref()?.page.as_ref()?.head)
     }
 
     /// Marks every use of the names of `pages`, or of none.
@@ -687,13 +710,24 @@ impl EditorView {
         (start, self.rows.start(row) + self.rows.extent(row) - start)
     }
 
-    /// Puts the caret back where the writer left it, scrolled to `scroll`,
-    /// or with typewriter scrolling on, with its line in the middle.
+    /// Puts the caret back where the writer left it, scrolled to `scroll` if
+    /// that shows it. Otherwise, and with typewriter scrolling on, its line
+    /// is in the middle. A caret left at the very start was never put there,
+    /// so it is not the place to go back to.
     pub fn restore_caret(&mut self, sel: ViewSelection, scroll: f32, cx: &mut Context<Self>) {
         self.set_selection(sel, cx);
+        let placed = sel != ViewSelection::default();
+        self.reading.placed = placed;
         if !self.typewriter(cx) {
             self.set_scroll(scroll);
+            self.reading.opening = placed;
         }
+    }
+
+    /// Leaves the view just opened at the scroll it was given, though the
+    /// caret isn't in it: the reader was here a moment ago.
+    pub fn stay_where_left(&mut self) {
+        self.reading.opening = false;
     }
 
     /// The zoom a new view starts at, before anyone listens for changes.
@@ -771,14 +805,12 @@ impl EditorView {
         if self.mode != mode {
             self.mode = mode;
             self.goal = None;
-            self.autoscroll = Some(By::Host);
         }
         cx.notify();
     }
 
     pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
         self.zoom = Self::clamp_zoom(z);
-        self.autoscroll = Some(By::Host);
         cx.emit(EditorEvent::ZoomChanged(self.zoom));
         cx.notify();
     }
@@ -796,6 +828,7 @@ impl EditorView {
     }
 
     fn on_blur(&mut self, cx: &mut Context<Self>) {
+        self.stop_tracing(cx);
         self.commit_composition(cx);
         let h = self.sel.head;
         self.caret_leave(h.src, h.pos.para, cx);
@@ -810,6 +843,8 @@ impl EditorView {
         self.last_input = Instant::now();
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
+        self.reading.stop();
+        self.reading.placed = true;
         self.pointed.forget();
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
@@ -974,15 +1009,19 @@ impl Render for EditorView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_move(cx.listener(Self::point_at_passage))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_hover(cx.listener(|v, hovered: &bool, _, cx| {
                 if !*hovered {
                     v.point_at(None, cx);
+                    v.trace_to(None, cx);
+                    v.leave_passages(cx);
                 }
             }))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .child(EditorElement { view: cx.entity() });
         if let Some(p) = &self.ruby {
             root = root.child(p.clone());
@@ -990,6 +1029,6 @@ impl Render for EditorView {
         if let Some(p) = &self.comment {
             root = root.child(p.clone());
         }
-        root
+        div().size_full().relative().child(root).child(self.margin_layer(cx)).child(self.way_back(cx))
     }
 }

@@ -19,6 +19,7 @@ mod references;
 mod rescan;
 pub mod sample;
 mod snapshots;
+mod stamp;
 mod storage;
 mod templates;
 mod webpages;
@@ -56,6 +57,7 @@ pub use references::{NewPdf, NewReference, PageTextCache, PdfSource};
 pub(crate) use references::PageSource;
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
 pub use snapshots::{Reason, SnapshotId, SnapshotInfo, SnapshotKind, Snapshots};
+pub use stamp::{stamp_letters, stamp_of, stamps, typed_stamp};
 pub use webpages::WebPageSource;
 pub use crate::targets::{DocumentTarget, ProjectTargets};
 
@@ -605,6 +607,11 @@ impl Project {
         path.join(MANIFEST).is_file().then(|| path.to_owned())
     }
 
+    /// The folder a new project of this title gets in `parent`.
+    pub fn folder_in(parent: &Path, title: &str) -> PathBuf {
+        parent.join(naming::stem(title, "Project"))
+    }
+
     fn checked_root(path: &Path, lang: Lang) -> Result<PathBuf, OpenError> {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         let file = root.join(MANIFEST);
@@ -1089,7 +1096,8 @@ impl Project {
     }
 
     /// The top-level folders in display order. Until first reordered, keep
-    /// the original Manuscript, extra folders, Research, Trash order.
+    /// the original Manuscript, extra folders, Research order. The Trash is
+    /// always last, whatever an older app wrote.
     pub fn roots(&self) -> Vec<ItemId> {
         let m = &self.manifest;
         let mut custom: Vec<&Item> = self
@@ -1101,8 +1109,8 @@ impl Project {
         let mut v = vec![m.manuscript.clone()];
         v.extend(custom.into_iter().map(|i| i.id.clone()));
         v.push(m.research.clone());
-        v.push(m.trash.clone());
         v.sort_by_key(|id| self.items[id].root_position.unwrap_or(usize::MAX));
+        v.push(m.trash.clone());
         v
     }
 

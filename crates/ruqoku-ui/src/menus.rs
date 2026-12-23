@@ -162,6 +162,7 @@ const DOCUMENT_ITEMS: &[Entry] = &[
     cmd("cmd.open_snapshots", || Box::new(OpenSnapshots)),
     cmd("cmd.open_related", || Box::new(OpenRelated)),
     cmd("cmd.show_foreshadowing", || Box::new(ShowForeshadowing)),
+    cmd("cmd.follow_foreshadowing", || Box::new(FollowForeshadowing)),
     cmd("cmd.next_change", || Box::new(NextChange)),
     cmd("cmd.previous_change", || Box::new(PreviousChange)),
     cmd("cmd.restore_change", || Box::new(RestoreChange)),
@@ -232,6 +233,26 @@ const TOP_MENUS: &[TopMenu] = &[
     TopMenu { label_key: "menu.window", items: WINDOW_ITEMS },
     TopMenu { label_key: "menu.help", items: HELP_ITEMS },
 ];
+
+/// The commands in each menu and in the menus under it, by the key of the
+/// menu's name. The shortcuts are listed the way the menus are.
+pub(crate) fn commands() -> Vec<(&'static str, Vec<&'static str>)> {
+    fn collect(items: &[Entry], out: &mut Vec<&'static str>) {
+        for item in items {
+            match item {
+                Entry::Command { action, .. } => out.push(action().name()),
+                Entry::Submenu { items, .. } => collect(items, out),
+                Entry::Recent | Entry::Separator => {}
+            }
+        }
+    }
+    let of = |menu: &TopMenu| {
+        let mut ids = Vec::new();
+        collect(menu.items, &mut ids);
+        (menu.label_key, ids)
+    };
+    TOP_MENUS.iter().map(of).collect()
+}
 
 /// Builds the native application menus for the current language,
 /// shortcuts, settings and recent-project list.
@@ -342,6 +363,7 @@ fn recent_native_items(cx: &App) -> Vec<MenuItem> {
 pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
     #[cfg(target_os = "macos")]
     {
+        use gpui_kit::{Role, div, prelude::*};
         div()
             .id("tb-seal")
             .role(Role::Image)

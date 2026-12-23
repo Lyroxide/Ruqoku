@@ -1,8 +1,12 @@
+//! Settings ▸ Keyboard: every command with its shortcuts, listed the way the
+//! menus are, and changing them by pressing the new keys.
+
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Role, SharedString, Styled,
+    AnyElement, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
 
@@ -13,8 +17,9 @@ use ruqoku_core::save_queue::Folder;
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 
+use crate::page::{Body, Stroke, StrokeGroup};
 use crate::scale::{self, TypeScale};
-use crate::settings_page::{AppFiles, SettingsPage};
+use crate::settings_page::{AppFiles, GUTTER, SettingsPage};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 use crate::widgets::Named;
@@ -52,7 +57,38 @@ impl Conflict {
     }
 }
 
+/// A menu's commands. A command in two menus counts for the first.
+struct Menu {
+    title: &'static str,
+    commands: Vec<&'static Command>,
+}
+
+/// Every command, by the menu it is in, and at the end those in none.
+fn menus() -> Vec<Menu> {
+    let mut left: Vec<&'static Command> = COMMANDS.iter().collect();
+    let mut take = |ids: &[&str]| {
+        let mut taken = Vec::new();
+        for id in ids {
+            if let Some(at) = left.iter().position(|c| c.id == *id) {
+                taken.push(left.remove(at));
+            }
+        }
+        taken
+    };
+    let mut menus: Vec<Menu> =
+        crate::menus::commands().into_iter().map(|(title, ids)| Menu { title, commands: take(&ids) }).collect();
+    menus.push(Menu { title: "shortcuts.no_menu", commands: left });
+    menus.retain(|m| !m.commands.is_empty());
+    menus
+}
+
 pub struct ShortcutEditor {
+    menus: Vec<Menu>,
+    /// The page these stand on, which finds each menu by its place.
+    body: Body,
+    /// The search of the whole page, under which only what it finds is shown.
+    /// An empty one finds everything.
+    page_search: Option<String>,
     query: Entity<InputState>,
     by_keys: Option<Keys>,
     recording: Option<Recording>,
@@ -71,7 +107,7 @@ fn locked(cx: &App) -> Option<&Problem> {
 }
 
 impl ShortcutEditor {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(body: Body, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
         let subs = vec![
@@ -83,7 +119,18 @@ impl ShortcutEditor {
             }),
             cx.on_blur(&focus, window, |this, _, cx| this.stop_recording(cx)),
         ];
-        ShortcutEditor { query, by_keys: None, recording: None, conflict: None, focus, intercept: None, _subs: subs }
+        ShortcutEditor {
+            menus: menus(),
+            body,
+            page_search: None,
+            query,
+            by_keys: None,
+            recording: None,
+            conflict: None,
+            focus,
+            intercept: None,
+            _subs: subs,
+        }
     }
 
     pub fn query(&self) -> &Entity<InputState> {
@@ -98,19 +145,46 @@ impl ShortcutEditor {
         self.conflict.as_ref()
     }
 
+    /// The commands listed, each once for every place it has shortcuts for.
     pub fn rows(&self, cx: &App) -> Vec<Row> {
+        self.menus.iter().flat_map(|m| self.rows_of(m, cx)).collect()
+    }
+
+    /// The rows of `menu` that answer the search.
+    fn rows_of(&self, menu: &Menu, cx: &App) -> Vec<Row> {
         let k = active(cx);
-        let q = self.query.read(cx).value().to_string();
-        COMMANDS
+        let named = |q: &str, key: &str| Lang::ALL.iter().any(|l| fuzzy::contains(q, &l.t(key)));
+        let own = self.query.read(cx).value().to_string();
+        let (q, by_keys) = match &self.page_search {
+            Some(q) if named(q, menu.title) => ("", None),
+            Some(q) => (q.as_str(), None),
+            None => (own.as_str(), self.by_keys.as_ref()),
+        };
+        menu.commands
             .iter()
-            .filter(|c| Lang::ALL.iter().any(|l| fuzzy::contains(&q, &l.t(c.label))))
+            .filter(|c| named(q, c.label))
+            .copied()
             .flat_map(|c| k.scopes_of(c).into_iter().map(move |scope| Row { command: c, scope }))
             .filter(|r| {
-                self.by_keys
-                    .as_ref()
-                    .is_none_or(|keys| k.keys_of(r.command, r.scope).iter().any(|b| b.starts_with(keys)))
+                by_keys.is_none_or(|keys| k.keys_of(r.command, r.scope).iter().any(|b| b.starts_with(keys)))
             })
             .collect()
+    }
+
+    /// Shows only what the search of the whole page finds, while there is one.
+    pub(crate) fn search_within(&mut self, q: Option<&str>) {
+        self.page_search = q.map(str::to_string);
+    }
+
+    /// A stroke for each menu, for the page's band.
+    pub(crate) fn strokes(&self, cx: &App) -> Vec<StrokeGroup> {
+        let k = active(cx);
+        let stroke = |m: &Menu| Stroke {
+            length: m.commands.iter().map(|c| k.scopes_of(c).len()).sum::<usize>() as f32 / 24.0,
+            changed: m.commands.iter().any(|c| Scope::ALL.iter().any(|s| k.overrides().has(*s, c))),
+            found: if self.page_search.is_some() { self.rows_of(m, cx).len() } else { 0 },
+        };
+        self.menus.iter().map(|m| StrokeGroup { name: cx.t(m.title), strokes: vec![stroke(m)] }).collect()
     }
 
     pub fn record(&mut self, what: Recording, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,29 +350,76 @@ impl ShortcutEditor {
         };
         div()
             .id(SharedString::from(format!("sc-row-{i}")))
+            .debug_selector(move || format!("sc-row-{i}"))
             .role(Role::Group)
             .aria_label(lang.t(row.command.label))
             .aria_description(lang.t(row.scope.label()))
-            .min_h(px(48.0))
-            .px_4()
-            .py_1()
+            .min_h(px(SettingsPage::ROW_H))
+            .px(px(GUTTER))
+            .py_2()
             .flex()
             .items_center()
             .gap_3()
             .child(div().flex_1().min_w_0().ui_list().child(lang.t(row.command.label)))
-            .child(div().w(px(132.0)).flex_none().ui_body().text_color(c.muted).child(lang.t(row.scope.label())))
-            .child(div().w(px(200.0)).flex_none().child(keys))
-            .child(add)
+            .child(div().w(px(132.0)).flex_none().ui_small().text_color(c.muted).child(lang.t(row.scope.label())))
             .child(div().w(scale::CONTROL).flex_none().when(changed && !locked, |d| {
                 d.child(
-                    widgets::button(SharedString::from(format!("sc-{i}-reset")))
-                        .ghost()
-                        .large()
+                    widgets::bar_icon(SharedString::from(format!("sc-{i}-reset")))
+                        .text_color(c.muted)
                         .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx)))
-                        .icon_tip(IconName::Undo, lang.t("shortcuts.reset")),
+                        .icon_tip(Lucide::Undo2, lang.t("shortcuts.reset")),
                 )
             }))
+            .child(div().w(px(200.0)).flex_none().child(keys))
+            .child(add)
             .into_any_element()
+    }
+
+    /// A search of its own by name or by the keys, and the way back to every
+    /// default.
+    fn tools(&self, nothing_to_reset: bool, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let by_keys = match &self.by_keys {
+            Some(keys) => div()
+                .flex()
+                .items_center()
+                .child(widgets::key_caps(keys, widgets::key_platform(cx), c))
+                .child(
+                    widgets::button("sc-clear-keys")
+                        .ghost()
+                        .large()
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx)))
+                        .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys")),
+                )
+                .into_any_element(),
+            None if self.recording == Some(Recording::Search) => {
+                widgets::readout("sc-press", lang.t("shortcuts.press"), false)
+                    .ui_body()
+                    .text_color(c.accent_text)
+                    .into_any_element()
+            }
+            None => widgets::button("sc-by-keys")
+                .outline()
+                .large()
+                .named(lang.t("shortcuts.by_keys"))
+                .on_click(cx.listener(|this, _, window, cx| this.record(Recording::Search, window, cx)))
+                .into_any_element(),
+        };
+        let search = Icon::new(IconName::Search).text_color(c.muted);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().child(SettingsPage::field(&self.query).prefix(search)))
+            .child(by_keys)
+            .child(
+                widgets::button("sc-reset-all")
+                    .ghost()
+                    .large()
+                    .named(lang.t("shortcuts.reset_all"))
+                    .disabled(nothing_to_reset)
+                    .on_click(cx.listener(|this, _, window, cx| this.reset_all(window, cx))),
+            )
     }
 
     fn render_conflict(&self, conflict: &Conflict, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -315,7 +436,7 @@ impl ShortcutEditor {
             &[("keys", &keys.join(", ")), ("commands", &names.join(lang.t("shortcuts.list_sep").as_str()))],
         );
         div()
-            .px_4()
+            .px(px(GUTTER))
             .py_2()
             .flex()
             .items_center()
@@ -345,9 +466,10 @@ impl Render for ShortcutEditor {
         let k = active(cx);
         let locked_now = locked(cx).is_some();
         let unchanged = k.overrides().is_empty();
-        let mut col = div().track_focus(&self.focus).flex().flex_col().gap_6();
+        let searching = self.page_search.is_some();
+        let mut col = div().track_focus(&self.focus).flex().flex_col().gap(px(26.0));
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
-        if !problems.is_empty() {
+        if !problems.is_empty() && !searching {
             let mut lines: Vec<AnyElement> = Vec::new();
             for (n, p) in problems.into_iter().enumerate() {
                 let problem = widgets::readout(format!("sc-problem-{n}"), p, false);
@@ -359,64 +481,39 @@ impl Render for ShortcutEditor {
             }
             col = col.child(SettingsPage::group(&c, Some(lang.t("shortcuts.problems")), lines));
         }
-        let by_keys = match &self.by_keys {
-            Some(keys) => div()
-                .flex()
-                .items_center()
-                .child(widgets::key_caps(keys, widgets::key_platform(cx), &c))
-                .child(
-                    widgets::button("sc-clear-keys")
-                        .ghost()
-                        .large()
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_search_keys(cx)))
-                        .icon_tip(IconName::Close, lang.t("shortcuts.clear_keys")),
-                )
-                .into_any_element(),
-            None if self.recording == Some(Recording::Search) => {
-                widgets::readout("sc-press", lang.t("shortcuts.press"), false)
-                    .ui_body()
-                    .text_color(c.accent_text)
-                    .into_any_element()
-            }
-            None => widgets::button("sc-by-keys")
-                .outline()
-                .large()
-                .named(lang.t("shortcuts.by_keys"))
-                .on_click(cx.listener(|this, _, window, cx| this.record(Recording::Search, window, cx)))
-                .into_any_element(),
-        };
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div().flex_1().child(
-                        SettingsPage::field(&self.query).prefix(Icon::new(IconName::Search).text_color(c.muted)),
-                    ),
-                )
-                .child(by_keys)
-                .child(
-                    widgets::button("sc-reset-all")
-                        .ghost()
-                        .large()
-                        .named(lang.t("shortcuts.reset_all"))
-                        .disabled(locked_now || unchanged)
-                        .on_click(cx.listener(|this, _, window, cx| this.reset_all(window, cx))),
-                ),
-        );
-        let rows = self.rows(cx);
-        let mut lines: Vec<AnyElement> = Vec::new();
-        if rows.is_empty() {
-            lines.push(SettingsPage::note(&c, lang.t("shortcuts.nothing")));
+        if !searching {
+            col = col.child(self.tools(locked_now || unchanged, &c, cx));
         }
         let conflict = self.conflict.clone();
-        for (i, row) in rows.into_iter().enumerate() {
-            lines.push(self.render_row(i, row, locked_now, &c, cx));
-            if let Some(cf) = conflict.as_ref().filter(|cf| cf.row == row) {
-                lines.push(self.render_conflict(cf, &c, cx));
+        let mut i = 0;
+        let mut empty = true;
+        for (at, menu) in self.menus.iter().enumerate() {
+            let rows = self.rows_of(menu, cx);
+            if rows.is_empty() {
+                continue;
             }
+            empty = false;
+            let mut lines: Vec<AnyElement> = Vec::new();
+            for row in rows {
+                lines.push(self.render_row(i, row, locked_now, &c, cx));
+                i += 1;
+                if let Some(cf) = conflict.as_ref().filter(|cf| cf.row == row) {
+                    lines.push(self.render_conflict(cf, &c, cx));
+                }
+            }
+            let card = SettingsPage::card(&c, lines);
+            let title = SettingsPage::group_title(cx.t(menu.title));
+            let group = div().flex().flex_col().child(title);
+            col = col.child(if searching {
+                group.child(card)
+            } else {
+                self.body.stop(at, group.child(self.body.row(at, card, &c, cx)))
+            });
         }
-        col.child(SettingsPage::card(&c, lines))
+        if empty {
+            let note = SettingsPage::note(&c, lang.t("shortcuts.nothing"));
+            col = col.child(SettingsPage::card(&c, [note]));
+        }
+        col
     }
 }

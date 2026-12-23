@@ -7,7 +7,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*,
+    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -605,7 +605,7 @@ impl CustomFieldSettings {
             .child(line)
             .when_some(error, |d, msg| {
                 let alert = widgets::readout(key("error"), msg, true);
-                d.child(alert.px_4().pb_3().ui_body().text_color(c.danger))
+                d.child(alert.px(px(crate::settings_page::GUTTER)).pb_3().ui_body().text_color(c.danger))
             })
             .children(options_section)
             .into_any_element()

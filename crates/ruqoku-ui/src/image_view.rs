@@ -1,38 +1,42 @@
 //! The image viewer: an image item's picture, fitted to the pane or
-//! zoomed and panned, turned in quarter turns for viewing only.
+//! zoomed and panned, turned in quarter turns for viewing only. Under it
+//! stands what the writer wrote of it, the item's synopsis, with its title.
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render,
-    RenderImage, Role, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
-    img, point, prelude::*, px,
+    AnyElement, App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
+    PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, black, canvas, div, img, point, prelude::*, px, relative,
 };
 
 use ruqoku_core::i18n;
 use ruqoku_core::images::{self, DISPLAY_PIXELS, ImageError, ImageFormat, Picture};
-use ruqoku_core::project::{ImageSource, ItemId, NewImage};
-use ruqoku_editor::Translate;
+use ruqoku_core::project::{ImageSource, ItemId, NewImage, TextKind, display_title};
 use ruqoku_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
 use ruqoku_editor::keymap::context::EDITOR;
+use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::theme::chrome;
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::theme::{Chrome, chrome};
+use crate::widgets::{self, IconButton, Named};
 
 /// The zoom range, as device pixels per pixel of the picture.
 const ZOOM_RANGE: (f32, f32) = (0.02, 32.0);
 /// What one step of the zoom keys and buttons multiplies the zoom by.
 const ZOOM_STEP: f32 = 1.25;
+/// The space kept around a picture fitted to the pane, in logical pixels.
+const FIT_MARGIN: f32 = 28.0;
+/// The narrowest window whose toolbar has room for the picture's size.
+const ROOMY: f32 = 1180.0;
 
 enum Load {
     Loading,
@@ -111,6 +115,11 @@ pub struct ImageView {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     /// The window's scale factor when last drawn.
     scale_factor: f32,
+    /// Whether the window was wide enough, when last drawn, for the toolbar to
+    /// give the picture's size.
+    roomy: bool,
+    /// The item's synopsis, with nothing around it; empty until read.
+    description: String,
     dragging: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
 }
@@ -126,10 +135,10 @@ impl EventEmitter<()> for ImageView {}
 impl ImageView {
     pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, item: ItemId, cx: &mut Context<Self>) -> Self {
         let subs = vec![
-            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| {
-                if matches!(ev, ProjectEvent::PictureChanged(id) if *id == this.item) {
-                    this.reload(cx);
-                }
+            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| match ev {
+                ProjectEvent::PictureChanged(id) if *id == this.item => this.reload(cx),
+                ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if *id == this.item => this.describe(text, cx),
+                _ => {}
             }),
             // The decoded picture goes with the viewer, when its pane
             // closes or shows something else.
@@ -149,11 +158,39 @@ impl ImageView {
             work: None,
             viewport: Rc::new(Cell::new(Bounds::default())),
             scale_factor: 1.0,
+            roomy: false,
+            description: String::new(),
             dragging: None,
             _subs: subs,
         };
         view.reload(cx);
+        view.read_description(cx);
         view
+    }
+
+    fn read_description(&mut self, cx: &mut Context<Self>) {
+        let file = self.project.read(cx).project().plain_file(&self.item, TextKind::Synopsis);
+        let read = cx.background_spawn(async move { file.read() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |v, cx| match read {
+                Ok(text) => v.describe(&text, cx),
+                Err(e) => tracing::warn!(item = %v.item, error = %e, "a picture's synopsis could not be read"),
+            });
+        })
+        .detach();
+    }
+
+    fn describe(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.description != text.trim() {
+            self.description = text.trim().to_string();
+            cx.notify();
+        }
+    }
+
+    /// What the writer wrote of the picture, as shown under it.
+    pub fn description(&self) -> &str {
+        &self.description
     }
 
     pub fn item(&self) -> &ItemId {
@@ -370,27 +407,56 @@ impl ImageView {
         out
     }
 
-    /// The picture's controls, which sit in the pane's header with the
-    /// other views' controls rather than in a bar of their own; `None`
-    /// until there is a picture.
+    /// The picture's controls, which sit in the toolbar with the other
+    /// views' controls rather than in a bar of their own; `None` until there
+    /// is a picture.
     pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.is_shown() {
-            return None;
-        }
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let Load::Shown(s) = &self.load else { return None };
+        let (lang, c) = (cx.lang(), chrome(cx));
         let fit = self.view.zoom == Zoom::Fit;
         let zoom = self.geometry().map(|g| g.zoom);
-        let actual = zoom.is_some_and(|z| (z - 1.0).abs() < 0.001);
+        let actual = !fit && zoom.is_some_and(|z| (z - 1.0).abs() < 0.001);
+        let level = zoom.map(percent).unwrap_or_default();
+        let (width, height) = s.reduced_from.unwrap_or(s.size);
         let controls = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.0))
+            .child(
+                widgets::bar_icon("image-zoom-out")
+                    .debug_selector(|| "image-zoom-out".into())
+                    .disabled(zoom.is_none_or(|z| z <= ZOOM_RANGE.0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.zoom_at(None, 1.0 / ZOOM_STEP, cx);
+                    }))
+                    .icon_key_tip(AssetIcon::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
+            )
+            // Where the picture stands, so that a wheel or a pinch between the
+            // two still says it, in an inactive pane too.
+            .child(
+                widgets::readout("image-zoom-level", level, false)
+                    .flex_none()
+                    .min_w(px(44.0))
+                    .text_center()
+                    .ui_small()
+                    .text_color(c.muted),
+            )
+            .child(
+                widgets::bar_icon("image-zoom-in")
+                    .debug_selector(|| "image-zoom-in".into())
+                    .disabled(zoom.is_none_or(|z| z >= ZOOM_RANGE.1))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.zoom_at(None, ZOOM_STEP, cx);
+                    }))
+                    .icon_key_tip(AssetIcon::ZoomIn, lang.t("book.zoom_in"), "rq_editor::ZoomIn", cx),
+            )
             .child(
                 widgets::segment_track(&c)
                     .id("image-zoom")
                     .role(Role::RadioGroup)
-                    .mr_1()
+                    .aria_label(lang.t("image.zoom"))
                     .child(
                         widgets::segment(widgets::button("image-fit").px_2(), fit, cx)
                             .named(lang.t("image.fit"))
@@ -403,122 +469,173 @@ impl ImageView {
                             .key_tip(lang.t("image.fit"), "rq_editor::ZoomReset", cx),
                     )
                     .child(
-                        widgets::segment(widgets::button("image-actual").px_2(), actual && !fit, cx)
+                        widgets::segment(widgets::button("image-actual").px_2(), actual, cx)
                             .named(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
-                            .toggled(actual && !fit)
+                            .toggled(actual)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.focus.focus(window, cx);
                                 this.actual_size(cx);
                             })),
                     ),
             )
-            // The zoom the picture stands at, beside the pair that sets it,
-            // so a wheel or pinch between the two still says where it is,
-            // in an inactive pane too.
-            .children(zoom.map(|z| {
-                let level = percent(z);
-                div()
-                    .id("image-zoom-level")
-                    .role(Role::Status)
-                    .aria_label(level.clone())
-                    .min_w(px(40.0))
-                    .mr_1()
-                    .flex()
-                    .justify_end()
-                    .ui_small()
-                    .text_color(c.muted)
-                    .child(level)
-            }))
             .child(
-                crate::widgets::bar_icon("image-rotate-left")
+                widgets::bar_icon("image-rotate-left")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.rotate(false, cx);
                     }))
                     .icon_key_tip(
-                        gpui_kit::assets::IconName::RotateCcw,
+                        AssetIcon::RotateCcw,
                         lang.t("cmd.rotate_image_left"),
                         "ruqoku::RotateImageLeft",
                         cx,
                     ),
             )
             .child(
-                crate::widgets::bar_icon("image-rotate-right")
+                widgets::bar_icon("image-rotate-right")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.rotate(true, cx);
                     }))
                     .icon_key_tip(IconName::RotateCw, lang.t("cmd.rotate_image_right"), "ruqoku::RotateImageRight", cx),
+            )
+            .when(self.roomy, |d| {
+                d.child(div().flex_none().px_1().ui_small().text_color(c.muted).child(pixel_size(width, height)))
+            })
+            .child(
+                widgets::bar_icon("image-open")
+                    .debug_selector(|| "image-open".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx)))
+                    .icon_tip(AssetIcon::ExternalLink, lang.t("image.open_system")),
             );
         Some(controls.into_any_element())
     }
 
+    /// Says that a very large picture is shown smaller than it is, and offers
+    /// the app that can show all of it.
     fn render_reduced(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let Load::Shown(s) = &self.load else { return None };
         let (w, h) = s.reduced_from?;
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let (width, height) = (i18n::format_int(w as usize), i18n::format_int(h as usize));
+        let text = lang.t_args("image.reduced", &[("width", &width), ("height", &height)]);
         Some(
             div()
-                .px_3()
-                .py_1()
+                .flex_none()
+                .pl(px(14.0))
+                .pr(px(12.0))
+                .py(px(5.0))
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap_2()
                 .border_b_1()
                 .border_color(c.border)
                 .bg(c.bg)
                 .ui_small()
                 .text_color(c.muted)
+                .child(widgets::readout("image-reduced", text, false).flex_1().min_w_0().truncate())
                 .child(
-                    div().min_w_0().truncate().child(lang.t_args(
-                        "image.reduced",
-                        &[("width", &i18n::format_int(w as usize)), ("height", &i18n::format_int(h as usize))],
-                    )),
-                )
-                .child(
-                    widgets::button("image-open-system")
-                        .ghost()
+                    widgets::tool("image-open-system")
                         .named(lang.t("image.open_system"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx))),
                 ),
         )
     }
 
-    fn render_placeholder(&self, error: ImageError, locate: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let c = chrome(cx);
-        div()
-            .id("image-missing")
-            .debug_selector(|| "image-missing".into())
-            .role(Role::Group)
-            .aria_label(error.message(lang))
-            .max_w(px(360.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .ui_body()
-            .text_color(c.muted)
-            .child(Icon::new(gpui_kit::assets::IconName::ImageOff).large().text_color(c.muted))
-            .child(div().text_center().child(error.message(lang)))
-            .when(locate, |d| {
-                d.child(
-                    div().debug_selector(|| "image-locate".into()).child(
-                        widgets::button("image-locate")
-                            .named(lang.t("image.locate"))
-                            .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx))),
-                    ),
-                )
-            })
+    fn render_failed(&self, error: ImageError, linked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let mut ways = Vec::new();
+        if linked && error == ImageError::Missing {
+            ways.push(
+                widgets::button("image-locate")
+                    .debug_selector(|| "image-locate".into())
+                    .named(lang.t("image.locate"))
+                    .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        ways.push(
+            widgets::button("image-again")
+                .debug_selector(|| "image-again".into())
+                .named(lang.t("pane.read_again"))
+                .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+                .into_any_element(),
+        );
+        // The file is there, so another app may know what to do with it.
+        if !matches!(error, ImageError::Missing | ImageError::Redirected) {
+            ways.push(
+                widgets::button("image-open-system")
+                    .named(lang.t("image.open_system"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx)))
+                    .into_any_element(),
+            );
+        }
+        let why = widgets::readout("image-error", error.message(lang), true);
+        widgets::standstill("image-missing", lang.t("image.not_shown"), why, ways, &c, cx)
     }
+
+    /// The item's title and synopsis, under the picture. An item without a
+    /// synopsis leaves the picture all the room.
+    fn render_caption(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        if self.description.is_empty() {
+            return None;
+        }
+        let c = chrome(cx);
+        let title = self.project.read(cx).project().item(&self.item).map(|it| display_title(it, cx.lang()));
+        let title = title.unwrap_or_default();
+        Some(
+            div()
+                .id("image-caption")
+                .debug_selector(|| "image-caption".into())
+                .role(Role::Group)
+                .aria_label(title.clone())
+                .flex_none()
+                .max_h(px(140.0))
+                .overflow_y_scroll()
+                .px(px(20.0))
+                .py(px(12.0))
+                .flex()
+                .items_start()
+                .justify_center()
+                .border_t_1()
+                .border_color(c.border)
+                .bg(c.bg)
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(720.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().truncate().ui_title().face(Typeface::Serif, cx).child(title))
+                        .child(
+                            div()
+                                .ui_body()
+                                .line_height(relative(1.7))
+                                .face(Typeface::Pencil, cx)
+                                .child(self.description.clone()),
+                        ),
+                ),
+        )
+    }
+}
+
+/// A sheet of paper lying on the desk: over a soft shadow, or on e-paper
+/// inside a line. Both stand outside the sheet and take none of it.
+pub(crate) fn laid<E: Styled>(sheet: E, c: &Chrome) -> E {
+    let shadow = if c.eink {
+        BoxShadow::new(px(0.0), px(0.0), c.border).spread_radius(px(1.0))
+    } else {
+        BoxShadow::new(px(0.0), px(2.0), black().opacity(if c.dark { 0.5 } else { 0.12 })).blur_radius(px(12.0))
+    };
+    sheet.shadow(vec![shadow])
 }
 
 impl Render for ImageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale_factor = window.scale_factor();
+        self.roomy = window.viewport_size().width >= px(ROOMY);
         let lang = cx.lang();
         let c = chrome(cx);
         let measure = self.viewport.clone();
@@ -542,32 +659,31 @@ impl Render for ImageView {
         .inset_0();
         let geometry = self.geometry();
         let body = match &self.load {
-            Load::Loading => div().ui_body().text_color(c.muted).child(lang.t("pane.loading")).into_any_element(),
-            Load::Failed { error, linked } => {
-                let locate = *linked && *error == ImageError::Missing;
-                self.render_placeholder(*error, locate, cx).into_any_element()
-            }
+            Load::Loading => widgets::readout("image-loading", lang.t("pane.loading"), false)
+                .ui_body()
+                .text_color(c.muted)
+                .into_any_element(),
+            Load::Failed { error, linked } => self.render_failed(*error, *linked, cx).into_any_element(),
             Load::Shown(s) => match &geometry {
                 None => div().into_any_element(),
                 Some(g) => {
                     let (vw, vh) = g.viewport_size();
                     let left = vw / 2.0 + self.view.pan.x - g.shown.0 / 2.0;
                     let top = vh / 2.0 + self.view.pan.y - g.shown.1 / 2.0;
-                    img(s.image.clone())
+                    let picture = img(s.image.clone())
                         .debug_selector(|| "image-picture".into())
                         .absolute()
                         .left(px(left))
                         .top(px(top))
                         .w(px(g.shown.0))
-                        .h(px(g.shown.1))
-                        // Lifted off the page like a print laid on it, so
-                        // it reads as the item, not as a hole in the pane;
-                        // its edge a shade firmer than the panels' hairline,
-                        // so a picture as pale as the paper keeps its edge.
-                        .border_1()
-                        .border_color(c.fg.opacity(0.14))
-                        .shadow_sm()
-                        .into_any_element()
+                        .h(px(g.shown.1));
+                    // A line round it would show through a picture without a
+                    // ground of its own, so on e-paper it has an edge instead.
+                    if c.eink {
+                        picture.border_1().border_color(c.border).into_any_element()
+                    } else {
+                        laid(picture, &c).into_any_element()
+                    }
                 }
             },
         };
@@ -584,9 +700,7 @@ impl Render for ImageView {
             .flex()
             .items_center()
             .justify_center()
-            // The page's tone, as an editor's: a pane of another shade
-            // beside it would read as the active one, or the inactive one.
-            .bg(c.bg)
+            .bg(c.surround)
             .when(pannable, |d| d.cursor_grab())
             .child(probe)
             .child(body)
@@ -603,6 +717,7 @@ impl Render for ImageView {
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.scroll(ev, cx)))
             .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| this.zoom_at(Some(ev.position), 1.0 + ev.delta, cx)));
         let reduced = self.render_reduced(cx);
+        let caption = self.render_caption(cx);
         div()
             .id("image-view")
             .role(Role::Group)
@@ -618,6 +733,7 @@ impl Render for ImageView {
             .flex_col()
             .children(reduced)
             .child(viewport)
+            .children(caption)
     }
 }
 
@@ -683,9 +799,6 @@ fn percent(zoom: f32) -> String {
 
 /// The zoom at which a picture `full` pixels in size fits `viewport` device
 /// pixels; one smaller than the viewport is shown at actual size.
-/// The space kept around a picture fitted to the pane, in logical pixels.
-const FIT_MARGIN: f32 = 24.0;
-
 fn fit_zoom(full: (f32, f32), viewport: (f32, f32)) -> f32 {
     (viewport.0 / full.0).min(viewport.1 / full.1).min(1.0)
 }

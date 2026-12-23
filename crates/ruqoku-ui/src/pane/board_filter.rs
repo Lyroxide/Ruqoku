@@ -1,16 +1,22 @@
+//! The bar over the cards or the outline that leaves only what matches a few
+//! words.
+
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{AppContext, Context, Div, Entity, Subscription, Window, div, prelude::*, px};
 
 use ruqoku_core::i18n;
 use ruqoku_core::search::BoardFilter;
 use ruqoku_editor::Translate;
 
-use super::{Pane, PaneContent, board_tools};
+use super::{Pane, PaneContent};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
+
+/// How wide the field is where the pane has the room.
+const FIELD: f32 = 340.0;
 
 pub(super) struct FilterBar {
     input: Entity<InputState>,
@@ -58,8 +64,9 @@ impl Pane {
 
     pub(super) fn board_filter_button(&self, cx: &mut Context<Self>) -> widgets::KeyTip {
         let open = self.board_filter.is_some();
-        board_tools::icon("board-filter-toggle", cx)
-            .when(open, |b| board_tools::accent(b, cx))
+        widgets::bar_icon("board-filter-toggle")
+            .debug_selector(|| "board-filter-toggle".into())
+            .selected(open)
             .toggled(open)
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.board_filter.is_some() {
@@ -91,22 +98,23 @@ impl Pane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap_2()
-                .px_2()
-                .h(px(widgets::BAND))
+                .gap(px(10.0))
+                .px(px(10.0))
+                .py(px(7.0))
                 .border_b_1()
                 .border_color(c.border)
-                .bg(c.sidebar)
+                .bg(c.bg)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_board_filter(window, cx)))
                 .child(
-                    div().flex_1().min_w_0().child(
-                        crate::widgets::input(&bar.input)
+                    div().w(px(FIELD)).min_w_0().child(
+                        widgets::input(&bar.input)
                             .cleanable(true)
                             .aria_label(cx.t("board.filter"))
                             .prefix(Icon::from(AssetIcon::ListFilter).small().text_color(c.muted)),
                     ),
                 )
                 .children(status)
+                .child(div().flex_1())
                 .child(
                     widgets::bar_icon("board-filter-close")
                         .on_click(cx.listener(|this, _, window, cx| this.close_board_filter(window, cx)))

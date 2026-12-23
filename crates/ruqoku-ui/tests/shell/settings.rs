@@ -1,3 +1,258 @@
 //! Settings, the guide and themes.
 
 use super::*;
+use gpui_kit::{Pixels, VisualTestContext, WindowHandle};
+use ruqoku_core::settings::{Accent, BandHeight, InterfaceFont, ThemeChoice};
+
+/// Settings in a window of this size, open at `category`.
+fn settings_at(
+    cx: &mut TestAppContext,
+    category: Category,
+    width: f32,
+    height: f32,
+) -> (tempfile::TempDir, WindowHandle<SettingsPage>) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let page = cx.open_window(size(px(width), px(height)), |w, cx| SettingsPage::new(None, w, cx));
+    page.update(cx, |p, w, cx| {
+        w.activate_window();
+        p.set_category(category, w, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    draw(cx, page.into());
+    (dir, page)
+}
+
+fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
+}
+
+fn bounds(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'static str) -> Option<Bounds<Pixels>> {
+    VisualTestContext::from_window(window, cx).debug_bounds(selector)
+}
+
+fn now(cx: &mut TestAppContext) -> AppSettings {
+    cx.read_global::<EditorConfig, _>(|c, _| c.settings().clone())
+}
+
+/// The themes worn in the light and in the dark.
+fn worn(cx: &mut TestAppContext) -> [String; 2] {
+    let s = now(cx);
+    [false, true].map(|dark| s.theme_of(dark).id().to_string())
+}
+
+/// Types `text` into the field that has the keys.
+fn type_in(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    for c in text.chars() {
+        cx.update_window(window, |_, w, cx| {
+            let Ok(mut key) = Keystroke::parse_with_os(&c.to_string(), cx.platform_info().os) else {
+                panic!("bad keystroke {c}")
+            };
+            key.key_char = Some(c.to_string());
+            w.dispatch_keystroke(key, cx);
+            frame(w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn search_for(cx: &mut TestAppContext, page: WindowHandle<SettingsPage>, text: &str) {
+    let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
+    page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value(text.to_string(), w, cx))).unwrap();
+    cx.run_until_parked();
+    draw(cx, page.into());
+}
+
+#[gpui::test]
+fn the_dark_side_follows_the_light_theme_until_it_has_its_own(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    assert_eq!(worn(cx), ["wara", "wara"]);
+    assert!(bounds(cx, window, "themes-reset").is_none(), "nothing to go back from");
+
+    click_in(cx, window, "volume-asagi-light");
+    assert_eq!(worn(cx), ["asagi", "asagi"]);
+    click_in(cx, window, "volume-kon-dark");
+    assert_eq!(worn(cx), ["asagi", "kon"]);
+    click_in(cx, window, "volume-matsuba-light");
+    assert_eq!(worn(cx), ["matsuba", "kon"], "the dark side keeps the one chosen for it");
+
+    click_in(cx, window, "themes-reset");
+    assert_eq!(worn(cx), ["wara", "wara"]);
+    assert_eq!(now(cx).theme_dark, None, "and follows again");
+    assert!(bounds(cx, window, "themes-reset").is_none());
+}
+
+#[gpui::test]
+fn the_look_of_the_window_is_set_and_put_back(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    for (scheme, theme) in
+        [("scheme-2", ThemeChoice::Dark), ("scheme-1", ThemeChoice::Light), ("scheme-0", ThemeChoice::System)]
+    {
+        click_in(cx, window, scheme);
+        assert_eq!(now(cx).theme, theme);
+    }
+
+    click_in(cx, window, "accent-3");
+    assert_eq!(now(cx).accent, Some(Accent::ALL[2]));
+    click_in(cx, window, "accent-reset");
+    assert_eq!(now(cx).accent, None);
+
+    click_in(cx, window, "interface-font-1");
+    assert_eq!(now(cx).interface_font, InterfaceFont::ALL[1]);
+    click_in(cx, window, "interface-font-reset");
+    assert_eq!(now(cx).interface_font, InterfaceFont::default());
+
+    click_in(cx, window, "band-height-3");
+    assert_eq!(now(cx).band_height, Some(BandHeight::Slim));
+    click_in(cx, window, "band-height-0");
+    assert_eq!(now(cx).band_height, None, "as tall as the window has room for");
+}
+
+#[gpui::test]
+fn a_theme_is_made_changed_deleted_and_brought_back(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    click_in(cx, window, "look-make");
+    assert!(bounds(cx, window, "look-dialog").is_some());
+    press_in(cx, window, "escape");
+    assert!(bounds(cx, window, "look-dialog").is_none(), "Escape closes the dialog and not the page");
+    assert!(now(cx).own_themes.is_empty());
+
+    // Until it is given a name, a theme has that of the nearest colour.
+    click_in(cx, window, "look-make");
+    click_in(cx, window, "look-hue");
+    click_in(cx, window, "look-keep");
+    let made = now(cx).own_themes;
+    let [theme] = made.as_slice() else { panic!("one theme on the shelf: {made:?}") };
+    assert!((178..=181).contains(&theme.hue), "the middle of the slider, not {}", theme.hue);
+    assert_eq!(theme.name, theme.traditional().0);
+    assert_eq!(worn(cx), ["own1", "own1"], "a new theme is worn at once");
+
+    click_in(cx, window, "theme-edit-own1");
+    press_in(cx, window, "ctrl-a");
+    type_in(cx, window, "夜明け");
+    click_in(cx, window, "look-hue");
+    press_in(cx, window, "right");
+    click_in(cx, window, "look-keep");
+    let changed = now(cx).own_themes;
+    assert_eq!(changed.len(), 1, "the same theme, changed");
+    assert_eq!(changed[0].name, "夜明け", "a name of its own stays whatever the colour");
+
+    click_in(cx, window, "theme-edit-own1");
+    click_in(cx, window, "look-delete");
+    assert!(now(cx).own_themes.is_empty());
+    assert_eq!(worn(cx), ["wara", "wara"]);
+    click_in(cx, window, "look-restore");
+    assert_eq!(now(cx).own_themes, changed);
+    assert_eq!(worn(cx), ["own1", "own1"], "worn again where it was");
+}
+
+#[gpui::test]
+fn a_copy_of_a_built_in_theme_goes_on_the_shelf_beside_it(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    click_in(cx, window, "theme-copy-matsuba");
+    click_in(cx, window, "look-keep");
+    let own = now(cx).own_themes;
+    assert_eq!(own.len(), 1);
+    assert!(own[0].name.contains("松葉"), "named after it: {}", own[0].name);
+    assert!(bounds(cx, window, "volume-matsuba-light").is_some() && bounds(cx, window, "volume-own1-light").is_some());
+}
+
+#[gpui::test]
+fn a_theme_is_read_from_a_line_of_text(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
+    let window = page.into();
+    click_in(cx, window, "look-load");
+    type_in(cx, window, "菖蒲/赤/60/35");
+    press_in(cx, window, "enter");
+    assert!(now(cx).own_themes.is_empty(), "red is not a number");
+    assert!(bounds(cx, window, "look-dialog").is_some(), "the text stays to be put right");
+
+    press_in(cx, window, "ctrl-a");
+    type_in(cx, window, "菖蒲/325/60/35/濃");
+    click_in(cx, window, "look-keep");
+    assert!(bounds(cx, window, "look-dialog").is_none());
+    let own = now(cx).own_themes;
+    assert_eq!(own.iter().map(|t| t.code()).collect::<Vec<_>>(), ["菖蒲/325/60/35/濃"]);
+    assert_eq!(worn(cx), ["own1", "own1"]);
+}
+
+/// A press on a group of strokes brings that group up, and a press on the tab
+/// it is in goes back to the top.
+#[gpui::test]
+fn the_band_leads_down_the_page_and_back(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Look, 1520.0, 500.0);
+    let window: AnyWindowHandle = page.into();
+    let settle = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx, window);
+        draw(cx, window);
+    };
+    let hidden = |cx: &mut TestAppContext| bounds(cx, window, "row-accent").is_none_or(|b| b.top() >= px(500.0));
+    assert!(hidden(cx), "the last group starts below the window");
+    click_in(cx, window, "cat-1-group-3");
+    settle(cx);
+    assert!(!hidden(cx), "its rows came up");
+    // The tab's name is under its strokes, clear of the groups.
+    let tab = bounds(cx, window, "cat-1").unwrap();
+    let at = point(tab.center().x, tab.bottom() - px(12.0));
+    cx.update_window(window, |_, w, cx| {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let down = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        let up = MouseUpEvent { button, position: at, modifiers, click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    })
+    .unwrap();
+    settle(cx);
+    assert!(hidden(cx), "back at the top");
+}
+
+#[gpui::test]
+fn a_tab_pressed_during_a_search_opens_at_what_was_found(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::General, 1520.0, 500.0);
+    let window = page.into();
+    search_for(cx, page, "画面のフォント");
+    assert!(bounds(cx, window, "row-interface-font").is_some_and(|b| b.top() < px(500.0)), "found on another tab");
+    assert!(bounds(cx, window, "row-lang").is_none());
+    click_in(cx, window, "cat-1");
+    draw(cx, window);
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Look);
+    assert_eq!(page.read_with(cx, |p, cx| p.search().read(cx).value().to_string()).unwrap(), "");
+    assert!(bounds(cx, window, "row-interface-font").is_some_and(|b| b.top() < px(500.0)), "and brought up here");
+}
+
+#[gpui::test]
+fn a_search_of_the_settings_finds_commands_too(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::General, 1000.0, 1600.0);
+    let shown = |cx: &mut TestAppContext| {
+        page.read_with(cx, |p, cx| p.shortcuts().read(cx).rows(cx).iter().map(|r| r.command.id).collect::<Vec<_>>())
+            .unwrap()
+    };
+    let all = shown(cx).len();
+    search_for(cx, page, "Split pane right");
+    assert_eq!(shown(cx), ["ruqoku::SplitRight"]);
+    assert!(bounds(cx, page.into(), "sc-row-0").is_some(), "listed with what the other tabs have");
+    search_for(cx, page, "");
+    assert_eq!(shown(cx).len(), all, "and every one of them again after it");
+}
+
+#[gpui::test]
+fn every_tab_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    for width in [700.0, 560.0] {
+        let (_dir, page) = settings_at(cx, Category::Look, width, 700.0);
+        for tab in ["cat-0", "cat-8", "page-search", "scheme-2", "volume-wara-dark"] {
+            let b = bounds(cx, page.into(), tab).unwrap_or_else(|| panic!("{tab} is drawn at {width}px"));
+            assert!(b.left() >= px(0.0) && b.right() <= px(width), "{tab} is in the window at {width}px: {b:?}");
+        }
+        page.update(cx, |_, w, _| w.remove_window()).unwrap();
+    }
+}

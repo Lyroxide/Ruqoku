@@ -50,6 +50,7 @@ gpui_kit::actions!(
         OpenSnapshots,
         OpenRelated,
         ShowForeshadowing,
+        FollowForeshadowing,
         EmptyTrash,
         Duplicate,
         ConvertItem,

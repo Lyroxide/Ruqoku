@@ -403,7 +403,7 @@ impl ValueSettings {
             .child(line)
             .when_some(error, |d, msg| {
                 let alert = widgets::readout(SharedString::from(format!("error-{id}")), msg, true);
-                d.child(alert.px_4().pb_3().ui_body().text_color(c.danger))
+                d.child(alert.px(px(crate::settings_page::GUTTER)).pb_3().ui_body().text_color(c.danger))
             })
             .into_any_element()
     }
@@ -460,7 +460,7 @@ impl ValueSettings {
 impl Render for ValueSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let mut col = div().flex().flex_col().gap_6();
+        let mut col = div().flex().flex_col().gap(px(26.0));
         for kind in KINDS {
             col = col.children(self.render_kind(kind, &c, cx));
         }

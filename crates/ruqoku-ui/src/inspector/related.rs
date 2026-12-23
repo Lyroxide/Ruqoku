@@ -1,32 +1,36 @@
 
+//! What an item is related to: where a name is written, whose names a
+//! document has, the links that leave and reach it, and the foreshadowing of
+//! the whole project.
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState,
-    ParentElement, Role, SharedString, Stateful, Styled, Task, Window, div, list, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, ParentElement, Role, SharedString, Stateful, Styled, Task, Window, div, list, prelude::*, px,
 };
 
 use ruqoku_core::appearances::Cast;
-use ruqoku_core::comments::{Comment, Kind, Target};
+use ruqoku_core::comments::{Comment, Target};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
 use ruqoku_core::search::Hit;
-use ruqoku_editor::Translate;
+use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use super::comments::quoted;
-use super::{Inspector, InspectorEvent};
+use super::comments::{number, quoted};
+use super::{Inspector, InspectorEvent, ink_when_picked, picked};
 use crate::project::Planted;
 use crate::scale::TypeScale;
 use crate::search;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
 
 pub(super) struct RelatedState {
     open: HashSet<ItemId>,
@@ -206,6 +210,7 @@ fn page_from(rows: &[RelatedRow], from: usize, page: usize, down: bool) -> Optio
     within.or_else(|| step(rows, from, down))
 }
 
+/// A row of the list. `shown` is whether it has the ground of what is chosen.
 fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
@@ -213,8 +218,35 @@ fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> 
         .aria_label(label)
         .aria_selected(current)
         .when(current, |d| d.aria_active_descendant())
-        .rounded(px(6.0))
-        .when(shown, |d| d.bg(c.selected))
+        .rounded(px(widgets::CONTROL_RADIUS))
+        .border_1()
+        .border_color(c.selected.opacity(0.0))
+        .when(shown, |d| picked(d, c))
+}
+
+/// What is pressed of a row. The list has the keys, so it isn't stopped at.
+fn row_button(id: String, selector: String) -> Button {
+    widgets::tool(SharedString::from(id))
+        .debug_selector(move || selector)
+        .h(px(widgets::LIST_ROW - 2.0))
+        .px(px(5.0))
+        .flex_1()
+        .min_w_0()
+        .role(None::<Role>)
+        .tab_stop(false)
+}
+
+/// A row of one line: its mark, its name, and how many times at its end.
+fn line(mark: Icon, name: String, times: String, c: &Chrome) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .child(mark.size(px(16.0)).flex_none())
+        .child(div().flex_1().min_w_0().truncate().ui_body().text_color(c.fg).child(name))
+        .child(div().flex_none().ui_small().text_color(c.muted).child(times))
 }
 
 pub(super) fn lists_foreshadowing(p: &Project, id: &ItemId) -> bool {
@@ -277,11 +309,15 @@ impl Inspector {
         let Some(row) = self.related.rows.get(ix) else { return };
         let key = row.key();
         let (event, places) = match row {
-            RelatedRow::AppearanceDoc { doc, page, cast, .. } => (None, Some((doc.clone(), page.clone(), cast.clone()))),
+            RelatedRow::AppearanceDoc { doc, page, cast, .. } => {
+                (None, Some((doc.clone(), page.clone(), cast.clone())))
+            }
             RelatedRow::AppearancePlace { doc, hit, .. } => {
                 (Some(InspectorEvent::OpenInOther { item: doc.clone(), range: search::text_range(hit) }), None)
             }
-            RelatedRow::CastPage { page, .. } => (Some(InspectorEvent::OpenInOther { item: page.clone(), range: None }), None),
+            RelatedRow::CastPage { page, .. } => {
+                (Some(InspectorEvent::OpenInOther { item: page.clone(), range: None }), None)
+            }
             RelatedRow::Link { row, .. } => (Some(InspectorEvent::Follow(row.follow.clone())), None),
             RelatedRow::Foreshadowing { doc, note, .. } => {
                 (Some(InspectorEvent::Follow(Target::Note { doc: doc.clone(), note: note.id.clone() })), None)
@@ -365,11 +401,10 @@ impl Inspector {
         div()
             .id("inspector-related")
             .size_full()
-            .px_3()
-            .py_3()
+            .px(px(16.0))
+            .pb(px(12.0))
             .flex()
             .flex_col()
-            .gap_0p5()
             .children(top)
             .child(
                 div()
@@ -380,9 +415,12 @@ impl Inspector {
                     .on_key_down(cx.listener(Self::related_key))
                     .flex_1()
                     .min_h_0()
-                    .rounded(px(6.0))
+                    // The marks of the rows stand under the headings, and the
+                    // ground of a row reaches past them.
+                    .mx(px(-7.0))
+                    .rounded(px(widgets::CONTROL_RADIUS))
                     .border_1()
-                    .border_color(c.sidebar)
+                    .border_color(c.sidebar.opacity(0.0))
                     .focus_visible(|s| s.border_color(c.accent))
                     .child(
                         list(state, cx.processor(|this, ix: usize, window, cx| this.render_related_row(ix, window, cx)))
@@ -398,114 +436,88 @@ impl Inspector {
         let lang = cx.lang();
         let current = self.related.current.as_ref().is_some_and(|k| *k == row.key());
         let shown = current && self.related.focus.is_focused(window);
+        let on = if shown { ink_when_picked(&c) } else { c.clone() };
+        let press = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx| {
+            this.press_related_row(ix, cx);
+        });
         let el = match row {
-            RelatedRow::Heading { id, label } => widgets::section_label(label.clone(), &c)
+            RelatedRow::Heading { id, label } => div()
                 .id(id.clone())
                 .role(Role::Heading)
                 .aria_label(label.clone())
-                .pt_2()
-                .pb_1()
+                .px(px(6.0))
+                .pt(px(8.0))
+                .pb(px(4.0))
+                .ui_small()
+                .text_color(c.muted)
+                .child(label.clone())
                 .into_any_element(),
             RelatedRow::LinkSection { id, label, count } => section(id, label.clone(), *count, &c),
             RelatedRow::AppearanceDoc { idx, doc, name, count, open, .. } => {
-                let i = *idx;
-                let open = *open;
-                let count = *count;
-                let name = name.clone();
-                let said = format!("{name}　{}", times_text(count, lang));
+                let times = times_text(*count, lang);
+                let said = format!("{name}　{times}");
+                let mark = Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight });
                 option(format!("related-doc-{doc}-row"), said, current, shown, &c)
-                    .aria_expanded(open)
+                    .aria_expanded(*open)
+                    .flex()
                     .child(
-                        widgets::button(SharedString::from(format!("related-doc-{doc}")))
-                            .debug_selector(move || format!("related-doc-{i}"))
-                            .ghost()
-                            .w_full()
-                            .role(None::<Role>)
-                            .tab_stop(false)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                                            .small()
-                                            .text_color(c.muted),
-                                    )
-                                    .child(div().flex_1().min_w_0().truncate().child(name))
-                                    .child(widgets::count_badge(count, &c)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.press_related_row(ix, cx))),
+                        row_button(format!("related-doc-{doc}"), format!("related-doc-{idx}"))
+                            .child(line(mark.text_color(on.muted), name.clone(), times, &on))
+                            .on_click(press),
                     )
                     .into_any_element()
             }
             RelatedRow::AppearancePlace { doc_idx, place_idx, doc, hit } => {
-                let (i, k) = (*doc_idx, *place_idx);
                 let (text, hl) = search::excerpt(hit);
-                option(format!("related-place-{doc}-{k}-row"), text.clone(), current, shown, &c)
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(23.0))
+                    .ui_small()
+                    .text_color(on.fg)
+                    .truncate()
+                    .child(search::marked(text.clone(), hl, &c));
+                option(format!("related-place-{doc}-{place_idx}-row"), text, current, shown, &c)
+                    .flex()
                     .child(
-                        widgets::button(SharedString::from(format!("related-place-{doc}-{k}")))
-                            .debug_selector(move || format!("related-place-{i}-{k}"))
-                            .ghost()
-                            .w_full()
-                            .role(None::<Role>)
-                            .tab_stop(false)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .pl(px(18.0))
-                                    .ui_small()
-                                    .truncate()
-                                    .child(search::marked(text, hl, &c)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.press_related_row(ix, cx))),
+                        row_button(
+                            format!("related-place-{doc}-{place_idx}"),
+                            format!("related-place-{doc_idx}-{place_idx}"),
+                        )
+                        .child(words)
+                        .on_click(press),
                     )
                     .into_any_element()
             }
             RelatedRow::CastPage { idx, doc, page, name, count, first } => {
                 let i = *idx;
-                let count = *count;
-                let name = name.clone();
-                let at = doc.clone();
-                let first = first.clone();
-                let find = widgets::button(SharedString::from(format!("related-first-{page}")))
+                let (at, first) = (doc.clone(), first.clone());
+                let find = widgets::mini_icon(SharedString::from(format!("related-first-{page}")))
                     .debug_selector(move || format!("related-first-{i}"))
-                    .ghost()
                     .tab_stop(current)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(range) = first.clone() {
                             cx.emit(InspectorEvent::Select { item: at.clone(), range });
                         }
                     }))
-                    .icon_tip(gpui_kit::assets::IconName::LocateFixed, lang.t_args("related.first", &[("title", &name)]));
-                let said = format!("{name}　{}", times_text(count, lang));
-                let open = widgets::button(SharedString::from(format!("related-page-{page}")))
-                    .debug_selector(move || format!("related-page-{i}"))
-                    .ghost()
-                    .flex_1()
-                    .min_w_0()
-                    .role(None::<Role>)
-                    .tab_stop(false)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(Icon::new(IconName::FileText).small().text_color(c.accent_text))
-                            .child(div().flex_1().min_w_0().truncate().child(name))
-                            .child(widgets::count_badge(count, &c)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.press_related_row(ix, cx)));
+                    .icon_tip(AssetIcon::LocateFixed, lang.t_args("related.first", &[("title", name)]));
+                let times = times_text(*count, lang);
+                let said = format!("{name}　{times}");
+                let p = self.project.read(cx).project();
+                let item = p.item(page);
+                let mark = match item {
+                    Some(item) => Icon::new(widgets::item_icon(p, item, false)),
+                    None => Icon::new(IconName::FileText),
+                };
+                let tint = item.and_then(|item| widgets::item_icon_color(p, item, &c)).unwrap_or(on.muted);
                 option(format!("related-page-{page}-row"), said, current, shown, &c)
                     .flex()
                     .items_center()
-                    .gap_0p5()
-                    .child(open)
+                    .child(
+                        row_button(format!("related-page-{page}"), format!("related-page-{i}"))
+                            .child(line(mark.text_color(tint), name.clone(), times, &on))
+                            .on_click(press),
+                    )
                     .child(find)
                     .into_any_element()
             }
@@ -515,57 +527,77 @@ impl Inspector {
             }
             RelatedRow::Foreshadowing { idx, title, note, payoffs, .. } => {
                 let i = *idx;
-                let payoffs_n = *payoffs;
-                let state = match note.kind {
-                    Kind::Foreshadowing { paid_off: true } => lang.t("inspector.paid_off_badge"),
-                    _ => lang.t("inspector.foreshadowing_open"),
-                };
-                let payoffs = lang.t_args("related.payoffs", &[("n", &i18n::format_int(payoffs_n))]);
+                let done = note.done() == Some(true);
+                let state = lang.t(if done { "inspector.paid_off_badge" } else { "inspector.foreshadowing_open" });
+                let payoffs = lang.t_args("related.payoffs", &[("n", &i18n::format_int(*payoffs))]);
                 let phrase = quoted(&note.quote, lang);
                 let said = [phrase.as_str(), note.body.as_str(), title.as_str(), state.as_str(), payoffs.as_str()]
                     .into_iter()
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
                     .join("　");
-                let ink = if note.done() == Some(true) { c.muted } else { c.fg };
-                let body = note.body.clone();
-                let meta = format!("{title}　{state}");
-                let button = widgets::button(SharedString::from(format!("planted-{}", note.id)))
-                    .debug_selector(move || format!("planted-{i}"))
-                    .ghost()
-                    .h_auto()
-                    .py_1()
-                    .w_full()
-                    .role(None::<Role>)
-                    .tab_stop(false)
+                let ink = if done { on.muted } else { on.fg };
+                let fill = if done { c.faint } else { c.foreshadowing.line };
+                let id = note.id.clone();
+                let follow = widgets::mini_icon(SharedString::from(format!("planted-{id}-thread")))
+                    .debug_selector(move || format!("planted-{i}-thread"))
+                    .tab_stop(current)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(InspectorEvent::Thread(id.clone()))))
+                    .icon_tip(AssetIcon::Columns2, lang.t("inspector.follow_thread_tip"));
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(div().w_full().truncate().ui_small().text_color(on.muted).child(phrase))
+                    .when(!note.body.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .face(Typeface::Pencil, cx)
+                                .ui_list()
+                                .line_height(px(26.0))
+                                .text_color(ink)
+                                .child(note.body.clone()),
+                        )
+                    })
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
+                            .w_full()
+                            .truncate()
+                            .ui_small()
+                            .text_color(on.muted)
+                            .child(format!("{title}　{state}　{payoffs}")),
+                    );
+                option(format!("planted-{}-row", note.id), said, current, shown, &c)
+                    .flex()
+                    .items_start()
+                    .child(
+                        row_button(format!("planted-{}", note.id), format!("planted-{i}"))
+                            .h_auto()
+                            .py(px(4.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .flex_col()
                                     .items_start()
-                                    .child(div().w_full().truncate().text_color(ink).child(phrase))
-                                    .when(!body.is_empty(), |d| {
-                                        d.child(div().w_full().truncate().ui_small().child(body))
-                                    })
-                                    .child(div().w_full().truncate().ui_small().text_color(c.muted).child(meta)),
+                                    .gap(px(8.0))
+                                    .child(number(i, fill, &c))
+                                    .child(words),
                             )
-                            .child(widgets::count_badge(payoffs_n, &c)),
+                            .on_click(press),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.press_related_row(ix, cx)));
-                option(format!("planted-{}-row", note.id), said, current, shown, &c).child(button).into_any_element()
+                    .child(div().flex_none().pt(px(4.0)).child(follow))
+                    .into_any_element()
             }
-            RelatedRow::EmptyNote(msg) => div().ui_small().text_color(c.muted).py_1().child(msg.clone()).into_any_element(),
+            RelatedRow::EmptyNote(msg) => {
+                div().px(px(6.0)).py(px(4.0)).ui_body().text_color(c.muted).child(msg.clone()).into_any_element()
+            }
         };
-        div().pb_0p5().child(el).into_any_element()
+        div().pb(px(1.0)).child(el).into_any_element()
     }
 
     fn build_appearances(
@@ -746,70 +778,82 @@ impl Inspector {
     }
 
     fn link_row(
-        &mut self,
+        &self,
         ix: usize,
         row: LinkRow,
         doc: &ItemId,
         (current, shown): (bool, bool),
         c: &Chrome,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let lang = cx.lang();
         let LinkRow { id, phrase, to, broken, remove, find, .. } = row;
+        let on = if shown { ink_when_picked(c) } else { c.clone() };
         let said = format!("{phrase}　{to}");
-        let ink = if broken { c.warning } else { c.muted };
-        let open = widgets::button(SharedString::from(id.clone()))
-            .debug_selector({
-                let id = id.clone();
-                move || id.clone()
-            })
-            .ghost()
-            .small()
+        let mark = if find.is_some() { AssetIcon::ArrowUpRight } else { AssetIcon::ArrowDownLeft };
+        let open = row_button(id.clone(), id.clone())
             .h_auto()
-            .py_1()
-            .flex_1()
-            .min_w_0()
-            .role(None::<Role>)
-            .tab_stop(false)
+            .py(px(4.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
                     .items_start()
-                    .child(div().w_full().truncate().child(phrase))
-                    .child(div().w_full().truncate().ui_small().text_color(ink).child(to)),
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .h(px(22.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .child(Icon::new(mark).size(px(16.0)).text_color(on.accent_text)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .line_height(px(22.0))
+                            .child(div().w_full().truncate().ui_body().text_color(on.fg).child(phrase))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .ui_small()
+                                    .text_color(if broken { on.warning } else { on.muted })
+                                    .child(to),
+                            ),
+                    ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.press_related_row(ix, cx)));
-        let row = option(format!("{id}-row"), said, current, shown, c);
-        let side = if broken {
+        let row = option(format!("{id}-row"), said, current, shown, c).flex().items_center().child(open);
+        if broken {
             let (from, note) = remove;
-            widgets::button(SharedString::from(format!("{id}-remove")))
+            let unlink = widgets::mini_icon(SharedString::from(format!("{id}-remove")))
                 .debug_selector(move || format!("{id}-remove"))
-                .ghost()
                 .tab_stop(current)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.project.update(cx, |m, cx| m.remove_note(&from, &note, cx));
                     cx.notify();
                 }))
-                .icon_tip(gpui_kit::assets::IconName::Unlink, lang.t("related.remove_link"))
-                .into_any_element()
+                .icon_tip(AssetIcon::Unlink, lang.t("related.remove_link"));
+            row.child(unlink).into_any_element()
         } else if let Some(range) = find {
             let at = doc.clone();
-            widgets::button(SharedString::from(format!("{id}-find")))
+            let find = widgets::mini_icon(SharedString::from(format!("{id}-find")))
                 .debug_selector(move || format!("{id}-find"))
-                .ghost()
                 .tab_stop(current)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(InspectorEvent::Select { item: at.clone(), range: range.clone() });
                 }))
-                .icon_tip(gpui_kit::assets::IconName::LocateFixed, lang.t("related.find_link"))
-                .into_any_element()
+                .icon_tip(AssetIcon::LocateFixed, lang.t("related.find_link"));
+            row.child(find).into_any_element()
         } else {
-            div().into_any_element()
-        };
-        row.flex().items_center().gap_0p5().child(open).child(side).into_any_element()
+            row.into_any_element()
+        }
     }
 
     fn build_foreshadowing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<RelatedRow>) {
@@ -825,29 +869,25 @@ impl Inspector {
         });
         let mut top = vec![header(summary, reading, lang, c)];
         let only = self.related.unpaid;
-        let pill = |which: bool, label: String, n: usize, cx: &mut Context<Self>| {
-            widgets::button(SharedString::from(format!("related-unpaid-{which}")))
+        let part = |which: bool, name: String, n: usize, cx: &mut Context<Self>| {
+            let n = i18n::format_int(n);
+            let button = widgets::button(SharedString::from(format!("related-unpaid-{which}")))
                 .debug_selector(move || format!("related-unpaid-{which}"))
-                .ghost()
-                .selected(only == which)
+                .px(px(10.0))
                 .toggled(only == which)
-                .named(format!("{label} ({})", i18n::format_int(n)))
+                .accessibility_label(format!("{name} ({n})"))
+                .child(div().ui_small().child(format!("{name} {n}")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.related.unpaid = which;
                     cx.notify();
-                }))
+                }));
+            widgets::segment(button, only == which, cx).h(px(24.0))
         };
         if !planted.is_empty() {
-            top.push(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .pb_1()
-                    .child(pill(false, lang.t("inspector.comments_all"), planted.len(), cx))
-                    .child(pill(true, lang.t("related.unpaid"), waiting, cx))
-                    .into_any_element(),
-            );
+            let track = widgets::segment_track(c)
+                .child(part(false, lang.t("inspector.comments_all"), planted.len(), cx))
+                .child(part(true, lang.t("related.unpaid"), waiting, cx));
+            top.push(div().flex_none().flex().pt(px(2.0)).pb(px(8.0)).child(track).into_any_element());
         }
         let shown: Vec<&Planted> = planted.iter().filter(|f| !only || unpaid(f)).collect();
         let mut rows = Vec::with_capacity(shown.len() + 2);
@@ -889,17 +929,23 @@ struct LinkRow {
 }
 
 fn section(id: &'static str, label: String, n: usize, c: &Chrome) -> AnyElement {
+    let count = i18n::format_int(n);
     div()
         .id(id)
         .role(Role::Heading)
-        .aria_label(format!("{label} {}", i18n::format_int(n)))
+        .aria_label(format!("{label} {count}"))
+        .mx(px(6.0))
+        .mt(px(12.0))
+        .pt(px(12.0))
+        .pb(px(6.0))
+        .border_t_1()
+        .border_color(c.border)
         .flex()
-        .items_center()
-        .gap_1p5()
-        .pt_3()
-        .pb_1()
+        .items_baseline()
+        .gap(px(8.0))
+        .line_height(px(24.0))
         .child(widgets::section_label(label, c))
-        .child(widgets::count_badge(n, c))
+        .child(div().ui_small().text_color(c.muted).child(count))
         .into_any_element()
 }
 
@@ -907,8 +953,17 @@ fn times_text(n: usize, lang: Lang) -> String {
     lang.t_args("related.times", &[("n", &i18n::format_int(n))])
 }
 
+/// What the list comes to, over it as its heading.
 fn header(summary: Option<String>, finding: bool, lang: Lang, c: &Chrome) -> AnyElement {
+    let ink = if summary.is_some() { c.fg } else { c.muted };
     let finding = finding.then(|| lang.t("related.finding"));
     let text = summary.into_iter().chain(finding).collect::<Vec<_>>().join("　");
-    widgets::readout("related-summary", text, false).ui_small().text_color(c.muted).pb_1().into_any_element()
+    widgets::readout("related-summary", text, false)
+        .flex_none()
+        .pt(px(12.0))
+        .pb(px(6.0))
+        .ui_list()
+        .line_height(px(24.0))
+        .text_color(ink)
+        .into_any_element()
 }

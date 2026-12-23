@@ -13,6 +13,8 @@ use crate::settings::Tcy;
 use crate::text;
 
 pub struct Book {
+    /// Tells this book from every other wherever it is published.
+    pub identifier: String,
     pub title: String,
     pub author: String,
     pub chapters: Vec<Chapter>,

@@ -280,8 +280,15 @@ impl SettingsPage {
             "settings.paper_opacity",
         ]);
         let error = error.map(|e| {
-            div().debug_selector(|| "editor-photo-error".into()).px_4().pb_3().ui_body().text_color(c.warning).child(e)
+            div()
+                .debug_selector(|| "editor-photo-error".into())
+                .px(px(GUTTER))
+                .pb_3()
+                .ui_body()
+                .text_color(c.warning)
+                .child(e)
         });
-        Entry { terms, element: div().flex().flex_col().child(row).children(error).into_any_element() }
+        let element = row.within(|row| div().flex().flex_col().child(row).children(error).into_any_element());
+        Entry { terms, element }
     }
 }

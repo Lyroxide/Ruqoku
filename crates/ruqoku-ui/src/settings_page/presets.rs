@@ -79,7 +79,7 @@ pub(super) fn featured() -> Vec<Hsla> {
 pub(super) fn framed(c: &Chrome, picker: ColorPicker) -> impl IntoElement {
     // A control's height in all, ring and gap included.
     let picker = picker.with_size(gpui_kit::component::Size::Size(scale::CONTROL - px(6.0)));
-    div().flex().p(px(2.0)).rounded(px(7.0)).border_1().border_color(c.field_edge).child(picker)
+    div().flex().p(px(2.0)).rounded(px(4.0)).border_1().border_color(c.field_edge).child(picker)
 }
 
 /// Paper's: what each control resets to.
@@ -182,7 +182,7 @@ fn thumbnail(c: &Chrome, p: &FocusPreset, dir: Option<&Path>, family: Option<Str
         .flex_none()
         .w_full()
         .h(px(THUMB_H))
-        .rounded(px(6.0))
+        .rounded(px(3.0))
         .overflow_hidden()
         .border_1()
         .border_color(c.border);
@@ -234,10 +234,10 @@ fn colour_value(c: &Chrome, id: &str, v: u32) -> Stateful<Div> {
             div()
                 .flex()
                 .p(px(2.0))
-                .rounded(px(7.0))
+                .rounded(px(4.0))
                 .border_1()
                 .border_color(c.field_edge)
-                .child(div().size(scale::CONTROL - px(6.0)).rounded(px(5.0)).bg(rgb(v))),
+                .child(div().size(scale::CONTROL - px(6.0)).rounded(px(3.0)).bg(rgb(v))),
         )
 }
 
@@ -252,7 +252,7 @@ fn read_only_field(c: &Chrome, id: &str, text: String) -> Stateful<Div> {
         .px_3()
         .flex()
         .items_center()
-        .rounded(px(6.0))
+        .rounded(px(3.0))
         .border_1()
         .border_color(c.field_edge)
         .ui_list()
@@ -461,7 +461,7 @@ impl SettingsPage {
         let p = self.selected_preset(cx);
         // Typewriter scrolling would set the sample's first line in the
         // middle of the frame, as there is no caret to follow.
-        let look = Look { typewriter: false, ..Look::from(&p) };
+        let look = Look { typewriter: false, ..Look::from(&crate::focus::worn(&p, cx)) };
         let mode = self.writing_mode(cx);
         self.preset_preview.update(cx, |v, cx| {
             v.set_mode(mode, cx);
@@ -600,7 +600,7 @@ impl SettingsPage {
                     this.edit_preset(&preset, cx, |p| colour.set(p, default))
                 })
             }
-            None => Self::row(id, name, colour_value(c, id, colour.of(p).unwrap_or_else(paper_backdrop))),
+            None => Self::named_row(id, name, colour_value(c, id, colour.of(p).unwrap_or_else(paper_backdrop))),
         };
         Entry { terms: terms_of(&[key]), element }
     }
@@ -622,7 +622,7 @@ impl SettingsPage {
         let name = cx.t("focus.frame");
         let element = if disabled {
             let key = choices.iter().find(|(v, _)| *v == p.frame).expect("frame in menu").1;
-            Self::row("pframe", name, read_only_field(c, "pframe", cx.t(key)))
+            Self::named_row("pframe", name, read_only_field(c, "pframe", cx.t(key)))
         } else {
             let (id, reset) = (p.id.clone(), p.id.clone());
             let options = choices.into_iter().map(|(v, k)| (v, cx.t(k))).collect();
@@ -675,7 +675,7 @@ impl SettingsPage {
             }))
             .p_1()
             .when(all.len() > COLUMNS * 2, |d| d.pr_3())
-            .rounded(px(12.0))
+            .rounded(px(widgets::CONTROL_RADIUS))
             .border_1()
             .border_color(c.card)
             .focus_visible(|s| s.border_color(c.accent))
@@ -698,7 +698,7 @@ impl SettingsPage {
             } else {
                 None
             };
-            let ring = if sel { c.accent } else { hsla(0.0, 0.0, 0.0, 0.0) };
+            let ring = if sel { c.primary } else { hsla(0.0, 0.0, 0.0, 0.0) };
             grid = grid.child(
                 div()
                     .id(SharedString::from(format!("focus-preset-{i}")))
@@ -709,14 +709,13 @@ impl SettingsPage {
                     .when(sel, |d| d.aria_active_descendant())
                     .min_w_0()
                     .p(px(6.0))
-                    .rounded(px(10.0))
+                    .rounded(px(widgets::CONTROL_RADIUS + 1.0))
                     .border_2()
                     .border_color(ring)
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
                     .cursor_pointer()
-                    .when(sel, |d| d.bg(c.selected))
                     .when(!sel, |d| d.hover(|d| d.bg(c.hover)))
                     .child(thumbnail(c, p, dir.as_deref(), family))
                     .child(div().px_1().ui_title().truncate().child(name))
@@ -741,14 +740,15 @@ impl SettingsPage {
             .id("row-focus-presets")
             .role(Role::Group)
             .aria_label(lang.t("focus.presets"))
-            .px_3()
+            .px(px(GUTTER - 5.0))
             .py_3()
             .flex()
             .flex_col()
             .gap_3()
             .child(self.preset_toolbar(selected, &default, cx))
             .child(div().relative().child(grid).vertical_scrollbar(&self.preset_scroll))
-            .into_any_element();
+            .into_any_element()
+            .into();
         Entry { terms, element }
     }
 
@@ -800,7 +800,7 @@ impl SettingsPage {
                         .large()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| this.make_default_preset(PAPER.to_string(), cx)))
-                        .icon_tip(IconName::Undo, lang.t("settings.reset")),
+                        .icon_tip(Lucide::Undo2, lang.t("settings.reset")),
                 )
             })
             .when(presets::presets(cx).is_editable(&selected.id), |r| {
@@ -820,7 +820,13 @@ impl SettingsPage {
     fn preset_preview_entry(&self, c: &Chrome, p: &FocusPreset, cx: &App) -> Entry {
         let vertical = self.writing_mode(cx) == WritingMode::Vertical;
         let height = if vertical { PREVIEW_VERTICAL } else { PREVIEW_HORIZONTAL };
-        let layer = div().relative().w_full().h(px(height)).rounded(px(8.0)).border_1().border_color(c.card_edge);
+        let layer = div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .border_1()
+            .border_color(c.card_edge);
         let page = if p.frame == FrameStyle::Plain {
             self.preset_preview.clone().into_any_element()
         } else {
@@ -841,7 +847,7 @@ impl SettingsPage {
             .debug_selector(|| "focus-preview".into());
         Entry {
             terms: terms_of(&["settings.preview"]),
-            element: div().px_4().py_4().child(frame).into_any_element(),
+            element: div().px(px(GUTTER)).py(px(14.0)).child(frame).into_any_element().into(),
         }
     }
 
@@ -863,7 +869,8 @@ impl SettingsPage {
                         this.duplicate_preset(&id, cx);
                     })),
             )
-            .into_any_element();
+            .into_any_element()
+            .into();
         Entry { terms: terms_of(&[hint, "focus.duplicate_to_edit"]), element }
     }
 
@@ -881,7 +888,7 @@ impl SettingsPage {
             Some(f) => value.font_family(SharedString::from(f)),
             None => value,
         };
-        Entry { terms: terms_of(&["settings.font"]), element: Self::row("pfont", lang.t("settings.font"), value) }
+        Entry { terms: terms_of(&["settings.font"]), element: Self::named_row("pfont", lang.t("settings.font"), value) }
     }
 
     /// Settings ▸ Focus mode: the presets, a preview of the one shown, and
@@ -896,7 +903,8 @@ impl SettingsPage {
             let element = Self::unreadable_notice(c, heading, error.to_string(), lang.t("focus.unsaved"), cx)
                 .debug_selector(|| "focus-unreadable".into())
                 .into_any_element();
-            groups.push(Group::bare(Entry { terms: terms_of(&["focus.presets"]), element }));
+            let entry = Entry { terms: terms_of(&["focus.presets"]), element: element.into() };
+            groups.push(Group::bare("focus.presets", entry));
         }
         let p = self.selected_preset(cx);
         groups.push(Group::titled("focus.presets", vec![self.preset_grid(c, &p, cx)]));
@@ -920,7 +928,7 @@ impl SettingsPage {
         };
         out.push(Entry {
             terms: terms_of(&["focus.name"]),
-            element: Self::row("pname", lang.t("focus.name"), name_control),
+            element: Self::named_row("pname", lang.t("focus.name"), name_control),
         });
         out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, text.as_ref(), cx));
         out.push(Self::preset_colour(c, "focus.paper_colour", "ppaper", &p, Colour::Paper, sheet.as_ref(), cx));
@@ -1110,10 +1118,11 @@ impl SettingsPage {
         });
         let mut terms = terms_of(&["focus.backdrop", "focus.backdrop_colour", "focus.backdrop_image"]);
         terms.extend(terms_of(&["focus.choose_image", "focus.fit", "focus.image_dim", "focus.blur"]));
-        let error = self.preset_error.clone().map(|e| div().px_4().pb_3().ui_body().text_color(c.warning).child(e));
+        let error = self.preset_error.clone();
+        let error = error.map(|e| div().px(px(GUTTER)).pb_3().ui_body().text_color(c.warning).child(e));
         let mut out = vec![Entry {
             terms,
-            element: div().flex().flex_col().child(row).children(error).into_any_element(),
+            element: row.within(|row| div().flex().flex_col().child(row).children(error).into_any_element()),
         }];
         out.extend(Self::image_entries(c, &p.backdrop, Some(pid), disabled, cx));
         out

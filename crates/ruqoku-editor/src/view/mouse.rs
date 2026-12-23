@@ -33,6 +33,7 @@ impl EditorView {
             return;
         }
         if let Some(at) = meant {
+            self.drop_trace(cx);
             cx.emit(EditorEvent::Open(at));
             return;
         }
@@ -83,7 +84,9 @@ impl EditorView {
 
     pub(super) fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some((gr, origin)) = self.selecting.clone() else {
-            self.point_at(ev.pressed_button.is_none().then_some(ev.position), cx);
+            let at = ev.pressed_button.is_none().then_some(ev.position);
+            self.point_at(at, cx);
+            self.trace_to(at, cx);
             return;
         };
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -133,7 +136,9 @@ impl EditorView {
             }
         };
         if matches!(ev.delta, ScrollDelta::Lines(_)) || delta != 0.0 {
+            self.reading.stop();
             self.scroll_by(delta, cx);
+            self.rest_soon(true, cx);
             self.autoscroll = None;
             cx.notify();
         }

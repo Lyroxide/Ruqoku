@@ -168,7 +168,7 @@ theme.kinari: {en: "Unbleached", ja: "生成り"}
 theme.kon: {en: "Navy", ja: "紺"}
 theme.yamabuki: {en: "Kerria", ja: "山吹"}
 theme.eink: {en: "E-paper", ja: "電子ペーパー"}
-accent.theme: {en: "The theme's own", ja: "配色の色"}
+accent.theme: {en: "Follow the theme", ja: "配色に合わせる"}
 accent.blue: {en: "Blue", ja: "青"}
 accent.indigo: {en: "Indigo", ja: "藍"}
 accent.purple: {en: "Purple", ja: "紫"}
@@ -201,7 +201,7 @@ format.indent_done.one: {en: "Indented {n} paragraph", ja: "{n}段落を字下�
 app.name: {en: "Ruqoku", ja: "鏤刻"}
 app.usage: {en: "Usage: ruqoku [PROJECT_FOLDER | project.toml]... | --version | --check-assets", ja: "使い方：ruqoku [プロジェクトフォルダ | project.toml]... | --version | --check-assets"}
 app.name_full: {en: "Ruqoku 鏤刻", ja: "鏤刻 Ruqoku"}
-app.tagline: {en: "A quiet place to write Japanese stories", ja: "日本語の物語を書くための静かな場所"}
+app.tagline: {en: "A place to write Japanese stories", ja: "日本語の物語を書くための場所"}
 about.version: {en: "Version {version}", ja: "バージョン {version}"}
 about.updates: {en: "Updates", ja: "アップデート"}
 about.check: {en: "Check for updates", ja: "アップデートを確認"}
@@ -243,7 +243,6 @@ start.new: {en: "New project", ja: "新規プロジェクト"}
 start.open: {en: "Open project", ja: "プロジェクトを開く"}
 open.window_failed: {en: "Could not open a new project window.", ja: "新しいプロジェクトウィンドウを開けませんでした。"}
 start.sample: {en: "Try the sample", ja: "サンプルを試す"}
-start.actions: {en: "Options for {title}", ja: "「{title}」の操作"}
 start.yesterday: {en: "Yesterday", ja: "昨日"}
 start.storage: {en: "Changes are saved automatically in the project folder you choose.", ja: "変更は指定したプロジェクトフォルダに自動保存されます。"}
 start.missing: {en: "Folder not found", ja: "フォルダが見つかりません"}
@@ -402,6 +401,8 @@ image.locate_failed: {en: "Could not use {file}: {error}", ja: "{file}を使え�
 image.link_pick: {en: "Link", ja: "リンク"}
 image.not_added: {en: "Could not add {file}: {error}", ja: "{file}を追加できませんでした：{error}"}
 image.pasted_title: {en: "Pasted image", ja: "貼り付けた画像"}
+image.zoom: {en: "Zoom", ja: "表示倍率"}
+image.not_shown: {en: "This picture cannot be shown", ja: "画像を表示できません"}
 
 # Research PDFs
 pdf.viewer: {en: "PDF viewer", ja: "PDFビューア"}
@@ -416,6 +417,7 @@ pdf.password: {en: "Ruqoku cannot open a password-protected PDF", ja: "パスワ
 pdf.damaged: {en: "Not a readable PDF", ja: "読み込めるPDFではありません"}
 pdf.text_limit: {en: "This PDF contains too much text to search", ja: "このPDFは文字数が多すぎるため検索できません"}
 pdf.page_error: {en: "This page cannot be displayed", ja: "このページは表示できません"}
+pdf.not_shown: {en: "This PDF cannot be shown", ja: "PDFを表示できません"}
 
 # Web pages
 webpage.error.network: {en: "The page could not be reached. Check the address and the connection", ja: "ページに接続できませんでした。アドレスと接続を確認してください"}
@@ -452,6 +454,9 @@ webpage.capture_failed: {en: "Could not capture “{title}”: {error}", ja: "�
 webpage.prompt: {en: "Type or paste the address of the page to add", ja: "追加するページのアドレスを入力するか貼り付けてください"}
 webpage.prompt_invalid: {en: "Not a web address. Use one that starts with http:// or https://", ja: "ウェブのアドレスではありません。http:// か https:// で始まるアドレスを使ってください"}
 webpage.add: {en: "Add", ja: "追加"}
+webpage.not_shown: {en: "The saved copy cannot be shown", ja: "保存したページを表示できません"}
+webpage.bookmark_title: {en: "Only the address is kept", ja: "アドレスだけを残しています"}
+webpage.address: {en: "Address", ja: "アドレス"}
 
 # Snapshots
 snapshot.reason.restore: {en: "Before restoring a snapshot", ja: "スナップショットの復元前"}
@@ -467,6 +472,12 @@ snapshot.reason.recovery: {en: "Before using recovered text", ja: "復旧テキ�
 copy.title: {en: "Copy for posting", ja: "投稿用にコピー"}
 copy.done: {en: "Copied {n} for {profile}", ja: "{profile}用に{n}をコピーしました"}
 copy.nothing: {en: "Open a document first", ja: "先に文書を開いてください"}
+copy.site: {en: "Posting to", ja: "投稿先"}
+copy.check: {en: "Check", ja: "確認"}
+copy.no_problems: {en: "No problems found", ja: "問題はありません"}
+copy.preview: {en: "The text as it is copied", ja: "コピーされる本文"}
+copy.confirm: {en: "Copy", ja: "コピー"}
+copy.selected: {en: "{n} selected items", ja: "選択した{n}項目"}
 export.done: {en: "Exported {n} files to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.done.one: {en: "Exported {n} file to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
@@ -503,13 +514,11 @@ export.comments.inline_open: {en: "After each paragraph (open)", ja: "段落の�
 export.comments.inline_all: {en: "After each paragraph (all)", ja: "段落の後に挿入（すべて）"}
 export.comments.endnotes_open: {en: "At end of document (open)", ja: "文書の末尾にまとめる（未完了のみ）"}
 export.comments.endnotes_all: {en: "At end of document (all)", ja: "文書の末尾にまとめる（すべて）"}
-export.separator: {en: "Blank lines between", ja: "区切りの空行"}
-export.line: {en: "Line", ja: "区切り線"}
+export.separator: {en: "Blank lines", ja: "区切りの空行"}
+export.line: {en: "Separator line", ja: "区切り線"}
 export.line_presets: {en: "Common lines", ja: "よく使う区切り線"}
 export.restore_separator: {en: "Restore project setting", ja: "プロジェクトの設定に戻す"}
-export.line_endings: {en: "Line endings", ja: "改行コード"}
-export.encoding: {en: "Encoding", ja: "文字コード"}
-export.more: {en: "Line endings and encoding", ja: "改行コードと文字コード"}
+export.encoding: {en: "Encoding", ja: "改行と文字コード"}
 export.bom: {en: "UTF-8 with BOM", ja: "UTF-8（BOM付き）"}
 export.reading: {en: "Reading documents…", ja: "文書を読み込み中…"}
 export.nothing: {en: "Nothing to export: only documents in the manuscript that have text and are included in export are written", ja: "書き出すものがありません。原稿の中で、本文があり書き出しに含める文書だけが書き出されます"}
@@ -609,6 +618,7 @@ shortcuts.reassign: {en: "Reassign", ja: "割り当て直す"}
 shortcuts.nothing: {en: "No commands match", ja: "一致するコマンドはありません"}
 shortcuts.problems: {en: "Not applied from keymap.toml", ja: "keymap.toml のうち適用されなかった項目"}
 shortcuts.locked: {en: "keymap.toml could not be read. To change shortcuts here, fix or remove the file and restart Ruqoku.", ja: "keymap.toml を読み込めませんでした。ここでショートカットを変更するには、ファイルを直すか削除してから鏤刻を再起動してください。"}
+shortcuts.no_menu: {en: "Not in a menu", ja: "メニューにないもの"}
 settings.language: {en: "Interface language", ja: "表示言語"}
 settings.reopen_last: {en: "Reopen last project on launch", ja: "起動時に前回のプロジェクトを開く"}
 settings.accent: {en: "Accent colour", ja: "アクセントカラー"}
@@ -745,7 +755,7 @@ cmd.paste_without_assists: {en: "Paste without assists", ja: "入力補助なし
 cmd.copy_plain_reading: {en: "Copy selection as plain text", ja: "選択範囲をプレーンテキストでコピー"}
 cmd.ruby: {en: "Ruby", ja: "ルビ"}
 cmd.emphasis: {en: "Emphasis dots", ja: "傍点"}
-cmd.add_comment: {en: "Add note", ja: "メモを追加"}
+cmd.add_comment: {en: "Add comment…", ja: "コメントを付ける…"}
 cmd.add_link: {en: "Link to…", ja: "リンク先を選ぶ…"}
 cmd.mark_standard: {en: "Emphasis: standard", ja: "傍点：標準"}
 cmd.mark_sesame_filled: {en: "Emphasis: filled sesame", ja: "傍点：黒ゴマ"}
@@ -930,6 +940,8 @@ guide.share: {en: "Share", ja: "取り込みと書き出し"}
 guide.work: {en: "Your work", ja: "作品の保管"}
 guide.customize: {en: "Customize", ja: "カスタマイズ"}
 guide.help: {en: "Help", ja: "ヘルプ"}
+guide.title: {en: "Guide", ja: "ガイド"}
+guide.close: {en: "Close the guide", ja: "ガイドを閉じる"}
 
 # Where shortcuts apply
 scope.global: {en: "Everywhere", ja: "全体"}
@@ -955,7 +967,7 @@ snapshot.taken: {en: "Snapshot taken", ja: "スナップショットを撮りま
 snapshot.milestone: {en: "{folder} · {time}", ja: "{folder}（{time}）"}
 snapshot.choose_folder: {en: "Select Manuscript or a folder in it that contains episodes.", ja: "「原稿」か、その中の話があるフォルダを選んでください。"}
 snapshot.skipped: {en: "Snapshots queued: {taken}. Skipped: {skipped}.", ja: "スナップショットを{taken}件受け付け、{skipped}件を飛ばしました。"}
-finder.items: {en: "Search titles and text…", ja: "タイトルと本文を検索…"}
+finder.items: {en: "Go to a title…", ja: "行き先のタイトル…"}
 finder.commands: {en: "Run a command…", ja: "コマンドを実行…"}
 finder.nothing: {en: "No matches", ja: "見つかりません"}
 finder.name_folders: {en: "Choose the folder for the name page…", ja: "名前のページを作るフォルダを選択…"}
@@ -970,6 +982,8 @@ layout.delete_confirm: {en: "Delete the layout “{name}”?", ja: "レイアウ
 layout.saved: {en: "Saved layout “{name}”", ja: "レイアウト「{name}」を保存しました"}
 layout.deleted: {en: "Deleted layout “{name}”", ja: "レイアウト「{name}」を削除しました"}
 layout.unreadable: {en: "Could not read this project’s layouts. Check .ruqoku/data/layouts.json before reopening the project.", ja: "レイアウトを読み込めませんでした。.ruqoku/data/layouts.json を確認してプロジェクトを開き直してください。"}
+layout.panes: {en: "{n} panes", ja: "{n}ペイン"}
+layout.panes.one: {en: "{n} pane", ja: "{n}ペイン"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
 recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
 recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
@@ -988,8 +1002,8 @@ tree.lock: {en: "Lock", ja: "ロック"}
 tree.unlock: {en: "Unlock", ja: "ロックを解除"}
 tree.recognise_names: {en: "Recognise names", ja: "名前を認識"}
 tree.portraits: {en: "Show character portraits", ja: "人物のポートレートを表示"}
-tree.icon: {en: "Item icon", ja: "項目のアイコン"}
-tree.icon.default: {en: "Default", ja: "既定"}
+tree.icon: {en: "Item icon…", ja: "項目のアイコン…"}
+tree.icon.default: {en: "Back to the default", ja: "既定に戻す"}
 tree.icon.user: {en: "Character", ja: "人物"}
 tree.icon.users: {en: "Cast", ja: "登場人物"}
 tree.icon.dialogue: {en: "Dialogue", ja: "会話"}
@@ -1086,6 +1100,16 @@ tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く
 tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
 tree.open_outline: {en: "Open in outline view", ja: "アウトライン表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
+tree.move_up: {en: "Move up", ja: "上へ移動"}
+tree.move_down: {en: "Move down", ja: "下へ移動"}
+tree.icon_of: {en: "Icon of “{title}”", ja: "「{title}」のアイコン"}
+tree.icon_of_n: {en: "Icon of {n} items", ja: "{n}項目のアイコン"}
+tree.icon_stamp: {en: "Make one from a character", ja: "文字で作る"}
+tree.icon_letter: {en: "Any one character", ja: "ほかの1文字"}
+tree.memo_out: {en: "Take out the memo", ja: "メモを出す"}
+tree.memos_n: {en: "{n} memos", ja: "メモ{n}件"}
+tree.memos_n.one: {en: "{n} memo", ja: "メモ{n}件"}
+tree.not_exported: {en: "Not included in export", ja: "書き出しに含めない"}
 trash.confirm: {en: "Delete {n} items ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
 trash.confirm.one: {en: "Delete {n} item ({chars}) permanently?", ja: "{n}項目（{chars}）を完全に削除しますか？"}
 trash.confirm_detail: {en: "This cannot be undone.", ja: "この操作は取り消せません。"}
@@ -1117,6 +1141,8 @@ pane.locked: {en: "Locked", ja: "固定"}
 pane.back: {en: "Back", ja: "戻る"}
 pane.forward: {en: "Forward", ja: "進む"}
 pane.all_locked: {en: "Every pane is locked", ja: "すべてのペインが固定されています"}
+pane.read_again: {en: "Read again", ja: "もう一度読み込む"}
+pane.go_to: {en: "Go to another document", ja: "ほかの文書へ移る"}
 cmd.toggle_continuous: {en: "Switch between the editor and the continuous view", ja: "エディタと連続表示を切り替え"}
 
 # Cards view
@@ -1190,6 +1216,13 @@ cards.zoom_in: {en: "Zoom in", ja: "拡大"}
 cards.zoom_out: {en: "Zoom out", ja: "縮小"}
 cards.zoom_reset: {en: "Reset zoom", ja: "ズームを戻す"}
 cards.zoom_fit: {en: "Fit", ja: "全体を表示"}
+cards.apply_order_was: {en: "was {n}", ja: "元は{n}番目"}
+cards.shown_in_pane: {en: "Open in a pane", ja: "ペインで開いています"}
+cards.height: {en: "Height", ja: "高さ"}
+cards.height_low: {en: "Low", ja: "低い"}
+cards.height_normal: {en: "Normal", ja: "標準"}
+cards.height_tall: {en: "Tall", ja: "高い"}
+cards.height_tallest: {en: "Tallest", ja: "とても高い"}
 
 # Outline view
 cmd.view_outline: {en: "Outline view", ja: "アウトライン表示"}
@@ -1282,12 +1315,8 @@ inspector.memos: {en: "Memos", ja: "メモ"}
 inspector.add_memo: {en: "Add memo", ja: "メモを追加"}
 inspector.memo_hint: {en: "Write a memo", ja: "メモを書く"}
 inspector.memo_menu: {en: "Memo actions", ja: "メモの操作"}
-inspector.float_memo: {en: "Float over editor", ja: "エディタに浮かべる"}
-inspector.dock_memo: {en: "Return to inspector", ja: "インスペクタに戻す"}
-inspector.delete_memo: {en: "Delete this memo?", ja: "このメモを削除しますか？"}
 inspector.attach: {en: "Add images", ja: "画像を追加"}
 inspector.detach: {en: "Remove image", ja: "画像を外す"}
-inspector.title_hint: {en: "Title (optional)", ja: "題（任意）"}
 inspector.metadata: {en: "Metadata", ja: "メタデータ"}
 inspector.names: {en: "Names", ja: "名前"}
 inspector.names_recognise: {en: "Recognise this page's names", ja: "このページの名前を認識"}
@@ -1303,6 +1332,10 @@ inspector.name_ruby: {en: "Write the reading as ruby", ja: "読みをルビに�
 name_card.about: {en: "About {name}", ja: "{name}について"}
 name_card.none_at_caret: {en: "No name or link at the caret", ja: "カーソル位置に名前もリンクもありません"}
 name_card.link: {en: "Link to {target}", ja: "{target}へのリンク"}
+name_card.on_band: {en: "Show on the band", ja: "帯で見る"}
+name_card.uses: {en: "{n} uses", ja: "{n}か所"}
+name_card.uses.one: {en: "{n} use", ja: "{n}か所"}
+name_card.hold: {en: "Holding {key} over the name shows it too", ja: "名前の上で{key}を押している間も見られます"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.related: {en: "Related", ja: "関連"}
 inspector.notes: {en: "Notes", ja: "メモ"}
@@ -1324,8 +1357,8 @@ inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショット�
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
 inspector.same: {en: "same as now", ja: "現在と同じ"}
-inspector.snapshot_detail: {en: "{when} · {chars}", ja: "{when}　{chars}"}
-inspector.snapshot_detail_diff: {en: "{when} · {chars} ({diff})", ja: "{when}　{chars}（{diff}）"}
+inspector.snapshot_detail: {en: "{when} · {chars} · {kind}", ja: "{when}　{chars}・{kind}"}
+inspector.snapshot_detail_diff: {en: "{when} · {chars} ({diff}) · {kind}", ja: "{when}　{chars}（{diff}）・{kind}"}
 inspector.restore: {en: "Restore this snapshot", ja: "このスナップショットに戻す"}
 inspector.undo_restore: {en: "Undo restore", ja: "復元を取り消す"}
 inspector.delete: {en: "Delete", ja: "削除"}
@@ -1341,9 +1374,9 @@ snapshot.taken_n.one: {en: "Took {n} snapshot", ja: "{n}件のスナップショ
 compare.against: {en: "{older} against the current text", ja: "{older}と現在の本文"}
 compare.between: {en: "{older} against {newer}", ja: "{older}と{newer}"}
 compare.comparing: {en: "Comparing…", ja: "比較しています…"}
-compare.failed: {en: "Could not compare: {error}", ja: "比較できませんでした：{error}"}
+compare.failed: {en: "The versions could not be compared", ja: "比較できませんでした"}
 compare.no_changes: {en: "No changes", ja: "変更はありません"}
-compare.change_of: {en: "Change {n} of {total}", ja: "全{total}か所中{n}か所目"}
+compare.change_of: {en: "Change {n} / {total}", ja: "変更 {n} / {total}"}
 compare.same_length: {en: "Same length", ja: "文字数は同じ"}
 compare.net: {en: "Characters added, less those removed", ja: "増えた文字数から減った文字数を引いた数"}
 compare.restore: {en: "Restore this version", ja: "この版に戻す"}
@@ -1358,8 +1391,11 @@ compare.inline: {en: "Inline", ja: "まとめて表示"}
 compare.side_by_side: {en: "Side by side", ja: "並べて表示"}
 compare.snapshot: {en: "{snapshot} ({when})", ja: "{snapshot}（{when}）"}
 compare.current: {en: "Current text", ja: "現在の本文"}
-compare.older_detail: {en: "The older version. What the newer version no longer has is struck through.", ja: "古い版です。新しい版にない箇所には取り消し線が引いてあります。"}
-compare.newer_detail: {en: "The newer version. What the older version did not have is underlined.", ja: "新しい版です。古い版になかった箇所には下線が引いてあります。"}
+compare.older_detail: {en: "What the other text does not have is struck through", ja: "もう一方にない箇所に取り消し線が引いてあります"}
+compare.newer_detail: {en: "What the other text does not have is underlined", ja: "もう一方にない箇所に下線が引いてあります"}
+compare.total: {en: "Changes in all: {n}", ja: "全{n}か所の変更"}
+compare.again: {en: "Compare again", ja: "もう一度比較する"}
+compare.back: {en: "Back to the text", ja: "本文に戻る"}
 split.one_document: {en: "Select text within one document to use it as the title", ja: "題にする文字列は一つの文書の中で選んでください"}
 
 # Find and replace, project search
@@ -1388,6 +1424,7 @@ find.replace: {en: "Replace", ja: "置換"}
 find.replace_all: {en: "Replace all", ja: "すべて置換"}
 find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
+find.no_text: {en: "There is no text to look in here", ja: "ここには検索する本文がありません"}
 search.scope_text: {en: "Shown text", ja: "表示中の本文"}
 search.scope_project: {en: "Whole project", ja: "プロジェクト全体"}
 search.title: {en: "Search", ja: "検索"}
@@ -1415,7 +1452,7 @@ related.times: {en: "{n} times", ja: "{n}回"}
 related.times.one: {en: "{n} time", ja: "{n}回"}
 search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
 search.summary.one: {en: "{n} result in {items} item", ja: "{items}項目に{n}件"}
-search.hits: {en: "Results: {n}", ja: "{n}件"}
+search.hits: {en: "{n} results", ja: "{n}件"}
 search.searching: {en: "Searching…", ja: "検索中…"}
 search.truncated: {en: "Too many results; showing the first ones", ja: "結果が多すぎるため、最初の分だけを表示しています"}
 search.unreadable: {en: "{n} could not be read", ja: "{n}件を読み込めませんでした"}
@@ -1442,6 +1479,8 @@ replace.changed: {en: "{n} items changed while the preview was open, so they wer
 replace.changed.one: {en: "{n} item changed while the preview was open, so it was left alone. Open the preview again to include it.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
 replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
 replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
+replace.count: {en: "{n} changes", ja: "{n}件"}
+replace.count.one: {en: "{n} change", ja: "{n}件"}
 
 # Fonts
 fonts.add: {en: "Add font…", ja: "フォントを追加…"}
@@ -1492,6 +1531,16 @@ status.session: {en: "Session {n}", ja: "セッション {n}"}
 status.session_target: {en: "Session {n} / {target}", ja: "セッション {n} / {target}"}
 inspector.target: {en: "Target", ja: "目標"}
 inspector.target_max: {en: "Upper limit", ja: "上限"}
+inspector.snapshot_name: {en: "Title", ja: "題"}
+inspector.take: {en: "Take", ja: "撮る"}
+inspector.add: {en: "Add", ja: "追加"}
+inspector.new_keyword: {en: "Add “{name}”", ja: "「{name}」を追加"}
+inspector.snapshot_manual: {en: "Manual", ja: "手動"}
+inspector.snapshot_auto: {en: "Automatic", ja: "自動"}
+inspector.payoff_at: {en: "Paid off in {title}: {quote}", ja: "回収箇所：{title}{quote}"}
+inspector.follow_thread: {en: "Follow", ja: "たどる"}
+inspector.follow_thread_tip: {en: "See where it is planted and paid off side by side", ja: "張った箇所と回収箇所を並べて見る"}
+inspector.note_place: {en: "Paragraph {n} · {when}", ja: "{n}段落目・{when}"}
 settings.targets: {en: "Targets", ja: "目標"}
 settings.focus: {en: "Focus mode", ja: "集中モード"}
 settings.tree_badge_target: {en: "Target progress", ja: "目標の達成度"}
@@ -1540,17 +1589,15 @@ history.current_streak: {en: "Current streak", ja: "現在の連続執筆"}
 history.longest_streak: {en: "Longest streak", ja: "最長の連続執筆"}
 history.days: {en: "{n} days", ja: "{n}日"}
 history.days.one: {en: "{n} day", ja: "{n}日"}
-history.one_day: {en: "1 day", ja: "1日"}
 history.average_net: {en: "Average per writing day", ja: "執筆日あたりの平均"}
 history.average_active: {en: "Average active time", ja: "執筆日あたりの執筆時間"}
 history.chart: {en: "Manuscript net", ja: "原稿の増減"}
 history.period_day: {en: "Days", ja: "日別"}
 history.period_week: {en: "Weeks", ja: "週別"}
 history.period_month: {en: "Months", ja: "月別"}
-history.week_of: {en: "Week of {date}", ja: "{date}からの週"}
+history.week_of: {en: "Week of {date}", ja: "{date}の週"}
 history.calendar: {en: "Past year", ja: "過去1年"}
-history.less: {en: "Less", ja: "少"}
-history.more: {en: "More", ja: "多"}
+history.less: {en: "Less", ja: "少ない"}
 history.met: {en: "Target met", ja: "目標達成"}
 history.col_date: {en: "Date", ja: "日付"}
 history.col_outside: {en: "Outside", ja: "原稿外"}
@@ -1561,18 +1608,27 @@ history.col_target: {en: "Target", ja: "目標"}
 history.target_met: {en: "{n} met", ja: "{n} 達成"}
 history.target_missed: {en: "{n} not met", ja: "{n} 未達成"}
 history.no_target: {en: "No target", ja: "目標なし"}
-history.entry: {en: "{label}: {net}", ja: "{label}：{net}"}
-history.entry_met: {en: "{label}: {net}, target met", ja: "{label}：{net}、目標達成"}
 history.empty: {en: "Nothing written yet. Each day you write in this project appears here.", ja: "まだ執筆の記録はありません。このプロジェクトで書いた日がここに表示されます。"}
 history.reading: {en: "Reading the history…", ja: "履歴を読み込んでいます…"}
 history.recorded: {en: "{n} days recorded", ja: "{n}日分の記録"}
 history.recorded.one: {en: "{n} day recorded", ja: "{n}日分の記録"}
-history.recorded_one: {en: "1 day recorded", ja: "1日分の記録"}
 history.export_csv: {en: "Export CSV…", ja: "CSV に書き出す…"}
 history.csv_name: {en: "{title} writing history.csv", ja: "{title} 執筆履歴.csv"}
 history.exported: {en: "Saved {path}", ja: "{path} に保存しました"}
 history.export_failed: {en: "Could not save the CSV: {error}", ja: "CSV を保存できませんでした: {error}"}
 history.write_failed: {en: "Could not record the writing history: {error}", ja: "執筆履歴を記録できませんでした: {error}"}
+history.twice: {en: "Twice the target", ja: "目標の2倍"}
+history.usual: {en: "Average or more", ja: "平均以上"}
+history.twice_usual: {en: "Twice the average", ja: "平均の2倍"}
+history.year: {en: "{year}", ja: "{year}年"}
+history.earlier_year: {en: "Previous year", ja: "前の年"}
+history.later_year: {en: "Next year", ja: "次の年"}
+history.none: {en: "Nothing recorded", ja: "記録なし"}
+history.target_of: {en: "Target {n}", ja: "目標 {n}"}
+history.day_name: {en: "{weekday}, {date}", ja: "{date}（{weekday}）"}
+history.day_row: {en: "{weekday}, {date}", ja: "{date} {weekday}"}
+history.month_day: {en: "{month} {day}", ja: "{month}{day}日"}
+history.with_year: {en: "{date}, {year}", ja: "{year}年{date}"}
 
 # Focus mode
 focus.paper: {en: "Paper", ja: "紙"}
@@ -1657,6 +1713,13 @@ settings.clear_colour: {en: "Clear colour", ja: "色を消す"}
 settings.set_colour: {en: "Set colour", ja: "色を設定"}
 settings.delete_custom_field_detail: {en: "{n} items have a value and will lose it. This cannot be undone.", ja: "値が入っている{n}項目から削除されます。この操作は取り消せません。"}
 settings.delete_custom_field_detail.one: {en: "{n} item has a value and will lose it. This cannot be undone.", ja: "値が入っている{n}項目から削除されます。この操作は取り消せません。"}
+settings.cards_binding: {en: "As the book is bound", ja: "本の綴じに合わせる"}
+settings.look: {en: "Appearance", ja: "外観"}
+settings.changed: {en: "{n} changed from the default", ja: "既定から変更 {n}"}
+settings.automatic: {en: "Automatic", ja: "自動"}
+settings.always: {en: "Always", ja: "常に"}
+settings.never: {en: "Never", ja: "しない"}
+settings.underline_every_name: {en: "Underline every time a name appears", ja: "2回目以降の名前にも引く"}
 date.placeholder: {en: "YYYY-MM-DD", ja: "YYYY-MM-DD"}
 date.pick: {en: "Pick a date", ja: "日付を選択"}
 date.today: {en: "Today", ja: "今日"}
@@ -1671,6 +1734,7 @@ collection.remove_cover: {en: "Remove cover", ja: "表紙を外す"}
 collection.prev_characters: {en: "Previous characters", ja: "前の登場人物"}
 collection.next_characters: {en: "Next characters", ja: "次の登場人物"}
 search.saved: {en: "Rule collections", ja: "ルールコレクション"}
+search.hits.one: {en: "{n} result", ja: "{n}件"}
 collection.recently_edited: {en: "Recently edited", ja: "最近の編集"}
 collection.search_results: {en: "Search results", ja: "検索結果"}
 collection.new: {en: "New collection", ja: "新しいコレクション"}
@@ -1731,9 +1795,16 @@ collection.op.is_on: {en: "is on", ja: "オン"}
 collection.op.is_off: {en: "is off", ja: "オフ"}
 collection.op.is_checked: {en: "is checked", ja: "チェックあり"}
 collection.op.is_not_checked: {en: "is not checked", ja: "チェックなし"}
+collection.extent: {en: "{n} documents, {chars}", ja: "{n}文書　{chars}"}
+collection.extent.one: {en: "{n} document, {chars}", ja: "{n}文書　{chars}"}
 
 cmd.insert_illustration: {en: "Insert illustration…", ja: "挿絵を挿入…"}
+cmd.follow_foreshadowing: {en: "Follow the foreshadowing at the caret", ja: "カーソル位置の伏線をたどる"}
 finder.illustrations: {en: "Choose a picture for this paragraph", ja: "この段落に挿入する画像を選ぶ"}
+finder.search_text: {en: "Search the text for “{words}”", ja: "「{words}」を本文から検索"}
+finder.alias_of: {en: "Alias of {title}", ja: "{title}の別名"}
+finder.hint_commands: {en: "for commands", ja: "でコマンド"}
+finder.hint_aside: {en: "opens in another pane", ja: "で別のペインに開く"}
 illustration.kind: {en: "Illustrations", ja: "挿絵"}
 illustration.no_images: {en: "No pictures in this project. Add one with File > Import image…", ja: "プロジェクトに画像がありません。「ファイル」>「画像を読み込む…」で追加できます。"}
 illustration.manuscript_only: {en: "Choose a paragraph in the Manuscript", ja: "原稿の段落を選んでください"}
@@ -1741,3 +1812,198 @@ illustration.inserted: {en: "Inserted {title} at the end of this paragraph", ja:
 illustration.none: {en: "No illustrations yet. Choose {key} in the manuscript.", ja: "挿絵はまだありません。原稿で「{key}」を選びます。"}
 illustration.edit_alt: {en: "Edit alternative text", ja: "代替テキストを編集"}
 illustration.remove: {en: "Remove illustration from text", ja: "本文から挿絵を外す"}
+cover.title_waits: {en: "The title can wait.", ja: "題名はあとからでも大丈夫です。"}
+cover.finished: {en: "Only a finished draft can be revised.", ja: "最後まで書いた人だけが、直せます。"}
+cover.days_left: {en: "{n} days left.", ja: "締切まで{n}日。"}
+cover.days_left.one: {en: "{n} day left.", ja: "締切まで{n}日。"}
+cover.writing_days_left: {en: "{n} writing days left.", ja: "締切まで執筆日はあと{n}日。"}
+cover.writing_days_left.one: {en: "{n} writing day left.", ja: "締切まで執筆日はあと{n}日。"}
+cover.pace: {en: "{n} characters a day will do.", ja: "一日{n}字で間に合います。"}
+cover.pace.one: {en: "{n} character a day will do.", ja: "一日{n}字で間に合います。"}
+cover.due_today: {en: "The deadline is today.", ja: "締切は今日です。"}
+cover.keep_writing: {en: "Keep writing", ja: "続きを書く"}
+cover.start_writing: {en: "Start writing", ja: "書きはじめる"}
+cover.number_tip: {en: "This book's number", ja: "この本の番号"}
+cover.number_new: {en: "The number for a new book. It is the moment you begin.", ja: "新しい本の番号です。書きはじめた瞬間で決まります。"}
+cover.number_is: {en: "The number is the moment you began this book:", ja: "この本を書きはじめた瞬間が、そのまま番号になっています。"}
+cover.copy_number: {en: "Copy the number", ja: "番号をコピー"}
+cover.number_copied: {en: "Number copied", ja: "番号をコピーしました"}
+cover.save_barcode: {en: "Save the barcode as an image…", ja: "バーコードを画像で保存…"}
+cover.barcode_saved: {en: "Saved the barcode to {path}", ja: "バーコードを{path}に保存しました"}
+cover.barcode_failed: {en: "Could not save the barcode: {error}", ja: "バーコードを保存できませんでした：{error}"}
+cover.find_folder: {en: "Find the folder…", ja: "フォルダの場所を指定…"}
+cover.more: {en: "More", ja: "その他"}
+cover.more_books: {en: "{n} more books", ja: "ほか{n}作"}
+cover.more_books.one: {en: "{n} more book", ja: "ほか{n}作"}
+cover.opened: {en: "Last opened: {when}", ja: "前回：{when}"}
+cover.episode: {en: "Episode target", ja: "各話の目標"}
+memo.out: {en: "Put on the page", ja: "ページに出す"}
+memo.home: {en: "Back to Details", ja: "詳細に戻す"}
+memo.tuck: {en: "Tuck into the band", ja: "帯に挟む"}
+memo.tuck_all: {en: "Tuck all into the band", ja: "すべて帯に挟む"}
+memo.attach_menu: {en: "Add images…", ja: "画像を追加…"}
+memo.is_out: {en: "On the page", ja: "ページに出ています"}
+memo.is_tucked: {en: "Tucked into the band", ja: "帯に挟んであります"}
+memo.bring_home: {en: "Bring back", ja: "戻す"}
+memo.drag_out: {en: "Drag onto the page", ja: "ページへドラッグ"}
+memo.move: {en: "Drag to move, or use the arrow keys", ja: "ドラッグか矢印キーで動かす"}
+memo.move_of: {en: "Move the memo of {title}", ja: "「{title}」のメモを動かす"}
+memo.resize: {en: "Drag to resize, double-click for automatic", ja: "ドラッグで大きさを変える（ダブルクリックで自動）"}
+memo.source: {en: "Show {title} in Details", ja: "「{title}」を詳細に表示"}
+memo.of: {en: "Memo of {title}", ja: "「{title}」のメモ"}
+memo.take_out: {en: "Take out the memo of {title}", ja: "「{title}」のメモを取り出す"}
+memo.empty: {en: "(Empty memo)", ja: "（空のメモ）"}
+memo.only_image: {en: "(Image)", ja: "（画像）"}
+memo.deleted: {en: "Memo deleted", ja: "メモを削除しました"}
+memo.no_room: {en: "Tucked {n} memos into the band: no room on the page", ja: "置ききれないメモ{n}枚を帯に挟みました"}
+memo.no_room.one: {en: "Tucked {n} memo into the band: no room on the page", ja: "置ききれないメモ{n}枚を帯に挟みました"}
+memo.enlarge: {en: "View the image large", ja: "画像を大きく見る"}
+memo.image: {en: "Image on a memo", ja: "メモの画像"}
+memo.zoom_out: {en: "Zoom out", ja: "縮小"}
+memo.zoom_in: {en: "Zoom in", ja: "拡大"}
+spine.more: {en: "More", ja: "ほか"}
+spine.more_n: {en: "{n} more folders", ja: "ほか{n}個のフォルダ"}
+spine.icons: {en: "Show the spine as icons", ja: "背をアイコンで表示"}
+spine.project_menu: {en: "Project menu", ja: "プロジェクトのメニュー"}
+head_notes.title: {en: "Head notes", ja: "頭注"}
+head_notes.synopsis: {en: "Synopsis", ja: "あらすじ"}
+head_notes.revisions: {en: "Revision notes", ja: "推敲メモ"}
+head_notes.foreshadowing: {en: "Foreshadowing", ja: "伏線"}
+head_notes.links: {en: "Links", ja: "リンク"}
+head_notes.low: {en: "Shorter", ja: "低くする"}
+head_notes.marks_only: {en: "Marks only", ja: "印だけにする"}
+head_notes.marks_hint: {en: "On automatic, notes become marks only where the text would have too little room.", ja: "自動では、書く場所が足りないときだけ印になります。"}
+head_notes.tag_revision: {en: "Revision", ja: "推敲"}
+head_notes.tag_link: {en: "Link", ja: "リンク"}
+head_notes.tag_illustration: {en: "Picture", ja: "挿絵"}
+head_notes.mark_revision: {en: "R", ja: "推"}
+head_notes.mark_foreshadowing: {en: "F", ja: "伏"}
+head_notes.mark_link: {en: "L", ja: "連"}
+head_notes.mark_illustration: {en: "P", ja: "絵"}
+head_notes.several: {en: "{n} notes", ja: "メモ{n}件"}
+type_menu.title: {en: "Text and line spacing", ja: "文字と行間"}
+type_menu.label: {en: "Text {size} · {spacing}", ja: "文字{size}・行間{spacing}"}
+type_menu.size: {en: "Text {size}", ja: "文字{size}"}
+type_menu.vertical: {en: "Vertical typesetting", ja: "縦書きの文字組み"}
+type_menu.horizontal: {en: "Horizontal typesetting", ja: "横書きの文字組み"}
+type_menu.line_length: {en: "Longest line", ja: "1行の最大文字数"}
+type_menu.fits: {en: "{n} characters fit in this window", ja: "今のウィンドウでは{n}字"}
+type_menu.typewriter: {en: "Typewriter scrolling", ja: "タイプライタースクロール"}
+type_menu.every_name: {en: "Names already underlined too", ja: "2回目以降の名前にも引く"}
+type_menu.ruled_lines: {en: "Ruled lines", ja: "行の罫線"}
+type_menu.settings: {en: "Editor settings…", ja: "エディタの設定…"}
+type_menu.zoom: {en: "Zoom {n}%", ja: "表示倍率 {n}%"}
+type_menu.zoom_reset: {en: "Back to 100%", ja: "100%に戻す"}
+editor.back_to_caret: {en: "To the caret", ja: "カーソルへ"}
+editor.back_to_caret_tip: {en: "Back to the caret's line", ja: "カーソルのある行に戻る"}
+look.brightness: {en: "Brightness", ja: "明るさ"}
+look.as_computer: {en: "As the computer is set", ja: "パソコンに合わせる"}
+look.and_black: {en: "{name}, black", ja: "{name}・真っ黒"}
+look.black: {en: "Pure black background in dark", ja: "ダークの背景を真っ黒にする"}
+look.black_hint: {en: "The theme's colour stays. For OLED screens and dark rooms.", ja: "染め色はそのまま残ります。有機ELの画面や、明かりを消した部屋に。"}
+look.page_black: {en: "Pure black background", ja: "背景を真っ黒にする"}
+look.themes: {en: "Themes", ja: "配色"}
+look.make: {en: "Make a theme", ja: "配色をつくる"}
+look.load: {en: "Add from text", ja: "読み込む"}
+look.load_title: {en: "Add a theme from text", ja: "配色を読み込む"}
+look.edit: {en: "Edit the theme", ja: "配色を編集"}
+look.edit_named: {en: "Edit “{name}”", ja: "「{name}」を編集"}
+look.copy: {en: "Make one from “{name}”", ja: "「{name}」をもとにつくる"}
+look.copy_of: {en: "{name} 2", ja: "{name}の写し"}
+look.make_and_wear: {en: "Make and use", ja: "作成して使う"}
+look.add: {en: "Add", ja: "追加"}
+look.deleted: {en: "Deleted “{name}”", ja: "「{name}」を削除しました"}
+look.volume_light: {en: "{name} (light)", ja: "{name}（ライト）"}
+look.volume_dark: {en: "{name} (dark)", ja: "{name}（ダーク）"}
+look.eink_short: {en: "E-ink", ja: "電子"}
+look.details: {en: "Details", ja: "細かな調整"}
+look.accent_hint: {en: "For the caret, the open tab and progress.", ja: "カーソル、開いているタブ、進み具合に使います。"}
+look.ink: {en: "Ink", ja: "墨"}
+look.ink_hint: {en: "The e-paper theme uses ink alone.", ja: "電子ペーパーでは、いつも墨一色です。"}
+look.interface_font: {en: "Interface font", ja: "画面のフォント"}
+look.band_height: {en: "Height of the band", ja: "帯の高さ"}
+look.band_full: {en: "Full", ja: "標準"}
+look.band_low: {en: "Low", ja: "低め"}
+look.band_slim: {en: "Slim", ja: "細い"}
+look.hue: {en: "Colour", ja: "染め色"}
+look.strength: {en: "Strength", ja: "濃さ"}
+look.weak: {en: "Pale", ja: "淡い"}
+look.strong: {en: "Deep", ja: "濃い"}
+look.paper: {en: "Tint of the paper", ja: "紙の色み"}
+look.white: {en: "White", ja: "白い"}
+look.dyed: {en: "Tinted", ja: "染まる"}
+look.band: {en: "Band", ja: "帯"}
+look.band_pale: {en: "Pale", ja: "淡く染める"}
+look.band_bold: {en: "Bold", ja: "濃く染める"}
+look.readable: {en: "Ruqoku sets the lightness itself, so the text stays readable in any colour.", ja: "明るさは自動で決まるので、どの色を選んでも文字は読めます。"}
+look.code: {en: "To share it", ja: "人に渡すとき"}
+look.copied: {en: "Copied", ja: "コピーしました"}
+look.code_name: {en: "The theme as text", ja: "配色の文字列"}
+look.code_help: {en: "Paste the text you were given. It looks like the line under “Make a theme”.", ja: "もらった文字列を貼り付けてください。「配色をつくる」の下に出るものと同じ形です。"}
+look.code_adds: {en: "Adds “{name}”.", ja: "「{name}」を追加します。"}
+look.code_shape: {en: "This isn't a theme. A theme is written name/colour/strength/paper.", ja: "この文字列は配色として読めません。「名前/色/濃さ/紙」の形です。"}
+look.code_hue: {en: "“{part}” isn't a colour. After the name comes a number from 0 to 359.", ja: "「{part}」は色として読めません。名前の次は0から359までの数です。"}
+look.code_strength: {en: "“{part}” isn't a strength. The second number goes from 0 to 100.", ja: "「{part}」は濃さとして読めません。2つ目の数は0から100までです。"}
+look.code_paper: {en: "“{part}” isn't a tint for the paper. The third number goes from 0 to 100.", ja: "「{part}」は紙の色みとして読めません。3つ目の数は0から100までです。"}
+look.code_band: {en: "“{part}” can't stand at the end. Only 濃 can, for a bold band.", ja: "最後に「{part}」は付けられません。付けられるのは、帯を濃く染める「濃」だけです。"}
+band.share_label: {en: "Written", ja: "原稿"}
+band.open_key: {en: "Band key and display", ja: "帯の見方と表示"}
+band.set_target: {en: "Set a target", ja: "目標を設定"}
+band.place: {en: "Place in the manuscript", ja: "原稿の中の位置"}
+band.scene_of: {en: "{title}, scene {i} of {n}", ja: "{title}　{n}場面中の{i}番目"}
+band.scene: {en: "{title}: {rest}", ja: "{title}　{rest}"}
+band.scene_status: {en: "{chars}, {status}", ja: "{chars}・{status}"}
+band.nothing_written: {en: "Each line you write will stand here as a bar", ja: "書いた行が、ここに一本ずつ並びます"}
+band.unwritten: {en: "Not written yet", ja: "まだ書かれていません"}
+band.to_go: {en: "{n} characters left to the target", ja: "目標まであと{n}字"}
+band.to_go.one: {en: "{n} character left to the target", ja: "目標まであと{n}字"}
+band.thread_paid: {en: "Foreshadowing “{quote}”, paid off in {scene}", ja: "伏線「{quote}」　{scene}で回収"}
+band.thread_done: {en: "Foreshadowing “{quote}”, paid off", ja: "伏線「{quote}」　回収済み"}
+band.thread_open: {en: "Foreshadowing “{quote}”, not paid off yet", ja: "伏線「{quote}」　未回収"}
+band.and: {en: ", ", ja: "・"}
+band.revision: {en: "Revision note “{quote}”", ja: "推敲メモ「{quote}」"}
+band.uses: {en: "{n} uses in {scenes}", ja: "{n}か所・{scenes}"}
+band.uses.one: {en: "{n} use in {scenes}", ja: "{n}か所・{scenes}"}
+band.use_of: {en: "{i} of {n}, in {scenes}", ja: "{i} / {n}か所・{scenes}"}
+band.scenes: {en: "{n} scenes", ja: "{n}場面"}
+band.scenes.one: {en: "{n} scene", ja: "{n}場面"}
+band.looking: {en: "Looking for it…", ja: "探しています…"}
+band.unused: {en: "Not in the manuscript yet", ja: "本文にはまだ出てきません"}
+band.previous_use: {en: "Previous use", ja: "前の箇所"}
+band.next_use: {en: "Next use", ja: "次の箇所"}
+band.open_held: {en: "Ctrl+click opens its page", ja: "Ctrl＋クリックで開く"}
+band.open_held_mac: {en: "⌘-click opens its page", ja: "⌘＋クリックで開く"}
+band.end_trace: {en: "Done", ja: "終わる"}
+band.key: {en: "How to read the band", ja: "帯の見方"}
+band.key_narration: {en: "Narration. A bar is about {n} characters", ja: "地の文。1本が約{n}字"}
+band.key_dialogue: {en: "Dialogue", ja: "会話文"}
+band.key_to_go: {en: "What is left to the target", ja: "目標までの残り"}
+band.key_thread: {en: "Foreshadowing, and where it pays off", ja: "伏線と、その回収"}
+band.key_open_thread: {en: "Foreshadowing not paid off yet", ja: "まだ回収していない伏線"}
+band.key_revision: {en: "Revision note", ja: "推敲メモ"}
+band.key_in_view: {en: "What is on the screen", ja: "画面に見えている範囲"}
+band.key_name: {en: "The lines a name is in, while you hold Ctrl over it", ja: "名前の上でCtrlを押している間、その名前が出てくる行"}
+band.key_name_mac: {en: "The lines a name is in, while you hold ⌘ over it", ja: "名前の上で⌘を押している間、その名前が出てくる行"}
+band.key_caret: {en: "Caret", ja: "カーソル"}
+band.key_laid_open: {en: "The chapter you are in is laid open and the others are closed up", ja: "今いる章を広げ、ほかの章を縮めています"}
+band.key_look: {en: "Appearance settings…", ja: "外観の設定…"}
+thread.previous: {en: "Previous foreshadowing", ja: "前の伏線"}
+thread.next: {en: "Next foreshadowing", ja: "次の伏線"}
+thread.nth: {en: "{i} / {n}", ja: "{i} / {n}"}
+thread.back: {en: "Back to where you were", ja: "元の場所に戻る"}
+thread.planted: {en: "Planted here", ja: "張った箇所"}
+thread.payoff: {en: "Paid off here", ja: "回収した箇所"}
+thread.payoffs: {en: "Paid off in {n} places", ja: "回収した箇所 {n}件"}
+thread.go: {en: "Go to this passage", ja: "この箇所へ移る"}
+thread.gone: {en: "This passage was deleted", ja: "この箇所は削除されました"}
+thread.gone_detail: {en: "It read {quote}", ja: "{quote}と書かれていた箇所です"}
+thread.failed: {en: "The text could not be read", ja: "本文を読み込めませんでした"}
+thread.again: {en: "Read again", ja: "もう一度読み込む"}
+thread.open: {en: "Not paid off yet", ja: "まだ回収していません"}
+thread.done: {en: "Marked as paid off, with no passage linked", ja: "回収済みですが、回収箇所が選ばれていません"}
+thread.hits: {en: "Where {quote} comes up after this", ja: "このあと{quote}が出てくる箇所"}
+thread.no_hits: {en: "{quote} doesn’t come up after this yet", ja: "このあと{quote}はまだ出てきません"}
+thread.choose: {en: "Choose the passage that pays it off…", ja: "回収箇所を選ぶ…"}
+thread.how: {en: "Select the passage that pays it off, choose “Link to…”{keys} and pick this foreshadowing", ja: "本文で回収箇所を選択し、「リンク先を選ぶ…」{keys}でこの伏線を選んでください"}
+thread.keys: {en: " ({keys})", ja: "（{keys}）"}
+thread.none_here: {en: "There is no foreshadowing at the caret", ja: "カーソル位置に伏線はありません"}

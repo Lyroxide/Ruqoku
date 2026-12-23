@@ -281,6 +281,9 @@ pub struct WorkspaceState {
     /// Per-project column configuration for the Outline view.
     #[serde(default, skip_serializing_if = "is_default_outline")]
     pub outline: crate::outline::OutlineConfig,
+    /// The memos on the page and in the band, the last one on top.
+    #[serde(deserialize_with = "crate::memos::read_out", skip_serializing_if = "Vec::is_empty")]
+    pub memos: Vec<crate::memos::OutMemo>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -354,6 +357,7 @@ impl Default for WorkspaceState {
             cards: crate::cards::CardsLayout::default(),
             card_face: crate::cards::CardFace::default(),
             outline: crate::outline::OutlineConfig::default(),
+            memos: Vec::new(),
         }
     }
 }
@@ -417,6 +421,10 @@ mod tests {
             ..PaneState::default()
         };
         pane.carets.insert(id, CaretState { para: 2, off: 3, scroll: 10.0 });
+        let mut memo = crate::memos::OutMemo::new(crate::memos::MemoRef::new(ItemId::generate(), 2));
+        memo.horizontal.own = Some(crate::memos::OwnSize { lines: 5, along: 304.0 });
+        memo.tucked = true;
+        s.memos.push(memo);
         let mut layout = Layout::single(pane.clone());
         layout.split_at(0, crate::layout::Dir::Down, PaneState::default()).unwrap();
         s.layout = Some(layout);
@@ -546,7 +554,7 @@ mod tests {
             width: 260.0,
             aspect: crate::cards::CardAspect::FourThree,
             spacing: crate::cards::CardSpacing::Wide,
-            grown: 0.0,
+            ..crate::cards::CardsLayout::default()
         };
         let ws = WorkspaceState { cards: custom_cards, ..WorkspaceState::default() };
         let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();

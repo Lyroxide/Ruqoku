@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 const RESERVED: &[&str] = &["mark.standard"];
 
-const FILE_EXTENSIONS: &[&str] = &["json", "rs", "toml", "txt"];
+const FILE_EXTENSIONS: &[&str] = &["json", "png", "rs", "svg", "toml", "txt"];
 
 #[test]
 fn every_named_key_exists() {

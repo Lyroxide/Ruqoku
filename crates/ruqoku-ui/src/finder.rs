@@ -1,21 +1,24 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Escape, InputState};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, UnderlineStyle,
+    UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 
 use ruqoku_core::comments::Target as LinkTarget;
-use ruqoku_core::doc::Pos;
-use ruqoku_core::search::{self, Field, Matcher, Query};
 use ruqoku_core::fuzzy;
-use ruqoku_core::i18n::Lang;
+use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::keymap::{COMMANDS, Keys};
 use ruqoku_core::names::{Name, NameIndex};
-use ruqoku_core::project::{ItemId, ItemKind, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
+use ruqoku_core::workspace::SavedLayout;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::keymap::context::CHOOSER;
@@ -23,11 +26,12 @@ use ruqoku_editor::keymap::context::CHOOSER;
 use crate::actions::*;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
-use crate::theme::chrome;
-use crate::widgets;
+use crate::theme::{Chrome, chrome};
+use crate::widgets::{self, IconButton, ItemIcon, Named};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
+    /// The titles to go to. A `>` typed first turns the list to the commands.
     Items,
     Commands,
     SaveLayout,
@@ -53,12 +57,14 @@ impl FinderKind {
 pub enum FinderEvent {
     Open {
         item: ItemId,
-        range: Option<Range<Pos>>,
         other_pane: bool,
     },
+    /// Look for these words in the project's text.
+    Search(String),
     /// Run a command by its action name.
     Run(&'static str),
     Layout(String),
+    DeleteLayout(String),
     Insert(Name),
     /// An item chosen from those listed, for what the list was opened for.
     Chosen(ItemId),
@@ -70,7 +76,7 @@ pub enum FinderEvent {
 #[derive(Clone, PartialEq)]
 enum Target {
     Item(ItemId),
-    Line { item: ItemId, range: Range<Pos>, highlight: Range<usize> },
+    Search(String),
     Command(&'static str),
     Layout(String),
     NewLayout,
@@ -99,13 +105,55 @@ impl Entry {
 }
 
 const ROW: f32 = widgets::LIST_ROW;
+
+/// How far down the window the list hangs, and the most of the window its
+/// rows take, as shares of the window's height.
+const TOP: f32 = 0.11;
+const TALL: f32 = 0.52;
+
 /// Whole rows, so the last one shown isn't cut through by the edge.
-const MAX_ROWS: usize = 13;
+fn rows_shown(rows: usize, tall: f32) -> usize {
+    rows.min((tall / ROW).floor().max(3.0) as usize)
+}
+
+/// The list the words typed ask for, and the words without what asks for it.
+/// A Japanese input method writes the sign full width.
+fn asked(kind: FinderKind, typed: &str) -> (FinderKind, &str) {
+    match typed.strip_prefix(['>', '＞']) {
+        Some(rest) if kind == FinderKind::Items => (FinderKind::Commands, rest.trim_start()),
+        _ => (kind, typed),
+    }
+}
+
+/// The bytes of `label` the characters at `hits` take, neighbours joined.
+fn marks(label: &str, hits: &[usize]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (_, (at, c)) in label.char_indices().enumerate().filter(|(k, _)| hits.contains(k)) {
+        let end = at + c.len_utf8();
+        match out.last_mut() {
+            Some(last) if last.end == at => last.end = end,
+            _ => out.push(at..end),
+        }
+    }
+    out
+}
+
+/// What a saved layout holds, in a few words.
+fn layout_about(layout: &SavedLayout, lang: Lang) -> String {
+    let panes = layout.windows.iter().map(|w| w.layout.count()).sum::<usize>();
+    let panes = lang.t_args("layout.panes", &[("n", &i18n::format_int(panes))]);
+    if layout.inspector_visible {
+        [panes, lang.t("inspector.details")].join(&lang.t("common.list_sep"))
+    } else {
+        panes
+    }
+}
 
 pub struct Finder {
     kind: FinderKind,
+    /// The list shown: `kind`, or the commands while a `>` asks for them.
+    mode: FinderKind,
     entries: Vec<Entry>,
-    lines: Option<Task<()>>,
     shown: Vec<(usize, Vec<usize>)>,
     index: usize,
     project: Entity<ProjectModel>,
@@ -131,22 +179,22 @@ impl Finder {
         let names = project.read(cx).names().clone();
         let entries = entries_for(kind, project, &names, cx);
         let placeholder = match kind {
-            FinderKind::Items => "finder.items",
-            FinderKind::Commands => "finder.commands",
-            FinderKind::SaveLayout => "layout.name",
-            FinderKind::ApplyLayout | FinderKind::DeleteLayout => "layout.filter",
-            FinderKind::Names => "finder.names",
-            FinderKind::NameFolders => "finder.name_folders",
-            FinderKind::LinkTargets => "finder.link_targets",
-            FinderKind::Illustrations => "finder.illustrations",
+            FinderKind::Items => Some("finder.items"),
+            FinderKind::Commands => Some("finder.commands"),
+            // The field is named beside it.
+            FinderKind::SaveLayout => None,
+            FinderKind::ApplyLayout | FinderKind::DeleteLayout => Some("layout.filter"),
+            FinderKind::Names => Some("finder.names"),
+            FinderKind::NameFolders => Some("finder.name_folders"),
+            FinderKind::LinkTargets => Some("finder.link_targets"),
+            FinderKind::Illustrations => Some("finder.illustrations"),
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
         let model = project.clone();
         // Enter reaches `ChooserConfirm` once the field passes it on, and
         // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
-        let subs = vec![
-            widgets::placeholder(&input, placeholder, window, cx),
+        let mut subs = vec![
             cx.observe_global_in::<EditorConfig>(window, move |this: &mut Self, _, cx| {
                 if cx.lang() != shown {
                     shown = cx.lang();
@@ -174,12 +222,13 @@ impl Finder {
                 }
             }),
         ];
+        subs.extend(placeholder.map(|key| widgets::placeholder(&input, key, window, cx)));
         input.update(cx, |s, cx| s.focus(window, cx));
         let notes_seen = model.read(cx).notes_version();
         let mut f = Finder {
             kind,
+            mode: kind,
             entries,
-            lines: None,
             shown: Vec::new(),
             index: 0,
             project: model,
@@ -234,7 +283,7 @@ impl Finder {
         let held = self.shown.get(self.index).map(|(i, _)| self.entries[*i].target.clone());
         self.notes_seen = self.project.read(cx).notes_version();
         self.names = self.project.read(cx).names().clone();
-        self.entries = entries_for(self.kind, &self.project, &self.names, cx);
+        self.entries = entries_for(self.mode, &self.project, &self.names, cx);
         self.filter(cx);
         let found = held.and_then(|t| self.shown.iter().position(|(i, _)| self.entries[*i].target == t));
         self.index = found.unwrap_or(self.index).min(self.shown.len().saturating_sub(1));
@@ -243,15 +292,19 @@ impl Finder {
     }
 
     fn filter(&mut self, cx: &mut Context<Self>) {
-        self.lines = None;
-        while self.entries.last().is_some_and(|e| matches!(e.target, Target::Line { .. } | Target::NewLayout)) {
+        let typed = self.input.read(cx).value().to_string();
+        let (mode, q) = asked(self.kind, &typed);
+        if mode != self.mode {
+            self.mode = mode;
+            self.entries = entries_for(mode, &self.project, &self.names, cx);
+        }
+        while self.entries.last().is_some_and(|e| matches!(e.target, Target::Search(_) | Target::NewLayout)) {
             self.entries.pop();
         }
-        let q = self.input.read(cx).value().to_string();
-        self.shown = if self.kind == FinderKind::Names {
-            self.names.look_up(&q).into_iter().map(|i| (i, Vec::new())).collect()
+        self.shown = if mode == FinderKind::Names {
+            self.names.look_up(q).into_iter().map(|i| (i, Vec::new())).collect()
         } else {
-            fuzzy::rank(&q, &self.entries, |e| e.search.as_deref().unwrap_or(&e.label))
+            fuzzy::rank(q, &self.entries, |e| e.search.as_deref().unwrap_or(&e.label))
                 .into_iter()
                 .map(|(i, mut m)| {
                     let e = &self.entries[i];
@@ -266,73 +319,29 @@ impl Finder {
         // Layout names are exact, even when fuzzy matching folds two
         // names together. Enter on a new name must not replace a match.
         let name = q.trim();
-        if !name.is_empty() && (self.kind.is_layout() || self.kind == FinderKind::Commands) {
+        if !name.is_empty() && (mode.is_layout() || mode == FinderKind::Commands) {
             if let Some(row) = self.shown.iter().position(|(i, _)| self.entries[*i].label == name) {
                 self.shown[..=row].rotate_right(1);
-            } else if self.kind == FinderKind::SaveLayout {
+            } else if mode == FinderKind::SaveLayout {
                 self.entries.push(Entry::layout(name, cx.t("sheet.save"), Target::NewLayout));
                 self.shown.insert(0, (self.entries.len() - 1, Vec::new()));
             }
         }
-        self.query = q;
-        if self.kind == FinderKind::Items && !self.query.trim().is_empty() {
-            self.find_lines(cx);
-        }
-    }
-
-    fn find_lines(&mut self, cx: &mut Context<Self>) {
-        const LIMIT: usize = 200;
-        let mut query = Query::literal(self.query.trim());
-        query.opts.fold_kana = true;
-        let Ok(matcher) = Matcher::new(&query) else { return };
-        let matcher = Arc::new(matcher);
-        // Keep titles immediately usable. Dropping this task on the next
-        // keystroke also skips preparing file paths for later batches.
-        let titles = self.entries.len();
-        self.lines = Some(cx.spawn(async move |this, cx| {
-            let mut remaining = LIMIT;
-            for start in (0..titles).step_by(search::BATCH) {
-                let Ok(batch) = this.read_with(cx, |this, cx| {
-                    let model = this.project.read(cx);
-                    this.entries[start..titles.min(start + search::BATCH)]
-                        .iter()
-                        .filter_map(|entry| {
-                            let Target::Item(id) = &entry.target else { return None };
-                            if !model.project().is_document(id) {
-                                return None;
-                            }
-                            Some((entry.label.clone(), crate::search::text_source(model, id, &[Field::Text], cx)?))
-                        })
-                        .collect()
-                }) else {
-                    return;
-                };
-                let matcher = matcher.clone();
-                let lines =
-                    cx.background_executor().spawn(async move { line_entries(batch, &matcher, remaining) }).await;
-                remaining -= lines.len();
-                if !lines.is_empty()
-                    && this
-                        .update(cx, |this, cx| {
-                            for entry in lines {
-                                this.shown.push((this.entries.len(), Vec::new()));
-                                this.entries.push(entry);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-                if remaining == 0 {
-                    break;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.lines = None;
-                cx.notify();
+        // The list goes to titles. The same words are looked for in the text
+        // from its last row, which is all there is when no title has them.
+        if mode == FinderKind::Items && !name.is_empty() {
+            const SEARCH: &str = "ruqoku::FindInProject";
+            self.shown.push((self.entries.len(), Vec::new()));
+            self.entries.push(Entry {
+                label: cx.t_args("finder.search_text", &[("words", name)]),
+                note: String::new(),
+                detail: widgets::shortcut_label(cx, SEARCH).unwrap_or_default(),
+                keys: widgets::shortcut(cx, SEARCH),
+                search: None,
+                target: Target::Search(name.to_owned()),
             });
-        }));
+        }
+        self.query = typed;
     }
 
     fn step(&mut self, d: isize, cx: &mut Context<Self>) {
@@ -347,10 +356,8 @@ impl Finder {
     fn confirm(&mut self, index: usize, other_pane: bool, cx: &mut Context<Self>) {
         let Some((i, _)) = self.shown.get(index) else { return };
         match &self.entries[*i].target {
-            Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), range: None, other_pane }),
-            Target::Line { item, range, .. } => {
-                cx.emit(FinderEvent::Open { item: item.clone(), range: Some(range.clone()), other_pane })
-            }
+            Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
+            Target::Search(words) => cx.emit(FinderEvent::Search(words.clone())),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Layout(name) => cx.emit(FinderEvent::Layout(name.clone())),
             Target::NewLayout => cx.emit(FinderEvent::Layout(self.entries[*i].label.clone())),
@@ -363,52 +370,93 @@ impl Finder {
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = chrome(cx);
         let platform = widgets::key_platform(cx);
+        let p = self.project.read(cx).project();
+        let deletes = self.mode == FinderKind::ApplyLayout;
         let mut out = Vec::with_capacity(range.len());
         for row in range {
             let Some((i, hits)) = self.shown.get(row) else { break };
-            let e = &self.entries[*i];
-            let mut label = div().flex().min_w_0().truncate();
-            if let Target::Line { highlight, .. } = &e.target {
-                label = label.child(crate::search::marked(e.label.clone(), highlight.clone(), &c));
-            } else {
-                for (k, ch) in e.label.chars().enumerate() {
-                    let s = div().child(ch.to_string());
-                    label = label.child(if hits.contains(&k) { s.text_color(c.accent_text) } else { s });
-                }
-            }
-            if !e.note.is_empty() {
-                label = label.child(div().pl_3().text_color(c.muted).child(e.note.clone()));
-            }
-            let described = [e.note.as_str(), e.detail.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+            let i = *i;
+            let e = &self.entries[i];
+            let chosen = row == self.index;
+            let ink = if chosen { c.chosen() } else { c.clone() };
+            let mark = HighlightStyle {
+                color: Some(ink.accent_text),
+                underline: c.eink.then_some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }),
+                ..Default::default()
+            };
+            let marked = marks(&e.label, hits).into_iter().map(|r| (r, mark));
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().min_w_0().truncate().child(StyledText::new(e.label.clone()).with_highlights(marked)))
+                .when(!e.note.is_empty(), |d| {
+                    d.child(div().min_w_0().truncate().ui_small().text_color(ink.muted).child(e.note.clone()))
+                });
+            let hint = match &e.target {
+                // Its page's title says something only of an alias.
+                Target::Name(_) if e.detail == e.label || e.detail.is_empty() => String::new(),
+                Target::Name(_) => cx.t_args("finder.alias_of", &[("title", &e.detail)]),
+                _ => e.detail.clone(),
+            };
+            let described: Vec<_> =
+                [e.note.as_str(), e.detail.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            let icon = (self.mode != FinderKind::Commands).then(|| self.icon(e, p, &ink)).flatten();
+            let layout = match &e.target {
+                Target::Layout(name) if deletes => Some(name.clone()),
+                _ => None,
+            };
+            let onward = matches!(e.target, Target::Search(_)) && row > 0;
             out.push(
                 div()
                     .id(SharedString::from(format!("finder-{i}")))
-                    .debug_selector(move || format!("finder-{i}").into())
+                    .debug_selector(move || format!("finder-{i}"))
                     .role(Role::ListBoxOption)
                     .aria_label(e.label.clone())
-                    .aria_selected(row == self.index)
+                    .aria_selected(chosen)
                     .when(!described.is_empty(), |d| d.aria_description(described.join(" ")))
+                    .relative()
                     .h(px(ROW))
                     .w_full()
-                    .px_3()
-                    .rounded(px(6.0))
+                    .pl(px(9.0))
+                    .pr(px(if deletes { 5.0 } else { 9.0 }))
+                    .rounded(px(widgets::CONTROL_RADIUS))
                     .cursor_pointer()
-                    .when(row == self.index, |d| d.bg(c.selected))
-                    .hover(|d| d.bg(c.hover))
+                    .text_color(ink.fg)
+                    .map(|d| if chosen { d.bg(c.selected) } else { d.hover(|d| d.bg(c.hover)) })
+                    .when(onward, |d| {
+                        d.child(div().absolute().top_0().left_0().right_0().h(px(1.0)).bg(c.border_faint))
+                    })
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_3()
+                    .gap(px(9.0))
+                    .children(icon)
                     .child(label)
                     .child(match &e.keys {
                         Some(keys) => widgets::key_caps(keys, platform, &c),
+                        // The nearest folder ends a path, so a long one is cut at its start.
                         None => div()
                             .flex_none()
-                            .when(matches!(e.target, Target::Line { .. }), |d| d.max_w(px(230.)).truncate())
+                            .max_w(px(270.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
                             .ui_small()
-                            .text_color(c.muted)
-                            .child(e.detail.clone()),
+                            .text_color(ink.muted)
+                            .child(hint),
                     })
+                    .children(layout.map(|name| {
+                        widgets::mini_icon(SharedString::from(format!("finder-delete-{i}")))
+                            .debug_selector(move || format!("finder-delete-{i}"))
+                            .text_color(ink.muted)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(FinderEvent::DeleteLayout(name.clone()));
+                            }))
+                            .icon_tip(AssetIcon::Trash, cx.t("sheet.delete"))
+                    }))
                     .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
                         this.confirm(row, ev.modifiers().alt, cx)
                     }))
@@ -417,27 +465,173 @@ impl Finder {
         }
         out
     }
-}
 
-fn line_entries(batch: Vec<(String, search::TextSource)>, matcher: &Matcher, limit: usize) -> Vec<Entry> {
-    let mut lines = Vec::new();
-    for (title, source) in batch {
-        let Ok(item) = source.matching_lines(matcher, 12, limit - lines.len()) else { continue };
-        for hit in item.hits {
-            lines.push(Entry {
-                target: Target::Line { item: item.id.clone(), range: hit.positions(), highlight: hit.highlight },
-                label: hit.excerpt,
-                detail: title.clone(),
-                note: String::new(),
-                keys: None,
-                search: None,
-            });
-            if lines.len() == limit {
-                return lines;
-            }
-        }
+    /// What stands before a row's words, an item's in the colour of its label.
+    fn icon(&self, e: &Entry, p: &Project, ink: &Chrome) -> Option<Icon> {
+        let of = |id: &ItemId| {
+            let it = p.item(id)?;
+            let tint = widgets::item_icon_color(p, it, ink).filter(|_| !ink.eink);
+            Some((widgets::item_icon(p, it, false), tint.unwrap_or(ink.muted)))
+        };
+        let drawn = |icon: AssetIcon| Some((ItemIcon::Drawn(icon), ink.muted));
+        let (icon, tint): (ItemIcon, Hsla) = match &e.target {
+            Target::Item(id) | Target::Chosen(id) | Target::Link(LinkTarget::Document(id)) => of(id)?,
+            Target::Name(name) => of(&name.page)?,
+            Target::Link(_) => drawn(AssetIcon::Sprout)?,
+            Target::Search(_) => drawn(AssetIcon::Search)?,
+            Target::Layout(_) => drawn(AssetIcon::PanelsTopLeft)?,
+            Target::NewLayout => drawn(AssetIcon::Plus)?,
+            Target::Command(_) => return None,
+        };
+        Some(Icon::new(icon).with_size(crate::scale::ICON).flex_none().text_color(tint))
     }
-    lines
+
+    /// The rows, as many as fit in `tall`.
+    fn list(&self, tall: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let list = div().id("finder-list").debug_selector(|| "finder-list".into()).role(Role::ListBox).aria_label(cx.t(
+            match self.mode {
+                FinderKind::Items => "cmd.quick_open",
+                FinderKind::Commands => "cmd.command_palette",
+                FinderKind::SaveLayout => "cmd.save_layout",
+                FinderKind::ApplyLayout => "cmd.apply_layout",
+                FinderKind::DeleteLayout => "cmd.delete_layout",
+                FinderKind::Names => "cmd.insert_name",
+                FinderKind::NameFolders => "cmd.add_name_page",
+                FinderKind::LinkTargets => "cmd.add_link",
+                FinderKind::Illustrations => "cmd.insert_illustration",
+            },
+        ));
+        if self.shown.is_empty() {
+            let nothing = match self.mode {
+                FinderKind::Illustrations if self.entries.is_empty() => "illustration.no_images",
+                mode if mode.is_layout() && self.entries.is_empty() => "layout.none",
+                _ => "finder.nothing",
+            };
+            return list
+                .min_h(px(ROW))
+                .px(px(9.0))
+                .flex()
+                .items_center()
+                .ui_body()
+                .text_color(c.muted)
+                .child(cx.t(nothing))
+                .into_any_element();
+        }
+        list.h(px(rows_shown(self.shown.len(), tall) as f32 * ROW))
+            .ui_list()
+            .child(
+                uniform_list(
+                    "finder-rows",
+                    self.shown.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// What the keys do, under the titles.
+    fn hints(&self, c: &Chrome, cx: &App) -> Div {
+        let platform = widgets::key_platform(cx);
+        let hint = |keys: Option<Keys>, does: &str| {
+            keys.map(|keys| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(widgets::key_caps(&keys, platform, c))
+                    .child(cx.t(does))
+            })
+        };
+        div()
+            .px(px(9.0))
+            .pt(px(6.0))
+            .pb(px(3.0))
+            .flex()
+            .flex_wrap()
+            .gap_x(px(16.0))
+            .gap_y(px(4.0))
+            .ui_small()
+            .text_color(c.muted)
+            .children(hint(Keys::parse(">", platform).ok(), "finder.hint_commands"))
+            .children(hint(widgets::shortcut(cx, "ruqoku::ChooserConfirmAside"), "finder.hint_aside"))
+    }
+
+    /// A list over the page: the field, and under it the rows.
+    fn render_list(&self, height: Pixels, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let icon = match self.mode {
+            FinderKind::Commands => AssetIcon::Terminal,
+            FinderKind::Items => AssetIcon::CornerDownLeft,
+            _ => AssetIcon::Search,
+        };
+        let height = f32::from(height);
+        div()
+            .w(px(620.0))
+            .max_w(relative(0.92))
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .child(
+                widgets::input(&self.input)
+                    .h(px(40.0))
+                    .ui_list()
+                    .prefix(Icon::from(icon).with_size(crate::scale::ICON).text_color(c.muted)),
+            )
+            .child(div().py(px(6.0)).child(self.list(height * TALL, c, cx)))
+            .when(self.mode == FinderKind::Items, |d| d.child(self.hints(c, cx)))
+    }
+
+    /// The saved layouts, or the name to save this one under, as a dialog.
+    fn render_layouts(&self, height: Pixels, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let saving = self.kind == FinderKind::SaveLayout;
+        let title = cx.t(match self.kind {
+            FinderKind::SaveLayout => "cmd.save_layout",
+            FinderKind::DeleteLayout => "cmd.delete_layout",
+            _ => "cmd.apply_layout",
+        });
+        let field = widgets::input(&self.input);
+        let field = if saving {
+            widgets::field_row(cx.t("layout.name"), field.aria_label(cx.t("layout.name")), c)
+        } else {
+            div().child(field.prefix(Icon::from(AssetIcon::Search).with_size(crate::scale::ICON).text_color(c.muted)))
+        };
+        let close = widgets::close_button(
+            "finder-close",
+            cx,
+            cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)),
+        );
+        let lists = !saving || !self.shown.is_empty();
+        // The header, the field and the footer take what is left.
+        let tall = (f32::from(height) - 300.0).min(360.0);
+        let list = lists.then(|| div().pt(px(8.0)).child(self.list(tall, c, cx)));
+        let replaces = self.shown.get(self.index).is_some_and(|(i, _)| self.entries[*i].target != Target::NewLayout);
+        let answers = saving.then(|| {
+            widgets::footer_bar(c)
+                .child(div().flex_1())
+                .child(
+                    widgets::button("finder-cancel")
+                        .named(cx.t("common.cancel"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed))),
+                )
+                .child(
+                    widgets::button("finder-save")
+                        .debug_selector(|| "finder-save".into())
+                        .primary()
+                        .disabled(self.shown.is_empty())
+                        .named(cx.t(if replaces { "sheet.update" } else { "sheet.save" }))
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(this.index, false, cx))),
+                )
+        });
+        div()
+            .w(px(if saving { widgets::DIALOG_SMALL } else { widgets::DIALOG }))
+            .max_w(relative(0.94))
+            .flex()
+            .flex_col()
+            .child(widgets::header(c, title, close, cx))
+            .child(div().px(px(20.0)).pt(px(14.0)).pb(px(14.0)).flex().flex_col().child(field).children(list))
+            .children(answers)
+    }
 }
 
 fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameIndex, cx: &mut App) -> Vec<Entry> {
@@ -445,15 +639,19 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameInd
         FinderKind::Items => item_entries(project, cx.lang(), cx),
         FinderKind::Commands | FinderKind::SaveLayout | FinderKind::ApplyLayout | FinderKind::DeleteLayout => {
             let mut entries = if kind == FinderKind::Commands { command_entries(cx.lang(), cx) } else { Vec::new() };
-            let detail = cx.t(match kind {
-                FinderKind::SaveLayout => "sheet.update",
-                FinderKind::DeleteLayout => "sheet.delete",
-                _ => "layout.apply",
-            });
+            let lang = cx.lang();
+            // Among the commands a layout says what choosing it does, and in a
+            // list of its own what it holds.
+            let does = match kind {
+                FinderKind::Commands => Some("layout.apply"),
+                FinderKind::SaveLayout => Some("sheet.update"),
+                _ => None,
+            };
             if let Some(layouts) = project.read(cx).saved_layouts() {
-                entries.extend(
-                    layouts.keys().map(|name| Entry::layout(name, detail.clone(), Target::Layout(name.clone()))),
-                );
+                entries.extend(layouts.iter().map(|(name, layout)| {
+                    let detail = does.map_or_else(|| layout_about(layout, lang), |key| lang.t(key));
+                    Entry::layout(name, detail, Target::Layout(name.clone()))
+                }));
             }
             entries
         }
@@ -512,7 +710,7 @@ fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<E
             Some(Entry {
                 search: None,
                 note: String::new(),
-                detail: path.join(" / "),
+                detail: path.join(" › "),
                 keys: None,
                 label,
                 target: Target::Chosen(id),
@@ -559,7 +757,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
             out.push(Entry {
                 search: None,
                 note: String::new(),
-                detail: path.join(" / "),
+                detail: path.join(" › "),
                 keys: None,
                 label,
                 target: Target::Item(id),
@@ -592,57 +790,13 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
 }
 
 impl Render for Finder {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let list_label = cx.t(match self.kind {
-            FinderKind::Items => "cmd.quick_open",
-            FinderKind::Commands => "cmd.command_palette",
-            FinderKind::SaveLayout => "cmd.save_layout",
-            FinderKind::ApplyLayout => "cmd.apply_layout",
-            FinderKind::DeleteLayout => "cmd.delete_layout",
-            FinderKind::Names => "cmd.insert_name",
-            FinderKind::NameFolders => "cmd.add_name_page",
-            FinderKind::LinkTargets => "cmd.add_link",
-            FinderKind::Illustrations => "cmd.insert_illustration",
-        });
-        let list = if self.shown.is_empty() {
-            div()
-                .id("finder-list")
-                .role(Role::ListBox)
-                .aria_label(list_label.clone())
-                .px_3()
-                .py_2()
-                .ui_body()
-                .text_color(c.muted)
-                .child(cx.t(if self.lines.is_some() {
-                    "search.searching"
-                } else if self.kind == FinderKind::Illustrations && self.entries.is_empty() {
-                    "illustration.no_images"
-                } else if self.kind.is_layout() && self.entries.is_empty() {
-                    "layout.none"
-                } else {
-                    "finder.nothing"
-                }))
-                .into_any_element()
-        } else {
-            let h = self.shown.len().min(MAX_ROWS) as f32 * ROW;
-            div()
-                .id("finder-list")
-                .role(Role::ListBox)
-                .aria_label(list_label.clone())
-                .h(px(h))
-                .child(
-                    uniform_list(
-                        "finder-rows",
-                        self.shown.len(),
-                        cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full(),
-                )
-                .into_any_element()
-        };
-        let panel = div()
+        let height = window.viewport_size().height;
+        let layouts = self.kind.is_layout();
+        let panel = if layouts { self.render_layouts(height, &c, cx) } else { self.render_list(height, &c, cx) };
+        let panel = widgets::lifted(panel, &c)
+            .debug_selector(|| "finder".into())
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step(-1, cx)))
@@ -652,29 +806,40 @@ impl Render for Finder {
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(FinderEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FinderEvent::Dismissed)))
             .occlude()
-            .w(px(560.0))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(10.0))
-            .shadow_lg()
-            .ui_body()
-            .when(self.kind.is_layout(), |d| {
-                d.child(div().px_2().pt_1().ui_small().text_color(c.muted).child(list_label))
-            })
-            .child(crate::widgets::input(&self.input))
-            .when(self.kind != FinderKind::SaveLayout || !self.shown.is_empty(), |d| d.child(list));
-        widgets::modal(
-            "finder-backdrop",
-            widgets::MODAL_TOP,
-            false,
-            false,
-            cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)),
-            panel,
-        )
+            .cursor_default()
+            .ui_body();
+        let dismiss = cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FinderEvent::Dismissed));
+        if layouts {
+            widgets::centred_modal("finder-backdrop", dismiss, panel)
+        } else {
+            widgets::modal("finder-backdrop", (f32::from(height) * TOP).round(), true, true, dismiss, panel)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_greater_than_sign_asks_for_the_commands() {
+        use FinderKind::{Commands, Items, Names};
+        assert_eq!(asked(Items, "> 保存"), (Commands, "保存"));
+        assert_eq!(asked(Items, "＞保存"), (Commands, "保存"), "full width too");
+        assert_eq!(asked(Items, "保存>"), (Items, "保存>"));
+        assert_eq!(asked(Names, ">"), (Names, ">"), "only from the titles");
+    }
+
+    #[test]
+    fn neighbouring_matches_are_marked_as_one() {
+        assert_eq!(marks("蔦の奥へ", &[0, 1, 3]), [0..6, 9..12]);
+        assert!(marks("chapter", &[]).is_empty());
+    }
+
+    #[test]
+    fn the_rows_shown_are_whole_and_never_fewer_than_three() {
+        assert_eq!(rows_shown(2, 500.0), 2);
+        assert_eq!(rows_shown(200, 312.0), 9);
+        assert_eq!(rows_shown(200, 40.0), 3);
     }
 }

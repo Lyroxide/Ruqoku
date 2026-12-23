@@ -4,6 +4,7 @@ use gpui_kit::{App, AppContext, Context, Task, Window};
 
 use ruqoku_core::doc::Document;
 use ruqoku_core::i18n;
+use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{
     ItemId, ItemKind, MergeInput, MetaChange, SnapshotKind, StoreError, Text, TextKind, display_title,
     title_from_selection,
@@ -11,10 +12,17 @@ use ruqoku_core::project::{
 use ruqoku_editor::Translate;
 
 use super::Workspace;
+use crate::inspector::InspectorEvent;
+use crate::inspector::paper::MemoAct;
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::widgets;
 
 impl Workspace {
+    /// Lays a memo on the page, as its card in the details does.
+    pub(super) fn take_memo(&mut self, at: &MemoRef, cx: &mut Context<Self>) {
+        self.inspector.update(cx, |_, cx| cx.emit(InspectorEvent::Memo(at.clone(), MemoAct::Out)));
+    }
+
     pub(super) fn refused(&mut self, e: StoreError, cx: &mut Context<Self>) {
         let msg = cx.t(e.key());
         self.notices.update(cx, |n, cx| n.error(msg, cx));

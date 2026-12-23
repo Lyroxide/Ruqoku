@@ -2,9 +2,19 @@
 
 mod arrow;
 mod face;
+mod fit;
+mod grid;
+mod lanes;
 
 pub use arrow::CardArrow;
 pub use face::{CardFace, CardField};
+pub use fit::*;
+pub use grid::{
+    CardGrid, RUN_HEADING, RUN_SPACE, Rect, card_at, cards_in_sight, cards_within, columns, contains_point,
+};
+pub use lanes::{LanePlace, LanesPlan, lane_slot, plan_lanes};
+
+use grid::overlaps_band;
 
 use std::collections::HashMap;
 
@@ -17,11 +27,44 @@ use crate::project::{
 };
 
 /// The range of card widths, in logical pixels.
-pub const CARD_WIDTH: (f32, f32) = (150.0, 360.0);
-/// Default card width, in logical pixels: three across a pane
-/// beside both sidebars, and still two beside an inspector overlaid on a
-/// narrow window.
-pub const DEFAULT_CARD_WIDTH: f32 = 230.0;
+pub const CARD_WIDTH: (f32, f32) = (150.0, 420.0);
+/// Default card width, in logical pixels: three across a pane beside one
+/// sidebar and two beside both, or about twice as many slips.
+pub const DEFAULT_CARD_WIDTH: f32 = 268.0;
+
+/// How a card is drawn: wide with its text in lines, or as a slip, tall and
+/// narrow with its text in columns. A slip is a little shorter in a lane, where
+/// several rows stand over each other, and smaller on the freeform board.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardForm {
+    #[default]
+    Wide,
+    Slip,
+    LaneSlip,
+    FreeSlip,
+}
+
+impl CardForm {
+    pub fn is_slip(self) -> bool {
+        self != CardForm::Wide
+    }
+
+    /// The form cards take in `arrangement`, as slips or not.
+    pub fn of(arrangement: CardArrangement, slips: bool) -> Self {
+        match arrangement {
+            _ if !slips => CardForm::Wide,
+            CardArrangement::Grid => CardForm::Slip,
+            CardArrangement::Lanes => CardForm::LaneSlip,
+            CardArrangement::Freeform => CardForm::FreeSlip,
+        }
+    }
+
+    /// What the setting for [`CardAspect`] is called for cards of this form:
+    /// it sets a slip's height alone.
+    pub fn aspect_key(self) -> &'static str {
+        if self.is_slip() { "cards.height" } else { "cards.aspect" }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +90,17 @@ impl CardAspect {
             CardAspect::FourThree => "4:3",
             CardAspect::OneOne => "1:1",
             CardAspect::FiveThree => "5:3",
+        }
+    }
+
+    /// What a slip's height is called at this setting: a slip's proportions
+    /// aren't a card's, so the setting makes it taller or lower.
+    pub fn slip_key(self) -> &'static str {
+        match self {
+            CardAspect::FiveThree => "cards.height_low",
+            CardAspect::ThreeTwo => "cards.height_normal",
+            CardAspect::FourThree => "cards.height_tall",
+            CardAspect::OneOne => "cards.height_tallest",
         }
     }
 
@@ -100,6 +154,9 @@ pub struct CardsLayout {
     /// board ([`CardsLayout::filling`]); never saved.
     #[serde(skip)]
     pub grown: f32,
+    /// How the board that shows the cards draws them; never saved.
+    #[serde(skip)]
+    pub form: CardForm,
 }
 
 impl Default for CardsLayout {
@@ -109,6 +166,7 @@ impl Default for CardsLayout {
             aspect: CardAspect::ThreeTwo,
             spacing: CardSpacing::Normal,
             grown: 0.0,
+            form: CardForm::Wide,
         }
     }
 }
@@ -121,26 +179,67 @@ impl CardsLayout {
     }
 
     /// A widened card keeps the set width's height: the extra width holds
-    /// more of each line, not an empty band above the footer.
+    /// more of each line, not an empty band above the footer. A slip's width
+    /// follows the set one and its height the proportions alone, since the
+    /// length of a column is what its text is read by.
     pub fn card_size(self) -> (f32, f32) {
         let w = self.clamped().width;
-        (w + self.grown.max(0.0), self.aspect.height_for(w))
+        let slip = |narrow: f32, tall: f32| ((w * narrow).round(), self.aspect.height_for(tall * 1.5));
+        match self.form {
+            CardForm::Wide => (w + self.grown.max(0.0), self.aspect.height_for(w)),
+            CardForm::Slip => slip(0.64, 348.0),
+            CardForm::LaneSlip => slip(0.64, 256.0),
+            CardForm::FreeSlip => slip(0.56, 250.0),
+        }
+    }
+
+    /// The room between two cards side by side, and between two rows of them.
+    pub fn gaps(self) -> (f32, f32) {
+        let gap = self.spacing.px();
+        match self.form {
+            CardForm::Wide | CardForm::FreeSlip => (gap, gap),
+            CardForm::Slip => (gap - 2.0, gap + 2.0),
+            CardForm::LaneSlip => (gap - 2.0, gap - 2.0),
+        }
+    }
+
+    /// The room around the grid: at its sides, and over and under it.
+    pub fn grid_pad(self) -> (f32, f32) {
+        if self.form.is_slip() { (30.0, 26.0) } else { (22.0, 22.0) }
+    }
+
+    /// The room around the lanes.
+    pub fn lanes_pad(self) -> (f32, f32) {
+        if self.form.is_slip() { (24.0, 20.0) } else { (22.0, 22.0) }
     }
 
     /// The grid as laid out on a board `viewport_width` wide: the set
-    /// width decides how many columns fit, and the cards then share the room
+    /// width decides how many columns fit, and wide cards then share the room
     /// left over, so the board has no wide gutters while a synopsis is cut
-    /// short. A card grows by a third at most, never past the widest
-    /// setting, and keeps its height.
+    /// short. A card grows by half at most, never past the widest setting, and
+    /// keeps its height. A slip stays as wide as its columns of text need.
     pub fn filling(self, viewport_width: f32, pad: f32) -> Self {
-        let base = self.clamped();
-        let (w, gap) = (base.width, base.spacing.px());
+        let base = CardsLayout { grown: 0.0, ..self.clamped() };
+        if base.form.is_slip() {
+            return base;
+        }
+        let (w, gap) = (base.width, base.gaps().0);
         let cols = columns(viewport_width, w, gap, pad) as f32;
         let fill = (viewport_width - 2.0 * pad - (cols - 1.0) * gap) / cols;
         if !fill.is_finite() || fill <= w {
             return base;
         }
-        CardsLayout { grown: fill.min(w * 4.0 / 3.0).min(CARD_WIDTH.1) - w, ..base }
+        CardsLayout { grown: fill.min(w * 1.5).min(CARD_WIDTH.1) - w, ..base }
+    }
+
+    /// The grid on a board `viewport_width` wide.
+    pub fn grid(self, viewport_width: f32, rtl: bool) -> CardGrid {
+        let pad = self.grid_pad();
+        let layout = self.filling(viewport_width, pad.0);
+        let gap = layout.gaps();
+        let set = CardsLayout { grown: 0.0, ..self };
+        let cols = columns(viewport_width, set.card_size().0, gap.0, pad.0);
+        CardGrid { cols, card: layout.card_size(), gap, pad, rtl }
     }
 }
 
@@ -150,66 +249,6 @@ pub enum GridMove {
     Right,
     Up,
     Down,
-}
-
-/// How many columns fit across `viewport_width` with `pad` on each side and
-/// `gap` between cards. Always at least 1.
-pub fn columns(viewport_width: f32, card_width: f32, gap: f32, pad: f32) -> usize {
-    if !viewport_width.is_finite()
-        || !card_width.is_finite()
-        || !gap.is_finite()
-        || !pad.is_finite()
-        || card_width <= 0.0
-    {
-        return 1;
-    }
-    let avail = viewport_width - 2.0 * pad;
-    let step = card_width + gap;
-    if avail < card_width || step <= 0.0 {
-        return 1;
-    }
-    ((avail + gap) / step).floor().max(1.0) as usize
-}
-
-/// Position and size `(x, y, w, h)` of card `index` in a grid of `cols` columns.
-/// When `rtl` is true, each row flows right to left.
-pub fn card_rect(
-    index: usize,
-    cols: usize,
-    card_w: f32,
-    card_h: f32,
-    gap: f32,
-    pad: f32,
-    rtl: bool,
-) -> (f32, f32, f32, f32) {
-    let cols = cols.max(1);
-    let row = index / cols;
-    let col = index % cols;
-    let visual_col = if rtl { cols - 1 - col } else { col };
-    let x = pad + visual_col as f32 * (card_w + gap);
-    let y = pad + row as f32 * (card_h + gap);
-    (x, y, card_w, card_h)
-}
-
-/// The height of a run's heading in a grid whose cards fall into runs,
-/// and the room that parts one run from the next.
-pub const RUN_HEADING: f32 = 36.0;
-pub const RUN_SPACE: f32 = 16.0;
-
-/// The top of each run's heading in a grid whose cards fall into `runs`,
-/// each a number of cards in order. A grid of fewer than two runs has no
-/// headings, and lays its cards out as one run from `pad`.
-pub fn run_tops(runs: &[usize], cols: usize, card_h: f32, gap: f32, pad: f32) -> Vec<f32> {
-    let cols = cols.max(1);
-    let mut y = pad;
-    runs.iter()
-        .map(|&n| {
-            let top = y;
-            let rows = n.div_ceil(cols);
-            y += RUN_HEADING + rows as f32 * card_h + rows.saturating_sub(1) as f32 * gap + gap + RUN_SPACE;
-            top
-        })
-        .collect()
 }
 
 /// The run card `index` falls in, and its place within that run.
@@ -223,43 +262,6 @@ fn run_of(runs: &[usize], index: usize) -> (usize, usize) {
     }
     let last = runs.len().saturating_sub(1);
     (last, index - (start - runs.get(last).copied().unwrap_or(0)))
-}
-
-/// Position and size `(x, y, w, h)` of card `index` in a grid of `cols`
-/// columns whose cards fall into `runs` (see [`run_tops`]).
-#[allow(clippy::too_many_arguments)]
-pub fn grid_rect(
-    runs: &[usize],
-    index: usize,
-    cols: usize,
-    card_w: f32,
-    card_h: f32,
-    gap: f32,
-    pad: f32,
-    rtl: bool,
-) -> (f32, f32, f32, f32) {
-    if runs.len() < 2 {
-        return card_rect(index, cols, card_w, card_h, gap, pad, rtl);
-    }
-    let (run, i) = run_of(runs, index);
-    let top = run_tops(runs, cols, card_h, gap, pad)[run] + RUN_HEADING;
-    let (x, y, w, h) = card_rect(i, cols, card_w, card_h, gap, 0.0, rtl);
-    (pad + x, top + y, w, h)
-}
-
-/// The height of a grid of `count` cards in `cols` columns whose cards
-/// fall into `runs`, with `pad` above and below.
-pub fn grid_height(runs: &[usize], count: usize, cols: usize, card_h: f32, gap: f32, pad: f32) -> f32 {
-    let cols = cols.max(1);
-    let block = |n: usize| {
-        let rows = n.div_ceil(cols);
-        rows as f32 * card_h + rows.saturating_sub(1) as f32 * gap
-    };
-    if runs.len() < 2 {
-        return pad * 2.0 + block(count);
-    }
-    let last = runs.len() - 1;
-    run_tops(runs, cols, card_h, gap, pad)[last] + RUN_HEADING + block(runs[last]) + pad
 }
 
 /// Next selected card index for an arrow move in a grid of `len` cards and
@@ -309,72 +311,6 @@ pub fn step_index(runs: &[usize], current: usize, len: usize, cols: usize, dir: 
             if current / cols < last_row { (current + cols).min(len - 1) } else { current }
         }
     }
-}
-
-/// Index of the card containing point `p` in board coordinates, if any, in
-/// a grid whose cards fall into `runs`.
-pub fn card_at_point(
-    runs: &[usize],
-    count: usize,
-    cols: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-    p: (f32, f32),
-) -> Option<usize> {
-    let (card_w, card_h) = layout.card_size();
-    let gap = layout.spacing.px();
-    (0..count).find(|&i| contains_point(grid_rect(runs, i, cols, card_w, card_h, gap, pad, rtl), p))
-}
-
-/// Whether `p` lies in the rect `(x, y, w, h)`, its edges included.
-pub fn contains_point((x, y, w, h): (f32, f32, f32, f32), p: (f32, f32)) -> bool {
-    p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
-}
-
-/// Whether the rect `(x, y, w, h)` overlaps the band spanned by `a` and `b`,
-/// edges that only touch not counting.
-fn overlaps_band((x, y, w, h): (f32, f32, f32, f32), a: (f32, f32), b: (f32, f32)) -> bool {
-    x < a.0.max(b.0) && x + w > a.0.min(b.0) && y < a.1.max(b.1) && y + h > a.1.min(b.1)
-}
-
-/// The card a drag at `p` drops beside or into, with half the gap on either
-/// side counting as part of the card, and how far across the card `p` is
-/// (0..1, left to right).
-pub fn drag_target(
-    count: usize,
-    cols: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-    p: (f32, f32),
-) -> Option<(usize, f32)> {
-    let (card_w, card_h) = layout.card_size();
-    let gap = layout.spacing.px();
-    (0..count).find_map(|i| {
-        let (cx, cy, cw, ch) = card_rect(i, cols, card_w, card_h, gap, pad, rtl);
-        let inside = p.0 >= cx - gap / 2.0 && p.0 <= cx + cw + gap / 2.0 && p.1 >= cy && p.1 <= cy + ch;
-        inside.then(|| (i, ((p.0 - cx) / cw).clamp(0.0, 1.0)))
-    })
-}
-
-/// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b`,
-/// in ascending order, in a grid whose cards fall into `runs`. Reversed
-/// drags are handled.
-#[allow(clippy::too_many_arguments)]
-pub fn cards_in_rect(
-    runs: &[usize],
-    count: usize,
-    cols: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-    a: (f32, f32),
-    b: (f32, f32),
-) -> Vec<usize> {
-    let (card_w, card_h) = layout.card_size();
-    let gap = layout.spacing.px();
-    (0..count).filter(|&i| overlaps_band(grid_rect(runs, i, cols, card_w, card_h, gap, pad, rtl), a, b)).collect()
 }
 
 /// Drop zone across a card's width, where `fraction_x` runs 0..1 left to right.
@@ -497,7 +433,7 @@ impl CardArrangement {
     }
 }
 
-/// Which metadata field defines the horizontal lanes in Lanes arrangement.
+/// Which metadata field defines the lanes in Lanes arrangement.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaneField {
@@ -583,14 +519,14 @@ impl BoardKey {
     }
 }
 
-/// Identifies one horizontal lane in the Lanes arrangement.
+/// Identifies one lane in the Lanes arrangement.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LaneId {
     Value(String),
     Unassigned,
 }
 
-/// Visual definition of one horizontal lane.
+/// What one lane is called and the colour it is marked in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneDef {
     pub id: LaneId,
@@ -603,16 +539,6 @@ pub struct LaneDef {
 pub struct LaneAssignment {
     pub lanes: Vec<LaneDef>,
     pub card_lanes: Vec<usize>,
-}
-
-/// Vertical padding above and below cards inside each lane, in logical pixels.
-pub const LANE_PAD_Y: f32 = 12.0;
-
-/// Total height of one horizontal lane for cards of height `card_h`: the
-/// cards, their padding, and the hairline that ends the lane, so the cards
-/// stand as far above that line as below the one over them.
-pub fn lane_height(card_h: f32) -> f32 {
-    card_h + 2.0 * LANE_PAD_Y + 1.0
 }
 
 fn non_empty_color(c: &str) -> Option<String> {
@@ -757,170 +683,6 @@ pub fn lane_meta_changes(
     }
 }
 
-/// Position and size `(x, y, w, h)` of a card at sequence index `seq_index` in `lane_index`.
-pub fn lane_card_rect(
-    seq_index: usize,
-    count: usize,
-    lane_index: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-) -> (f32, f32, f32, f32) {
-    let (card_w, card_h) = layout.card_size();
-    let gap = layout.spacing.px();
-    let visual_col = if rtl {
-        count.saturating_sub(1).saturating_sub(seq_index)
-    } else {
-        seq_index
-    };
-    let x = pad + visual_col as f32 * (card_w + gap);
-    let y = lane_index as f32 * lane_height(card_h) + LANE_PAD_Y;
-    (x, y, card_w, card_h)
-}
-
-/// Total logical size `(width, height)` of a Lanes board.
-pub fn lane_board_size(
-    count: usize,
-    lane_count: usize,
-    layout: CardsLayout,
-    pad: f32,
-) -> (f32, f32) {
-    let (card_w, card_h) = layout.card_size();
-    let gap = layout.spacing.px();
-    let width = if count == 0 {
-        2.0 * pad
-    } else {
-        2.0 * pad + count as f32 * card_w + (count - 1) as f32 * gap
-    };
-    let height = lane_count as f32 * lane_height(card_h);
-    (width, height)
-}
-
-/// Index of the card containing point `p` on a Lanes board, if any.
-pub fn lane_card_at_point(
-    card_lanes: &[usize],
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-    p: (f32, f32),
-) -> Option<usize> {
-    let count = card_lanes.len();
-    (0..count).find(|&i| contains_point(lane_card_rect(i, count, card_lanes[i], layout, pad, rtl), p))
-}
-
-/// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b` on a Lanes board.
-pub fn lane_cards_in_rect(
-    card_lanes: &[usize],
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-    a: (f32, f32),
-    b: (f32, f32),
-) -> Vec<usize> {
-    let count = card_lanes.len();
-    (0..count).filter(|&i| overlaps_band(lane_card_rect(i, count, card_lanes[i], layout, pad, rtl), a, b)).collect()
-}
-
-/// Lane index containing board coordinate `y`, if within `0..lane_count`.
-pub fn lane_at_y(y: f32, lane_count: usize, card_h: f32) -> Option<usize> {
-    let lh = lane_height(card_h);
-    if lane_count == 0 || !y.is_finite() || y < 0.0 || !lh.is_finite() || lh <= 0.0 {
-        return None;
-    }
-    let idx = (y / lh).floor() as usize;
-    (idx < lane_count).then_some(idx)
-}
-
-/// Manuscript-order insertion slot (`0..=count`) for a horizontal drop at `x` on a Lanes board.
-pub fn lane_drop_slot(
-    x: f32,
-    count: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-) -> usize {
-    if count == 0 || !x.is_finite() {
-        return 0;
-    }
-    let (card_w, _) = layout.card_size();
-    let gap = layout.spacing.px();
-    let step = card_w + gap;
-    let first_mid = pad + card_w * 0.5;
-    let vis_slot = if x < first_mid || step <= 0.0 {
-        0
-    } else {
-        (((x - first_mid) / step).floor() as usize + 1).min(count)
-    };
-    if rtl { count - vis_slot } else { vis_slot }
-}
-
-/// Board x coordinate for drawing the drop indicator bar for manuscript insertion `slot`.
-pub fn lane_drop_bar_x(
-    slot: usize,
-    count: usize,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-) -> f32 {
-    if count == 0 {
-        return pad;
-    }
-    let slot = slot.min(count);
-    let vis_slot = if rtl { count - slot } else { slot };
-    let (card_w, _) = layout.card_size();
-    let gap = layout.spacing.px();
-    let step = card_w + gap;
-    if vis_slot == 0 {
-        (pad - gap * 0.5).max(0.0)
-    } else {
-        pad + vis_slot as f32 * step - gap * 0.5
-    }
-}
-
-/// Next selected card index for an arrow move on a Lanes board.
-/// Left/Right steps along the current lane respecting `rtl`; Up/Down hops to the
-/// nearest occupied lane above or below, picking the card closest in sequence.
-pub fn lane_step_index(current: usize, card_lanes: &[usize], dir: GridMove, rtl: bool) -> usize {
-    if card_lanes.is_empty() {
-        return 0;
-    }
-    let current = current.min(card_lanes.len() - 1);
-    let cur_lane = card_lanes[current];
-    match dir {
-        GridMove::Left | GridMove::Right => {
-            let forward = matches!((dir, rtl), (GridMove::Right, false) | (GridMove::Left, true));
-            if forward {
-                ((current + 1)..card_lanes.len())
-                    .find(|&i| card_lanes[i] == cur_lane)
-                    .unwrap_or(current)
-            } else {
-                (0..current)
-                    .rev()
-                    .find(|&i| card_lanes[i] == cur_lane)
-                    .unwrap_or(current)
-            }
-        }
-        GridMove::Up => {
-            let Some(target) = card_lanes.iter().copied().filter(|&l| l < cur_lane).max() else {
-                return current;
-            };
-            (0..card_lanes.len())
-                .filter(|&i| card_lanes[i] == target)
-                .min_by_key(|&i| (i.abs_diff(current), i))
-                .unwrap_or(current)
-        }
-        GridMove::Down => {
-            let Some(target) = card_lanes.iter().copied().filter(|&l| l > cur_lane).min() else {
-                return current;
-            };
-            (0..card_lanes.len())
-                .filter(|&i| card_lanes[i] == target)
-                .min_by_key(|&i| (i.abs_diff(current), i))
-                .unwrap_or(current)
-        }
-    }
-}
-
 /// Minimum and maximum zoom levels for the Freeform canvas.
 pub const FREEFORM_ZOOM: (f32, f32) = (0.25, 2.0);
 
@@ -1050,12 +812,12 @@ pub fn freeform_resolve_positions(
         .collect();
 
     if stored.iter().all(Option::is_none) {
-        let (card_w, card_h) = board.layout.card_size();
-        let gap = board.layout.spacing.px();
-        let cols = columns(board.viewport_w, card_w, gap, board.pad);
+        let (card, gap) = (board.layout.card_size(), board.layout.gaps());
+        let cols = columns(board.viewport_w, card.0, gap.0, board.pad);
+        let grid = CardGrid { cols, card, gap, pad: (board.pad, board.pad), rtl: board.rtl };
         return (0..cards.len())
             .map(|i| {
-                let (x, y, _, _) = card_rect(i, cols, card_w, card_h, gap, board.pad, board.rtl);
+                let (x, y, _, _) = grid.rect(i);
                 CardPos::from_f32(x, y).unwrap_or_else(|| CardPos::new(0.0, 0.0).unwrap())
             })
             .collect();
@@ -1275,7 +1037,7 @@ mod tests {
         assert_eq!(def.width, DEFAULT_CARD_WIDTH);
         assert_eq!(def.aspect, CardAspect::ThreeTwo);
         assert_eq!(def.spacing, CardSpacing::Normal);
-        assert_eq!(def.card_size(), (230.0, 153.0));
+        assert_eq!(def.card_size(), (268.0, 179.0));
 
         assert_eq!(CardAspect::ThreeTwo.height_for(220.0), 147.0);
         assert_eq!(CardAspect::FourThree.height_for(200.0), 150.0);
@@ -1295,7 +1057,7 @@ mod tests {
         assert_eq!(CardsLayout { width: f32::INFINITY, ..def }.clamped().width, DEFAULT_CARD_WIDTH);
         assert_eq!(CardsLayout { width: f32::NEG_INFINITY, ..def }.clamped().width, DEFAULT_CARD_WIDTH);
 
-        let custom = CardsLayout { width: 280.0, aspect: CardAspect::FiveThree, spacing: CardSpacing::Wide, grown: 0.0 };
+        let custom = CardsLayout { width: 280.0, aspect: CardAspect::FiveThree, spacing: CardSpacing::Wide, ..def };
         let json = serde_json::to_string(&custom).unwrap();
         assert!(json.contains("\"five_three\"") && json.contains("\"wide\""), "{json}");
         assert_eq!(serde_json::from_str::<CardsLayout>(&json).unwrap(), custom);
@@ -1307,40 +1069,39 @@ mod tests {
     fn grid_cards_share_the_room_left_over() {
         let def = CardsLayout::default();
         let set = def.card_size();
-        // 230 wide with 16 between: three fit in 932, which leaves each 300,
-        // as tall as a card of the set width.
+        // Three columns of the set width leave room, which the cards share;
+        // their height stays as set.
         let wide = def.filling(980.0, 24.0);
         assert_eq!(wide.card_size(), (300.0, set.1));
-        assert_eq!(columns(980.0, def.width, 16.0, 24.0), 3, "the set width still decides the columns");
-        assert_eq!((wide.width, wide.aspect, wide.spacing), (def.width, def.aspect, def.spacing));
-        // One column in 352 would be 352 wide; a card grows by a third at most.
-        assert!((def.filling(400.0, 24.0).card_size().0 - 230.0 * 4.0 / 3.0).abs() < 1e-3);
+        assert_eq!(wide.grid(980.0, false).cols, def.grid(980.0, false).cols);
+        // A single column stops growing at half as wide again.
+        assert_eq!(def.filling(500.0, 24.0).card_size(), (402.0, set.1));
         // Never past the widest setting, nor narrower than set.
         assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).card_size().0, CARD_WIDTH.1);
         assert_eq!(def.filling(200.0, 24.0).card_size(), set);
         assert_eq!(def.filling(f32::NAN, 24.0).card_size(), set);
-        // Growth is the grid's alone and never saved.
-        assert!(!serde_json::to_string(&wide).unwrap().contains("grown"));
+        // Growth is the grid's alone and never saved, as is what the cards look like.
+        let json = serde_json::to_string(&CardsLayout { form: CardForm::Slip, ..wide }).unwrap();
+        assert!(!json.contains("grown") && !json.contains("form"), "{json}");
     }
 
     #[test]
-    fn columns_and_rect_ltr_and_rtl() {
-        assert_eq!(columns(100.0, 220.0, 16.0, 20.0), 1);
-        assert_eq!(columns(495.0, 220.0, 16.0, 20.0), 1);
-        assert_eq!(columns(496.0, 220.0, 16.0, 20.0), 2);
-        assert_eq!(columns(732.0, 220.0, 16.0, 20.0), 3);
-        assert_eq!(columns(f32::NAN, 220.0, 16.0, 20.0), 1);
-        assert_eq!(columns(800.0, 0.0, 16.0, 20.0), 1);
+    fn slips_are_as_narrow_as_the_width_setting_makes_them_and_as_tall_as_their_proportions() {
+        let of = |form| CardsLayout { form, ..CardsLayout::default() };
+        assert_eq!(of(CardForm::Slip).card_size(), (172.0, 348.0));
+        assert_eq!(of(CardForm::LaneSlip).card_size(), (172.0, 256.0));
+        assert_eq!(of(CardForm::FreeSlip).card_size(), (150.0, 250.0));
+        let slip = of(CardForm::Slip);
+        let tall = |aspect| CardsLayout { aspect, ..slip }.card_size().1;
+        assert_eq!(CardAspect::ALL.map(tall), [348.0, 392.0, 522.0, 313.0]);
+        assert_eq!(CardsLayout { width: 150.0, ..slip }.card_size(), (96.0, 348.0));
+        // Their columns of text need no more room than this, so what is left stays at the far side.
+        let grid = slip.grid(980.0, true);
+        assert_eq!((grid.cols, grid.card, grid.gap, grid.pad), (5, (172.0, 348.0), (14.0, 18.0), (30.0, 26.0)));
 
-        assert_eq!(card_rect(0, 3, 200.0, 120.0, 10.0, 20.0, false), (20.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(1, 3, 200.0, 120.0, 10.0, 20.0, false), (230.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(2, 3, 200.0, 120.0, 10.0, 20.0, false), (440.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(3, 3, 200.0, 120.0, 10.0, 20.0, false), (20.0, 150.0, 200.0, 120.0));
-
-        assert_eq!(card_rect(0, 3, 200.0, 120.0, 10.0, 20.0, true), (440.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(1, 3, 200.0, 120.0, 10.0, 20.0, true), (230.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(2, 3, 200.0, 120.0, 10.0, 20.0, true), (20.0, 20.0, 200.0, 120.0));
-        assert_eq!(card_rect(3, 3, 200.0, 120.0, 10.0, 20.0, true), (440.0, 150.0, 200.0, 120.0));
+        assert_eq!(CardForm::of(CardArrangement::Lanes, true), CardForm::LaneSlip);
+        assert_eq!([CardForm::Wide, CardForm::Slip].map(CardForm::aspect_key), ["cards.aspect", "cards.height"]);
+        assert!(CardArrangement::ALL.iter().all(|&a| !CardForm::of(a, false).is_slip()));
     }
 
     #[test]
@@ -1368,35 +1129,6 @@ mod tests {
         assert_eq!(step_index(&[], 2, 5, 3, GridMove::Down, false), 4, "partial last row clamps to last card");
         assert_eq!(step_index(&[], 3, 5, 3, GridMove::Down, false), 3, "already on last row");
         assert_eq!(step_index(&[], 4, 5, 3, GridMove::Down, false), 4);
-    }
-
-    #[test]
-    fn rubber_band_rect_intersection() {
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
-        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (10.0, 10.0), (250.0, 200.0)), vec![0, 1, 3, 4]);
-        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (250.0, 200.0), (10.0, 10.0)), vec![0, 1, 3, 4]);
-        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, false, (221.0, 20.0), (229.0, 300.0)), Vec::<usize>::new());
-        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, true, (10.0, 10.0), (210.0, 300.0)), vec![2]);
-        assert_eq!(cards_in_rect(&[], 5, 3, layout, 20.0, true, (450.0, 10.0), (650.0, 300.0)), vec![0, 3]);
-
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (19.95, 20.0)), None);
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (20.0, 20.0)), Some(0));
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (225.0, 50.0)), None);
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, false, (230.0, 180.0)), Some(4));
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, true, (50.0, 50.0)), Some(2));
-        assert_eq!(card_at_point(&[], 5, 3, layout, 20.0, true, (500.0, 50.0)), Some(0));
-    }
-
-    #[test]
-    fn a_drag_in_the_gap_between_cards_lands_beside_them() {
-        // Cards 200 wide with a 10 gap: card 0 spans 20..220, card 1 spans 230..430.
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
-        assert_eq!(drag_target(5, 3, layout, 20.0, false, (120.0, 50.0)), Some((0, 0.5)));
-        assert_eq!(drag_target(5, 3, layout, 20.0, false, (224.0, 50.0)), Some((0, 1.0)), "left half of the gap");
-        assert_eq!(drag_target(5, 3, layout, 20.0, false, (226.0, 50.0)), Some((1, 0.0)), "right half of the gap");
-        assert_eq!(drag_target(5, 3, layout, 20.0, true, (224.0, 50.0)), Some((2, 1.0)));
-        assert_eq!(drag_target(5, 3, layout, 20.0, false, (120.0, 175.0)), None, "the gap between rows");
-        assert_eq!(drag_target(5, 3, layout, 20.0, false, (600.0, 200.0)), None, "empty space after the last card");
     }
 
     #[test]
@@ -1487,20 +1219,8 @@ mod tests {
     }
 
     #[test]
-    fn runs_lay_out_under_headings_and_arrows_cross_them() {
-        let (w, h, gap, pad) = (200.0, 120.0, 10.0, 20.0);
+    fn arrows_cross_from_one_run_to_the_next() {
         let runs = [3, 2];
-        // Run 0: one full row under its heading; run 1 starts below it.
-        assert_eq!(run_tops(&runs, 3, h, gap, pad), [20.0, 20.0 + RUN_HEADING + h + gap + RUN_SPACE]);
-        assert_eq!(grid_rect(&runs, 0, 3, w, h, gap, pad, false), (20.0, 20.0 + RUN_HEADING, w, h));
-        let second = 20.0 + RUN_HEADING + h + gap + RUN_SPACE + RUN_HEADING;
-        assert_eq!(grid_rect(&runs, 3, 3, w, h, gap, pad, false), (20.0, second, w, h));
-        assert_eq!(grid_rect(&runs, 4, 3, w, h, gap, pad, true), (230.0, second, w, h));
-        assert_eq!(grid_height(&runs, 5, 3, h, gap, pad), second + h + pad);
-        // One run lays out as a plain grid.
-        assert_eq!(grid_rect(&[5], 4, 3, w, h, gap, pad, false), card_rect(4, 3, w, h, gap, pad, false));
-        assert_eq!(grid_height(&[], 5, 3, h, gap, pad), pad * 2.0 + h * 2.0 + gap);
-
         assert_eq!(step_index(&runs, 2, 5, 3, GridMove::Down, false), 4, "into the next run, column kept where it can be");
         assert_eq!(step_index(&runs, 0, 5, 3, GridMove::Down, false), 3);
         assert_eq!(step_index(&runs, 4, 5, 3, GridMove::Up, false), 1);
@@ -1662,68 +1382,6 @@ mod tests {
     }
 
     #[test]
-    fn lanes_geometry_hit_test_drop_slot_and_navigation() {
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
-        assert_eq!(lane_height(150.0), 175.0);
-        assert_eq!(lane_board_size(0, 3, layout, 20.0), (40.0, 525.0));
-        assert_eq!(lane_board_size(3, 2, layout, 20.0), (660.0, 350.0));
-
-        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, false), (20.0, 187.0, 200.0, 150.0));
-        assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, false), (440.0, 12.0, 200.0, 150.0));
-        assert_eq!(lane_card_rect(0, 3, 1, layout, 20.0, true), (440.0, 187.0, 200.0, 150.0));
-        assert_eq!(lane_card_rect(2, 3, 0, layout, 20.0, true), (20.0, 12.0, 200.0, 150.0));
-
-        assert_eq!(lane_at_y(-1.0, 3, 150.0), None);
-        assert_eq!(lane_at_y(0.0, 3, 150.0), Some(0));
-        assert_eq!(lane_at_y(174.9, 3, 150.0), Some(0));
-        assert_eq!(lane_at_y(175.0, 3, 150.0), Some(1));
-        assert_eq!(lane_at_y(525.0, 3, 150.0), None);
-        assert_eq!(lane_at_y(10.0, 0, 150.0), None);
-
-        let card_lanes = [0, 1, 0, 2];
-        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (50.0, 50.0)), Some(0));
-        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (50.0, 200.0)), None);
-        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, false, (250.0, 200.0)), Some(1));
-        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, true, (50.0, 370.0)), Some(3));
-        assert_eq!(lane_card_at_point(&card_lanes, layout, 20.0, true, (680.0, 50.0)), Some(0));
-
-        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, false, (10.0, 0.0), (500.0, 170.0)), vec![0, 2]);
-        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, false, (500.0, 250.0), (200.0, 10.0)), vec![0, 1, 2]);
-        assert_eq!(lane_cards_in_rect(&card_lanes, layout, 20.0, true, (0.0, 350.0), (230.0, 520.0)), vec![3]);
-
-        assert_eq!(lane_drop_slot(10.0, 3, layout, 20.0, false), 0);
-        assert_eq!(lane_drop_slot(119.0, 3, layout, 20.0, false), 0);
-        assert_eq!(lane_drop_slot(120.0, 3, layout, 20.0, false), 1);
-        assert_eq!(lane_drop_slot(225.0, 3, layout, 20.0, false), 1);
-        assert_eq!(lane_drop_slot(330.0, 3, layout, 20.0, false), 2);
-        assert_eq!(lane_drop_slot(540.0, 3, layout, 20.0, false), 3);
-
-        assert_eq!(lane_drop_slot(10.0, 3, layout, 20.0, true), 3);
-        assert_eq!(lane_drop_slot(225.0, 3, layout, 20.0, true), 2);
-        assert_eq!(lane_drop_slot(435.0, 3, layout, 20.0, true), 1);
-        assert_eq!(lane_drop_slot(600.0, 3, layout, 20.0, true), 0);
-
-        assert_eq!(lane_drop_bar_x(0, 3, layout, 20.0, false), 15.0);
-        assert_eq!(lane_drop_bar_x(1, 3, layout, 20.0, false), 225.0);
-        assert_eq!(lane_drop_bar_x(2, 3, layout, 20.0, false), 435.0);
-        assert_eq!(lane_drop_bar_x(3, 3, layout, 20.0, false), 645.0);
-        assert_eq!(lane_drop_bar_x(0, 3, layout, 20.0, true), 645.0);
-        assert_eq!(lane_drop_bar_x(3, 3, layout, 20.0, true), 15.0);
-
-        let sparse = [0, 3, 0, 3, 1];
-        assert_eq!(lane_step_index(0, &sparse, GridMove::Right, false), 2);
-        assert_eq!(lane_step_index(2, &sparse, GridMove::Left, false), 0);
-        assert_eq!(lane_step_index(0, &sparse, GridMove::Left, false), 0);
-        assert_eq!(lane_step_index(0, &sparse, GridMove::Left, true), 2);
-        assert_eq!(lane_step_index(2, &sparse, GridMove::Right, true), 0);
-        assert_eq!(lane_step_index(0, &sparse, GridMove::Down, false), 4, "skips to lane 1 (nearest below lane 0)");
-        assert_eq!(lane_step_index(4, &sparse, GridMove::Down, false), 3, "skips empty lane 2 to lane 3, closest to 4");
-        assert_eq!(lane_step_index(1, &sparse, GridMove::Up, false), 4, "lane 1 is nearest occupied lane above 3");
-        assert_eq!(lane_step_index(0, &sparse, GridMove::Up, false), 0);
-        assert_eq!(lane_step_index(0, &[], GridMove::Right, false), 0);
-    }
-
-    #[test]
     fn freeform_groups_use_only_arrows_between_visible_cards_on_this_board() {
         use crate::project::CardLinkChange;
 
@@ -1753,7 +1411,12 @@ mod tests {
         let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ms.clone())).unwrap();
         let c2 = p.create_item(ItemKind::Text, "C2", Place::LastIn(ms.clone())).unwrap();
         let cards = vec![c0.clone(), c1.clone(), c2.clone()];
-        let layout = CardsLayout { width: 200.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Compact, grown: 0.0 };
+        let layout = CardsLayout {
+            width: 200.0,
+            aspect: CardAspect::FourThree,
+            spacing: CardSpacing::Compact,
+            ..CardsLayout::default()
+        };
         let board = FreeformBoard { layout, pad: 20.0, viewport_w: 500.0, rtl: false };
         let board_key = BoardKey::Container(ms.clone());
         let empty_eph = HashMap::new();
@@ -1858,8 +1521,8 @@ mod tests {
         );
         let split_row = [
             CardPos::new(20.0, 20.0).unwrap(),
-            CardPos::new(500.0, 100.0).unwrap(),
-            CardPos::new(260.0, 102.0).unwrap(),
+            CardPos::new(500.0, 115.0).unwrap(),
+            CardPos::new(260.0, 117.0).unwrap(),
         ];
         let (_, default_h) = CardsLayout::default().card_size();
         let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), 20.0, false);

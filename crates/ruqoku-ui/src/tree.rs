@@ -1,32 +1,32 @@
+pub(crate) mod icon_picker;
+mod memos;
+mod rows;
+
 use std::collections::HashSet;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem, ShowContextMenu};
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
+use gpui_kit::component::{Icon, Sizable, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, Div, DragMoveEvent, Entity, EventEmitter,
-    ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px, uniform_list,
+    App, AppContext, Bounds, ClickEvent, ClipboardEntry, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, Role,
+    ScrollStrategy, SharedString, Size, Styled, Subscription, Task, WeakEntity, Window, div, point, prelude::*, px,
+    size,
 };
 
 use ruqoku_core::collections::CollectionKind;
 use ruqoku_core::i18n;
 use ruqoku_core::images::ImageError;
 use ruqoku_core::import;
+use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{
     DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, NewPdf, NewReference, Nudge, Outcome, Place, Project,
-    StoreError, TemplateDefault, display_title,
+    StoreError, TemplateDefault, TextKind,
 };
-use ruqoku_core::settings::{TreeBadge, TreeLabel};
-use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::settings::TreeBadge;
 use ruqoku_core::web::WebUrl;
 use ruqoku_editor::keymap::context::TREE;
 use ruqoku_editor::{EditorConfig, Translate};
@@ -34,9 +34,9 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::{self, TypeScale};
+use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
-use crate::widgets::{self, IconButton, act};
+use crate::widgets::{self, act};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeCommand {
@@ -69,6 +69,10 @@ pub enum TreeEvent {
     Run(TreeCommand, Vec<ItemId>),
     ExpansionChanged,
     CreatedCollection(String),
+    /// An icon is wanted for these items.
+    PickIcon(Vec<ItemId>),
+    /// A memo is to lie on the page.
+    TakeMemo(MemoRef),
 }
 
 pub type PaneList = Rc<dyn Fn(&App) -> (Vec<String>, bool)>;
@@ -149,17 +153,12 @@ impl DraggedItems {
 impl Render for DraggedItems {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        div()
+        widgets::lifted(div(), &c)
             .font(crate::app::interface_font(cx))
             .px_2()
             .py_1()
-            .rounded(px(6.0))
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
             .ui_body()
             .text_color(c.fg)
-            .shadow_md()
             .child(self.label.clone())
     }
 }
@@ -168,17 +167,13 @@ const HOVER_EXPAND: Duration = Duration::from_millis(600);
 const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
 const ROW_HEIGHT: f32 = widgets::LIST_ROW;
+/// The space over a folder that isn't the first row.
+const FOLDER_GAP: f32 = 8.0;
 
 struct Renaming {
     item: ItemId,
     input: Entity<InputState>,
     _subs: Vec<Subscription>,
-}
-
-#[derive(Clone)]
-enum RowBadge {
-    Text(String),
-    Target { status: TargetStatus, label: String },
 }
 
 pub struct TreeView {
@@ -204,7 +199,12 @@ pub struct TreeView {
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
     rows_at: Option<u64>,
-    scroll: UniformListScrollHandle,
+    /// The height of each row but the folder's own, with the space over it.
+    heights: Rc<Vec<Size<Pixels>>>,
+    scroll: VirtualListScrollHandle,
+    /// How tall the heading is, so that its line runs on from the page's.
+    head: f32,
+    memos: memos::Marks,
     filter: Entity<InputState>,
     filter_text: String,
     filter_visible: bool,
@@ -291,7 +291,10 @@ impl TreeView {
             rows: Vec::new(),
             open_rows: HashSet::new(),
             rows_at: None,
-            scroll: UniformListScrollHandle::new(),
+            heights: Rc::default(),
+            scroll: VirtualListScrollHandle::new(),
+            head: widgets::PANEL_HEAD,
+            memos: memos::Marks::default(),
             filter,
             filter_text: String::new(),
             filter_visible: false,
@@ -357,6 +360,9 @@ impl TreeView {
     }
 
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+        if let ProjectEvent::PlainChanged(id, TextKind::Notes, notes) = ev {
+            return self.notes_changed(id, notes, cx);
+        }
         if !Self::badge_needs_counts(cx) {
             return;
         }
@@ -414,6 +420,14 @@ impl TreeView {
         }
     }
 
+    /// How tall the panel's heading is.
+    pub(crate) fn set_head(&mut self, head: f32, cx: &mut Context<Self>) {
+        if self.head != head {
+            self.head = head;
+            cx.notify();
+        }
+    }
+
     /// The chosen row set apart as the one inspected, when several are chosen.
     pub fn focal(&self) -> Option<&ItemId> {
         self.inspected.as_ref().filter(|id| self.selection.len() > 1 && self.selection.contains(id))
@@ -458,6 +472,11 @@ impl TreeView {
             let kept = (!query.is_empty()).then(|| p.filtered(query));
             let mut w = Walk { p, expanded: &self.expanded, kept, rows: Vec::new(), open: HashSet::new() };
             walk(&mut w, &self.root, 0);
+            let tall = |(k, (id, _)): (usize, &(ItemId, usize))| {
+                let folder = k > 0 && p.item(id).is_some_and(|it| it.kind == ItemKind::Folder);
+                size(px(0.0), px(ROW_HEIGHT + if folder { FOLDER_GAP } else { 0.0 }))
+            };
+            self.heights = Rc::new(w.rows.iter().skip(1).enumerate().map(tall).collect());
             (self.rows, self.open_rows) = (w.rows, w.open);
             self.rows_at = Some(p.revision());
         }
@@ -745,12 +764,7 @@ impl TreeView {
     fn commit_rename(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else { return };
         let new = r.input.read(cx).value().trim().to_string();
-        let old = self.project.read(cx).project().item(&r.item).map(|i| i.title.clone()).unwrap_or_default();
-        if new != old
-            && let Err(e) = self.command(cx, |s| s.rename(&r.item, &new))
-        {
-            self.refused(e, cx);
-        }
+        self.rename(&r.item, &new, cx);
         if refocus {
             if self.current.as_ref() == Some(&r.item) {
                 cx.emit(TreeEvent::Open { item: r.item, focus: true });
@@ -759,6 +773,15 @@ impl TreeView {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn rename(&mut self, id: &ItemId, name: &str, cx: &mut Context<Self>) {
+        let old = self.project.read(cx).project().item(id).map(|i| i.title.clone()).unwrap_or_default();
+        if name != old
+            && let Err(e) = self.command(cx, |s| s.rename(id, name))
+        {
+            self.refused(e, cx);
+        }
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -808,12 +831,16 @@ impl TreeView {
     }
 
     fn undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.project.update(cx, |p, cx| p.undo_tree(false, cx));
-        self.show_outcome(r, cx);
+        self.step_back(false, cx);
     }
 
     fn redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
-        let r = self.project.update(cx, |p, cx| p.undo_tree(true, cx));
+        self.step_back(true, cx);
+    }
+
+    /// Undoes the last change to the tree, or does it again.
+    pub(crate) fn step_back(&mut self, again: bool, cx: &mut Context<Self>) {
+        let r = self.project.update(cx, |p, cx| p.undo_tree(again, cx));
         self.show_outcome(r, cx);
     }
 
@@ -827,8 +854,10 @@ impl TreeView {
             None => return,
             Some(Ok(o)) => {
                 let p = self.project.read(cx).project();
+                // What happened to another top-level folder shows on its tab.
+                let elsewhere = |s: &ItemId| *s != self.root && p.item(s).is_some_and(|it| it.kind == ItemKind::Root);
                 if let Some(s) =
-                    o.subject.filter(|s| p.item(s).is_some() && (*s == p.manifest().trash || !p.in_trash(s)))
+                    o.subject.filter(|s| p.item(s).is_some() && !elsewhere(s) && (*s == self.root || !p.in_trash(s)))
                 {
                     self.select_and_show(&s, cx);
                     cx.emit(TreeEvent::ExpansionChanged);
@@ -840,15 +869,33 @@ impl TreeView {
     }
 
     fn nudge(&mut self, nudge: Nudge, cx: &mut Context<Self>) {
-        let Some(s) = self.cursor.clone() else { return };
-        let Some(place) = self.project.read(cx).project().nudge_place(&s, nudge) else { return };
-        match self.command(cx, |p| p.move_items(std::slice::from_ref(&s), place)) {
+        if let Some(s) = self.cursor.clone() {
+            self.nudge_item(&s, nudge, cx);
+        }
+    }
+
+    pub(crate) fn nudge_item(&mut self, id: &ItemId, nudge: Nudge, cx: &mut Context<Self>) {
+        let p = self.project.read(cx).project();
+        let root = p.item(id).is_some_and(|it| it.kind == ItemKind::Root);
+        let Some(place) = p.nudge_place(id, nudge) else { return };
+        match self.command(cx, |p| p.move_items(std::slice::from_ref(id), place)) {
+            // A top-level folder moves along the spine. The panel stays as it is.
+            Ok(()) if root => {}
             Ok(()) => {
-                self.reveal(&s, cx);
-                self.scroll_to(&s, cx);
+                self.reveal(id, cx);
+                self.scroll_to(id, cx);
                 cx.emit(TreeEvent::ExpansionChanged);
             }
             Err(e) => self.refused(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// Moves a top-level folder to the `gap`th gap between them.
+    pub(crate) fn move_root(&mut self, id: &ItemId, gap: usize, cx: &mut Context<Self>) {
+        let Some(place) = self.project.read(cx).project().root_place(id, gap) else { return };
+        if let Err(e) = self.command(cx, |p| p.move_items(std::slice::from_ref(id), place)) {
+            self.refused(e, cx);
         }
         cx.notify();
     }
@@ -894,25 +941,23 @@ impl TreeView {
         if !b.contains(&pos) {
             return;
         }
-        let fraction = (pos.y - b.top()).as_f32() / b.size.height.as_f32().max(1.0);
+        // The space over a folder is the place before it.
+        let fraction = 1.0 - (b.bottom() - pos.y).as_f32() / ROW_HEIGHT;
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else { return };
-        let dragging_roots = ev
+        // A top-level folder only has a place on the spine.
+        let from_spine = ev
             .dragged_item()
             .downcast_ref::<DraggedItems>()
             .is_some_and(|d| d.items.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Root)));
-        let at = if dragging_roots {
-            if it.kind != ItemKind::Root {
-                self.hover = None;
-                if self.drop.take().is_some() {
-                    cx.notify();
-                }
-                return;
+        if from_spine {
+            self.hover = None;
+            if self.drop.take().is_some() {
+                cx.notify();
             }
-            DropAt::beside(fraction)
-        } else {
-            DropAt::at(fraction, it.kind.can_have_children(), it.parent.is_none())
-        };
+            return;
+        }
+        let at = DropAt::at(fraction, it.kind.can_have_children(), it.parent.is_none());
         let collapsed = !self.filtering() && !self.open_rows.contains(id) && !p.children(id).is_empty();
         if self.drop.as_ref() != Some(&(id.clone(), at)) {
             self.drop = Some((id.clone(), at));
@@ -1133,10 +1178,22 @@ impl TreeView {
         }
     }
 
+    fn drag_over_heading<T: 'static>(&mut self, ev: &DragMoveEvent<T>, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        if ev.bounds.contains(&ev.event.position) {
+            self.drag_over_row(&root, ev, cx);
+        } else if self.drop.as_ref().is_some_and(|(id, _)| *id == root) {
+            self.drop = None;
+            cx.notify();
+        }
+    }
+
     fn drag_over_tree(&mut self, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
         if !b.contains(&pos) {
             self.edge_step = 0.0;
-            if self.drop.take().is_some() {
+            // The heading, over the list, looks after itself.
+            if self.drop.as_ref().is_some_and(|(id, _)| *id != self.root) {
+                self.drop = None;
                 self.hover = None;
                 cx.notify();
             }
@@ -1158,7 +1215,7 @@ impl TreeView {
                             t.edge_scrolling = false;
                             return false;
                         }
-                        let handle = t.scroll.0.borrow().base_handle.clone();
+                        let handle = t.scroll.base_handle().clone();
                         let (off, max) = (handle.offset(), handle.max_offset());
                         let y = (off.y.as_f32() + t.edge_step).clamp(-max.y.as_f32(), 0.0);
                         if y != off.y.as_f32() {
@@ -1244,7 +1301,7 @@ impl TreeView {
         self.expansion_changed(cx);
     }
 
-    fn set_meta(&mut self, ids: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {
+    pub(crate) fn set_meta(&mut self, ids: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {
         if let Err(e) = self.command(cx, |p| p.set_meta(ids, change)) {
             self.refused(e, cx);
         }
@@ -1319,456 +1376,31 @@ impl TreeView {
         self.select_only(id, cx);
         self.create(kind, None, window, cx);
     }
-
-    fn badges(&mut self, rows: &[(ItemId, usize)], cx: &mut Context<Self>) -> Vec<Option<RowBadge>> {
-        match Self::badge(cx) {
-            TreeBadge::None => vec![None; rows.len()],
-            TreeBadge::Status => {
-                let p = self.project.read(cx).project();
-                let m = p.manifest();
-                let name = |id: &ItemId| Some(RowBadge::Text(m.status(p.item(id)?.status.as_deref()?)?.name.clone()));
-                rows.iter().map(|(id, _)| name(id)).collect()
-            }
-            TreeBadge::Chars => self.project.update(cx, |m, cx| {
-                let basis = m.project().manifest().primary_count;
-                let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
-                for (id, _) in rows {
-                    let docs: Vec<ItemId> =
-                        m.project().subtree(id).into_iter().filter(|d| m.project().is_document(d)).collect();
-                    let (mut sum, mut known) = (0, true);
-                    for d in &docs {
-                        match m.counts(d, cx) {
-                            Some(c) => sum += c.primary(basis),
-                            None => {
-                                known = false;
-                                unknown.push(d.clone());
-                            }
-                        }
-                    }
-                    out.push((known && !docs.is_empty()).then(|| RowBadge::Text(i18n::format_int(sum))));
-                }
-                if !unknown.is_empty() {
-                    m.ensure_counted(&unknown, cx);
-                }
-                out
-            }),
-            TreeBadge::Target => self.project.update(cx, |m, cx| {
-                let basis = m.project().manifest().primary_count;
-                let (mut out, mut unknown) = (Vec::with_capacity(rows.len()), Vec::new());
-                for (id, _) in rows {
-                    let target = m.project().item(id).filter(|it| it.kind.has_text()).and_then(|it| it.target);
-                    let Some(t) = target else {
-                        out.push(None);
-                        continue;
-                    };
-                    match m.counts(id, cx) {
-                        Some(c) => {
-                            let status = TargetStatus::progress(c.primary(basis), t.chars(), t.max_chars());
-                            out.push(Some(RowBadge::Target { status, label: format!("{}%", status.percent()) }));
-                        }
-                        None => {
-                            unknown.push(id.clone());
-                            out.push(None);
-                        }
-                    }
-                }
-                if !unknown.is_empty() {
-                    m.ensure_counted(&unknown, cx);
-                }
-                out
-            }),
-        }
-    }
-
-    fn render_rows(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let lang = cx.lang();
-        let c = chrome(cx);
-        // While the writer works elsewhere the selection stays in view, a
-        // shade lighter, so the pane they work in carries the stronger mark.
-        let focused = self.focus.contains_focused(window, cx);
-        let fill = if focused { c.selected } else { c.selected.opacity(0.6) };
-        // Among several chosen rows the accent's fill goes only to the one
-        // the inspector shows, at full strength; the others join it in a
-        // neutral band, so a pane of several items doesn't paint the tree in
-        // the accent from end to end, and the one in hand needs no ring of
-        // its own beside the ring on its card or row in the pane.
-        // Like the fill, the band steps back while the tree isn't where the
-        // keys go, to a trace that still joins the rows.
-        let band = c.fg.opacity(if c.dark { 0.1 } else { 0.065 } * if focused { 1.0 } else { 0.55 });
-        let several = self.focal().is_some();
-        let dragging = cx.has_active_drag();
-        // Whether the rows just above and below the range are chosen, so a
-        // run of chosen rows joins into one band across the range's edges.
-        // The first row is the folder itself, which is the panel's heading.
-        let range = range.start + 1..range.end + 1;
-        let (edges, rows) = {
-            let all = self.rows(cx);
-            let id_at = |i: Option<usize>| i.and_then(|i| all.get(i)).map(|(id, _)| id.clone());
-            let edges = [id_at(range.start.checked_sub(1).filter(|&i| i > 0)), id_at(Some(range.end))];
-            (edges, all.get(range).unwrap_or_default().to_vec())
-        };
-        let [above, below] = edges.map(|id| id.is_some_and(|id| self.selection.contains(&id)));
-        let chosen_at: Vec<bool> = rows.iter().map(|(id, _)| self.selection.contains(id)).collect();
-        let badges = self.badges(&rows, cx);
-        let tint = cx.global::<EditorConfig>().settings().tree_label == TreeLabel::Tint;
-        let (filtering, query) = (self.filtering(), self.filter_text.trim().to_string());
-        let selection = self.selection(cx);
-        let weak = cx.entity().downgrade();
-        let m = self.project.read(cx);
-        let capturing: HashSet<ItemId> = rows.iter().map(|(id, _)| id).filter(|id| m.is_capturing(id)).cloned().collect();
-        let p = m.project();
-        let trash = p.manifest().trash.clone();
-        let mut out = Vec::with_capacity(rows.len());
-        for (k, ((id, depth), badge)) in rows.into_iter().zip(badges).enumerate() {
-            let Some(it) = p.item(&id) else { continue };
-            let depth = depth - 1;
-            let expanded = self.open_rows.contains(&id);
-            let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
-            let selected = chosen_at[k];
-            // A run of chosen rows is one band: only its ends are rounded.
-            let joins_above = selected && if k == 0 { above } else { chosen_at[k - 1] };
-            let joins_below = selected && chosen_at.get(k + 1).copied().unwrap_or(below);
-            // Among several chosen rows, the one the inspector shows takes
-            // the accent ring its card or row takes in the pane: a mark of
-            // another kind than the wash, not a shade of it.
-            let focal = self.focal() == Some(&id);
-            let shown = self.shown.contains(&id);
-            let in_trash_top = it.parent.as_ref() == Some(&trash);
-            let names = it.recognise_names && p.recognises_names(&id);
-            let icon = Icon::new(widgets::item_icon(p, it, expanded));
-            let chevron: AnyElement = if has_children {
-                let id2 = id.clone();
-                div()
-                    .id(SharedString::from(format!("tw-{id}")))
-                    .w(px(16.0))
-                    .flex()
-                    .justify_center()
-                    .when(!filtering, |d| d.cursor_pointer())
-                    .child(
-                        Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .small()
-                            .text_color(c.muted),
-                    )
-                    .when(!filtering, |d| {
-                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_expanded(&id2, cx)
-                        }))
-                    })
-                    .into_any_element()
-            } else {
-                div().w(px(16.0)).into_any_element()
-            };
-            let title: AnyElement = match &self.renaming {
-                Some(r) if r.item == id => div()
-                    .flex_1()
-                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .child(crate::widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
-                    .into_any_element(),
-                _ => {
-                    let dim = it.title.trim().is_empty()
-                        || filtering && !ruqoku_core::fuzzy::contains(&query, &it.title);
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .when(dim, |d| d.text_color(c.muted))
-                        // What the active pane lays out has its title in
-                        // bold: a mark in a different form from the
-                        // selection's wash, so the two never read as two
-                        // selections. A chosen row has the wash already, so
-                        // only rows outside the selection take it.
-                        .child(display_title(it, lang))
-                        .into_any_element()
-                }
-            };
-            let (icon_color, row_tint) = if tint {
-                (None, widgets::item_label_color(p, it))
-            } else {
-                (widgets::item_icon_color(p, it, &c), None)
-            };
-            let dragged: Vec<ItemId> = if selected { selection.clone() } else { vec![id.clone()] };
-            let label = match dragged.as_slice() {
-                [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
-                many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
-            };
-            let drop_at = self.drop.as_ref().filter(|(d, _)| dragging && *d == id).map(|(_, at)| *at);
-            let indent = 3.0 + depth as f32 * 17.0;
-            let (id_click, id_middle, id_right, id_move, id_drop, id_menu) =
-                (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-            let (id_file_move, id_file_drop) = (id.clone(), id.clone());
-            let mut row = div()
-                .id(SharedString::from(format!("tr-{id}")))
-                .debug_selector(|| format!("tr-{id}"))
-                .role(Role::TreeItem)
-                .aria_label(display_title(it, lang))
-                .when(it.locked && it.kind.has_text(), |d| d.aria_description(lang.t("doc.locked")))
-                .when(names, |d| d.aria_description(lang.t("tree.recognises_names")))
-                .aria_selected(selected)
-                .when(self.cursor.as_ref() == Some(&id), |d| d.aria_active_descendant())
-                .aria_level(depth + 1)
-                .when(has_children, |d| d.aria_expanded(expanded))
-                .relative()
-                .w_full()
-                .h(px(ROW_HEIGHT))
-                .pl(px(indent))
-                .pr_2()
-                .rounded(px(6.0))
-                .when(joins_above, |d| d.rounded_t_none())
-                .when(joins_below, |d| d.rounded_b_none())
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .ui_list()
-                .cursor_pointer()
-                .when(selected, |d| {
-                    d.bg(match (several, focal) {
-                        (true, true) => c.selected,
-                        (true, false) => band,
-                        _ => fill,
-                    })
-                })
-                .when_some(row_tint.filter(|_| !selected), |d, col| d.bg(col.opacity(0.22)))
-                .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(c.accent))
-                .when(depth > 0, |d| {
-                    d.child(div().absolute().top_0().bottom_0().left(px(indent - 6.0)).w(px(1.)).bg(c.muted.opacity(0.23)))
-                })
-                .child(chevron)
-                .child(if capturing.contains(&id) {
-                    div()
-                        .debug_selector(|| format!("tree-capturing-{id}"))
-                        .child(Spinner::new().small().color(c.muted))
-                        .into_any_element()
-                } else {
-                    let ink = if selected { c.fg } else { c.muted };
-                    icon.with_size(scale::ICON).text_color(icon_color.unwrap_or(ink))
-                        .into_any_element()
-                })
-                .child(title)
-                // A lock at the row's end, in the muted ink of its other
-                // marks: the text can't change until it is unlocked.
-                .when(it.locked && it.kind.has_text(), |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| format!("tree-locked-{id}"))
-                            .flex_none()
-                            .child(Icon::from(gpui_kit::assets::IconName::Lock).small().text_color(c.muted)),
-                    )
-                })
-                .when(names, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| format!("tree-names-{id}"))
-                            .flex_none()
-                            .child(Icon::from(gpui_kit::assets::IconName::IdCard).small().text_color(c.muted)),
-                    )
-                })
-                .when_some(badge, |d, b| match b {
-                    RowBadge::Text(text) => {
-                        d.child(div().flex_none().max_w(px(96.0)).truncate().ui_small().text_color(c.muted).child(text))
-                    }
-                    RowBadge::Target { status, label } => {
-                        let tone = widgets::target_tone(status, &c);
-                        d.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(widgets::target_bar(status, Some(34.0), 4.0, &c))
-                                .child(div().ui_small().text_color(tone).child(label)),
-                        )
-                    }
-                })
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&id_click, ev, window, cx)))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                        this.select_only(&id_middle, cx);
-                        cx.emit(TreeEvent::OpenInNext(id_middle.clone()));
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        this.focus.focus(window, cx);
-                        if !this.selection.contains(&id_right) {
-                            this.select_only(&id_right, cx);
-                        }
-                    }),
-                )
-                .on_drag(DraggedItems::new(dragged, label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
-                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_row(&id_move, ev, cx)
-                }))
-                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                    this.drag_over_row(&id_file_move, ev, cx)
-                }))
-                .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
-                    match this.drop.clone().filter(|(t, _)| *t == id_file_drop) {
-                        Some((_, at)) => this.import_files(&id_file_drop, at, files.paths().to_vec(), cx),
-                        None => {
-                            this.hover = None;
-                            cx.notify();
-                        }
-                    }
-                }))
-                .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                    match this.drop.clone().filter(|(t, _)| *t == id_drop) {
-                        Some((_, at)) => this.drop_on(&id_drop, at, &d.items, cx),
-                        None => {
-                            this.hover = None;
-                            cx.notify();
-                        }
-                    }
-                }));
-            if let Some(at @ (DropAt::Before | DropAt::After)) = drop_at {
-                let line = div().absolute().left(px(indent)).right_0().h(px(2.0)).bg(c.accent);
-                row = row.child(if at == DropAt::Before { line.top_0() } else { line.bottom_0() });
-            }
-            if in_trash_top {
-                let id_r = id.clone();
-                row = row.child(
-                    widgets::button(SharedString::from(format!("restore-{id}")))
-                        .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.restore(std::slice::from_ref(&id_r), cx)
-                        }))
-                        .icon_tip(IconName::Undo2, lang.t("tree.restore")),
-                );
-            }
-            // Keep keyboard focus on the tree while directing Shift+F10
-            // to the same menu (and the same row) as a right click.
-            if self.cursor.as_ref() == Some(&id) {
-                row = row.child(div().absolute().track_focus(&self.menu_target));
-            }
-            let weak = weak.clone();
-            out.push(
-                row.context_menu(move |menu, window, cx| context_menu(&weak, &id_menu, menu, window, cx))
-                    .into_any_element(),
-            );
-        }
-        out
-    }
 }
 
-impl TreeView {
-    /// The panel's heading: the folder's name, which is a row of the tree like
-    /// those under it, and the buttons for a new document or folder.
-    fn heading(&mut self, cx: &mut Context<Self>) -> Div {
-        let (lang, c) = (cx.lang(), chrome(cx));
-        let id = self.root.clone();
-        let p = self.project.read(cx).project();
-        let name = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
-        let selected = self.selection.contains(&id);
-        let into = cx.has_active_drag() && self.drop.as_ref().is_some_and(|(d, _)| *d == id);
-        let trash = id == p.manifest().trash;
-        let title = match &self.renaming {
-            Some(r) if r.item == id => div()
-                .flex_1()
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                .child(widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
-                .into_any_element(),
-            _ => {
-                let (click, right, over, files_over, files, dropped, menu) =
-                    (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-                let weak = cx.entity().downgrade();
-                let label = name.clone();
-                div()
-                    .id(SharedString::from(format!("tr-{id}")))
-                    .debug_selector(|| format!("tr-{id}"))
-                    .role(Role::TreeItem)
-                    .aria_label(label)
-                    .aria_selected(selected)
-                    .aria_expanded(true)
-                    .when(self.cursor.as_ref() == Some(&id), |d| {
-                        d.aria_active_descendant().child(div().absolute().track_focus(&self.menu_target))
-                    })
-                    .relative()
-                    .min_w_0()
-                    .px_1()
-                    .rounded(px(widgets::CONTROL_RADIUS))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
-                    .when(selected && self.selection.len() > 1, |d| d.bg(c.selected))
-                    .when(into, |d| d.bg(c.selected))
-                    .child(widgets::bold(div().ui_panel().truncate(), cx).child(name))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&click, ev, window, cx)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            this.focus.focus(window, cx);
-                            this.select_only(&right, cx);
-                        }),
-                    )
-                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                        this.drag_over_row(&over, ev, cx)
-                    }))
-                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                        this.drag_over_row(&files_over, ev, cx)
-                    }))
-                    .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
-                        this.import_files(&files, DropAt::Into, d.paths().to_vec(), cx)
-                    }))
-                    .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                        this.drop_on(&dropped, DropAt::Into, &d.items, cx)
-                    }))
-                    .context_menu(move |m, window, cx| context_menu(&weak, &menu, m, window, cx))
-                    .into_any_element()
-            }
-        };
-        let tools = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .mr(px(-6.0))
-            .child(
-                widgets::bar_icon("tree-toggle-filter")
-                    .toggled(self.filter_visible)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.filter_visible {
-                            this.set_filter("", window, cx);
-                            this.escape_filter(window, cx);
-                        } else {
-                            this.filter_visible = true;
-                            this.filter.update(cx, |input, cx| input.focus(window, cx));
-                            cx.notify();
-                        }
-                    }))
-                    .icon_tip(gpui_kit::assets::IconName::ListFilter, lang.t("tree.filter")),
-            )
-            .when(!trash, |d| {
-                d.child(
-                    widgets::bar_icon("tree-new-doc")
-                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
-                        .icon_key_tip(IconName::Plus, lang.t("item.new_document"), "ruqoku::NewDocument", cx),
-                )
-                .child(
-                    widgets::bar_icon("tree-new-folder")
-                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
-                        .icon_key_tip(
-                            Icon::from(gpui_kit::assets::IconName::FolderPlus),
-                            lang.t("item.new_folder"),
-                            "ruqoku::NewFolder",
-                            cx,
-                        ),
-                )
-            });
-        widgets::panel_head(&c).child(title).child(tools)
-    }
+/// What a top-level folder's menu does its own way when it opens on the
+/// spine, where the panel may be closed or list another folder.
+#[derive(Clone)]
+pub(crate) struct OnSpine {
+    /// Opens the panel on the folder, to show what is about to be made in it.
+    pub open: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Renames the folder on its tab.
+    pub rename: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Where the commands go that the workspace answers.
+    pub focus: FocusHandle,
 }
 
-fn context_menu(
+pub(crate) fn context_menu(
     tree: &WeakEntity<TreeView>,
     id: &ItemId,
+    spine: Option<&OnSpine>,
     menu: PopupMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(t) = tree.upgrade() else { return menu };
     let lang = cx.lang();
-    let targets = t.read(cx).targets(id, cx);
+    let targets = if spine.is_some() { vec![id.clone()] } else { t.read(cx).targets(id, cx) };
     let project = t.read(cx).project.clone();
     let p = project.read(cx).project();
     if p.item(id).is_none() {
@@ -1776,31 +1408,10 @@ fn context_menu(
     }
     let manifest = p.manifest().clone();
     let emit = |ev: TreeEvent| act(tree, move |_, _, cx| cx.emit(ev.clone()));
-    let icon_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.icon.clone()));
-    let with_icons = |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-        let (tree, ids) = (tree.clone(), targets.clone());
-        menu.submenu(lang.t("tree.icon"), window, cx, move |menu, _, _| {
-            let current = widgets::MenuCheck::from_shared(icon_now.as_ref());
-            let choice = |name: Option<&'static str>, label: &str| {
-                let ids = ids.clone();
-                let checked = current == widgets::MenuCheck::Selected(name);
-                let pick = act(&tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Icon(name.map(str::to_owned)), cx));
-                PopupMenuItem::new(lang.t(label)).checked(checked).on_click(pick)
-            };
-            let mut menu = menu
-                .check_side(gpui_kit::component::Side::Right)
-                .scrollable(true)
-                .item(choice(None, "tree.icon.default"))
-                .separator();
-            for &(name, glyph, label) in widgets::ITEM_ICONS {
-                menu = menu.item(choice(Some(name), label).icon(glyph));
-            }
-            menu
-        })
-    };
+    let pick_icon = PopupMenuItem::new(lang.t("tree.icon")).on_click(emit(TreeEvent::PickIcon(targets.clone())));
     if *id == manifest.trash {
         let empty = p.children(id).is_empty();
-        return with_icons(menu, window, cx).separator().item(
+        return menu.item(pick_icon).separator().item(
             widgets::menu_item(lang.t("tree.empty_trash"), "ruqoku::EmptyTrash", cx)
                 .disabled(empty)
                 .on_click(emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new()))),
@@ -1881,11 +1492,13 @@ fn context_menu(
         .collect();
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
     let mut menu = menu
-        .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(act(
+        .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(making(
             tree,
+            spine,
             move |t, w, cx| t.create_at(&i1, ItemKind::Text, w, cx),
         )));
-    if one && p.item(id).is_some_and(|it| it.kind.can_have_children()) {
+    // In a top-level folder a new document is a child already.
+    if one && !root && p.item(id).is_some_and(|it| it.kind.can_have_children()) {
         let parent = id.clone();
         menu = menu.item(PopupMenuItem::new(lang.t("sheet.child")).on_click(act(tree, move |t, w, cx| {
             t.create_placed(ItemKind::Text, Place::LastIn(parent.clone()), None, w, cx);
@@ -1894,30 +1507,38 @@ fn context_menu(
     if one && !texts.is_empty() && (!all_kind(ItemKind::Folder)
         || project.read(cx).current_body(id, cx).is_ok_and(|doc| !doc.is_empty()))
     {
-        menu = menu.item(PopupMenuItem::new(lang.t("sheet.save_doc")).on_click(dispatch(tree, SaveDocumentTemplate)));
+        let save = dispatch(tree, spine, id, SaveDocumentTemplate);
+        menu = menu.item(PopupMenuItem::new(lang.t("sheet.save_doc")).on_click(save));
     }
     menu = menu
-        .item(PopupMenuItem::new(lang.t("sheet.create")).on_click(dispatch(tree, NewFromTemplate)))
+        .item(PopupMenuItem::new(lang.t("sheet.create")).on_click(dispatch(tree, spine, id, NewFromTemplate)))
         .item(
             widgets::menu_item(lang.t("item.new_folder"), "ruqoku::NewFolder", cx)
-                .on_click(act(tree, move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx))),
+                .on_click(making(tree, spine, move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx))),
         )
         .item(
             widgets::menu_item(lang.t("cmd.import_image"), "ruqoku::ImportImage", cx)
-                .on_click(dispatch(tree, ImportImage)),
+                .on_click(dispatch(tree, spine, id, ImportImage)),
         )
-        .item(widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx).on_click(dispatch(tree, LinkImage)))
-        .item(widgets::menu_item(lang.t("cmd.import_pdf"), "ruqoku::ImportPdf", cx).on_click(dispatch(tree, ImportPdf)))
+        .item(
+            widgets::menu_item(lang.t("cmd.link_image"), "ruqoku::LinkImage", cx)
+                .on_click(dispatch(tree, spine, id, LinkImage)),
+        )
+        .item(
+            widgets::menu_item(lang.t("cmd.import_pdf"), "ruqoku::ImportPdf", cx)
+                .on_click(dispatch(tree, spine, id, ImportPdf)),
+        )
         .item(
             widgets::menu_item(lang.t("cmd.add_web_page"), "ruqoku::AddWebPage", cx)
-                .on_click(dispatch(tree, AddWebPage)),
+                .on_click(dispatch(tree, spine, id, AddWebPage)),
         )
         .separator();
     if one && !p.is_fixed_root(id) {
-        menu = menu.item(
-            widgets::menu_item(lang.t("cmd.tree_rename"), "ruqoku::TreeRename", cx)
-                .on_click(act(tree, move |t, w, cx| t.start_rename(&i3, w, cx))),
-        );
+        let item = widgets::menu_item(lang.t("cmd.tree_rename"), "ruqoku::TreeRename", cx);
+        menu = menu.item(match spine.map(|s| s.rename.clone()) {
+            Some(rename) => item.on_click(move |_, window, cx| rename(window, cx)),
+            None => item.on_click(act(tree, move |t, w, cx| t.start_rename(&i3, w, cx))),
+        });
     }
     if !root {
         let item = with_reason(lang.t("tree.duplicate"), "ruqoku::Duplicate", duplicate, cx);
@@ -1957,7 +1578,22 @@ fn context_menu(
                 .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Portraits(show), cx))),
         );
     }
-    menu = with_icons(menu.separator(), window, cx);
+    menu = menu.separator().item(pick_icon);
+    if one && root {
+        let nudge = |label: &str, cmd: &str, nudge: Nudge, cx: &App| {
+            let id = id.clone();
+            widgets::menu_item(lang.t(label), cmd, cx)
+                .disabled(p.nudge_place(&id, nudge).is_none())
+                .on_click(act(tree, move |t, _, cx| t.nudge_item(&id, nudge, cx)))
+        };
+        menu = menu
+            .separator()
+            .item(nudge("tree.move_up", "ruqoku::TreeMoveUp", Nudge::Up, cx))
+            .item(nudge("tree.move_down", "ruqoku::TreeMoveDown", Nudge::Down, cx));
+    }
+    if one && !root {
+        menu = TreeView::memo_menu(tree, id, menu, window, cx);
+    }
     if !root {
         let (tree, ids) = (tree.clone(), targets.clone());
         let pick = move |change: MetaChange, cx: &mut App| {
@@ -2041,13 +1677,10 @@ fn context_menu(
                 widgets::menu_item(lang.t("cmd.take_snapshot"), "ruqoku::TakeSnapshot", cx)
                     .on_click(emit(TreeEvent::Run(TreeCommand::Snapshot, texts.clone()))),
             )
-            .item(widgets::menu_item(lang.t("cmd.take_snapshot_titled"), "ruqoku::TakeSnapshotTitled", cx).on_click({
-                let tree = tree.clone();
-                move |_, window, cx| {
-                    let _ = tree.update(cx, |t, cx| t.focus.focus(window, cx));
-                    window.dispatch_action(Box::new(TakeSnapshotTitled), cx);
-                }
-            }));
+            .item(
+                widgets::menu_item(lang.t("cmd.take_snapshot_titled"), "ruqoku::TakeSnapshotTitled", cx)
+                    .on_click(dispatch(tree, spine, id, TakeSnapshotTitled)),
+            );
     }
     if let Some(has_episodes) = episodes {
         menu = menu.item(
@@ -2095,15 +1728,41 @@ fn context_menu(
     menu
 }
 
+/// A menu click that makes something in a folder and names it in the panel.
+fn making(
+    tree: &WeakEntity<TreeView>,
+    spine: Option<&OnSpine>,
+    f: impl Fn(&mut TreeView, &mut Window, &mut Context<TreeView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let (tree, open) = (tree.clone(), spine.map(|s| s.open.clone()));
+    move |_, window, cx| {
+        if let Some(open) = &open {
+            open(window, cx);
+        }
+        let _ = tree.update(cx, |t, cx| f(t, window, cx));
+    }
+}
+
 /// A menu click that runs `action` as if pressed with the tree focused, so
 /// that it applies to the tree's selection.
 fn dispatch<A: gpui_kit::Action + Clone>(
     tree: &WeakEntity<TreeView>,
+    spine: Option<&OnSpine>,
+    id: &ItemId,
     action: A,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let tree = tree.clone();
+    let (tree, spine, id) = (tree.clone(), spine.cloned(), id.clone());
     move |_, window, cx| {
-        let _ = tree.update(cx, |t, cx| t.focus.focus(window, cx));
+        match &spine {
+            Some(spine) => {
+                (spine.open)(window, cx);
+                let _ = tree.update(cx, |t, cx| t.select_only(&id, cx));
+                spine.focus.focus(window, cx);
+            }
+            None => {
+                let _ = tree.update(cx, |t, cx| t.focus.focus(window, cx));
+            }
+        }
         window.dispatch_action(Box::new(action.clone()), cx);
     }
 }
@@ -2158,23 +1817,18 @@ impl Render for TreeView {
         let lang = cx.lang();
         let c = chrome(cx);
         let count = self.rows(cx).len() - 1;
-        let list = uniform_list(
-            "tree-rows",
-            count,
-            cx.processor(|this, range: Range<usize>, window, cx| this.render_rows(range, window, cx)),
-        )
+        let list = v_virtual_list(cx.entity(), "tree-rows", self.heights.clone(), |this, range, window, cx| {
+            this.render_rows(range, window, cx)
+        })
         .track_scroll(&self.scroll)
         .size_full()
-        // Rows span the list, so a marked row's wash is as wide as a selected one's.
-        .p_1();
+        .px_2()
+        .pt(px(10.0))
+        .pb_6();
         let heading = self.heading(cx);
         let filter = div()
             .px_3()
-            .pt_1p5()
-            .pb_0p5()
-            .flex()
-            .items_center()
-            .gap_1()
+            .pt(px(14.0))
             .on_action(cx.listener(|this, _: &text_input::Enter, window, cx| this.leave_filter(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape_filter(window, cx)))
             .capture_action(cx.listener(|this, _: &text_input::MoveDown, window, cx| {
@@ -2182,17 +1836,21 @@ impl Render for TreeView {
                 this.leave_filter(window, cx)
             }))
             .child(
-                // The size of the panels' other fields, its text the rows' size.
                 // A filter's lines and not a magnifier, so it isn't taken for
                 // a third way into the search beside the palette and the tab.
-                div().flex_1().min_w_0().child(
-                    crate::widgets::input(&self.filter)
-                        .cleanable(true)
-                        .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).small().text_color(c.muted)),
-                ),
+                widgets::input(&self.filter)
+                    .cleanable(true)
+                    .prefix(Icon::from(gpui_kit::assets::IconName::ListFilter).small().text_color(c.muted)),
             );
-        let nothing = (count == 0 && self.filtering())
-            .then(|| div().px_3().py_2().ui_body().text_color(c.muted).child(lang.t("tree.filter_none")));
+        let nothing = (count == 0).then(|| {
+            let trash = self.root == self.project.read(cx).project().manifest().trash;
+            let what = match (self.filtering(), trash) {
+                (true, _) => "tree.filter_none",
+                (false, true) => "trash.already_empty",
+                (false, false) => "collection.empty",
+            };
+            div().px(px(22.0)).py(px(20.0)).ui_body().text_color(c.muted).child(lang.t(what))
+        });
         let (focus, menu_target) = (self.focus.clone(), self.menu_target.clone());
         let forwarding = std::cell::Cell::new(false);
         div()

@@ -18,6 +18,7 @@ fn setter() -> Typesetter {
 fn book(text: &str) -> Book {
     let blocks = read_document(text).paragraphs().iter().cloned().map(Block::Text).collect();
     Book {
+        identifier: String::new(),
         title: "明日の手紙".into(),
         author: "鏤刻".into(),
         chapters: vec![Chapter { title: "第一話".into(), blocks }],

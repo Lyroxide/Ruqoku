@@ -1,10 +1,10 @@
+//! The names a name page stands for: how its title reads, and its aliases.
 
-use gpui_kit::component::input as text_input;
 use gpui_kit::component::switch::Switch;
 use ruqoku_core::project::{Alias, PageNames};
 
+use super::details::{FIELD, metadata_row};
 use super::*;
-use crate::widgets::Named;
 
 struct AliasFields {
     text: Entity<InputState>,
@@ -166,7 +166,59 @@ impl Inspector {
         }
     }
 
-    pub(super) fn render_names(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Whether a reading is written over its name as ruby.
+    fn ruby_toggle(
+        &self,
+        id: String,
+        alias: Option<usize>,
+        on: bool,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tip = cx.t("inspector.name_ruby");
+        let selector = id.clone();
+        widgets::button(SharedString::from(id))
+            .debug_selector(move || selector)
+            .ghost()
+            .flex_none()
+            .h(FIELD)
+            .px_0()
+            .w(px(32.0))
+            .named("《》")
+            .selected(on)
+            .toggled(on)
+            .when(on, |b| b.bg(c.selected))
+            .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
+            .accessibility_label(tip.clone())
+            .on_click(cx.listener(move |this, _, window, cx| this.set_ruby(alias, !on, window, cx)))
+            .tip(tip)
+    }
+
+    fn alias_row(&self, i: usize, a: &AliasFields, c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+        let lang = cx.lang();
+        let field = |input: &Entity<InputState>, name: &str| {
+            div().flex_1().min_w_0().child(widgets::input(input).h(FIELD).aria_label(lang.t(name)))
+        };
+        div()
+            .id(SharedString::from(format!("row-alias-{i}")))
+            .role(Role::Group)
+            .aria_label(lang.t("inspector.alias"))
+            .min_h(px(34.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(field(&a.text, "inspector.alias"))
+            .child(field(&a.reading, "inspector.alias_reading"))
+            .child(self.ruby_toggle(format!("insp-alias-ruby-{i}"), Some(i), a.ruby, c, cx))
+            .child(
+                widgets::mini_icon(SharedString::from(format!("insp-alias-x-{i}")))
+                    .debug_selector(move || format!("insp-alias-x-{i}"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.remove_alias(i, window, cx)))
+                    .icon_tip(IconName::Close, lang.t("inspector.remove_alias")),
+            )
+    }
+
+    pub(super) fn render_names(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.names.of.clone().filter(|id| self.name_page(cx).as_ref() == Some(id))?;
         let on = self.project.read(cx).project().item(&id).is_some_and(|it| !it.names.off);
         let lang = cx.lang();
@@ -175,80 +227,57 @@ impl Inspector {
             .id("row-names-on")
             .flex()
             .items_center()
-            .gap_3()
-            .min_h(px(30.0))
-            .child(div().flex_1().min_w_0().ui_small().text_color(widgets::label_ink(c)).child(switch_label.clone()))
+            .gap(px(8.0))
+            .min_h(px(34.0))
             .child(
-                div().debug_selector(|| "insp-names-on".into()).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ui_small()
+                    .line_height(px(20.0))
+                    .text_color(widgets::label_ink(c))
+                    .child(switch_label.clone()),
+            )
+            .child(
+                div().flex_none().debug_selector(|| "insp-names-on".into()).child(
                     Switch::new("insp-names-on")
                         .accessibility_label(switch_label)
                         .checked(on)
                         .on_click(cx.listener(|this, on: &bool, _, cx| this.recognise_page(*on, cx))),
                 ),
             );
-        let ruby_toggle = |id: SharedString, alias: Option<usize>, on: bool, cx: &mut Context<Self>| {
-            widgets::button(id.clone())
-                .debug_selector(move || id.to_string())
-                .ghost()
-                .px_0()
-                .w(px(32.0))
-                .named("《》")
-                .selected(on)
-                .toggled(on)
-                .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
-                .accessibility_label(lang.t("inspector.name_ruby"))
-                .on_click(cx.listener(move |this, _, window, cx| this.set_ruby(alias, !on, window, cx)))
-                .tip(lang.t("inspector.name_ruby"))
-        };
         let reading = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(crate::widgets::input(&self.names.reading).aria_label(lang.t("inspector.title_reading"))),
+                    .child(widgets::input(&self.names.reading).h(FIELD).aria_label(lang.t("inspector.title_reading"))),
             )
-            .child(ruby_toggle("insp-names-ruby".into(), None, self.names.ruby, cx));
-        let mut aliases = div().flex().flex_col().gap_1();
-        for (i, a) in self.names.aliases.iter().enumerate() {
-            let remove = widgets::button(SharedString::from(format!("insp-alias-x-{i}")))
-                .debug_selector(move || format!("insp-alias-x-{i}"))
-                .ghost()
-                .on_click(cx.listener(move |this, _, window, cx| this.remove_alias(i, window, cx)))
-                .icon_tip(IconName::Close, lang.t("inspector.remove_alias"));
-            aliases = aliases.child(
-                div()
-                    .id(SharedString::from(format!("row-alias-{i}")))
-                    .role(Role::Group)
-                    .aria_label(lang.t("inspector.alias"))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(crate::widgets::input(&a.text).aria_label(lang.t("inspector.alias"))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(crate::widgets::input(&a.reading).aria_label(lang.t("inspector.alias_reading"))),
-                    )
-                    .child(ruby_toggle(format!("insp-alias-ruby-{i}").into(), Some(i), a.ruby, cx))
-                    .child(remove),
-            );
+            .child(self.ruby_toggle("insp-names-ruby".into(), None, self.names.ruby, c, cx));
+        let mut aliases = div()
+            .id("row-names-aliases")
+            .role(Role::Group)
+            .aria_label(lang.t("inspector.aliases"))
+            .flex()
+            .flex_col();
+        if !self.names.aliases.is_empty() {
+            let name = div().ui_small().line_height(px(20.0)).text_color(widgets::label_ink(c));
+            aliases = aliases.child(name.min_h(px(26.0)).pt(px(5.0)).child(lang.t("inspector.aliases")));
         }
-        let add_label = lang.t("inspector.add_alias");
-        let add = widgets::button("insp-names-add")
+        for (i, a) in self.names.aliases.iter().enumerate() {
+            aliases = aliases.child(self.alias_row(i, a, c, cx));
+        }
+        let add = widgets::tool("insp-names-add")
             .debug_selector(|| "insp-names-add".into())
-            .ghost()
+            .with_size(px(20.0))
+            .h(FIELD)
+            .px(px(6.0))
             .icon(IconName::Plus)
-            .accessibility_label(add_label.clone())
-            .child(div().ui_small().child(add_label))
+            .text_color(c.muted)
+            .named(lang.t("inspector.add_alias"))
             .on_click(cx.listener(|this, _, window, cx| this.add_alias(window, cx)));
         let section = div()
             .id("inspector-names")
@@ -256,28 +285,13 @@ impl Inspector {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
             .on_action(|_: &text_input::Enter, _, _| {})
-            .child(div().my_2().flex_none().h(px(1.0)).bg(c.border))
-            .child(
-                div().flex().items_center().gap_2().ui_body()
-                    .child(Icon::from(gpui_kit::assets::IconName::IdCard).small().text_color(c.accent_text))
-                    .child(lang.t("inspector.names")),
-            )
+            .child(section_head(lang.t("inspector.names"), c))
             .child(switch)
             .child(metadata_row("row-names-reading", lang.t("inspector.title_reading"), reading.into_any_element(), c))
-            .child(
-                div()
-                    .id("row-names-aliases")
-                    .role(Role::Group)
-                    .aria_label(lang.t("inspector.aliases"))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().ui_small().text_color(widgets::label_ink(c)).child(lang.t("inspector.aliases")))
-                    .child(aliases)
-                    .child(div().flex().child(add)),
-            );
+            .child(aliases)
+            // Its plus stands under the names of the rows.
+            .child(div().flex().ml(px(-6.0)).pt(px(3.0)).child(add));
         Some(section.into_any_element())
     }
 }

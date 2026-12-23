@@ -1,6 +1,12 @@
 //! Memos stay in notes.txt. A plain pre-existing note is one memo, with
 //! paragraphs intact. Only our own relative picture links are attachments.
-use crate::project::AssetName;
+//!
+//! A memo that is out of the details lies on the page or is tucked into the
+//! band. Which ones are, and where, belongs to the session, so it is kept in
+//! `workspace.json` and never in the notes.
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::project::{AssetName, ItemId, WritingMode};
 
 pub const SEPARATOR: &str = "\n\n<!-- memo -->\n\n";
 const LINK: &str = "\n![](../../memo-images/";
@@ -47,9 +53,157 @@ pub fn encode(text: &str, images: &[AssetName]) -> String {
     out
 }
 
+/// One memo: the `index`th on `item`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MemoRef {
+    pub item: ItemId,
+    pub index: usize,
+}
+
+impl MemoRef {
+    pub fn new(item: ItemId, index: usize) -> Self {
+        MemoRef { item, index }
+    }
+}
+
+/// A size the writer gave a slip: so many lines of the text across, and so
+/// many pixels along them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnSize {
+    pub lines: u32,
+    pub along: f32,
+}
+
+/// Where a slip lies in one writing direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    /// Pixels from the side the book is bound on, and from the top of the
+    /// page. Opening a panel at the far side leaves both as they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<(f32, f32)>,
+    /// How long the columns of a slip in vertical writing are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<OwnSize>,
+    /// It stands on the foot of the text, and stays there when the window
+    /// gets taller or shorter.
+    pub foot: bool,
+}
+
+/// A memo taken out of the details. The list of them is in the order they
+/// were last touched, which is also how they lie on each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutMemo {
+    #[serde(flatten)]
+    pub memo: MemoRef,
+    #[serde(default)]
+    pub tucked: bool,
+    /// Tucked only because the page had no room for it. It comes back when
+    /// there is some.
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub vertical: Spot,
+    #[serde(default)]
+    pub horizontal: Spot,
+}
+
+impl OutMemo {
+    pub fn new(memo: MemoRef) -> Self {
+        OutMemo { memo, tucked: false, waiting: false, vertical: Spot::default(), horizontal: Spot::default() }
+    }
+
+    pub fn spot(&self, mode: WritingMode) -> &Spot {
+        match mode {
+            WritingMode::Vertical => &self.vertical,
+            WritingMode::Horizontal => &self.horizontal,
+        }
+    }
+
+    pub fn spot_mut(&mut self, mode: WritingMode) -> &mut Spot {
+        match mode {
+            WritingMode::Vertical => &mut self.vertical,
+            WritingMode::Horizontal => &mut self.horizontal,
+        }
+    }
+}
+
+/// Forgets a deleted memo, and gives those after it on the same item their
+/// new numbers. Returns the entry it had and its place among the others.
+pub fn forget(out: &mut Vec<OutMemo>, memo: &MemoRef) -> Option<(usize, OutMemo)> {
+    let at = out.iter().position(|o| o.memo == *memo);
+    let gone = at.map(|i| (i, out.remove(i)));
+    for o in out.iter_mut().filter(|o| o.memo.item == memo.item && o.memo.index > memo.index) {
+        o.memo.index -= 1;
+    }
+    gone
+}
+
+/// Makes room among the numbers for a memo put back, and puts back its entry.
+pub fn remember(out: &mut Vec<OutMemo>, memo: &MemoRef, entry: Option<(usize, OutMemo)>) {
+    for o in out.iter_mut().filter(|o| o.memo.item == memo.item && o.memo.index >= memo.index) {
+        o.memo.index += 1;
+    }
+    if let Some((at, entry)) = entry {
+        out.insert(at.min(out.len()), entry);
+    }
+}
+
+/// An entry this version can't read is dropped, and so is a second one for
+/// the same memo.
+pub(crate) fn read_out<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<OutMemo>, D::Error> {
+    let serde_json::Value::Array(entries) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
+    let mut out: Vec<OutMemo> = Vec::with_capacity(entries.len());
+    for entry in entries.into_iter().filter_map(|v| serde_json::from_value::<OutMemo>(v).ok()) {
+        if out.iter().all(|o| o.memo != entry.memo) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_memo_renumbers_the_ones_after_it_and_putting_it_back_undoes_that() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let out = |item: &ItemId, index| OutMemo::new(MemoRef::new(item.clone(), index));
+        let mut list = vec![out(&a, 2), out(&a, 1), out(&b, 1), out(&a, 0)];
+        let before = list.clone();
+        let gone = forget(&mut list, &MemoRef::new(a.clone(), 1));
+        assert_eq!(list, [out(&a, 1), out(&b, 1), out(&a, 0)]);
+        remember(&mut list, &MemoRef::new(a.clone(), 1), gone);
+        assert_eq!(list, before);
+
+        // One that lies at home has no entry, but still has a number.
+        assert_eq!(forget(&mut list, &MemoRef::new(b.clone(), 0)), None);
+        assert_eq!(list[2].memo.index, 0);
+        remember(&mut list, &MemoRef::new(b, 0), None);
+        assert_eq!(list, before);
+    }
+
+    #[test]
+    fn a_place_is_read_from_an_entry_that_lacks_the_rest() {
+        #[derive(Deserialize)]
+        struct Holder(#[serde(deserialize_with = "read_out")] Vec<OutMemo>);
+        let id = ItemId::generate();
+        let list = serde_json::json!([
+            {"item": id, "index": 1, "vertical": {"at": [12.0, 34.0]}},
+            {"item": id, "index": 1, "tucked": true},
+            {"item": 7, "index": 0},
+            "slip",
+        ]);
+        let Holder(out) = serde_json::from_value(list).unwrap();
+        let mut one = OutMemo::new(MemoRef::new(id, 1));
+        one.vertical.at = Some((12.0, 34.0));
+        assert_eq!(out, [one]);
+        let Holder(none) = serde_json::from_value(serde_json::json!({"old": true})).unwrap();
+        assert!(none.is_empty());
+    }
 
     #[test]
     fn paragraphs_and_attachments_round_trip_without_interpreting_other_links() {

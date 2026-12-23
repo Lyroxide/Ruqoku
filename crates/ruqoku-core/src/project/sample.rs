@@ -105,7 +105,7 @@ pub(super) fn create(dir: &Path, title: &str, mode: WritingMode) -> io::Result<(
     }
     doc["id"] = value(super::naming::project_id(title));
     doc["title"] = value(title);
-    doc["created"] = Timestamp::now().to_toml();
+    doc["created"] = Timestamp::here().to_toml_with_offset();
     doc["app_version"] = value(super::APP_VERSION);
     if !doc.contains_table("writing") {
         doc["writing"] = TItem::Table(Table::new());

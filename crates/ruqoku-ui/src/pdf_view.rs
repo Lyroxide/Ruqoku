@@ -24,15 +24,15 @@ use ruqoku_editor::actions as ed;
 use ruqoku_editor::keymap::context::EDITOR;
 
 use crate::actions::CloseFind;
-use crate::image_view::render_image;
+use crate::image_view::{laid, render_image};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, IconButton, Named};
 
-const GAP: f32 = 16.0;
+const GAP: f32 = 28.0;
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM_RANGE: (f32, f32) = (0.5, 4.0);
 
@@ -678,6 +678,7 @@ impl PdfView {
         let controls = div()
             .flex()
             .items_center()
+            .gap(px(2.0))
             .ui_small()
             .text_color(c.muted)
             .child(
@@ -717,7 +718,7 @@ impl PdfView {
                         v.focus.focus(window, cx);
                         v.zoom_to(v.zoom / ZOOM_STEP, cx);
                     }))
-                    .icon_key_tip(IconName::Minus, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
+                    .icon_key_tip(IconName::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
             )
             .child(div().min_w(px(44.0)).text_center().child(self.percent()))
             .child(
@@ -727,7 +728,7 @@ impl PdfView {
                         v.focus.focus(window, cx);
                         v.zoom_to(v.zoom * ZOOM_STEP, cx);
                     }))
-                    .icon_key_tip(IconName::Plus, lang.t("book.zoom_in"), "rq_editor::ZoomIn", cx),
+                    .icon_key_tip(IconName::ZoomIn, lang.t("book.zoom_in"), "rq_editor::ZoomIn", cx),
             )
             .child(
                 widgets::bar_icon("pdf-fit")
@@ -740,6 +741,19 @@ impl PdfView {
             )
             .child(widgets::group_rule(&c).mx_1())
             .child(
+                widgets::bar_icon("pdf-find")
+                    .debug_selector(|| "pdf-find".into())
+                    .toggled(self.find_open())
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        if v.find_open() {
+                            v.close_find(window, cx);
+                        } else {
+                            v.open_find(window, cx);
+                        }
+                    }))
+                    .icon_key_tip(IconName::Search, lang.t("cmd.find"), "ruqoku::Find", cx),
+            )
+            .child(
                 widgets::bar_icon("pdf-open-system")
                     .on_click(cx.listener(|v, _, _, cx| v.open_in_system_viewer(cx)))
                     .icon_tip(IconName::ExternalLink, lang.t("image.open_system")),
@@ -749,14 +763,15 @@ impl PdfView {
 
     fn render_page(&self, index: usize, cx: &App) -> impl IntoElement + use<> {
         let l = &self.layout;
-        let page = div()
+        // A PDF's paper is its own, whatever the theme.
+        let sheet = div()
             .absolute()
             .left(px(l.left))
             .top(px(l.tops[index]))
             .w(px(l.width))
             .h(px(l.height(index)))
-            .bg(rgb(0xffffff))
-            .shadow_sm();
+            .bg(rgb(0xffffff));
+        let page = laid(sheet, &chrome(cx));
         let rendered = self.pages.get(&index);
         let Some(Page { image: Some(image), layer, .. }) = rendered else {
             let key = if rendered.is_some() { "pdf.page_error" } else { "pane.loading" };
@@ -840,6 +855,29 @@ impl PdfView {
             .child(area)
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
     }
+
+    fn render_failed(&self, error: PdfError, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let mut ways = vec![
+            widgets::button("pdf-again")
+                .debug_selector(|| "pdf-again".into())
+                .named(lang.t("pane.read_again"))
+                .on_click(cx.listener(|v, _, _, cx| v.reload(cx)))
+                .into_any_element(),
+        ];
+        // The file is there, so another app may open it, with its password too.
+        if !matches!(error, PdfError::Missing | PdfError::Redirected) {
+            ways.push(
+                widgets::button("pdf-failed-open")
+                    .debug_selector(|| "pdf-failed-open".into())
+                    .named(lang.t("image.open_system"))
+                    .on_click(cx.listener(|v, _, _, cx| v.open_in_system_viewer(cx)))
+                    .into_any_element(),
+            );
+        }
+        let why = widgets::readout("pdf-error", error.message(lang), true);
+        widgets::standstill("pdf-failed", lang.t("pdf.not_shown"), why, ways, &c, cx)
+    }
 }
 
 impl FindTarget for PdfView {
@@ -908,17 +946,18 @@ impl Render for PdfView {
         let find = self.find.as_ref().map(|bar| bar.render(&self.project, self.find_status(cx), cx));
         let body = match &self.document {
             Some(Ok(_)) => self.viewport(window, cx).into_any_element(),
-            _ => div()
+            Some(Err(error)) => {
+                let failed = self.render_failed(*error, cx);
+                div().flex_1().min_h_0().flex().items_center().justify_center().child(failed).into_any_element()
+            }
+            None => div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .ui_body()
                 .text_color(c.muted)
-                .child(div().px_3().text_center().child(match self.failure() {
-                    Some(error) => error.message(cx.lang()),
-                    None => cx.t("pane.loading"),
-                }))
+                .child(widgets::readout("pdf-loading", cx.t("pane.loading"), false))
                 .into_any_element(),
         };
         div()

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, AssetSource, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    PathPromptOptions, PromptButton, PromptLevel, Render, Styled, Subscription, Window, WindowBounds,
+    App, AppContext, AssetSource, Context, Entity, EntityId, FocusHandle, Focusable, IntoElement, ParentElement,
+    PathPromptOptions, PromptButton, PromptLevel, Render, Styled, Subscription, Task, Window, WindowBounds,
     WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
 
@@ -15,7 +15,7 @@ use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::backup::Schedule;
 use ruqoku_core::project::{ManifestError, OpenError, Project};
-use ruqoku_core::recent::RecentList;
+use ruqoku_core::recent::{Details, RecentList};
 use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
@@ -34,6 +34,9 @@ use crate::widgets;
 use crate::workspace::{Workspace, WorkspaceEvent};
 pub(crate) use windows::refresh_active;
 use windows::{Approval, Launch, ProjectPath};
+
+/// How long after a save the start screen's list is brought up to date.
+const REMEMBER: Duration = Duration::from_secs(30);
 
 enum Screen {
     Start(Entity<StartScreen>),
@@ -58,6 +61,13 @@ pub struct RuqokuApp {
     focus: FocusHandle,
     task: Option<ProjectTask>,
     placed: Option<PathBuf>,
+    /// The start screen that was folded away over the book, which so doesn't
+    /// come in as a new page as well.
+    unfolded: Option<EntityId>,
+    /// The project as the list of recent ones last knew it, and the next time
+    /// it is told.
+    remembered: Option<ProjectRevision>,
+    remembering: Option<Task<()>>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
 }
@@ -75,6 +85,26 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
     menus::install(cx);
 }
 
+/// Keeps for the start screen what it says of an open book. `opened` is the
+/// folder the book was opened at just now.
+fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
+    let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
+    let w = ws.read(cx);
+    let (root, title) = (w.root(cx), w.title(cx));
+    let model = w.project().read(cx);
+    let project = model.project();
+    let scene = w.active_pane().read(cx).item().filter(|id| project.manuscript_documents().contains(id));
+    let body = scene.and_then(|id| Some((id, model.current_body(id, cx).ok()?)));
+    let details = Details::new(project, body.as_ref().map(|(id, body)| (*id, body)), cx.lang());
+    menus::update_recent(cx, |recent| {
+        match opened {
+            Some(folder) => recent.touch(folder, &title, chars),
+            None => recent.update_count(&root, &title, chars),
+        }
+        recent.update_details(opened.unwrap_or(&root), details);
+    });
+}
+
 fn project_to_reopen(recent: &RecentList, reopen_last: bool) -> Option<PathBuf> {
     if !reopen_last {
         return None;
@@ -85,7 +115,7 @@ fn project_to_reopen(recent: &RecentList, reopen_last: bool) -> Option<PathBuf> 
 impl RuqokuApp {
     fn new(reopen: Option<ProjectPath>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         windows::register(window, cx);
-        let start = cx.new(StartScreen::new);
+        let start = cx.new(|cx| StartScreen::new(window, cx));
         let mut app = RuqokuApp {
             screen: Screen::Start(start.clone()),
             settings: None,
@@ -93,6 +123,9 @@ impl RuqokuApp {
             focus: cx.focus_handle(),
             task: None,
             placed: reopen.as_ref().map(|p| p.root.clone()),
+            unfolded: None,
+            remembered: None,
+            remembering: None,
             _subs: Vec::new(),
             screen_subs: Vec::new(),
         };
@@ -141,22 +174,52 @@ impl RuqokuApp {
         self.screen_subs.push(cx.subscribe_in(
             start,
             window,
-            |this: &mut Self, _, ev: &StartEvent, window, cx| match ev {
-                StartEvent::Created(p) => {
-                    this.open_path(p, window, cx);
-                    // Only the first open of a template selects its first
-                    // page. Reopening a project must preserve empty panes.
-                    if let Some(ws) = this.workspace() {
-                        let project = ws.read(cx).project().read(cx).project();
-                        if let Some(id) = project.manuscript_documents().first() {
-                            ws.update(cx, |w, cx| w.open_in(0, id, true, window, cx));
+            |this: &mut Self, start, ev: &StartEvent, window, cx| {
+                match ev {
+                    StartEvent::Created(p) => {
+                        this.open_path(p, window, cx);
+                        // Only the first open of a template selects its first
+                        // page. Reopening a project must preserve empty panes.
+                        if let Some(ws) = this.workspace() {
+                            let project = ws.read(cx).project().read(cx).project();
+                            if let Some(id) = project.manuscript_documents().first() {
+                                ws.update(cx, |w, cx| w.open_in(0, id, true, window, cx));
+                            }
                         }
                     }
+                    StartEvent::Open(p) => this.open_path(p, window, cx),
+                    StartEvent::History(p) => {
+                        this.open_path(p, window, cx);
+                        if let Some(ws) = this.workspace() {
+                            ws.update(cx, |w, cx| w.open_writing_history(window, cx));
+                        }
+                    }
+                    StartEvent::OpenDialog => return this.open_project(&OpenProject, window, cx),
                 }
-                StartEvent::Open(p) => this.open_path(p, window, cx),
-                StartEvent::OpenDialog => this.open_project(&OpenProject, window, cx),
+                if this.workspace().is_some() {
+                    this.unfolded = Some(start.entity_id());
+                }
             },
         ));
+    }
+
+    /// Tells the list of recent projects how far a book has come some time
+    /// after it is saved, since the app may never get to close it.
+    fn remember_soon(&mut self, ws: &Entity<Workspace>, cx: &mut Context<Self>) {
+        let saved = ws.read(cx).queue(cx).saved_revision();
+        if self.remembering.is_some() || saved.is_none() || saved == self.remembered {
+            return;
+        }
+        self.remembering = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REMEMBER).await;
+            let _ = this.update(cx, |app, cx| {
+                app.remembering = None;
+                if let Some(ws) = app.workspace().cloned() {
+                    app.remembered = ws.read(cx).queue(cx).saved_revision();
+                    remember(&ws, None, cx);
+                }
+            });
+        }));
     }
 
     fn watch_project(&mut self, ws: &Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -170,6 +233,8 @@ impl RuqokuApp {
                 WorkspaceEvent::OpenSettings => this.open_settings(&OpenSettings, window, cx),
                 WorkspaceEvent::OpenTargets => this.open_settings_at(Some(Category::Targets), window, cx),
                 WorkspaceEvent::OpenFocusPresets => this.open_settings_at(Some(Category::Focus), window, cx),
+                WorkspaceEvent::OpenEditorSettings => this.open_settings_at(Some(Category::Editor), window, cx),
+                WorkspaceEvent::OpenLook => this.open_settings_at(Some(Category::Look), window, cx),
                 WorkspaceEvent::BackupDue => {
                     if this.task.is_none() && !windows::quitting(cx) {
                         let model = ws.read(cx).project().clone();
@@ -180,6 +245,9 @@ impl RuqokuApp {
                 WorkspaceEvent::Quit => this.quit(&Quit, window, cx),
             },
         ));
+        self.remembered = ws.read(cx).queue(cx).saved_revision();
+        self.remembering = None;
+        self.screen_subs.push(cx.observe(ws, |this: &mut Self, ws, cx| this.remember_soon(&ws, cx)));
     }
 
     fn workspace(&self) -> Option<&Entity<Workspace>> {
@@ -233,15 +301,14 @@ impl RuqokuApp {
         }
         match project {
             Ok(project) => {
-                let title = project.manifest().title.clone();
                 let ws = cx.new(|cx| Workspace::new(project, window, cx));
                 if self.placed.take().as_ref() != Some(&path.root)
                     && let Some(s) = ws.read(cx).window_state()
                 {
                     placement::restore_size(s, window, cx);
                 }
-                let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
-                menus::update_recent(cx, |recent| recent.touch(&path.folder, &title, chars));
+                remember(&ws, Some(&path.folder), cx);
+                self.unfolded = None;
                 self.watch_project(&ws, path.root, window, cx);
                 self.screen = Screen::Project(ws);
                 self.guide = None;
@@ -581,14 +648,13 @@ impl RuqokuApp {
 
     fn finish_close(&mut self, show_start: bool, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace().cloned() {
-            let (root, title, chars) = ws.update(cx, |w, cx| {
+            ws.update(cx, |w, cx| {
                 if discard {
                     w.queue(cx).discard_failing();
                 }
                 w.close_detached(cx);
-                (w.root(cx), w.title(cx), w.manuscript_chars(cx))
             });
-            menus::update_recent(cx, |recent| recent.update_count(&root, &title, chars));
+            remember(&ws, None, cx);
         }
         if !show_start {
             window.remove_window();
@@ -596,7 +662,8 @@ impl RuqokuApp {
         }
         windows::set_root(window, None, cx);
         refresh_active(cx);
-        let start = cx.new(StartScreen::new);
+        self.remembering = None;
+        let start = cx.new(|cx| StartScreen::new(window, cx));
         self.watch_start(&start, window, cx);
         self.screen = Screen::Start(start);
         self.guide = None;
@@ -757,7 +824,8 @@ impl RuqokuApp {
                 let notices = ws.read(cx).notices().clone();
                 notices.update(cx, |n, cx| n.hover(false, cx));
             }
-            self.guide = Some(cx.new(|cx| crate::guide::Guide::new(window, cx)));
+            let project = self.workspace().is_some();
+            self.guide = Some(cx.new(|cx| crate::guide::Guide::new(project, window, cx)));
         }
         cx.notify();
     }
@@ -803,9 +871,14 @@ impl Render for RuqokuApp {
             (Some(g), _, _) => (g.entity_id(), g.clone().into_any_element()),
             (_, Some(s), _) => (s.entity_id(), s.clone().into_any_element()),
             (_, _, Screen::Start(s)) => (s.entity_id(), crate::start::screen(s, window, cx).into_any_element()),
-            (_, _, Screen::Project(w)) => (w.entity_id(), w.clone().into_any_element()),
+            (_, _, Screen::Project(w)) => {
+                (self.unfolded.unwrap_or_else(|| w.entity_id()), w.clone().into_any_element())
+            }
         };
         let remaining = motion::change("screen", Some(screen), motion::PAGE, window, cx);
+        // The jacket arrives in its own way.
+        let on_start = matches!(&self.screen, Screen::Start(s) if s.entity_id() == screen);
+        let remaining = if on_start { 0.0 } else { remaining };
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_project))
@@ -830,12 +903,11 @@ impl Render for RuqokuApp {
     }
 }
 
-/// The interface's font: the theme's family as GPUI Kit has resolved it,
-/// falling back to the gothic chosen for Japanese. The virtual `.SystemUIFont`
-/// fails to load on Linux and GPUI then substitutes a font of its own without
-/// our fallbacks, so Japanese would be drawn a pixel or two low by whatever CJK
-/// face the system offers. Set it on every root the window draws, the prompt's
-/// too, which lies outside the app's view.
+/// The interface's font: the bundled gothic the writer chose, its Latin from a
+/// face of its own. Without it GPUI substitutes the system's fonts, and Japanese
+/// would be drawn a pixel or two low by whatever CJK face the system offers. Set
+/// it on every root the window draws, the prompt's too, which lies outside the
+/// app's view.
 pub(crate) fn interface_font(cx: &App) -> gpui_kit::Font {
     Typeface::Gothic.font(cx)
 }
@@ -870,6 +942,9 @@ impl gpui_kit::base::RootPlugin for InterfaceFont {
 /// The bundled families the interface sets text in, under their own names.
 const INTERFACE_FAMILIES: [&str; 5] = ["biz-udgothic", "noto-sans-jp", "noto-serif-jp", "zen-old-mincho", "klee-one"];
 
+/// The face whose Latin the interface's gothic takes, as it lies in the fonts' folder.
+const LATIN_SOURCE: &str = "noto-sans-jp/NotoSansJP-Regular.otf";
+
 /// Gives the framework the files of [`Typeface`]'s faces as they are, under
 /// their own family names; the editor registers the same files under private
 /// names of its own.
@@ -885,16 +960,16 @@ fn register_interface_faces(cx: &mut App) {
             .into_iter()
             .map(|p| {
                 s.spawn(move || {
-                    std::fs::read(p)
-                        .ok()
-                        // Its line box is the kanji's own, so Japanese sits level with the
-                        // icons and Latin beside it rather than a pixel low.
-                        .map(ruqoku_text::fonts::with_typo_line_metrics)
-                        .map(std::borrow::Cow::Owned)
+                    // Its line box is the kanji's own, so Japanese sits level with the
+                    // icons and Latin beside it rather than a pixel low.
+                    let whole = ruqoku_text::fonts::with_typo_line_metrics(std::fs::read(&p).ok()?);
+                    let latin = p.ends_with(LATIN_SOURCE).then(|| ruqoku_text::fonts::latin_face(&whole)).flatten();
+                    Some([Some(whole), latin])
                 })
             })
             .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        let faces = handles.into_iter().filter_map(|h| h.join().ok().flatten());
+        faces.flatten().flatten().map(std::borrow::Cow::Owned).collect()
     });
     if let Err(e) = cx.text_system().add_fonts(data) {
         tracing::error!(error = %e, "the interface's Japanese faces were not registered");
@@ -964,6 +1039,7 @@ gpui_kit::assets::icon_assets!(
         ImageOff,
         RotateCcw,
         Bookmark,
+        BookmarkPlus,
         Files,
         FileStack,
         UnfoldHorizontal,
@@ -978,6 +1054,7 @@ gpui_kit::assets::icon_assets!(
         ListTree,
         Trash,
         ZoomIn,
+        ZoomOut,
         ListChevronsUpDown,
         ListChevronsDownUp,
         Globe,
@@ -986,6 +1063,7 @@ gpui_kit::assets::icon_assets!(
         Contrast,
         FolderPlus,
         LogOut,
+        RotateCcwClock,
         LifeBuoy,
         ListChecks,
         ListFilter,
@@ -993,6 +1071,7 @@ gpui_kit::assets::icon_assets!(
         IdCard,
         Type,
         PenLine,
+        PencilLine,
         Target,
         Focus,
         Keyboard,
@@ -1029,6 +1108,7 @@ gpui_kit::assets::icon_assets!(
         Rows3,
         ScrollText,
         Settings2,
+        SlidersHorizontal,
         Share,
         Sprout,
         Square,
@@ -1052,7 +1132,9 @@ gpui_kit::assets::icon_assets!(
         Sun,
         Moon,
         SunMoon,
-        Monitor
+        Monitor,
+        Terminal,
+        ListOrdered
     ]
 );
 
@@ -1063,21 +1145,11 @@ struct AppAssets;
 pub(crate) const SEAL: &str = "ruqoku/logo.svg";
 pub(crate) const APP_ICON: &str = "ruqoku/icon.png";
 pub(crate) const ENSO: &str = "ruqoku/enso.svgz";
-pub(crate) const SEAL_SPRAY: &str = "ruqoku/seal-spray.svg";
 pub const SEAL_MARK: &str = "ruqoku/seal-mark.svg";
 
-/// The sidebar's and the inspector's switches, each a window with its panel
-/// marked, tinted while the panel is shown: the state is in the figure, the
-/// two read as left and right at a glance, and neither outweighs the line
-/// icons beside them.
-pub const PANEL_LEFT: &str = "ruqoku/panel-left.svg";
-pub(crate) const FOLD: &str = "ruqoku/fold.svg";
-pub(crate) const MEMOS: &str = "ruqoku/memos.svg";
+pub(crate) const TUCK: &str = "ruqoku/tuck.svg";
 pub(crate) const COMMENT: &str = "ruqoku/comment.svg";
 pub(crate) const SNAPSHOT: &str = "ruqoku/snapshot.svg";
-pub const PANEL_LEFT_SHOWN: &str = "ruqoku/panel-left-shown.svg";
-pub const PANEL_RIGHT: &str = "ruqoku/panel-right.svg";
-pub const PANEL_RIGHT_SHOWN: &str = "ruqoku/panel-right-shown.svg";
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
@@ -1085,20 +1157,17 @@ impl AssetSource for AppAssets {
             SEAL => Some(include_bytes!("../../../docs/src/assets/logo.svg")),
             APP_ICON => Some(include_bytes!("../../../packaging/icons/ruqoku.png")),
             ENSO => Some(include_bytes!("../../../assets/icons/enso.svgz")),
-            SEAL_SPRAY => Some(include_bytes!("../../../assets/icons/seal-spray.svg")),
             SEAL_MARK => Some(include_bytes!("../../../assets/icons/ruqoku-mark.svg")),
-            PANEL_LEFT => Some(include_bytes!("../../../assets/icons/panel-left.svg")),
-            FOLD => Some(include_bytes!("../../../assets/icons/fold.svg")),
-            MEMOS => Some(include_bytes!("../../../assets/icons/memos.svg")),
+            TUCK => Some(include_bytes!("../../../assets/icons/tuck.svg")),
             COMMENT => Some(include_bytes!("../../../assets/icons/comment.svg")),
             SNAPSHOT => Some(include_bytes!("../../../assets/icons/snapshot.svg")),
-            PANEL_LEFT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-left-shown.svg")),
-            PANEL_RIGHT => Some(include_bytes!("../../../assets/icons/panel-right.svg")),
-            PANEL_RIGHT_SHOWN => Some(include_bytes!("../../../assets/icons/panel-right-shown.svg")),
             _ => None,
         };
         if let Some(bytes) = own {
             return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
+        }
+        if let Some(stamp) = crate::stamp::load(path) {
+            return Ok(Some(std::borrow::Cow::Owned(stamp)));
         }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
@@ -1336,7 +1405,7 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
-        for path in [SEAL, APP_ICON, ENSO, SEAL_SPRAY, COMMENT] {
+        for path in [SEAL, APP_ICON, ENSO, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
         }
     }

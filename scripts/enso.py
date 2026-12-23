@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""The start screen's ink circle and the flecks thrown by the seal.
-Run alongside logo.py, or pass a folder to preview the assets (including
+"""The ink circle behind the start screen's 薄墨 cover.
+Run alongside logo.py, or pass a folder to preview the asset (including
 the original paths). Like icons.sh, needs rsvg-convert and Pillow only to
-regenerate the assets, not to build or run Ruqoku.
+regenerate the asset, not to build or run Ruqoku.
 
 The two edges describe the changing pressure of one counterclockwise stroke.
 The brush starts wet, fans out on the turn and lifts a few hairs at a time.
-Keep the gap at one-thirty: that's where the animated sweep starts and ends.
 """
 import base64
 import gzip
@@ -19,7 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from logo import ROOT, VERMILION, bezier
+from logo import ROOT, bezier
 
 OUTER = [
     (786, 194), (632, 33), (153, 41), (75, 437),
@@ -108,22 +107,6 @@ def mask(svg):
     return gzip.compress(mask_svg.encode(), mtime=0)
 
 
-def spray():
-    # Two small fans of vermilion, just clear of diagonally opposite corners.
-    rng = random.Random(911)
-    drops = []
-    for x, y, dx, dy in [(304, 80, 1, -1), (96, 513, -1, 1)]:
-        for i in range(24):
-            a = x + dx * rng.randrange(18, 88)
-            b = y + dy * rng.randrange(-28, 74)
-            r = 7 / (1 + i * 0.48)
-            drops.append(f'<ellipse cx="{a}" cy="{b}" rx="{r:.1f}" ry="{r * 0.86:.1f}"/>')
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600" fill="{VERMILION}">\n'
-        + "\n".join(drops) + "\n</svg>\n"
-    )
-
-
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "assets/icons"
     out.mkdir(parents=True, exist_ok=True)
@@ -131,5 +114,4 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         (out / "enso.svg").write_bytes(svg)
     (out / "enso.svgz").write_bytes(mask(svg))
-    (out / "seal-spray.svg").write_text(spray(), encoding="utf-8")
     print(out)

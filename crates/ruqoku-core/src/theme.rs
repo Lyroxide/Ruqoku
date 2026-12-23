@@ -13,6 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::writing_history::DEPTHS;
+
 /// A colour in sRGB, each part from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -43,6 +45,20 @@ impl Color {
     pub fn mixed(self, share: f32, ground: Color) -> Color {
         let part = |x: f32, y: f32| x * share + y * (1.0 - share);
         Color { r: part(self.r, ground.r), g: part(self.g, ground.g), b: part(self.b, ground.b), a: 1.0 }
+    }
+
+    /// `share` of this colour in `ground` as the eye mixes them, which keeps a
+    /// strong colour clean where [`mixed`](Self::mixed) would grey it.
+    pub fn blended(self, share: f32, ground: Color) -> Color {
+        let share = f64::from(share);
+        let lab = |c: Oklch| {
+            let (sin, cos) = c.h.to_radians().sin_cos();
+            (c.l, c.c * cos, c.c * sin)
+        };
+        let (x, y) = (lab(self.oklch()), lab(ground.oklch()));
+        let part = |x: f64, y: f64| x * share + y * (1.0 - share);
+        let (l, a, b) = (part(x.0, y.0), part(x.1, y.1), part(x.2, y.2));
+        Oklch::new(l, a.hypot(b), b.atan2(a).to_degrees()).color()
     }
 
     /// This colour as a film that lets the rest of what is under it through.
@@ -524,6 +540,8 @@ pub struct Colors {
 
     pub warning: Color,
     pub danger: Color,
+    /// The ground of a button that destroys, dark enough to write on in white.
+    pub danger_fill: Color,
     pub success: Color,
     /// The line beside a name.
     pub name: Color,
@@ -546,6 +564,16 @@ impl Colors {
             c.print(black);
         }
         c
+    }
+
+    /// The squares of the writing history, from a day nothing was written on
+    /// to one that doubled its target.
+    pub fn depths(&self) -> [Color; DEPTHS] {
+        // The recess of a choice is all but the colour of a dark dialog.
+        let bare = if self.dark { self.dye.mixed(0.10, self.raised) } else { self.track };
+        let part = |share: f32| self.chart.mixed(share, bare);
+        let twice = if self.eink { self.ink } else { self.chart.mixed(0.58, self.ink) };
+        [bare, part(0.23), part(0.46), part(0.66), self.chart, twice]
     }
 
     fn light(d: Dyes, accent: Option<Color>) -> Colors {
@@ -624,6 +652,7 @@ impl Colors {
             found_ink: ink,
             warning: Color::hex(0xC2410C),
             danger: Color::hex(0xB3302A),
+            danger_fill: Color::hex(0xB3302A),
             success: Color::hex(0x3F7350),
             name: tint(0.62),
             revision: note(0xB08A1E, 0x735700, 0xF2C72C, 0.24, 0.44),
@@ -695,6 +724,7 @@ impl Colors {
             found_ink: Color::hex(0x14110A),
             warning: Color::hex(0xFFA15C),
             danger: Color::hex(0xFF8A80),
+            danger_fill: Color::hex(0xB3302A),
             success: Color::hex(0x8FCB9F),
             name: tint(0.62),
             revision: note(0xF2BD45, 0xF3C65C, 0.19, 0.32),
@@ -771,12 +801,120 @@ impl Colors {
         self.pick_ink = self.page;
         self.warning = ink;
         self.danger = ink;
+        self.danger_fill = ink;
         self.success = ink;
         self.revision = NoteColors { line: ink, fill: flat, active: grain, text: ink };
         let textured = NoteColors { line: self.ink2, fill: grain, active: self.ink3, text: ink };
         self.foreshadowing = textured;
         self.link = textured;
         self.illustration = textured;
+    }
+}
+
+/// The start screen, a book's jacket in the dye itself with a pattern printed
+/// in three tones of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Jacket {
+    pub ground: Color,
+    /// The pattern's tones: a little lighter than the ground, a little
+    /// darker, and nearly paper.
+    pub lighter: Color,
+    pub darker: Color,
+    pub pale: Color,
+    /// Writing on the ground.
+    pub ink: Color,
+    /// The label with the seal and the one with the barcodes.
+    pub label: Color,
+    pub label_ink: Color,
+    /// The line of small print at the foot of the band.
+    pub strip: Color,
+    pub strip_ink: Color,
+    /// The oval with the count in it.
+    pub burst: Color,
+    pub burst_ink: Color,
+    /// The main button, which on a band in the dye itself is paper, or it
+    /// would sink into it.
+    pub button: Color,
+    pub button_ink: Color,
+    pub button_hover: Color,
+}
+
+impl Jacket {
+    pub fn new(theme: &Theme, c: &Colors) -> Jacket {
+        let Dyes { gold, bold, .. } = theme.dyes();
+        let (page, dye) = (c.page, c.dye);
+        let tint = |share: f32| dye.blended(share, page);
+        let towards = if c.dark { Color::WHITE } else { Color::BLACK };
+        let ink = Color::hex(0x1F262D);
+        let strip = c.deep.blended(0.34, Color::hex(0x15181C));
+        let light = Jacket {
+            ground: dye,
+            lighter: dye.blended(if gold { 0.62 } else { 0.76 }, Color::WHITE),
+            darker: if gold { dye.blended(0.76, c.deep) } else { dye.blended(0.82, Color::BLACK) },
+            pale: page.blended(0.78, dye),
+            ink: if gold { ink } else { Color::WHITE },
+            label: Color::hex(0xFFFEFB),
+            label_ink: ink,
+            strip,
+            strip_ink: Color::WHITE,
+            burst: strip,
+            burst_ink: Color::WHITE,
+            button: c.primary,
+            button_ink: c.on_primary,
+            button_hover: towards.mixed(if c.dark { 0.22 } else { 0.12 }, c.primary),
+        };
+        let grey = |v: u32| Color::hex(v * 0x010101);
+        match (c.eink, c.dark) {
+            (true, false) => Jacket {
+                ground: grey(0xE7),
+                darker: grey(0x8A),
+                ink: c.ink,
+                label: grey(0xF8),
+                label_ink: c.ink,
+                strip: c.ink,
+                burst: c.ink,
+                ..light
+            },
+            (true, true) => Jacket {
+                ground: grey(0x1A),
+                darker: grey(0x6A),
+                ink: c.ink,
+                label: grey(0xE3),
+                label_ink: grey(0x12),
+                strip: Color::BLACK,
+                burst: dye,
+                burst_ink: c.on_primary,
+                ..light
+            },
+            (false, true) => Jacket {
+                ground: tint(0.13),
+                lighter: tint(0.30),
+                darker: page.blended(0.78, Color::BLACK),
+                pale: tint(0.58),
+                ink: c.ink,
+                label: Color::WHITE.blended(0.88, dye).blended(0.91, page),
+                label_ink: Color::hex(0x1D1B1A),
+                strip: page.blended(0.70, Color::BLACK),
+                burst: dye,
+                burst_ink: c.on_primary,
+                ..light
+            },
+            // Under a band in the dye the jacket is the pale one.
+            (false, false) if bold => Jacket {
+                ground: tint(0.13),
+                lighter: tint(0.40),
+                darker: tint(0.24),
+                pale: tint(0.84),
+                ink: c.ink,
+                burst: Color::WHITE,
+                burst_ink: c.deep,
+                button: Color::WHITE,
+                button_ink: c.deep,
+                button_hover: Color::WHITE.mixed(0.90, c.deep),
+                ..light
+            },
+            (false, false) => light,
+        }
     }
 }
 
@@ -892,6 +1030,53 @@ mod tests {
                         at("a highlighted word", c.ink, note.active, if c.eink { 3.0 } else { 4.5 });
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_jacket_can_be_read_in_every_theme() {
+        assert_eq!(Color::WHITE.blended(0.0, Color::BLACK).to_hex(), 0);
+        assert_eq!(Color::hex(0x057A92).blended(1.0, Color::WHITE).to_hex(), 0x057A92);
+        for theme in every_theme() {
+            for (dark, black) in [(false, false), (true, false), (true, true)] {
+                let c = Colors::new(&theme, dark, black, None);
+                let j = Jacket::new(&theme, &c);
+                let at = |name: &str, top: Color, ground: Color, least: f32| {
+                    let got = top.contrast(ground);
+                    assert!(got >= least, "{theme:?} dark={dark} black={black}: {name} is {got:.2}");
+                };
+                // The writing on the ground itself is a large name.
+                at("the spine", j.ink, j.ground, 3.0);
+                at("the label", j.label_ink, j.label, 9.0);
+                at("the strip", j.strip_ink, j.strip, 7.0);
+                at("the oval", j.burst_ink, j.burst, 4.4);
+                at("the main button", j.button_ink, j.button, 4.4);
+                at("the main button pointed at", j.button_ink, j.button_hover, 4.4);
+                at("the oval on the band", j.burst, c.obi, 1.5);
+            }
+        }
+        let eink = Theme::BuiltIn(BuiltIn::Eink);
+        for dark in [false, true] {
+            let j = Jacket::new(&eink, &Colors::new(&eink, dark, false, None));
+            for v in [j.ground, j.darker, j.ink, j.label, j.label_ink, j.strip, j.burst, j.burst_ink, j.button] {
+                assert!(v.r == v.g && v.g == v.b, "{v:?}");
+            }
+        }
+        let kon = Theme::BuiltIn(BuiltIn::Kon);
+        let c = Colors::new(&kon, false, false, None);
+        let j = Jacket::new(&kon, &c);
+        assert_eq!((j.button, j.ink), (Color::WHITE, c.ink), "a dark band has a pale jacket and a paper button");
+    }
+
+    #[test]
+    fn a_better_day_stands_out_more_from_the_dialog() {
+        for theme in every_theme() {
+            for (dark, black) in [(false, false), (true, false), (true, true)] {
+                let c = Colors::new(&theme, dark, black, None);
+                let seen = c.depths().map(|d| d.contrast(c.raised));
+                assert!(seen.windows(2).all(|w| w[0] < w[1]), "{theme:?} dark={dark} black={black}: {seen:?}");
+                assert_eq!(c.depths()[4], c.chart);
             }
         }
     }

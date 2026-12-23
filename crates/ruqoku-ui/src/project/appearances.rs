@@ -1,4 +1,6 @@
 
+mod lines;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +33,8 @@ pub(super) struct Appearances {
     asked_all: Option<(u64, u64)>,
     by_page_at: (u64, u64),
     by_page: HashMap<ItemId, Arc<[(ItemId, Arc<Cast>)]>>,
+    /// The band's own statistics of the same texts, which go stale with them.
+    lines: lines::LineCache,
 }
 
 struct Found {
@@ -99,6 +103,7 @@ impl ProjectModel {
 
     pub(super) fn body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let a = &mut self.appearances;
+        a.lines.changed(id);
         if !a.found.contains_key(id) && !a.queued.contains(id) && a.look.is_none() {
             return;
         }
@@ -112,6 +117,7 @@ impl ProjectModel {
 
     pub(super) fn forget_cast(&mut self, id: &ItemId) {
         let a = &mut self.appearances;
+        a.lines.forget(id);
         a.changed.remove(id);
         a.asked_all = None;
         if a.found.remove(id).is_some() {

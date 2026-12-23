@@ -16,9 +16,10 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject};
-use crate::app::install_interface_font;
+use crate::app::{Screen, install_interface_font};
 use crate::menus;
 use crate::settings_page::AppFiles;
+use crate::start::StartEvent;
 use crate::tree::{PaneTarget, TreeEvent};
 
 struct Books {
@@ -285,6 +286,56 @@ fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut T
     assert_eq!(fs::read_to_string(second).unwrap().trim(), "第二章");
     assert!(!books.two.join(".ruqoku/lock").exists());
     two.request_quit(cx);
+}
+
+/// The start screen says of a book what was true of it when it was closed, and
+/// goes on with it in the same window.
+#[gpui_kit::test]
+fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let listed = |cx: &mut TestAppContext| {
+        let book = cx.update(|cx| menus::recent(cx)).projects.remove(0);
+        let details = book.details.expect("what its cover says");
+        assert!(details.created.is_some() && !details.vertical);
+        (book.manuscript_chars, details.last_line, details.place)
+    };
+    assert_eq!(listed(cx), (0, String::new(), String::new()));
+    one.document(false, cx);
+    one.edit("霧が出た", false, cx);
+    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+    assert_eq!(listed(cx), (4, "霧が出た".to_owned(), "Scene".to_owned()));
+
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(one.handle, |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+    };
+    one.with(cx, |_, w, _| w.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    cx.simulate_keystrokes(one.handle, "enter");
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()), "the jacket is folded away first");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_some()));
+    assert_eq!(cx.update(|cx| cx.windows()), [one.handle]);
+
+    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    one.with(cx, |app, _, cx| {
+        let Screen::Start(start) = &app.screen else { panic!("the start screen") };
+        start.update(cx, |_, cx| cx.emit(StartEvent::History(books.one.clone())));
+    });
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).writing_history().is_some()));
+    one.request_quit(cx);
 }
 
 #[gpui_kit::test]

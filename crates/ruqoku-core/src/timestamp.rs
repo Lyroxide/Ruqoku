@@ -1,4 +1,6 @@
-//! Moments as files record them: RFC 3339, in UTC, to the second.
+//! Moments as files record them: RFC 3339, in UTC, to the second. Only the one
+//! a book was begun at keeps the offset of the place, since its number is read
+//! from the clock there.
 
 use std::fmt;
 use std::str::FromStr;
@@ -108,6 +110,11 @@ impl Timestamp {
         Timestamp(now.replace_nanosecond(0).expect("0 ns is valid"))
     }
 
+    /// Now, to the second, by the clock where the writer is.
+    pub fn here() -> Timestamp {
+        Timestamp(Timestamp::now().to_local())
+    }
+
     /// An RFC 3339 date and time with an offset; anything else is refused.
     pub fn parse(s: &str) -> Option<Timestamp> {
         OffsetDateTime::parse(s, &Rfc3339).ok().map(Timestamp)
@@ -143,11 +150,19 @@ impl Timestamp {
         (day, ends)
     }
 
+    /// The moment in the offset it was made or read with, where `Display` has
+    /// it in UTC.
+    pub fn with_offset(self) -> String {
+        self.0.format(&Rfc3339).unwrap_or_else(|_| self.to_string())
+    }
+
     pub fn to_toml(self) -> toml_edit::Item {
-        match toml_edit::Datetime::from_str(&self.to_string()) {
-            Ok(dt) => toml_edit::value(dt),
-            Err(_) => toml_edit::value(self.to_string()),
-        }
+        datetime_to_toml(self.to_string())
+    }
+
+    /// As [`Timestamp::to_toml`], keeping the offset.
+    pub fn to_toml_with_offset(self) -> toml_edit::Item {
+        datetime_to_toml(self.with_offset())
     }
 
     /// A TOML date-time, or a string holding one. Local date-times and
@@ -158,6 +173,13 @@ impl Timestamp {
             Some(dt) => Self::parse(&dt.to_string()),
             None => Self::parse(v.as_str()?),
         }
+    }
+}
+
+fn datetime_to_toml(s: String) -> toml_edit::Item {
+    match toml_edit::Datetime::from_str(&s) {
+        Ok(dt) => toml_edit::value(dt),
+        Err(_) => toml_edit::value(s),
     }
 }
 
@@ -225,6 +247,18 @@ mod tests {
         let local: toml_edit::Datetime = "2026-11-11T09:00:00".parse().unwrap();
         assert_eq!(Timestamp::from_toml(Some(&toml_edit::value(local))), None);
         assert_eq!(Timestamp::from_toml(None), None);
+    }
+
+    #[test]
+    fn a_moment_can_keep_the_clock_it_was_read_from() {
+        let t = Timestamp::parse("2026-12-20T21:21:08+09:00").unwrap();
+        let item = t.to_toml_with_offset();
+        assert_eq!(item.as_datetime().unwrap().to_string(), "2026-12-20T21:21:08+09:00");
+        let read = Timestamp::from_toml(Some(&item)).unwrap();
+        assert_eq!((read, read.with_offset()), (t, t.with_offset()));
+        assert_eq!(Timestamp::parse("2026-12-20T12:21:08Z").unwrap().with_offset(), "2026-12-20T12:21:08Z");
+        let here = Timestamp::here();
+        assert_eq!((here.datetime().offset(), here.datetime().nanosecond()), (local_offset(), 0));
     }
 
     #[test]

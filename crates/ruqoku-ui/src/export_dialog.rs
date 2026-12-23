@@ -9,10 +9,10 @@ use std::sync::Arc;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, IconName};
+use gpui_kit::component::{Disableable, IconName, Side};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
@@ -28,20 +28,22 @@ use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
-use crate::posting::{problem_line, problem_text};
+use crate::posting::{problem_line, problem_text, read_notes};
 use crate::project::{ExportComments, ExportText};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::widgets::{self, IconButton, Named};
 
 /// The separator lines offered beside the free-text field, none first.
 const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
 
-/// The width of a row's label: room for 「ファイルの分け方」 and for
-/// "Blank lines between", with a gap after either.
-const LABEL_W: gpui_kit::Pixels = px(144.0);
-const ROW: f32 = 24.0;
+const ROW: f32 = 30.0;
+/// The most rows of files shown before they scroll.
+const ROWS: f32 = 5.0;
+/// How wide the column of what will be written is.
+const PREVIEW: f32 = 296.0;
+/// A window under this height has its rows closer together.
+const SHORT: f32 = 720.0;
 /// How many lines of the chosen file the preview shows of its opening.
 const OPENING_LINES: usize = 40;
 
@@ -153,8 +155,6 @@ pub struct ExportDialog {
     making: Task<()>,
     scroll: UniformListScrollHandle,
     options_scroll: ScrollHandle,
-    /// Whether the line endings and encoding are shown rather than summed up.
-    more: bool,
     /// The file whose opening the preview shows.
     peek: usize,
     _subs: Vec<Subscription>,
@@ -213,15 +213,7 @@ impl ExportDialog {
                 .into_iter()
                 .map(|(id, t, c)| {
                     let doc = t.read().map_err(|e| e.message(lang));
-                    let comments = match c {
-                        ExportComments::Open(list) => list,
-                        ExportComments::File(file) => file.read_checked().map_err(|e| e.message(lang)).map(|mut list| {
-                            if let Ok(doc) = &doc {
-                                ruqoku_core::comments::reanchor_comments(&mut list, doc);
-                            }
-                            list
-                        }),
-                    };
+                    let comments = doc.as_ref().map_or(Ok(Vec::new()), |doc| read_notes(c, doc, lang));
                     (id, (doc, comments))
                 })
                 .collect::<Texts>()
@@ -254,7 +246,6 @@ impl ExportDialog {
             making,
             scroll: UniformListScrollHandle::new(),
             options_scroll: ScrollHandle::new(),
-            more: false,
             peek: 0,
             _subs: subs,
         }
@@ -291,45 +282,6 @@ impl ExportDialog {
     fn peeked(&self) -> Option<&OutFile> {
         let files = self.preview.as_ref()?.files.as_ref().ok()?;
         files.get(self.peek).or_else(|| files.first())
-    }
-
-    /// The opening's box: its lines as they will be written, as many as
-    /// the preview's column has room for, fading out at the foot.
-    fn render_opening(&self, lines: Vec<String>, c: &Chrome) -> Div {
-        div()
-            .flex_1()
-            .min_h(px(21.0 * 4.0))
-            .flex()
-            .flex_col()
-            .px_3()
-            .py_2()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .ui_body()
-            .text_color(c.fg)
-            // Lines wrap as they would on a page, so a paragraph's
-            // breaks and ruby past the box's width can be checked.
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .line_height(px(21.0))
-                    .children(lines.into_iter().map(|l| div().min_h(px(21.0)).child(l)))
-                    // The last lines fade into the box, so the text reads
-                    // as going on past it rather than cut off; the fade is
-                    // whole before the foot, so no line shows sliced by it.
-                    .child(div().absolute().left_0().right_0().bottom_0().h(px(56.0)).bg(
-                        gpui_kit::linear_gradient(
-                            180.0,
-                            gpui_kit::linear_color_stop(c.bg.opacity(0.0), 0.0),
-                            gpui_kit::linear_color_stop(c.bg, 0.7),
-                        ),
-                    )),
-            )
     }
 
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
@@ -429,27 +381,33 @@ impl ExportDialog {
             let Some(&row) = rows.get(j) else { break };
             let el = match row {
                 // With several files, choosing one shows its opening below.
-                Row::File(i) => div()
-                    .id(("export-file", i))
-                    .w_full()
-                    .h(px(ROW))
-                    .px_2()
-                    .rounded(px(5.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .ui_body()
-                    .when(many && i == peek, |d| d.bg(c.selected))
-                    .when(many && i != peek, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.peek(i, cx)))
-                    .child(div().min_w_0().truncate().child(files[i].name.clone()))
-                    .child(div().flex_none().ui_small().text_color(c.muted).child(lang.format_chars(files[i].chars)))
-                    .into_any_element(),
+                Row::File(i) => {
+                    let chosen = many && i == peek;
+                    let ink = if chosen { c.chosen() } else { c.clone() };
+                    div()
+                        .id(("export-file", i))
+                        .debug_selector(move || format!("export-file-{i}"))
+                        .w_full()
+                        .h(px(ROW))
+                        .px(px(8.0))
+                        .rounded(px(widgets::CONTROL_RADIUS))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .ui_body()
+                        .text_color(ink.fg)
+                        .when(chosen, |d| d.bg(c.selected))
+                        .when(many && !chosen, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.peek(i, cx)))
+                        .child(div().min_w_0().truncate().child(files[i].name.clone()))
+                        .child(div().flex_none().text_color(ink.muted).child(lang.format_chars(files[i].chars)))
+                        .into_any_element()
+                }
                 Row::Problem(i, k) => div()
                     .h(px(ROW))
                     .pl(px(24.0))
-                    .pr_2()
+                    .pr(px(8.0))
                     .flex()
                     .items_center()
                     .ui_small()
@@ -570,31 +528,27 @@ impl ExportDialog {
                 .unwrap_or_default();
             let cols = self.collections.clone();
             let weak = cx.entity().downgrade();
-            widgets::button("export-collection-picker")
-                .named(chosen_name)
-                .icon(IconName::ChevronDown)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (id, name) in &cols {
-                        let id_click = id.clone();
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(*id == selected_id)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |d, cx| d.set_scope(Scope::Collection(id_click.clone()), cx));
-                                }),
-                        );
-                    }
-                    menu
-                })
+            let picker = widgets::field_select("export-collection-picker", chosen_name, None, cx);
+            picker.dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.check_side(Side::Right);
+                for (id, name) in &cols {
+                    let id_click = id.clone();
+                    let w = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone()).checked(*id == selected_id).on_click(move |_, _, cx| {
+                            let _ = w.update(cx, |d, cx| d.set_scope(Scope::Collection(id_click.clone()), cx));
+                        }),
+                    );
+                }
+                menu
+            })
         });
         div()
             .flex_1()
             .min_w_0()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
+            .flex_col()
+            .gap(px(6.0))
             .child(scope_buttons)
             .children(collection_picker)
     }
@@ -629,11 +583,18 @@ impl Render for ExportDialog {
             }
         };
         let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
-        let list = uniform_list("export-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
-            .track_scroll(&self.scroll)
-            // As tall as its files, up to five, so one file leaves no hole
-            // between it and the opening under it.
-            .h(px((rows as f32 * ROW).clamp(ROW, ROW * 5.0)));
+        let list = uniform_list(
+            "export-rows",
+            rows,
+            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+        )
+        .track_scroll(&self.scroll)
+        // As tall as its files, up to five, so one file leaves no hole
+        // between it and the opening under it.
+        .h(px((rows as f32).clamp(1.0, ROWS) * ROW))
+        .flex_none()
+        // A row's ground reaches past the words above it and under it.
+        .mx(px(-8.0));
         // The chosen file's opening as it will be written, so the
         // title, separator and notation chosen above show in the text.
         // Captioned with the file's name, so it's plain which file's text
@@ -641,55 +602,29 @@ impl Render for ExportDialog {
         let caption = self.peeked().map(|f| lang.t_args("export.opening_of", &[("name", &f.name)]));
         let opening = self.opening().filter(|l| !l.is_empty()).map(|lines| {
             let caption = caption.unwrap_or_default();
+            let lines = lines.into_iter().map(|l| div().min_h(px(28.0)).child(l));
             div()
-                .id("export-opening")
-                .role(Role::Group)
-                .aria_label(caption.clone())
-                .mx_2()
-                .mt_1()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap_1()
-                // The heading's, the file names' and the box's left edge,
-                // one line down the column; a row's highlight reaches past it.
-                .child(div().ui_small().text_color(widgets::label_ink(&c)).truncate().child(caption))
-                .child(self.render_opening(lines, &c))
+                .gap(px(6.0))
+                .pt(px(4.0))
+                .child(div().flex_none().ui_small().text_color(c.muted).truncate().child(caption.clone()))
+                .child(
+                    widgets::sample(&c, cx)
+                        .id("export-opening")
+                        .debug_selector(|| "export-opening".into())
+                        .role(Role::Group)
+                        .aria_label(caption)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(lines),
+                )
         });
-        // A label is as tall as its row's control, so the two share a
-        // centre line, and stays level with the control's first row where
-        // the control is taller.
-        let label = |key: &str| {
-            div()
-                .w(LABEL_W)
-                .h(scale::CONTROL)
-                .flex_none()
-                .flex()
-                .items_center()
-                .ui_body()
-                .text_color(widgets::label_ink(&c))
-                .child(lang.t(key))
-        };
-        let row = |key: &'static str, content: AnyElement| {
-            div()
-                .id(key)
-                .debug_selector(move || key.into())
-                .role(Role::Group)
-                .aria_label(lang.t(key))
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(label(key))
-                .child(content)
-        };
+        let row = |key: &'static str, control: AnyElement| widgets::named_row(key, lang.t(key), control, &c);
         let scope = self.scope_picker(cx);
-        // Long names, and profiles a project may add to, go in menus rather
-        // than in segments that would wrap.
-        let menu = |b: AnyElement| div().flex_1().min_w_0().child(b).into_any_element();
-        // The line endings and the encoding, in the disclosure, are set in
-        // controls sized to their short values.
-        let short = |b: AnyElement| div().w(px(176.0)).flex_none().child(b).into_any_element();
         let profiles = Profile::ALL.map(|p| (p, lang.t(p.key()))).to_vec();
         let profile = widgets::menu_choice("export-profile", profiles, self.choice.profile, cx, |this, v, _, cx| {
             this.choose(cx, |choice| choice.profile = v)
@@ -716,9 +651,6 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.comments = v),
         );
-        // A count and two encodings are settled once and seldom revisited:
-        // menus like the fields around them, so the scope above is the one
-        // choice laid out in full.
         let blank = widgets::menu_choice(
             "export-blank",
             self.blank_lines.iter().map(|n| (*n, n.to_string())).collect(),
@@ -726,38 +658,43 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
         );
-        let endings_options = vec![(false, "LF".to_string()), (true, "CRLF".to_string())];
-        let encoding_options = vec![(false, "UTF-8".to_string()), (true, lang.t("export.bom"))];
-        let pick = |options: &[(bool, String)], v: bool| {
-            options.iter().find(|(k, _)| *k == v).map(|(_, l)| l.clone()).unwrap_or_default()
-        };
-        let written_as = format!(
-            "{} · {}",
-            pick(&endings_options, self.choice.opts.crlf),
-            pick(&encoding_options, self.choice.opts.bom)
-        );
+        // Settled once, for the odd site or tool that needs them, so both are
+        // in one menu.
+        let endings = [(false, false), (true, false), (false, true), (true, true)].map(|(crlf, bom)| {
+            let encoding = if bom { lang.t("export.bom") } else { "UTF-8".into() };
+            ((crlf, bom), format!("{} · {encoding}", if crlf { "CRLF" } else { "LF" }))
+        });
         let endings = widgets::menu_choice(
-            "export-endings",
-            endings_options,
-            self.choice.opts.crlf,
-            cx,
-            |this, v, _, cx| this.choose(cx, |choice| choice.opts.crlf = v),
-        );
-        let encoding = widgets::menu_choice(
             "export-encoding",
-            encoding_options,
-            self.choice.opts.bom,
+            endings.to_vec(),
+            (self.choice.opts.crlf, self.choice.opts.bom),
             cx,
-            |this, v, _, cx| this.choose(cx, |choice| choice.opts.bom = v),
+            |this, (crlf, bom), _, cx| {
+                this.choose(cx, |choice| {
+                    choice.opts.crlf = crlf;
+                    choice.opts.bom = bom;
+                })
+            },
         );
-        let names = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(crate::widgets::input(&self.template).aria_label(lang.t("export.names")))
-            .child(div().ui_small().text_color(c.muted).child(lang.t("export.names_hint")));
+        let height = window.viewport_size().height;
+        let short = height < px(SHORT);
+        // What a name's marks stand for is said under the field, or where
+        // there is no room for that, when it is pointed at.
+        let template = widgets::input(&self.template).aria_label(lang.t("export.names"));
+        let hint = lang.t("export.names_hint");
+        let names = if short {
+            widgets::tip("export-names-field", template, hint).flex_1().min_w_0().into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(template)
+                .child(div().ui_small().line_height(px(20.0)).text_color(c.muted).child(hint))
+                .into_any_element()
+        };
         // The blank lines and the line between documents are two decisions,
         // each on its own row, their controls flush with the fields above.
         // Free text, with the common lines a chevron away, so the
@@ -776,7 +713,8 @@ impl Render for ExportDialog {
                 .w(px(14.0))
                 .icon(IconName::ChevronDown)
                 .accessibility_label(presets_tip.clone())
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.check_side(Side::Right);
                     for line in SEPARATOR_PRESETS {
                         let label = if line.is_empty() { none_label.clone() } else { line.to_string() };
                         let w = weak.clone();
@@ -792,142 +730,87 @@ impl Render for ExportDialog {
         );
         let separator_line =
             crate::widgets::input(&self.separator).aria_label(lang.t("export.line")).suffix(presets).into_any_element();
-        let separator_field = |id, control, changed, reset: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(menu(control))
-                .child(div().flex_none().size(scale::CONTROL).when(changed, |d| {
-                    d.child(
-                        widgets::bar_icon(id)
-                            .on_click(cx.listener(move |this, _, window, cx| reset(this, window, cx)))
-                            .icon_tip(IconName::Undo, lang.t("export.restore_separator")),
-                    )
-                }))
-                .into_any_element()
+        // The way back to the project's own stands beside the name, where it
+        // moves nothing as it comes and goes.
+        let restore = |id: &'static str, changed: bool, reset: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            changed.then(|| {
+                div().absolute().top(px(4.0)).left(px(widgets::FIELD_NAME - scale::MINI.as_f32())).child(
+                    widgets::mini_icon(id)
+                        .on_click(cx.listener(move |this, _, window, cx| reset(this, window, cx)))
+                        .icon_tip(IconName::Undo, lang.t("export.restore_separator")),
+                )
+            })
         };
-        let blank = separator_field(
+        let blank = row("export.separator", blank).relative().children(restore(
             "export-reset-blank",
-            blank,
             self.choice.opts.separator_blank_lines != self.choice.project.separator_blank_lines,
             |this, _, cx| this.choose(cx, |c| c.opts.separator_blank_lines = c.project.separator_blank_lines),
-        );
-        let separator_line = separator_field(
+        ));
+        let separator_line = row("export.line", separator_line).relative().children(restore(
             "export-reset-line",
-            separator_line,
             self.choice.opts.separator_line != self.choice.project.separator_line,
             |this, window, cx| this.set_separator(this.choice.project.separator_line.clone(), window, cx),
-        );
-        // Line endings and encoding are for the odd site or tool that needs
-        // them: folded under the file fields with what they are set to.
-        let more = self.more;
-        // At the end of the files' heading, so that a short screen keeps a
-        // row; the button's own inset is drawn back to the fields' edge.
-        let disclosure = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .ml_auto()
-            .mr(px(-11.0))
-            .when(!more, |d| d.child(div().ui_body().text_color(c.muted).child(written_as)))
-            .child(
-                widgets::button("export-more")
-                    .debug_selector(|| "export-more".into())
-                    .ghost()
-                    .icon(if more { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .named(lang.t("export.more"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.more = !this.more;
-                        if this.more {
-                            this.options_scroll.scroll_to_bottom();
-                        }
-                        cx.notify();
-                    })),
-            );
+        ));
         // What to export, then how its text is written, then how it's put
-        // into files: three groups under hairlines rather than one long stack.
-        // Leave room for the heading menu and both encoding rows on short screens.
-        let height = window.viewport_size().height;
-        let gap = if height < px(680.) { px(3.) } else if height < px(800.) { px(8.) } else { px(12.) };
-        let group = |heading: &str, end: Option<Div>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(gap)
-                .pt(gap)
-                .border_t_1()
-                .border_color(c.border)
-                .child(
-                    div()
-                        .min_h(px(24.0))
-                        .flex()
-                        .items_center()
-                        .child(widgets::section_label(lang.t(heading), &c))
-                        .children(end),
-                )
+        // into files. A short window has them all in view still.
+        let gap = px(if short { 3.0 } else { 9.0 });
+        let group = |heading: &str| {
+            div().flex().flex_col().gap(gap).pt(px(if short { 0.0 } else { 5.0 })).child(
+                widgets::section_label(lang.t(heading), &c).h(px(24.0)).flex().items_center(),
+            )
         };
         let show_heading = titles != Titles::Omit || self.choice.files.template.contains("{heading}");
+        let (above, below) = if short { (px(8.0), px(8.0)) } else { (px(14.0), px(18.0)) };
         let options = div()
-            .px_4()
-            .py(gap)
+            .pl(px(20.0))
+            .pr(px(12.0))
+            .pt(above)
+            .pb(below)
             .flex()
             .flex_col()
             .gap(gap)
             .child(row("book.format", self.format_picker(cx)))
             .child(row("export.scope", scope.into_any_element()))
             .child(
-                group("export.group.text", None)
-                    .child(row("export.profile", menu(profile)))
-                    .child(row("export.titles", menu(title_menu)))
-                    .when(show_heading, |d| d.child(row("export.heading", menu(self.heading_picker(cx)))))
-                    .child(row("export.comments", menu(comments)))
-                    .when(!titles.pixiv_pages(), |d| {
-                        d.child(row("export.separator", blank)).child(row("export.line", separator_line))
-                    }),
+                group("export.group.text")
+                    .child(row("export.profile", profile))
+                    .child(row("export.titles", title_menu))
+                    .when(show_heading, |d| d.child(row("export.heading", self.heading_picker(cx))))
+                    .child(row("export.comments", comments))
+                    .when(!titles.pixiv_pages(), |d| d.child(blank).child(separator_line)),
             )
             .child(
-                group("export.group.files", Some(disclosure))
-                    .child(row("export.split", menu(split)))
-                    .child(row("export.names", names.into_any_element()))
-                    .when(more, |d| {
-                        d.child(row("export.line_endings", short(endings)))
-                            .child(row("export.encoding", short(encoding)))
-                    }),
+                group("export.group.files")
+                    .child(row("export.split", split))
+                    .child(row("export.names", names))
+                    .child(row("export.encoding", endings)),
             );
         let options = div()
             .id("export-options")
             .debug_selector(|| "export-options".into())
-            .w(px(600.0))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .track_scroll(&self.options_scroll)
             .overflow_y_scroll()
             .child(options);
-        let panel = div()
+        let title = lang.t("cmd.export");
+        let panel = widgets::dialog("export-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
+            // Every pixel of a short window goes to the form.
+            .max_h(height - px(24.0))
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::page_key))
-            .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
+                // A button that has the keyboard answers Enter itself.
+                if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
+            }))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ExportEvent::Cancel)))
             // The fields pass Enter on once they have taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
-            .occlude()
-            .w(px(1000.0))
-            .max_w(gpui_kit::relative(0.9))
-            .max_h(height - px(24.0))
-            .flex()
-            .flex_col()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
             .child(widgets::header(
                 &c,
-                lang.t("cmd.export"),
+                title,
                 widgets::close_button("export-close", cx, cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
                 cx,
             ))
@@ -938,16 +821,24 @@ impl Render for ExportDialog {
             // text never makes the dialog taller than they do.
             .child(
                 div().flex().min_h_0().child(options).child(
-                    div().flex_1().min_w_0().relative().border_l_1().border_color(c.border).bg(c.sidebar).child(
+                    div().w(px(PREVIEW + 32.0)).flex_none().relative().child(
                         div()
+                            .debug_selector(|| "export-preview".into())
                             .absolute()
                             .inset_0()
                             .flex()
                             .flex_col()
-                            .px_2()
-                            .pt_3()
-                            .pb_3()
-                            .child(widgets::section_label(lang.t("export.preview"), &c).px_2().pb_1())
+                            .pl(px(12.0))
+                            .pr(px(20.0))
+                            .pt(above)
+                            .pb(below)
+                            .child(
+                                widgets::section_label(lang.t("export.preview"), &c)
+                                    .flex_none()
+                                    .h(px(32.0))
+                                    .flex()
+                                    .items_center(),
+                            )
                             .child(list)
                             .children(opening),
                     ),
@@ -958,9 +849,11 @@ impl Render for ExportDialog {
                 summary,
                 error,
                 widgets::button("export-cancel")
+                    .debug_selector(|| "export-cancel".into())
                     .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
                 widgets::button("export-confirm")
+                    .debug_selector(|| "export-confirm".into())
                     .primary()
                     .disabled(!ready)
                     .named(lang.t("export.confirm"))

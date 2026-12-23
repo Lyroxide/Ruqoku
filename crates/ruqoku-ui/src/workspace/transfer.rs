@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Focusable, PathPromptOptions, Task, Window};
 
 use ruqoku_core::collections::{CollectionRef, Subject};
-use ruqoku_core::export::{self, Profile};
+use ruqoku_core::export::{self, CommentExport, Profile};
 use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::{ItemId, ItemKind, Place, ReadError, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Place, display_title};
 use ruqoku_core::web::{CaptureError, WebUrl};
 use ruqoku_editor::Translate;
 
@@ -14,7 +14,7 @@ use super::Workspace;
 use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember};
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::notices::NoticeAction;
-use crate::pane::Pane;
+use crate::pane::{Pane, collection_name};
 use crate::posting::{self, Chooser, ChooserEvent, Converted};
 use crate::project::CaptureOutcome;
 use crate::search::SidebarTab;
@@ -299,20 +299,51 @@ impl Workspace {
             self.nothing_to_copy(cx);
             return;
         }
-        let anchor = self.active_pane().update(cx, |p, cx| p.caret_anchor(cx));
-        let last = self.state.last_profile;
-        let chooser = cx.new(|cx| Chooser::new(subject, last, anchor, cx));
+        self.commit_compositions(window, cx);
+        let scopes = self.posting_scopes(subject, cx);
+        let (project, last) = (self.project.clone(), self.state.last_profile);
+        let chooser = cx.new(|cx| Chooser::new(project, scopes, last, cx));
         let sub = cx.subscribe_in(&chooser, window, |ws: &mut Self, _, ev: &ChooserEvent, window, cx| match ev {
-            ChooserEvent::Picked { profile, subject } => {
-                let (profile, subject) = (*profile, subject.clone());
+            ChooserEvent::Picked { profile, subject, notes } => {
+                let (profile, subject, notes) = (*profile, subject.clone(), *notes);
                 ws.close_chooser(window, cx);
-                ws.copy(profile, subject, window, cx);
+                ws.copy(profile, subject, notes, window, cx);
+            }
+            ChooserEvent::Show(jump) => {
+                ws.close_chooser(window, cx);
+                ws.jump(jump.clone(), window, cx);
             }
             ChooserEvent::Dismissed => ws.close_chooser(window, cx),
         });
         chooser.read(cx).focus_handle(cx).focus(window, cx);
         self.chooser = Some((chooser, sub));
         cx.notify();
+    }
+
+    /// What can be copied from here, each with its name: `subject`, then the
+    /// document in front and the whole manuscript where they are not that.
+    fn posting_scopes(&self, subject: Subject, cx: &App) -> Vec<(String, Subject)> {
+        let lang = cx.lang();
+        let p = self.project.read(cx).project();
+        let manuscript = Subject::Items(vec![p.manifest().manuscript.clone()]);
+        let front = self.active_pane().read(cx).item().filter(|id| p.in_manuscript(id) && p.is_document(id));
+        let front = front.map(|id| Subject::Items(vec![id.clone()]));
+        let name = |subject: &Subject| match subject {
+            s if front.as_ref() == Some(s) => lang.t(export::Scope::Document.key()),
+            s if *s == manuscript => lang.t(export::Scope::Manuscript.key()),
+            Subject::Items(ids) => match ids.as_slice() {
+                [id] => p.item(id).map(|it| display_title(it, lang)).unwrap_or_default(),
+                ids => lang.t_args("copy.selected", &[("n", &i18n::format_int(ids.len()))]),
+            },
+            Subject::Collection(col) => collection_name(col, p, lang).unwrap_or_default(),
+        };
+        let mut scopes = vec![(name(&subject), subject)];
+        for other in front.iter().chain([&manuscript]) {
+            if scopes.iter().all(|(_, s)| s != other) {
+                scopes.push((name(other), other.clone()));
+            }
+        }
+        scopes
     }
 
     fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -329,7 +360,7 @@ impl Workspace {
             self.nothing_to_copy(cx);
             return;
         }
-        self.copy(profile, subject, window, cx);
+        self.copy(profile, subject, CommentExport::Omit, window, cx);
     }
 
     fn nothing_to_copy(&mut self, cx: &mut Context<Self>) {
@@ -337,40 +368,39 @@ impl Workspace {
         self.notices.update(cx, |n, cx| n.text(cx.t("copy.nothing"), cx));
     }
 
-    fn copy(&mut self, profile: Profile, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy(
+        &mut self,
+        profile: Profile,
+        subject: Subject,
+        notes: CommentExport,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let lang = cx.lang();
         self.commit_compositions(window, cx);
-        let texts = self.project.update(cx, |m, cx| {
+        let sources = self.project.update(cx, |m, cx| {
             m.queue().flush_soon();
-            m.export_texts_for_subject(&subject, cx)
+            posting::sources(m, &subject, cx)
         });
-        let manifest = (!texts.is_empty()).then(|| self.project.read(cx).project().manifest().clone());
-        let Some(manifest) = manifest else {
+        if sources.is_empty() {
             self.nothing_to_copy(cx);
             return;
-        };
+        }
+        let manifest = self.project.read(cx).project().manifest().clone();
         self.copying = Some(cx.spawn(async move |ws, cx| {
-            let mut docs = Vec::new();
-            for (id, text) in texts {
-                match cx.background_spawn(async move { text.read() }).await {
-                    Ok(doc) => docs.push((id, doc)),
-                    Err(e) => {
-                        let _ = ws.update(cx, |ws, cx| ws.copy_failed(&id, &e, cx));
-                        return;
-                    }
+            let make = cx.background_spawn(async move {
+                posting::read(sources, notes, lang)
+                    .map(|parts| posting::convert(&parts, profile, notes, &manifest, lang))
+            });
+            let made = make.await;
+            let _ = ws.update(cx, |ws, cx| match made {
+                Ok(converted) => ws.copied(profile, converted, lang, cx),
+                Err((id, e)) => {
+                    let msg = posting::read_failed(ws.project.read(cx), &id, &e, lang);
+                    ws.notices.update(cx, |n, cx| n.error(msg, cx));
                 }
-            }
-            let converted = cx.background_spawn(async move { posting::convert(&docs, profile, &manifest, lang) }).await;
-            let _ = ws.update(cx, |ws, cx| ws.copied(profile, converted, lang, cx));
+            });
         }));
-    }
-
-    fn copy_failed(&mut self, id: &ItemId, e: &ReadError, cx: &mut Context<Self>) {
-        let lang = cx.lang();
-        let p = self.project.read(cx).project();
-        let title = p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
-        let msg = lang.t_args("export.read_failed", &[("title", &title), ("error", &e.message(lang))]);
-        self.notices.update(cx, |n, cx| n.error(msg, cx));
     }
 
     fn copied(&mut self, profile: Profile, converted: Converted, lang: Lang, cx: &mut Context<Self>) {

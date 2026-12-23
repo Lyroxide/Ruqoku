@@ -35,7 +35,8 @@ const FADE: Duration = Duration::from_millis(150);
 /// How near the bottom edge the pointer brings the bar out.
 const EDGE: f32 = 8.0;
 /// The height of the strip along the bottom edge that the bar sits in.
-const BAR_ZONE: f32 = 72.0;
+pub(super) const BAR_ZONE: f32 = 72.0;
+const BAR_RADIUS: f32 = 10.0;
 
 pub(super) struct FocusMode {
     was_fullscreen: bool,
@@ -163,7 +164,7 @@ impl Workspace {
             self.leave_focus_mode(window, cx);
             return;
         }
-        let look = self.focus_mode.as_ref().map(|_| Look::from(focus::preset(cx)));
+        let look = self.focus_mode.as_ref().map(|_| Look::from(&focus::worn(focus::preset(cx), cx)));
         let active = self.active;
         for (k, pane) in self.panes().into_iter().enumerate() {
             let look = if k == active { look.clone() } else { None };
@@ -272,7 +273,7 @@ impl Workspace {
 
     /// The backdrop, the pane on it, and the bar.
     pub(super) fn render_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let preset = focus::preset(cx).clone();
+        let preset = focus::worn(focus::preset(cx), cx);
         let backdrop = self.render_backdrop(&preset, window, cx);
         let layout = (preset.frame != FrameStyle::Plain).then(|| Layout::new(window.viewport_size(), preset.frame));
         let bar = self.render_bar(&preset, layout, cx);
@@ -358,9 +359,18 @@ impl Workspace {
         let bar_focus = fm.bar_focus.clone();
         let lang = cx.lang();
         let (ink, paper): (gpui_kit::Hsla, gpui_kit::Hsla) = (rgb(preset.text).into(), rgb(preset.paper).into());
+        // The bar's surface a step lighter than the page, as whatever is
+        // raised over it is, so it reads as a thing laid on the page and not
+        // as a patch of it.
+        let lift = if paper.l > 0.5 { 0.6 } else { 0.07 };
+        let surface = widgets::blend_hsla(paper, gpui_kit::white(), lift).opacity(0.97);
         // The readouts a step under the title, still at reading contrast on
         // the paper, as they are what a glance at the bar is for.
         let mut c = Chrome { fg: ink, muted: ink.opacity(0.72), border: ink.opacity(0.22), ..chrome(cx) };
+        if c.eink {
+            // Electronic paper has no greys to speak of.
+            (c.muted, c.border) = (ink, ink);
+        }
         let framed = layout.is_some();
         let wide = layout.is_some_and(|l| l.width >= 1400.0);
         let key_height = px(if wide { 44.0 } else { 34.0 });
@@ -419,12 +429,17 @@ impl Workspace {
             (e.mode(), e.zoom())
         });
         // The frame's own trim underlines the current direction. The plain
-        // bar keeps its raised segment and the app accent on light paper.
-        let chosen_ink = if framed || paper.l > 0.5 { c.accent } else { ink };
+        // bar has the raised segment of the toolbar's.
+        let inverted = c.eink && !framed;
+        let chosen_ink = match (framed, inverted) {
+            (true, _) => c.accent,
+            (_, true) => paper,
+            _ => ink,
+        };
         let chosen_style =
             ButtonCustomVariant::new(cx).foreground(chosen_ink).hover(ink.opacity(0.06)).active(ink.opacity(0.1));
         let other_style = ButtonCustomVariant::new(cx)
-            .foreground(ink.opacity(0.72))
+            .foreground(c.muted)
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
@@ -435,7 +450,10 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(1.0))
-            .when(!framed, |d| d.p(px(2.0)).rounded(px(7.0)).bg(ink.opacity(0.07)));
+            .when(!framed, |d| {
+                let d = d.p(px(2.0)).rounded(px(widgets::CONTROL_RADIUS));
+                if c.eink { d.border_1().border_color(ink) } else { d.bg(ink.opacity(0.07)) }
+            });
         for (m, id, label, name) in [
             (WritingMode::Vertical, "focus-mode-v", "mode.toggle_v", "mode.vertical"),
             (WritingMode::Horizontal, "focus-mode-h", "mode.toggle_h", "mode.horizontal"),
@@ -445,7 +463,10 @@ impl Workspace {
             let key = if framed {
                 div().border_b_2().border_color(if chosen { c.accent } else { gpui_kit::transparent_black() })
             } else {
-                div().rounded_md().when(chosen, |d| d.bg(paper).shadow_sm())
+                div().rounded(px(widgets::CONTROL_RADIUS - 1.0)).when(chosen, |d| match inverted {
+                    true => d.bg(ink),
+                    false => d.bg(surface).shadow_sm(),
+                })
             };
             mode_pair = mode_pair.child(
                 key.child(
@@ -521,15 +542,6 @@ impl Workspace {
             .when(framed, |b| b.w(key_height))
             .on_click(cx.listener(|ws, _, window, cx| ws.leave_focus_mode(window, cx)))
             .icon_key_tip(IconName::Close, lang.t("focus.exit"), "ruqoku::ToggleFocusMode", cx);
-        // The bar's surface a step off the page, lighter on light paper and
-        // darker on dark, so it reads as a thing laid on the page and not as
-        // a patch of it.
-        let surface = if paper.l > 0.5 {
-            widgets::blend_hsla(paper, gpui_kit::white(), 0.6)
-        } else {
-            widgets::blend_hsla(paper, gpui_kit::black(), 0.3)
-        }
-        .opacity(0.97);
         let bar = div()
             .id("focus-bar")
             .debug_selector(|| "focus-bar".into())
@@ -597,23 +609,19 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_1()
-                .p_0p5()
-                .rounded_lg()
-                .bg(ink.opacity(0.05))
+                .gap_2()
                 .child(mode_pair)
-                .child(widgets::group_rule(&c).mx_1())
                 .child(appearance);
             bar.max_w(gpui_kit::relative(0.96))
                 .h(px(48.0))
                 .pl_4()
                 .pr_1p5()
                 .gap_4()
-                .rounded_xl()
+                .rounded(px(BAR_RADIUS))
                 .border_1()
                 .border_color(c.border)
-                .bg(surface)
-                .shadow_md()
+                .bg(if c.eink { paper } else { surface })
+                .when(!c.eink, |d| d.shadow_md())
                 .child(title.max_w(px(320.0)))
                 .child(widgets::group_rule(&c))
                 .child(count)

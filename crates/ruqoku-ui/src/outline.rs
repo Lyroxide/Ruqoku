@@ -9,11 +9,11 @@ use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputSt
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, point, prelude::*, px,
-    uniform_list,
+    Pixels, Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, point,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
@@ -30,33 +30,38 @@ use ruqoku_core::search::BoardFilter;
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
 use ruqoku_core::timestamp::{self, Day, Timestamp};
 use ruqoku_editor::keymap::context::OUTLINE;
-use ruqoku_editor::{EditorConfig, Translate};
+use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
 use crate::actions::*;
+use crate::cards::label_tone;
 use crate::notices::{NoticeAction, Notices};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
-use crate::widgets::{self, act};
-use crate::widgets::Named;
+use crate::widgets::{self, HoverPill, act};
 
 // Each of these ends in a hairline, and is odd so the space inside it is
 // even: the middle then falls on a whole pixel, where icons and text snap
-// level (widgets::BAND). A row of one line is a list row and its hairline,
-// as tall as the header over it.
-const ROW_HEIGHT_COMPACT: f32 = widgets::LIST_ROW + 1.0;
-const ROW_HEIGHT_SYNOPSIS: f32 = 49.0;
-const HEADER_HEIGHT: f32 = 29.0;
-const FOOTER_HEIGHT: f32 = 29.0;
+// level.
+const ROW_HEIGHT_COMPACT: f32 = 39.0;
+const ROW_HEIGHT_SYNOPSIS: f32 = 59.0;
+const HEADER_HEIGHT: f32 = 35.0;
+const FOOTER_HEIGHT: f32 = 39.0;
 // The title's line and the synopsis's under it: whole pixels, and even
 // together, so centred in a row they start on a whole pixel.
-const TITLE_LINE: f32 = 20.0;
-const SYNOPSIS_LINE: f32 = 16.0;
-// The title column's start, as far in as the pane header's tools above it,
-// so the table and its header share one left edge.
-const TITLE_INSET: f32 = 12.0;
-const MAX_KEYWORD_CHIPS: usize = 3;
+const TITLE_LINE: f32 = 22.0;
+const SYNOPSIS_LINE: f32 = 20.0;
+/// The room at either side of a cell, and what a row goes in by for each
+/// folder it is in.
+const CELL: f32 = 12.0;
+const INDENT: f32 = 22.0;
+/// The room for the arrow that folds a row, before its icon.
+const TWIST: f32 = 16.0;
+/// How many keywords a row names before it only counts them.
+const MAX_KEYWORDS: usize = 3;
+/// How wide the small dialogs over the table are.
+const POPOVER: f32 = 320.0;
 const SYNOPSIS_MAX_CHARS: usize = 160;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,15 +155,12 @@ impl Render for DragOutlineColumn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         div()
-            .px_2()
-            .py_1()
-            .rounded(px(6.0))
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
+            .px(px(CELL))
+            .h(px(HEADER_HEIGHT - 5.0))
+            .flex()
+            .items_center()
             .ui_small()
-            .text_color(c.fg)
-            .shadow_md()
+            .map(|d| widgets::lifted(d, &c))
             .child(self.label.clone())
     }
 }
@@ -185,7 +187,7 @@ struct RowRenderCtx<'a> {
 
 struct RowSnapshot {
     title_text: String,
-    icon: gpui_kit::assets::IconName,
+    icon: widgets::ItemIcon,
     title_empty: bool,
     kind: ItemKind,
     label_id: Option<String>,
@@ -255,12 +257,10 @@ fn single_line_synopsis(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// The room left after the last column when the pane is wide enough.
-const END_GUTTER: f32 = 12.0;
-
-/// The widest the title column grows to fill the pane: room for a
-/// synopsis line of a sentence or two, and no more, so the values stay
-/// near the rows they're on.
+/// The part of the table the titles take, and the widest they grow: room for
+/// a synopsis of a sentence or two, and no more, so the values stay near the
+/// rows they're on.
+const TITLE_SHARE: f32 = 0.46;
 const TITLE_MEASURE: f32 = 720.0;
 
 struct FilteredOutline {
@@ -416,17 +416,16 @@ impl OutlineView {
     /// others leave, so synopses aren't cut short beside empty space.
     fn laid_out_columns(&self, manifest: &Manifest) -> Vec<ColumnSpec> {
         let mut cols = self.config.visible_columns_for(&manifest.custom_fields);
-        // The table keeps a gutter at its end as wide as the start's, so the
-        // last figures don't run to the pane's edge.
-        let mut spare = (self.width.get() - END_GUTTER - cols.iter().map(|s| s.width).sum::<f32>()).floor();
+        let room = self.width.get();
+        let mut spare = (room - cols.iter().map(|s| s.width).sum::<f32>()).floor();
         if spare <= 0.0 {
             return cols;
         }
-        // The title takes the spare width, but only up to a line's measure:
-        // wider, the values drift away from the rows they're on. The other
-        // columns share what's left, so no empty column trails the table.
+        // The titles take their share of the room, and the other columns
+        // what's left, so no empty column trails the table.
         if let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title) {
-            let grown = (title.width + spare).min(title.width.max(TITLE_MEASURE));
+            let share = (room * TITLE_SHARE).min(TITLE_MEASURE).floor();
+            let grown = (title.width + spare).min(title.width.max(share));
             spare -= grown - title.width;
             title.width = grown;
         }
@@ -1739,29 +1738,23 @@ impl OutlineView {
         let manifest = self.project.read(cx).project().manifest().clone();
         let view_id = cx.entity_id();
         let accent = c.accent;
-        // Bold through the CJK face, the one weight the system UI font
-        // can't draw, so the column titles read as a header over the rows.
-        // On the page's own tone over its rule: the sidebar's tone marks
-        // the chapter rows, and a header in it would read as one more.
         let mut row = div()
-                .id("outline-header")
-                .h(px(HEADER_HEIGHT))
-                .flex_none()
-                .w_full()
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(c.border)
-                .bg(c.bg)
-                .ui_small()
-                .text_color(c.muted);
+            .id("outline-header")
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(c.border)
+            .bg(c.sidebar)
+            .ui_small()
+            .text_color(c.muted);
 
-        for (i, spec) in visible.iter().enumerate() {
+        for spec in visible {
             let col = &spec.column;
             let key = col_key(col);
             let width = spec.width;
-            // The last column ends at the window's edge, which is its rule.
-            let last = i + 1 == visible.len();
             let title = column_title(col, &manifest, lang);
             let sort_icon = self.sort.as_ref().filter(|s| &s.column == col).map(|s| match s.direction {
                 SortDirection::Ascending => IconName::ArrowUp,
@@ -1782,6 +1775,8 @@ impl OutlineView {
                 .right_0()
                 .w(px(6.0))
                 .cursor_col_resize()
+                // Where one column ends shows only where it can be moved.
+                .hover(|d| d.border_r_2().border_color(c.field_edge))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1809,11 +1804,7 @@ impl OutlineView {
                 .w(px(width))
                 .flex_none()
                 .h_full()
-                .px_2()
-                .when(*col == OutlineColumn::Title, |d| d.pl(px(TITLE_INSET)))
-                .when(*col == OutlineColumn::Progress, |d| d.pl_6())
-                .when(!last, |d| d.border_r_1())
-                .border_color(c.border.opacity(0.5))
+                .px(px(CELL))
                 .flex()
                 .items_center()
                 .when(right, |d| d.justify_end())
@@ -1821,7 +1812,7 @@ impl OutlineView {
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover).text_color(c.fg))
                 .child(div().min_w_0().truncate().child(title))
-                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).small().text_color(c.accent_text)))
+                .when_some(sort_icon, |d, icon| d.child(Icon::new(icon).size(px(13.0)).text_color(c.accent_text)))
                 .child(resize_handle)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window, cx);
@@ -1850,7 +1841,6 @@ impl OutlineView {
         let manifest = self.project.read(cx).project().manifest().clone();
         let totals = &self.projection.totals;
         let selected_count = self.selection().len();
-        let total = |figure: String| div().text_color(c.fg).child(figure);
 
         let mut row = div()
             .id("outline-footer")
@@ -1859,13 +1849,11 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
-            // On the page's tone under a firmer rule than the rows', as a
-            // table's foot: in the sidebar's tone it would read as one more
-            // chapter's band.
+            // Under a firmer rule than the rows', as a table's foot.
             .border_t_1()
-            .border_color(c.muted.opacity(0.45))
+            .border_color(c.faint)
             .bg(c.bg)
-            .ui_small()
+            .ui_body()
             .text_color(c.muted);
 
         for spec in visible {
@@ -1875,9 +1863,7 @@ impl OutlineView {
                 .w(px(spec.width))
                 .flex_none()
                 .h_full()
-                .px_2()
-                .when(*col == OutlineColumn::Title, |d| d.pl(px(TITLE_INSET)))
-                .when(*col == OutlineColumn::Progress, |d| d.pl_6())
+                .px(px(CELL))
                 .flex()
                 .items_center()
                 .when(right, |d| d.justify_end())
@@ -1892,30 +1878,23 @@ impl OutlineView {
                         cell = cell.child(div().min_w_0().truncate().child(sel_str));
                     }
                 }
-                // The whole's figures as the chapters' sums are set, bold in
-                // the text's ink, so the total never reads as weaker than
-                // its parts above it.
                 OutlineColumn::Chars | OutlineColumn::TotalChars => {
-                    cell = cell.child(total(i18n::format_int(totals.total_chars)));
+                    cell = cell.child(i18n::format_int(totals.total_chars));
                 }
                 OutlineColumn::Target => {
                     if totals.total_target > 0 {
-                        cell = cell.child(total(i18n::format_int(totals.total_target)));
+                        cell = cell.child(i18n::format_int(totals.total_target));
                     }
                 }
                 OutlineColumn::Progress => {
                     if totals.total_target > 0 {
                         let status = TargetStatus::progress(totals.total_chars, totals.total_target, None);
-                        let (pct, tone) = (status.percent(), widgets::target_tone(status, c));
-                        cell = cell
-                            .gap_1p5()
-                            .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
-                            .child(share_slot().text_color(tone).child(format!("{pct}%")));
+                        cell = cell.gap_2().child(meter(status, c)).child(share(status, c));
                     }
                 }
                 OutlineColumn::Custom(id) => {
                     if let Some(sum) = totals.custom_sums.get(id.as_ref()) {
-                        cell = cell.child(total(sum.format_grouped()));
+                        cell = cell.child(sum.format_grouped());
                     }
                 }
                 _ => {}
@@ -2022,20 +2001,18 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
-            // A hairline under each row, firm enough to lead the eye across
-            // the gap a short synopsis leaves before the figures.
+            // A hairline under each row, to lead the eye across the gap a
+            // short synopsis leaves before the figures.
             .border_b_1()
-            .border_color(ctx.c.border.opacity(0.75))
+            .border_color(ctx.c.border_faint)
             .ui_body()
-            .when(selected, |d| d.bg(ctx.c.selected))
-            // A folder's row is a heading over the rows it holds, on a band
-            // a shade deeper than the sidebar's, so it parts the rows.
-            .when(!selected && snap.kind != ItemKind::Text && row.has_children, |d| d.bg(ctx.c.surround))
+            .when(selected, |d| d.bg(ctx.c.selected).hover(|d| d.bg(ctx.c.selected_hover)))
             .when(!selected, |d| d.hover(|d| d.bg(ctx.c.hover)))
             .when(drop_at == Some(DropAt::Into), |d| d.border_1().border_color(ctx.c.accent));
 
+        let ink = if selected { ctx.c.chosen() } else { ctx.c.clone() };
         for spec in ctx.visible {
-            row_div = row_div.child(self.render_cell(spec, row, &snap, ctx, cx));
+            row_div = row_div.child(self.render_cell(spec, row, &snap, ctx, &ink, cx));
         }
 
         if let Some(at @ (DropAt::Before | DropAt::After)) = drop_at {
@@ -2090,7 +2067,18 @@ impl OutlineView {
         if anchor != id {
             return None;
         }
-        let editor = widgets::synopsis_card(Textarea::new(input), true, c, cx)
+        let field = Textarea::new(input)
+            .appearance(false)
+            .bordered(false)
+            .ui_body()
+            .line_height(px(25.0))
+            .face(Typeface::Pencil, cx)
+            .aria_label(cx.t("inspector.synopsis"));
+        let editor = widgets::lifted(div(), c)
+            .border_2()
+            .border_color(c.accent)
+            .p(px(4.0))
+            .child(field)
             .id("outline-synopsis-editor")
             .debug_selector(|| "outline-synopsis-editor".into())
             .occlude()
@@ -2120,11 +2108,11 @@ impl OutlineView {
         row: &OutlineRow,
         snap: &RowSnapshot,
         ctx: &RowRenderCtx<'_>,
+        c: &Chrome,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = &row.id;
         let col = &spec.column;
-        let c = ctx.c;
         let lang = ctx.lang;
         let manifest = ctx.manifest;
         let weak = ctx.weak;
@@ -2141,11 +2129,9 @@ impl OutlineView {
         let include_in_export = snap.include_in_export;
         let created = snap.created;
         let right = col.is_right_aligned_for(&manifest.custom_fields);
-        // An unset value's dash only marks the cell as clickable; it stays
-        // out of the way of the values around it. A folder's row shows none,
-        // so its totals stand alone and read as a heading over its items.
-        let folder = matches!(kind, ItemKind::Folder | ItemKind::Root);
-        let unset = if folder { gpui_kit::transparent_black() } else { c.muted.opacity(0.45) };
+        // An unset value's dash only marks the cell as one to click; it stays
+        // out of the way of the values around it.
+        let unset = c.faint;
         // A folder has no text of its own; its count, and the target and
         // progress beside it, are those of what it holds.
         let rolled = kind != ItemKind::Text && row.has_children;
@@ -2153,9 +2139,7 @@ impl OutlineView {
             .w(px(spec.width))
             .flex_none()
             .h_full()
-            .px_2()
-            // Away from the right-aligned target before it.
-            .when(*col == OutlineColumn::Progress, |d| d.pl_6())
+            .px(px(CELL))
             .flex()
             .items_center()
             .when(right, |d| d.justify_end())
@@ -2173,12 +2157,12 @@ impl OutlineView {
 
         match col {
             OutlineColumn::Title => {
-                let indent = row.depth as f32 * widgets::INDENT;
+                let indent = row.depth as f32 * INDENT;
                 let chevron: AnyElement = if row.has_children && self.filter.is_none() {
                     let id_tw = id.clone();
                     div()
                         .id(SharedString::from(format!("ol-tw-{id}")))
-                        .w(px(16.0))
+                        .w(px(TWIST))
                         .flex_none()
                         .flex()
                         .justify_center()
@@ -2195,9 +2179,13 @@ impl OutlineView {
                         }))
                         .into_any_element()
                 } else {
-                    div().w(px(16.0)).flex_none().into_any_element()
+                    div().w(px(TWIST)).flex_none().into_any_element()
                 };
-                let icon = Icon::new(snap.icon);
+                let tone = label_id
+                    .and_then(|l| manifest.label(l))
+                    .and_then(|l| parse_hex(&l.color))
+                    .map_or(c.muted, |ink| label_tone(ink, c));
+                let icon = Icon::new(snap.icon).size(px(17.0)).flex_none().text_color(tone);
                 let editing_title = match &self.editing {
                     Some(CellEdit::Field { kind: EditKind::Title, anchor, input, .. }) if anchor == id => Some(input.clone()),
                     _ => None,
@@ -2217,10 +2205,6 @@ impl OutlineView {
                         .truncate()
                         .line_height(px(TITLE_LINE))
                         .text_color(if title_empty { c.muted } else { c.fg })
-                        // In bold, as on a card, so the titles lead the eye
-                        // down the column and the synopses under them read as
-                        // what they are about; a folder's row is set apart by
-                        // its band.
                         .child(title_text.to_string())
                         .into_any_element(),
                 };
@@ -2235,9 +2219,7 @@ impl OutlineView {
                         .truncate()
                         .ui_small()
                         .line_height(px(SYNOPSIS_LINE))
-                        // Content, a shade under the title, as on a card: not
-                        // the muted grey of headings and hints.
-                        .text_color(c.fg.opacity(0.8))
+                        .text_color(c.muted)
                         .cursor_text()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -2259,13 +2241,13 @@ impl OutlineView {
                             .h(px(TITLE_LINE))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_1p5()
                             .child(chevron)
-                            .child(icon.small().flex_none().text_color(c.muted)),
+                            .child(icon),
                     )
                     .when(synopsis_line.is_some(), |d| d.child(div().h(px(SYNOPSIS_LINE))));
-                base.pl(px(TITLE_INSET + indent))
-                    .gap_1()
+                base.pl(px(10.0 + indent))
+                    .gap_1p5()
                     .child(marks)
                     .child(
                         div()
@@ -2277,13 +2259,13 @@ impl OutlineView {
                             .relative()
                             .child(title_line)
                             .children(synopsis_line)
-                            .children(self.synopsis_editor(id, spec.width - indent - 64.0, c, cx)),
+                            .children(self.synopsis_editor(id, spec.width - indent - 60.0, c, cx)),
                     )
                     .into_any_element()
             }
             OutlineColumn::Label => {
                 let label = label_id.and_then(|l| manifest.label(l));
-                let dot = label.and_then(|l| parse_hex(&l.color));
+                let dot = label.and_then(|l| parse_hex(&l.color)).map(|ink| label_tone(ink, c));
                 let text = label.map(|l| l.name.clone()).unwrap_or_else(|| "—".into());
                 let weak_m = weak.clone();
                 let id_m = id.clone();
@@ -2298,6 +2280,7 @@ impl OutlineView {
                         widgets::button(SharedString::from(format!("ol-lbl-{id}")))
                             .ghost()
                             .w_full()
+                            .px(px(CELL))
                             .child(
                                 div()
                                     .flex_1()
@@ -2310,7 +2293,7 @@ impl OutlineView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .ui_small()
+                                            .ui_body()
                                             .text_color(if label.is_some() { c.fg } else { unset })
                                             .child(text),
                                     ),
@@ -2375,13 +2358,16 @@ impl OutlineView {
                         widgets::button(SharedString::from(format!("ol-st-{id}")))
                             .ghost()
                             .w_full()
+                            .px(px(CELL))
                             .child(
                                 // A set status by its stage's figure and name, as on the cards.
                                 div().flex_1().min_w_0().flex().child(match rank {
-                                    Some(rank) => {
-                                        widgets::status_pill(c, text, rank, count, px(12.0)).min_w_0().truncate()
-                                    }
-                                    None => div().min_w_0().truncate().ui_small().text_color(unset).child(text),
+                                    Some(rank) => widgets::status_pill(c, text, rank, count, px(15.0))
+                                        .gap_1p5()
+                                        .ui_body()
+                                        .min_w_0()
+                                        .truncate(),
+                                    None => div().min_w_0().truncate().ui_body().text_color(unset).child(text),
                                 }),
                             )
                             .dropdown_menu(move |menu, _, cx| {
@@ -2411,71 +2397,51 @@ impl OutlineView {
                     .iter()
                     .filter_map(|k| {
                         let kw = manifest.keyword(k)?;
-                        Some((kw.name.clone(), parse_hex(&kw.color).unwrap_or(c.accent)))
+                        Some((kw.name.clone(), label_tone(parse_hex(&kw.color).unwrap_or(c.accent), c)))
                     })
                     .collect();
-                let extra = kws.len().saturating_sub(MAX_KEYWORD_CHIPS);
+                let extra = kws.len().saturating_sub(MAX_KEYWORDS);
+                let all = kws.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+                let all = SharedString::from(all.join(&lang.t("common.list_sep")));
                 let id_kw = id.clone();
-                let mut chips = div()
-                    .id(SharedString::from(format!("ol-kw-{id}")))
-                    .role(Role::Button)
+                let mut names = value_button(SharedString::from(format!("ol-kw-{id}")), c)
                     .aria_label(lang.t("outline.edit_keywords"))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(22.0))
-                    .px_1()
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap_1()
+                    .gap_2()
                     .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.start_keywords_edit(&id_kw, window, cx);
                     }));
                 if kws.is_empty() {
-                    chips = chips.child(div().ui_small().text_color(c.muted).child("—"));
+                    names = names.child(div().text_color(unset).child("—"));
                 } else {
-                    for (ki, (name, col)) in kws.into_iter().take(MAX_KEYWORD_CHIPS).enumerate() {
-                        let tip = name.clone();
-                        chips = chips.child(
-                            div()
-                                .id(SharedString::from(format!("ol-kw-chip-{id}-{ki}")))
-                                .flex_none()
-                                .max_w(px(64.0))
-                                .truncate()
-                                .px_1p5()
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(col)
-                                .bg(col.opacity(0.14))
-                                .ui_small()
-                                .text_color(c.fg)
-                                .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
-                                .child(name),
-                        );
-                    }
-                    if extra > 0 {
-                        chips =
-                            chips.child(div().flex_none().ui_small().text_color(c.muted).child(format!("+{extra}")));
-                    }
+                    names = names
+                        .aria_description(all.clone())
+                        .tooltip(move |window, cx| widgets::tooltip(all.clone(), cx).build(window, cx));
                 }
-                base.child(chips).into_any_element()
+                for (name, ink) in kws.into_iter().take(MAX_KEYWORDS) {
+                    names = names.child(
+                        div()
+                            .min_w(px(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(widgets::keyword_mark(ink, px(8.0)))
+                            .child(div().min_w_0().truncate().child(name)),
+                    );
+                }
+                if extra > 0 {
+                    names = names.child(div().flex_none().text_color(c.muted).child(format!("+{extra}")));
+                }
+                base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(names).into_any_element()
             }
             // A folder has no text of its own; it shows what it holds.
-            OutlineColumn::Chars if rolled => {
-                base.ui_small().text_color(c.fg)
-                    .child(i18n::format_int(row.total_chars))
-                    .into_any_element()
-            }
             OutlineColumn::Chars => {
-                base.ui_small().text_color(c.fg).child(i18n::format_int(row.own_chars)).into_any_element()
+                let chars = if rolled { row.total_chars } else { row.own_chars };
+                base.text_color(c.fg).child(i18n::format_int(chars)).into_any_element()
             }
             OutlineColumn::TotalChars => {
-                base.ui_small().text_color(c.fg).child(i18n::format_int(row.total_chars)).into_any_element()
+                base.text_color(c.fg).child(i18n::format_int(row.total_chars)).into_any_element()
             }
             OutlineColumn::Target | OutlineColumn::UpperLimit => {
                 let part = if *col == OutlineColumn::UpperLimit {
@@ -2501,36 +2467,18 @@ impl OutlineView {
                     None => {
                         let id_t = id.clone();
                         // Without a target of its own, a folder shows its
-                        // items' together, in the bold of its count.
+                        // items' together.
                         let summed = (target.is_none() && rolled && row.total_target > 0).then_some(row.total_target);
                         let value = target.and_then(|t| part.value(t)).or(summed);
                         let label = value.map(i18n::format_int).unwrap_or_else(|| "—".into());
                         let key = if part == TargetPart::Goal { "tgt" } else { "limit" };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("ol-{key}-{id}")))
-                                    .debug_selector(move || format!("outline-{key}").into())
-                                    .role(Role::Button)
+                                value_button(SharedString::from(format!("ol-{key}-{id}")), c)
+                                    .debug_selector(move || format!("outline-{key}"))
                                     .aria_label(label.clone())
-                                    .w_full()
-                                    // Padded rather than set to a height, so its
-                                    // line sits where the cells' beside it do.
-                                    .py(px(2.0))
-                                    .px_1()
-                                    // Moved out by its inset, so the figure
-                                    // ends on its header's edge as the counts
-                                    // beside it do, and the hover reaches past.
-                                    .relative()
-                                    .left(px(3.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
                                     .justify_end()
-                                    .cursor_pointer()
-                                    .ui_small()
                                     .text_color(if value.is_some() { c.fg } else { unset })
-                                    .hover(|d| d.bg(c.hover))
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -2551,19 +2499,9 @@ impl OutlineView {
                 };
                 if let Some((chars, goal, max)) = measured {
                     let status = TargetStatus::progress(chars, goal, max);
-                    let (pct, tone) = (status.percent(), widgets::target_tone(status, c));
-                    // A chapter's share is set in weight like its counts.
-                    let share = share_slot().ui_small().text_color(tone).child(format!("{pct}%"));
-                    // The bar gives way in a narrow column, so the figure
-                    // after it always shows whole.
-                    base.gap_1p5()
-                        .child(div().flex_1().min_w(px(16.0)).max_w(px(64.0)).child(widgets::target_bar(status, None, 5.0, c)))
-                        .child(if rolled { share } else { share })
-                        .into_any_element()
+                    base.gap_2().child(meter(status, c)).child(share(status, c)).into_any_element()
                 } else {
-                    // Nothing to measure against: the dash the unset cells
-                    // beside it show, where the bar would start.
-                    base.child(div().ui_small().text_color(unset).child("—")).into_any_element()
+                    base.child(div().text_color(unset).child("—")).into_any_element()
                 }
             }
             OutlineColumn::IncludeInExport => {
@@ -2583,12 +2521,12 @@ impl OutlineView {
             }
             OutlineColumn::Created => {
                 let text = created.map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().ui_small().text_color(c.muted).child(text))
+                base.child(div().min_w_0().truncate().text_color(c.muted).child(text))
                     .into_any_element()
             }
             OutlineColumn::Modified => {
                 let text = self.modified.get(id).and_then(|t| *t).map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().ui_small().text_color(c.muted).child(text))
+                base.child(div().min_w_0().truncate().text_color(c.muted).child(text))
                     .into_any_element()
             }
             OutlineColumn::Custom(field_id) => {
@@ -2621,26 +2559,10 @@ impl OutlineView {
                                 };
                                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!("ol-cf-txt-{}-{id}", field.id)))
-                                            .role(Role::Button)
+                                        value_button(SharedString::from(format!("ol-cf-txt-{}-{id}", field.id)), c)
                                             .aria_label(field.name.clone())
-                                            .w_full()
-                                            .h(px(22.0))
-                                            .px_1()
-                                            .rounded(px(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .hover(|d| d.bg(c.hover))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .ui_small()
-                                                    .text_color(if val.is_some() { c.fg } else { c.muted })
-                                                    .child(text),
-                                            )
+                                            .text_color(if val.is_some() { c.fg } else { unset })
+                                            .child(div().min_w_0().truncate().child(text))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.start_custom_text_edit(&id_c, &f_id, window, cx);
@@ -2674,21 +2596,10 @@ impl OutlineView {
                                 };
                                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!("ol-cf-num-{}-{id}", field.id)))
-                                            .role(Role::Button)
+                                        value_button(SharedString::from(format!("ol-cf-num-{}-{id}", field.id)), c)
                                             .aria_label(field.name.clone())
-                                            .w_full()
-                                            .h(px(22.0))
-                                            .px_1()
-                                            .rounded(px(4.0))
-                                            .flex()
-                                            .items_center()
                                             .justify_end()
-                                            .cursor_pointer()
-                                            .ui_small()
-                                            .text_color(if val.is_some() { c.fg } else { c.muted })
-                                            .hover(|d| d.bg(c.hover))
+                                            .text_color(if val.is_some() { c.fg } else { unset })
                                             .child(text)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
@@ -2707,20 +2618,9 @@ impl OutlineView {
                         };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("ol-cf-date-{}-{id}", field.id)))
-                                    .role(Role::Button)
+                                value_button(SharedString::from(format!("ol-cf-date-{}-{id}", field.id)), c)
                                     .aria_label(field.name.clone())
-                                    .w_full()
-                                    .h(px(22.0))
-                                    .px_1()
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .ui_small()
-                                    .text_color(if val.is_some() { c.fg } else { c.muted })
-                                    .hover(|d| d.bg(c.hover))
+                                    .text_color(if val.is_some() { c.fg } else { unset })
                                     .child(div().min_w_0().truncate().child(text))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -2757,7 +2657,7 @@ impl OutlineView {
                             Some(CustomValue::Choice(opt_id)) => field.option(opt_id),
                             _ => None,
                         };
-                        let dot = chosen.and_then(|o| o.color.as_deref()).and_then(parse_hex);
+                        let dot = chosen.and_then(|o| parse_hex(o.color.as_deref()?)).map(|ink| label_tone(ink, c));
                         let text = chosen.map(|o| o.name.clone()).unwrap_or_else(|| "—".into());
                         let weak_m = weak.clone();
                         let id_m = id.clone();
@@ -2772,6 +2672,7 @@ impl OutlineView {
                                 widgets::button(SharedString::from(format!("ol-cf-ch-{}-{id}", field.id)))
                                     .ghost()
                                     .w_full()
+                                    .px(px(CELL))
                                     .child(
                                         div()
                                             .flex_1()
@@ -2786,8 +2687,8 @@ impl OutlineView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .ui_small()
-                                                    .text_color(if chosen.is_some() { c.fg } else { c.muted })
+                                                    .ui_body()
+                                                    .text_color(if chosen.is_some() { c.fg } else { unset })
                                                     .child(text),
                                             ),
                                     )
@@ -2851,9 +2752,9 @@ impl OutlineView {
             format!("{} — {title}", lang.t("outline.edit_keywords"))
         };
 
-        let mut list = div().id("outline-kw-list").flex().flex_col().gap_0p5().max_h(px(220.0)).overflow_y_scroll();
+        let mut list = widgets::dialog_body("outline-kw-list").px(px(8.0)).py(px(8.0));
         if manifest.keywords.is_empty() {
-            list = list.child(div().px_2().py_1().ui_body().text_color(c.muted).child(lang.t("outline.none")));
+            list = list.child(div().px(px(CELL)).text_color(c.muted).child(lang.t("cards.no_keywords")));
         } else {
             for kw in &manifest.keywords {
                 let have = targets
@@ -2876,28 +2777,28 @@ impl OutlineView {
                         .id(SharedString::from(format!("ol-kw-opt-{}", kw.id)))
                         .role(Role::Button)
                         .aria_label(kw.name.clone())
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.0))
+                        .flex_none()
+                        .h(crate::scale::CONTROL)
+                        .px(px(CELL))
+                        .rounded(px(widgets::CONTROL_RADIUS))
                         .flex()
                         .items_center()
                         .gap_2()
-                        .ui_body()
                         .cursor_pointer()
                         .hover(|d| d.bg(c.hover))
                         .child(
                             div()
-                                .size(px(14.0))
+                                .size(px(16.0))
                                 .flex_none()
                                 .rounded(px(3.0))
                                 .border_1()
-                                .border_color(if all_have || mixed { c.accent } else { c.border })
+                                .border_color(if all_have || mixed { c.accent } else { c.field_edge })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .children(mark),
                         )
-                        .child(widgets::keyword_mark(color, px(8.0)))
+                        .child(widgets::keyword_mark(label_tone(color, c), px(8.0)))
                         .child(div().flex_1().min_w_0().truncate().child(kw.name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_keyword_in_editor(&kw_id, cx);
@@ -2906,44 +2807,25 @@ impl OutlineView {
             }
         }
 
-        let panel = div()
-            .id("outline-keywords-popover")
-            .w(px(280.0))
-            .rounded(px(8.0))
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .shadow_lg()
+        let close = widgets::close_button(
+            "ol-kw-close",
+            cx,
+            cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+        );
+        let panel = widgets::dialog("outline-keywords-popover", heading.clone(), POPOVER, c)
+            .max_h(px(420.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(|_: &text_input::Enter, _, _| {})
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+            .child(widgets::header(c, heading, close, cx))
+            .child(list)
             .child(
                 div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
-                    )
-                    .child(
-                        widgets::button("ol-kw-close")
-                            .ghost()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                    ),
-            )
-            .child(div().p_2().child(list))
-            .child(
-                div()
-                    .p_2()
+                    .flex_none()
+                    .p(px(CELL))
                     .border_t_1()
-                    .border_color(c.border)
-                    .child(crate::widgets::input(input).aria_label(lang.t("outline.add_keyword"))),
+                    .border_color(c.border_faint)
+                    .child(widgets::input(input).aria_label(lang.t("outline.add_keyword"))),
             );
 
         let weak = cx.entity().downgrade();
@@ -3011,39 +2893,25 @@ impl OutlineView {
                 let _ = weak_clear.update(cx, |v, cx| v.pick_custom_date(None, window, cx));
             },
         );
-        let panel = div()
-            .id("outline-date-popover")
-            .w(px(260.0))
-            .rounded(px(8.0))
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .shadow_lg()
+        let close = widgets::close_button(
+            "ol-date-close",
+            cx,
+            cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+        );
+        let panel = widgets::dialog("outline-date-popover", heading.clone(), POPOVER, c)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(|_: &text_input::Enter, _, _| {})
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+            .child(widgets::header(c, heading, close, cx))
             .child(
                 div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.border)
+                    .p(px(CELL))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap_2()
-                    .child(
-                        div().min_w_0().truncate().ui_small().font_weight(gpui_kit::FontWeight::MEDIUM).child(heading),
-                    )
-                    .child(
-                        widgets::button("ol-date-close")
-                            .ghost()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                    ),
-            )
-            .child(div().p_2().pb_0().child(crate::widgets::input(input).aria_label(cf.name.clone())))
-            .child(div().p_2().child(calendar));
+                    .child(widgets::input(input).aria_label(cf.name.clone()))
+                    .child(calendar),
+            );
 
         let weak = cx.entity().downgrade();
         Some(
@@ -3062,10 +2930,36 @@ impl OutlineView {
     }
 }
 
-/// The slot a progress percentage is set in after its bar: right-aligned
-/// and wide enough for "100%", so the column's digits line up.
-fn share_slot() -> gpui_kit::Div {
-    div().flex_none().min_w(px(32.0)).text_right()
+/// A value in a cell that is pressed to change it. It reaches past the value
+/// on both sides, so the value stays on its column's edge.
+fn value_button(id: SharedString, c: &Chrome) -> Stateful<Div> {
+    let film = c.hover;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .flex_1()
+        .min_w_0()
+        .h(px(28.0))
+        .mx(px(-6.0))
+        .px(px(6.0))
+        .rounded(px(widgets::CONTROL_RADIUS))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .hover(move |d| d.bg(film))
+}
+
+/// How far along a target is, as a bar that gives way in a narrow column so
+/// the figure after it always shows whole.
+fn meter(status: TargetStatus, c: &Chrome) -> Div {
+    div().flex_1().min_w(px(16.0)).max_w(px(76.0)).child(widgets::target_bar(status, None, 4.0, c))
+}
+
+/// The same as a figure, in a slot wide enough for "100%", so the column's
+/// digits line up.
+fn share(status: TargetStatus, c: &Chrome) -> Div {
+    let tone = widgets::target_tone(status, c);
+    div().flex_none().min_w(px(34.0)).text_right().ui_small().text_color(tone).child(format!("{}%", status.percent()))
 }
 
 fn row_context_menu(
@@ -3201,23 +3095,23 @@ impl Render for OutlineView {
             let msg = lang.t_args("outline.sorted_banner", &[("col", &col_name)]);
             div()
                 .id("outline-sorted-banner")
-                .h(px(widgets::SLIM_BAND))
-                .px_3()
+                .px(px(CELL))
+                .py(px(6.0))
                 .flex_none()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
-                .bg(c.accent.opacity(0.1))
-                .border_b_1()
-                .border_color(c.border)
-                .ui_small()
+                .gap_3()
+                .bg(c.revision.fill)
+                .when(c.eink, |d| d.border_b_1().border_color(c.border))
+                .ui_body()
                 .text_color(c.fg)
                 .child(div().min_w_0().truncate().child(msg))
                 .child(
-                    widgets::button("outline-restore-order")
-                        .ghost()
-                        .named(lang.t("outline.restore_order"))
+                    widgets::text_button("outline-restore-order", lang.t("outline.restore_order"))
+                        .debug_selector(|| "outline-restore-order".into())
+                        .flex_none()
+                        .text_color(c.accent_text)
+                        .hover_pill(&c)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_sort(cx);
                             this.focus.focus(window, cx);

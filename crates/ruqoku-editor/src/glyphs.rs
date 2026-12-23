@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::{
     App, Bounds, FontId, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, font, outline, point, px,
 };
-use ruqoku_text::layout::{PGlyph, ParagraphLayout};
+use ruqoku_text::layout::{Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{FaceId, GlyphKind};
 
 use crate::config::{self, EditorConfig};
@@ -29,6 +29,12 @@ pub(crate) trait Place {
         let (a, b) = (self.point(i0, b0), self.point(i1, b1));
         Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
     }
+
+    /// How much further from their words readings and emphasis marks stand
+    /// than the layout puts them.
+    fn lift(&self) -> f32 {
+        0.0
+    }
 }
 
 pub(crate) struct GlyphCtx<'a, P> {
@@ -45,10 +51,12 @@ pub(crate) fn emit_glyphs<P: Place>(
     c: &GlyphCtx<P>,
     cx: &mut App,
 ) {
+    let lift = c.place.lift();
     for g in &l.glyphs {
+        let block = pb + g.block - if g.layer == Layer::Base { 0.0 } else { lift };
         match &g.kind {
             GlyphKind::Upright => {
-                let o = c.place.point(g.inline, pb + g.block);
+                let o = c.place.point(g.inline, block);
                 if !c.cull.contains(&o) {
                     continue;
                 }
@@ -56,7 +64,7 @@ pub(crate) fn emit_glyphs<P: Place>(
                 out.push(Draw::Glyph { origin: o, font, glyph: g.glyph, size: g.size, color: color(g) });
             }
             GlyphKind::Sideways => {
-                let o = c.place.point(g.inline, pb + g.block);
+                let o = c.place.point(g.inline, block);
                 if !c.cull.contains(&o) {
                     continue;
                 }
@@ -67,14 +75,14 @@ pub(crate) fn emit_glyphs<P: Place>(
                     let b = c.place.rect(
                         g.inline + rg.x_min * s,
                         g.inline + rg.x_max * s,
-                        pb + g.block - rg.y_max * s,
-                        pb + g.block - rg.y_min * s,
+                        block - rg.y_max * s,
+                        block - rg.y_min * s,
                     );
                     out.push(Draw::Svg { bounds: b, key: rg.key.clone(), data: rg.svg.clone(), color });
                 }
             }
             GlyphKind::Emoji(cluster) => {
-                let b = c.place.rect(g.inline, g.inline + g.size, pb + g.block, pb + g.block + g.size);
+                let b = c.place.rect(g.inline, g.inline + g.size, block, block + g.size);
                 if !c.cull.intersects(&b) {
                     continue;
                 }
@@ -89,8 +97,8 @@ pub(crate) fn emit_glyphs<P: Place>(
                 let b = c.place.rect(
                     g.inline + g.size * 0.08,
                     g.inline + g.size * 0.92,
-                    pb + g.block + g.size * 0.08,
-                    pb + g.block + g.size * 0.92,
+                    block + g.size * 0.08,
+                    block + g.size * 0.92,
                 );
                 out.push(Draw::Tofu { bounds: b, ch: *ch, color: color(g) });
             }

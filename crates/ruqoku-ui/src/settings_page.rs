@@ -1,18 +1,17 @@
-use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, Hsla, InteractiveElement,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Toggled, WeakEntity, Window, div, point, prelude::*, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 
 use ruqoku_core::doc::ExplicitMark;
@@ -23,12 +22,11 @@ use ruqoku_core::names::RubyRule;
 use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    Accent, AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, ModeAppearance,
-    READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, ThemeChoice, TreeBadge, TreeLabel, paths,
+    AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, HeadNotes, ModeAppearance,
+    READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
-use ruqoku_core::theme::Colors;
 use ruqoku_core::timestamp;
 use ruqoku_editor::{EditorConfig, EditorView, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
@@ -37,7 +35,7 @@ use ruqoku_text::{
 };
 
 use crate::actions::*;
-use crate::page;
+use crate::page::{self, Go, StrokeGroup};
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
 use crate::project::{ProjectEvent, ProjectModel};
@@ -56,10 +54,16 @@ mod fonts;
 pub(crate) mod look;
 mod paper;
 mod presets;
+mod rows;
+
+pub(crate) use rows::GUTTER;
+use rows::{Entry, Group, Shown, f32_changed, mark_found, matches_terms, only_found, terms_of};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
     General,
+    /// Its colours, its font and how much of it stays on the screen.
+    Look,
     Editor,
     Writing,
     Views,
@@ -70,8 +74,9 @@ pub enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 8] = [
+    const ALL: [Category; 9] = [
         Category::General,
+        Category::Look,
         Category::Editor,
         Category::Writing,
         Category::Views,
@@ -84,6 +89,7 @@ impl Category {
     fn key(self) -> &'static str {
         match self {
             Category::General => "settings.general",
+            Category::Look => "settings.look",
             Category::Editor => "settings.editor",
             Category::Writing => "settings.writing",
             Category::Views => "settings.views",
@@ -95,14 +101,14 @@ impl Category {
     }
 
     fn icon(self) -> Icon {
-        use gpui_kit::assets::IconName as Lucide;
         match self {
-            Category::General => IconName::Settings2.into(),
+            Category::General => Lucide::SlidersHorizontal.into(),
+            Category::Look => Lucide::Palette.into(),
             Category::Editor => Lucide::Type.into(),
             Category::Writing => Lucide::PenLine.into(),
             Category::Views => Lucide::LayoutGrid.into(),
             Category::Targets => Lucide::Target.into(),
-            Category::Focus => Lucide::Focus.into(),
+            Category::Focus => Lucide::Maximize.into(),
             Category::Keyboard => Lucide::Keyboard.into(),
             Category::Project => IconName::BookOpen.into(),
         }
@@ -126,79 +132,6 @@ enum FontTarget {
     Mode(WritingMode),
     /// A focus-mode preset's, which can be the editor's.
     Preset(String),
-}
-
-/// One row of a group, and the words a search finds it by.
-struct Entry {
-    terms: Vec<String>,
-    element: AnyElement,
-}
-
-/// Settings that belong together, under one title and on one card. A
-/// group that isn't a card draws itself: a notice over the cards, or an
-/// editor with titles and cards of its own.
-struct Group {
-    title: Option<&'static str>,
-    entries: Vec<Entry>,
-    card: bool,
-    /// An unseen element over the title, which finds where the group stands.
-    marker: Option<AnyElement>,
-}
-
-impl Group {
-    fn titled(title: &'static str, entries: Vec<Entry>) -> Self {
-        Group { title: Some(title), entries, card: true, marker: None }
-    }
-
-    fn untitled(entries: Vec<Entry>) -> Self {
-        Group { title: None, entries, card: true, marker: None }
-    }
-
-    fn bare(entry: Entry) -> Self {
-        Group { title: None, entries: vec![entry], card: false, marker: None }
-    }
-
-    fn marked(mut self, marker: AnyElement) -> Self {
-        self.marker = Some(marker);
-        self
-    }
-}
-
-fn terms_of(keys: &[&str]) -> Vec<String> {
-    let mut out = Vec::with_capacity(keys.len() * Lang::ALL.len());
-    for k in keys {
-        for l in Lang::ALL {
-            out.push(l.t(k));
-        }
-    }
-    out
-}
-
-fn matches_terms(q: &str, terms: &[String]) -> bool {
-    let q = q.trim();
-    q.is_empty() || terms.iter().any(|t| fuzzy::contains(q, t))
-}
-
-/// The groups that answer `q`: a group whose title matches keeps every
-/// row, any other keeps the rows that match, and a group left with no
-/// rows goes.
-fn filter_groups(groups: Vec<Group>, q: &str) -> Vec<Group> {
-    if q.trim().is_empty() {
-        return groups;
-    }
-    groups
-        .into_iter()
-        .filter_map(|mut g| {
-            if !g.title.is_some_and(|t| matches_terms(q, &terms_of(&[t]))) {
-                g.entries.retain(|e| matches_terms(q, &e.terms));
-            }
-            (!g.entries.is_empty()).then_some(g)
-        })
-        .collect()
-}
-
-fn f32_changed(a: f32, b: f32) -> bool {
-    (a - b).abs() > 1e-4
 }
 
 #[derive(Clone, Copy)]
@@ -234,11 +167,17 @@ pub struct SettingsPage {
     mode: WritingMode,
     project: Option<WeakEntity<ProjectModel>>,
     search: Entity<InputState>,
-    /// The body's scroll, which goes back to the top for another tab or
-    /// another search.
-    scroll: ScrollHandle,
-    /// Whether the next frame scrolls the body to General ▸ About.
-    reveal_about: Rc<Cell<bool>>,
+    tabs: Vec<FocusHandle>,
+    body: page::Body,
+    /// The title of a group the next frame scrolls to.
+    reveal: Option<&'static str>,
+    /// Which row each group of the open tab starts with.
+    starts: Vec<usize>,
+    /// In each tab, the first row the search found.
+    first_found: Vec<Option<usize>>,
+    /// Whether the rows being made are for the screen, or only for the band.
+    drawing: bool,
+    look: look::Look,
     font_search: Entity<InputState>,
     preset_font_search: Entity<InputState>,
     font_scroll: gpui_kit::UniformListScrollHandle,
@@ -359,7 +298,7 @@ impl SettingsPage {
             widgets::placeholder(&search, "settings.search", window, cx),
             cx.subscribe(&search, |this: &mut Self, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.scroll.set_offset(point(px(0.0), px(0.0)));
+                    this.body.top(false, cx);
                     cx.notify();
                 }
             }),
@@ -495,14 +434,21 @@ impl SettingsPage {
             proj_pairs = Some(pp);
             proj_closing = Some(pc);
         }
+        let body = page::Body::default();
+        let shortcuts = cx.new(|cx| ShortcutEditor::new(body.clone(), window, cx));
         SettingsPage {
             focus: cx.focus_handle(),
+            tabs: Category::ALL.iter().map(|_| cx.focus_handle()).collect(),
             category: Category::General,
             mode: WritingMode::Vertical,
             project,
             search,
-            scroll: ScrollHandle::new(),
-            reveal_about: Rc::default(),
+            body,
+            reveal: None,
+            starts: Vec::new(),
+            first_found: Vec::new(),
+            drawing: false,
+            look: look::Look::default(),
             font_search,
             preset_font_search,
             font_scroll: gpui_kit::UniformListScrollHandle::new(),
@@ -536,7 +482,7 @@ impl SettingsPage {
             session_fixed,
             values,
             custom_fields,
-            shortcuts: cx.new(|cx| ShortcutEditor::new(window, cx)),
+            shortcuts,
             _subs: subs,
         }
     }
@@ -863,6 +809,7 @@ impl SettingsPage {
     }
 
     fn show(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_look_dialog(window, cx);
         self.shortcuts.update(cx, |s, cx| s.stop_recording(cx));
         if !self.search.read(cx).value().is_empty() {
             self.clear_search(window, cx);
@@ -875,14 +822,43 @@ impl SettingsPage {
             self.focus.focus(window, cx);
         }
         self.category = category;
-        self.scroll.set_offset(point(px(0.0), px(0.0)));
+        self.body.top(false, cx);
         self.fonts_revealed.clear();
+        cx.notify();
+    }
+
+    /// Answers a press on the band.
+    fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
+        match to {
+            Go::Group(g) => {
+                if let Some(&at) = self.starts.get(g) {
+                    self.body.show(at, true, cx);
+                }
+            }
+            Go::Tab(i) => {
+                let category = Category::ALL[i];
+                let searching = !self.search.read(cx).value().trim().is_empty();
+                if category == self.category && !searching {
+                    self.body.top(true, cx);
+                } else {
+                    let found = self.first_found.get(i).copied().flatten().filter(|_| searching);
+                    self.show(category, window, cx);
+                    if let Some(at) = found {
+                        self.body.show(at, false, cx);
+                    }
+                }
+                self.tabs[i].focus(window, cx);
+            }
+        }
         cx.notify();
     }
 
     /// Puts the keys in the search field, its text selected, so typing
     /// replaces the last search.
     fn focus_search(&mut self, _: &FocusSettingsSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.look.is_open() {
+            return;
+        }
         self.search.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -952,431 +928,14 @@ impl SettingsPage {
         }
     }
 
-    /// The width of a text field in a setting's row, and of a number's or
-    /// a date's, so the fields down the page share their edges.
-    pub(crate) const TEXT_W: f32 = 320.0;
-    pub(crate) const NUMBER_W: f32 = 200.0;
-
-    /// A row's height at the least: a control's, with room above and below.
-    pub(crate) const ROW_H: f32 = 56.0;
-
-    /// A text field at the page's size.
-    pub(crate) fn field(state: &Entity<InputState>) -> Input {
-        // A large field's text and padding, at the page's field height.
-        Input::new(state).large().h(scale::CONTROL).py_0()
-    }
-
-    /// The title over a group's card, in line with the rows' labels.
-    pub(crate) fn group_title(text: String) -> Div {
-        div().ui_list().px_4().pb_2().child(text)
-    }
-
-    /// A card of settings: `rows` on one surface a step off the page,
-    /// parted by hairlines that stop short of its edges.
-    pub(crate) fn card(c: &Chrome, rows: impl IntoIterator<Item = AnyElement>) -> Div {
-        let mut card = div().flex().flex_col().rounded(px(10.0)).border_1().border_color(c.card_edge).bg(c.card);
-        for (i, row) in rows.into_iter().enumerate() {
-            if i > 0 {
-                card = card.child(div().flex_none().mx_4().h(px(1.0)).bg(c.card_edge));
-            }
-            card = card.child(row);
-        }
-        card
-    }
-
-    /// A group of settings: its title, if it has one, over its card.
-    pub(crate) fn group(c: &Chrome, title: Option<String>, rows: impl IntoIterator<Item = AnyElement>) -> Div {
-        div().flex().flex_col().children(title.map(Self::group_title)).child(Self::card(c, rows))
-    }
-
-    /// A line of a card that isn't a setting's row, as a list's item or a
-    /// note: the rows' padding, at a row's height.
-    pub(crate) fn line() -> Div {
-        div().min_h(px(Self::ROW_H)).px_4().py_2().flex().items_center().gap_3()
-    }
-
-    /// A note on a card in place of its rows, as when there is nothing to list.
-    pub(crate) fn note(c: &Chrome, text: String) -> AnyElement {
-        Self::line().ui_list().text_color(c.muted).child(text).into_any_element()
-    }
-
-    /// A notice over the cards that a file could not be read: what, why in
-    /// the file's own words, and what that means for changes made here.
-    fn unreadable_notice(c: &Chrome, heading: String, error: String, after: String, cx: &App) -> Div {
-        let mono = gpui_kit::component::ActiveTheme::theme(cx).mono_font_family.clone();
-        div()
-            .px_4()
-            .py_3()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(c.warning.opacity(0.5))
-            .bg(c.warning.opacity(0.08))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .ui_body()
-            .child(div().ui_list().text_color(c.warning).child(heading))
-            .child(div().text_color(c.warning).font_family(mono).child(error))
-            .child(div().text_color(c.muted).child(after))
-    }
-
-    /// A setting's row: its label, and its control at the right, on the edge
-    /// every control down the card ends on.
-    pub(crate) fn row(id: &str, label: String, control: impl IntoElement) -> AnyElement {
-        Self::row_full(id, label, None, control, None)
-    }
-
-    /// A row with `hint`, a line under the label that says more, and
-    /// `lead`, which stands before the control.
-    fn row_full(
-        id: &str,
-        label: String,
-        hint: Option<AnyElement>,
-        control: impl IntoElement,
-        lead: Option<AnyElement>,
-    ) -> AnyElement {
-        let selector = format!("row-{id}");
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .role(Role::Group)
-            .aria_label(label.clone())
-            .min_h(px(Self::ROW_H))
-            .px_4()
-            .py_2()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_6()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(div().ui_list().child(label))
-                    .children(hint),
-            )
-            .child(div().flex_none().flex().items_center().gap_2().children(lead).child(control))
-            .into_any_element()
-    }
-
-    /// The button that puts a setting back to its default.
-    fn reset_button(
-        id: &str,
-        cx: &mut Context<Self>,
-        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let selector = format!("{id}-reset");
-        widgets::button(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .ghost()
-            .large()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                // Reset removes this button, sometimes its neighbours too.
-                // Keep Escape and the tab commands on the page.
-                this.focus.focus(window, cx);
-                on_reset(this, window, cx);
-            }))
-            .icon_tip(IconName::Undo, cx.t("settings.reset"))
-            .into_any_element()
-    }
-
-    /// A row whose setting can go back to its default. The reset button
-    /// comes before the control, so the control stays on the card's edge
-    /// whether the button shows or not.
-    fn row_with_reset(
-        c: &Chrome,
-        id: &str,
-        label: String,
-        control: impl IntoElement,
-        changed: bool,
-        cx: &mut Context<Self>,
-        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        Self::row_with_hint(c, id, label, None, control, changed, cx, on_reset)
-    }
-
-    /// A [`row_with_reset`](Self::row_with_reset) with a line under its label.
-    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
-    fn row_with_hint(
-        c: &Chrome,
-        id: &str,
-        label: String,
-        hint: Option<(String, bool)>,
-        control: impl IntoElement,
-        changed: bool,
-        cx: &mut Context<Self>,
-        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let reset = changed.then(|| Self::reset_button(id, cx, on_reset));
-        let hint = hint.map(|(text, warn)| {
-            div().ui_body().text_color(if warn { c.warning } else { c.muted }).child(text).into_any_element()
-        });
-        Self::row_full(id, label, hint, control, reset)
-    }
-
-    fn choice<T: Copy + PartialEq + 'static>(
-        id: &str,
-        options: Vec<(T, String)>,
-        current: T,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let options = options.into_iter().map(|(v, label)| (v, label, true));
-        widgets::page_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
-            .justify_end()
-            .into_any_element()
-    }
-
-    fn mark_choice<T: Copy + PartialEq + 'static>(
-        id: &str,
-        options: Vec<(T, char, String)>,
-        current: T,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let options = options.into_iter().map(|(v, mark, name)| (v, mark.to_string(), Some(name), true));
-        widgets::page_named_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
-            .justify_end()
-            .into_any_element()
-    }
-
-    fn toggle(
-        id: &str,
-        name: &str,
-        checked: bool,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        Self::toggle_in(id, name, checked, cx, move |this, v, _, cx| on(this, v, cx))
-    }
-
-    fn toggle_in(
-        id: &str,
-        name: &str,
-        checked: bool,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let entity = cx.entity().downgrade();
-        Switch::new(SharedString::from(id.to_string()))
-            .large()
-            .accessibility_label(name.to_string())
-            .checked(checked)
-            .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
-                let v = *v;
-                if let Some(e) = entity.upgrade() {
-                    e.update(cx, |this, cx| on(this, v, window, cx));
-                }
-            })
-            .into_any_element()
-    }
-
-    fn stepper(
-        id: &str,
-        name: &str,
-        value: String,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        Self::stepper_in(id, name, value, false, cx, on)
-    }
-
-    /// A [`stepper`](Self::stepper) that shows its value, and, `disabled`,
-    /// takes no steps.
-    fn stepper_in(
-        id: &str,
-        name: &str,
-        value: String,
-        disabled: bool,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let on2 = on.clone();
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let (minus, plus) = (format!("{id}-minus"), format!("{id}-plus"));
-        // On a segmented control's track, so it reads as one control of the
-        // card's height, as the fields and segments above and below it do.
-        widgets::segment_track(&c)
-            .child(
-                widgets::button(SharedString::from(minus.clone()))
-                    .debug_selector(|| minus)
-                    .large()
-                    .ghost()
-                    .size(scale::SEGMENT)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| on(this, -1, cx)))
-                    .icon_tip(IconName::Minus, lang.t_args("settings.decrease", &[("name", name)])),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-value")))
-                    .role(Role::Label)
-                    .aria_value(value.clone())
-                    // A segment's height, so the track keeps a control's, and
-                    // room for "40 chars", so the steppers down a card line up.
-                    .h(scale::SEGMENT)
-                    .min_w(px(84.0))
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .whitespace_nowrap()
-                    .ui_list()
-                    .when(disabled, |d| d.text_color(c.muted))
-                    .child(value),
-            )
-            .child(
-                widgets::button(SharedString::from(plus.clone()))
-                    .debug_selector(|| plus)
-                    .large()
-                    .ghost()
-                    .size(scale::SEGMENT)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| on2(this, 1, cx)))
-                    .icon_tip(IconName::Plus, lang.t_args("settings.increase", &[("name", name)])),
-            )
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
-    fn choice_row<T: Copy + PartialEq + 'static>(
-        c: &Chrome,
-        key: &str,
-        id: &str,
-        options: Vec<(T, String)>,
-        current: T,
-        default: T,
-        cx: &mut Context<Self>,
-        write: impl Fn(&mut AppSettings, T) + Clone + 'static,
-    ) -> Entry {
-        let mut terms = terms_of(&[key]);
-        terms.extend(options.iter().map(|(_, label)| label.clone()));
-        let write_reset = write.clone();
-        let control = Self::choice(id, options, current, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        let element = Self::row_with_reset(
-            c,
-            id,
-            cx.t(key),
-            control,
-            current != default,
-            cx,
-            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
-        );
-        Entry { terms, element }
-    }
-
-    fn toggle_row(
-        c: &Chrome,
-        key: &str,
-        id: &str,
-        on: bool,
-        default: bool,
-        cx: &mut Context<Self>,
-        write: impl Fn(&mut AppSettings, bool) + Clone + 'static,
-    ) -> Entry {
-        let name = cx.t(key);
-        let write_reset = write.clone();
-        let control = Self::toggle(id, &name, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        let element = Self::row_with_reset(
-            c,
-            id,
-            name,
-            control,
-            on != default,
-            cx,
-            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
-        );
-        Entry { terms: terms_of(&[key]), element }
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
-    fn stepper_row(
-        c: &Chrome,
-        key: &str,
-        id: &str,
-        value: String,
-        changed: bool,
-        cx: &mut Context<Self>,
-        write: impl Fn(&mut AppSettings, i32) + Clone + 'static,
-        reset: impl Fn(&mut AppSettings) + 'static,
-    ) -> Entry {
-        let name = cx.t(key);
-        let control = Self::stepper(id, &name, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
-        let element =
-            Self::row_with_reset(c, id, name, control, changed, cx, move |this, _, cx| this.set(cx, |s| reset(s)));
-        Entry { terms: terms_of(&[key]), element }
-    }
-
-    fn proj_assist_toggle(
-        c: &Chrome,
-        key: &str,
-        id: &str,
-        on: bool,
-        app_default: bool,
-        cx: &mut Context<Self>,
-        write: impl Fn(&mut AssistSettings, bool) + Clone + 'static,
-    ) -> Entry {
-        let name = cx.t(key);
-        let write_reset = write.clone();
-        let control = Self::toggle(id, &name, on, cx, move |this, v, cx| {
-            this.update_project_assists(cx, |a| write(a, v));
-        });
-        let element = Self::row_with_reset(c, id, name, control, on != app_default, cx, move |this, _, cx| {
-            this.update_project_assists(cx, |a| write_reset(a, app_default));
-        });
-        Entry { terms: terms_of(&[key]), element }
-    }
-
     fn general(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
         let lang = cx.lang();
         let mut langs = vec![(None, lang.t("theme.system"))];
         langs.extend(Lang::ALL.map(|l| (Some(l), l.native_name().to_string())));
-        let themes = vec![
-            (ThemeChoice::System, lang.t("theme.system")),
-            (ThemeChoice::Light, lang.t("theme.light")),
-            (ThemeChoice::Dark, lang.t("theme.dark")),
-        ];
-        let theme_accent = s.theme_of(cx.global::<EditorConfig>().dark());
-        let theme_accent = Colors::new(&theme_accent, c.dark, s.theme_black, None).accent;
-        let own = (None, lang.t("accent.theme"), crate::theme::hsla(theme_accent));
-        let choices =
-            std::iter::once(own).chain(Accent::ALL.map(|a| (Some(a), lang.t(a.key()), Hsla::from(rgb(a.rgb())))));
-        let mut accents = div().id("accents").role(Role::RadioGroup).flex().items_center().gap_1();
-        for (i, (a, name, fill)) in choices.enumerate() {
-            let sel = s.accent == a;
-            // The chosen colour wears a ring a little way out from it, so
-            // the ring reads against every swatch, dark or light.
-            accents = accents.child(
-                div()
-                    .id(SharedString::from(format!("accent-{i}")))
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_toggled(if sel { Toggled::True } else { Toggled::False })
-                    .size(px(32.0))
-                    .p(px(2.0))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if sel { c.fg } else { gpui_kit::transparent_black() })
-                    .when(!sel, |d| d.hover(|d| d.border_color(c.field_edge)))
-                    .cursor_pointer()
-                    .child(div().size(px(24.0)).rounded_full().bg(fill))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.accent = a))),
-            );
-        }
         let mut lang_terms = terms_of(&["settings.language"]);
         lang_terms.extend(langs.iter().map(|(_, n)| n.clone()));
-        let mut accent_terms = terms_of(&["settings.accent"]);
-        for a in Accent::ALL {
-            for l in Lang::ALL {
-                accent_terms.push(l.t(a.key()));
-            }
-        }
         let (min, max) = SNAPSHOT_LIMIT;
         let interface = vec![
             Entry {
@@ -1389,19 +948,6 @@ impl SettingsPage {
                     s.language != def.language,
                     cx,
                     |this, _, cx| this.set(cx, |s| s.language = None),
-                ),
-            },
-            Self::choice_row(c, "settings.theme", "theme", themes, s.theme, def.theme, cx, |s, v| s.theme = v),
-            Entry {
-                terms: accent_terms,
-                element: Self::row_with_reset(
-                    c,
-                    "accent",
-                    lang.t("settings.accent"),
-                    accents,
-                    s.accent != def.accent,
-                    cx,
-                    move |this, _, cx| this.set(cx, |s| s.accent = def.accent),
                 ),
             },
         ];
@@ -1449,15 +995,15 @@ impl SettingsPage {
 
     fn render_validation_banner(c: &Chrome, name: &str, issues: &[(IssueSeverity, String)]) -> AnyElement {
         let mut box_el = div()
-            .p_2()
-            .rounded(px(6.0))
-            .bg(c.sidebar)
+            .p_3()
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .bg(c.well)
             .border_1()
             .border_color(c.border)
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().ui_small().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name.to_string()));
+            .child(div().ui_body().child(name.to_string()));
         for (sev, text) in issues {
             let color = match sev {
                 IssueSeverity::Warning => c.warning,
@@ -1500,7 +1046,7 @@ impl SettingsPage {
                 "settings.line_length",
                 "settings.fit",
             ]),
-            element: Self::row(
+            element: Self::named_row(
                 "emode",
                 lang.t("settings.mode_for"),
                 Self::choice("emode", modes(lang), mode, cx, |this, m, cx| this.set_mode(m, cx)),
@@ -1586,6 +1132,9 @@ impl SettingsPage {
                 cx,
                 |s, v| s.highlight_current_line = v,
             ),
+            Self::toggle_row(c, "type_menu.ruled_lines", "ruled", s.ruled_lines, def.ruled_lines, cx, |s, v| {
+                s.ruled_lines = v
+            }),
             Self::toggle_row(c, "settings.show_title", "stitle", s.show_title, def.show_title, cx, |s, v| {
                 s.show_title = v
             }),
@@ -1625,16 +1174,68 @@ impl SettingsPage {
                 cx,
                 |s, v| s.underline_names = v,
             ),
+            Self::toggle_row(
+                c,
+                "settings.underline_every_name",
+                "unames-every",
+                s.underline_every_name,
+                def.underline_every_name,
+                cx,
+                |s, v| s.underline_every_name = v,
+            ),
         ];
+        let notes = Self::head_note_rows(c, &s.head_notes, cx);
         let mut groups = vec![Group::untitled(shown)];
         groups.extend(paper);
         groups.extend([
             Group::titled("settings.font", font),
             Group::titled("settings.size_and_spacing", main),
             Group::titled("settings.caret", caret),
+            Group::titled("head_notes.title", notes),
             Group::titled("settings.imported_fonts", self.imported_fonts(c, cx)),
         ]);
         groups
+    }
+
+    /// The notes in the margin over the text: which kinds, and how much room
+    /// they take.
+    fn head_note_rows(c: &Chrome, h: &HeadNotes, cx: &mut Context<Self>) -> Vec<Entry> {
+        let lang = cx.lang();
+        let def = HeadNotes::default();
+        let kinds: [(&'static str, &'static str, bool, fn(&mut HeadNotes, bool)); 4] = [
+            ("head_notes.synopsis", "head-synopsis", h.synopsis, |h, v| h.synopsis = v),
+            ("head_notes.revisions", "head-revisions", h.revisions, |h, v| h.revisions = v),
+            ("head_notes.foreshadowing", "head-foreshadowing", h.foreshadowing, |h, v| h.foreshadowing = v),
+            ("head_notes.links", "head-links", h.links, |h, v| h.links = v),
+        ];
+        let mut rows = Vec::new();
+        for (key, id, on, write) in kinds {
+            rows.push(Self::toggle_row(c, key, id, on, true, cx, move |s, v| write(&mut s.head_notes, v)));
+        }
+        rows.push(Self::toggle_row(c, "head_notes.low", "head-low", h.low, def.low, cx, |s, v| {
+            s.head_notes.low = v
+        }));
+        let options = vec![
+            (None, lang.t("settings.automatic")),
+            (Some(true), lang.t("settings.always")),
+            (Some(false), lang.t("settings.never")),
+        ];
+        rows.push(Entry {
+            terms: terms_of(&["head_notes.marks_only", "head_notes.marks_hint"]),
+            element: Self::row_with_hint(
+                c,
+                "head-marks",
+                lang.t("head_notes.marks_only"),
+                Some((lang.t("head_notes.marks_hint"), false)),
+                Self::choice("head-marks", options, h.marks_only, cx, |this, v, cx| {
+                    this.set(cx, |s| s.head_notes.marks_only = v)
+                }),
+                h.marks_only != def.marks_only,
+                cx,
+                |this, _, cx| this.set(cx, |s| s.head_notes.marks_only = None),
+            ),
+        });
+        rows
     }
 
     fn writing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
@@ -1879,6 +1480,7 @@ impl SettingsPage {
             (CardLabel::Tint, lang.t("settings.cards_label_tint")),
         ];
         let card_directions = vec![
+            (GridDirection::Binding, lang.t("settings.cards_binding")),
             (GridDirection::LeftToRight, lang.t("settings.cards_ltr")),
             (GridDirection::RightToLeft, lang.t("settings.cards_rtl")),
         ];
@@ -2019,7 +1621,7 @@ impl SettingsPage {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
             let none = Entry {
                 terms: terms_of(&["settings.no_project"]),
-                element: Self::note(c, lang.t("settings.no_project")),
+                element: Self::note(c, lang.t("settings.no_project")).into(),
             };
             return vec![Group::untitled(app), Group::titled("settings.project_targets", vec![none])];
         };
@@ -2220,7 +1822,7 @@ impl SettingsPage {
                 "sheet.manuscript",
                 vec![Entry {
                     terms: terms_of(&["sheet.manuscript", "sheet.defaults", "inspector.target"]),
-                    element: defaults.clone().into_any_element(),
+                    element: defaults.clone().into_any_element().into(),
                 }],
             ));
         }
@@ -2232,7 +1834,7 @@ impl SettingsPage {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
             let none = Entry {
                 terms: terms_of(&["settings.no_project"]),
-                element: Self::note(c, lang.t("settings.no_project")),
+                element: Self::note(c, lang.t("settings.no_project")).into(),
             };
             return vec![Group::untitled(vec![none])];
         };
@@ -2246,16 +1848,17 @@ impl SettingsPage {
         if let Some(t) = &self.title {
             let name = lang.t("settings.project_title");
             let input = div().w(px(Self::TEXT_W)).child(Self::field(t).aria_label(name.clone()));
-            out.push(Entry { terms: terms_of(&["settings.project_title"]), element: Self::row("ptitle", name, input) });
+            let element = Self::named_row("ptitle", name, input);
+            out.push(Entry { terms: terms_of(&["settings.project_title"]), element });
         }
         if let Some(a) = &self.author {
             let name = lang.t("settings.author");
             let input = div().w(px(Self::TEXT_W)).child(Self::field(a).aria_label(name.clone()));
-            out.push(Entry { terms: terms_of(&["settings.author"]), element: Self::row("author", name, input) });
+            out.push(Entry { terms: terms_of(&["settings.author"]), element: Self::named_row("author", name, input) });
         }
         out.push(Entry {
             terms: terms_of(&["settings.default_mode"]),
-            element: Self::row(
+            element: Self::named_row(
                 "pmode",
                 lang.t("settings.default_mode"),
                 Self::choice("pmode", modes(lang), m.default_mode, cx, |this, v, cx| {
@@ -2505,7 +2108,7 @@ impl SettingsPage {
             let mut terms = terms_of(&["field.label", "field.status", "inspector.keywords"]);
             terms.push(m.label_title.clone());
             terms.push(m.status_title.clone());
-            groups.push(Group::bare(Entry { terms, element: v.clone().into_any_element() }));
+            groups.push(Group::bare("field.label", Entry { terms, element: v.clone().into_any_element().into() }));
         }
         if let Some(cf) = &self.custom_fields {
             let mut keys: Vec<&str> = vec!["settings.custom_fields", "settings.add_custom_field"];
@@ -2514,7 +2117,8 @@ impl SettingsPage {
             for f in &m.custom_fields {
                 terms.push(f.name.clone());
             }
-            groups.push(Group::bare(Entry { terms, element: cf.clone().into_any_element() }));
+            let element = cf.clone().into_any_element().into();
+            groups.push(Group::bare("settings.custom_fields", Entry { terms, element }));
         }
         groups
     }
@@ -2540,13 +2144,14 @@ impl SettingsPage {
                         .named(lang.t("fonts.add"))
                         .on_click(cx.listener(|this, _, window, cx| this.prompt_add_font(window, cx))),
                 )
-                .into_any_element(),
+                .into_any_element()
+                .into(),
         });
         if let Some((msg, is_error)) = &self.font_notice {
             let color = if *is_error { c.danger } else { c.muted };
             out.push(Entry {
                 terms: terms_of(&["fonts.add"]),
-                element: Self::line().ui_body().text_color(color).child(msg.clone()).into_any_element(),
+                element: Self::line().ui_body().text_color(color).child(msg.clone()).into_any_element().into(),
             });
         }
         if let Some(col) = &self.pending_collection {
@@ -2592,11 +2197,14 @@ impl SettingsPage {
             );
             out.push(Entry {
                 terms: terms_of(&["fonts.add", "fonts.collection_import"]),
-                element: div().px_4().py_3().child(faces).into_any_element(),
+                element: div().px(px(GUTTER)).py_3().child(faces).into_any_element().into(),
             });
         }
         if imported.is_empty() {
-            out.push(Entry { terms: terms_of(&["fonts.none_imported"]), element: Self::note(c, lang.t("fonts.none_imported")) });
+            out.push(Entry {
+                terms: terms_of(&["fonts.none_imported"]),
+                element: Self::note(c, lang.t("fonts.none_imported")).into(),
+            });
         } else {
             let remove_label = lang.t("fonts.remove");
             for (i, fam) in imported.into_iter().enumerate() {
@@ -2627,7 +2235,8 @@ impl SettingsPage {
                                     this.remove_imported_font(id.clone(), cx);
                                 })),
                         )
-                        .into_any_element(),
+                        .into_any_element()
+                        .into(),
                 });
             }
         }
@@ -2637,59 +2246,73 @@ impl SettingsPage {
     fn groups_for(&mut self, category: Category, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         match category {
             Category::General => self.general(c, cx),
+            Category::Look => self.look_groups(c, cx),
             Category::Editor => self.editor(c, cx),
             Category::Writing => self.writing(c, cx),
             Category::Views => self.views(c, cx),
             Category::Targets => self.targets(c, cx),
             Category::Focus => self.focus_presets(c, cx),
-            Category::Keyboard => vec![Group::bare(Entry {
-                terms: terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]),
-                element: self.shortcuts.clone().into_any_element(),
-            })],
+            Category::Keyboard => {
+                let terms = terms_of(&["settings.keyboard", "cmd.open_keyboard_shortcuts", "shortcuts.reset_all"]);
+                let element = self.shortcuts.clone().into_any_element().into();
+                vec![Group::bare("settings.keyboard", Entry { terms, element })]
+            }
             Category::Project => self.project(c, cx),
         }
     }
 
-    /// The groups of `category` that answer `q`: every one when the tab's
-    /// own name does.
-    fn matching_groups(&mut self, category: Category, q: &str, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
-        let groups = self.groups_for(category, c, cx);
-        if matches_terms(q, &terms_of(&[category.key()])) { groups } else { filter_groups(groups, q) }
-    }
-
-    fn render_group(c: &Chrome, g: Group, cx: &App) -> AnyElement {
-        let elements = g.entries.into_iter().map(|e| e.element);
-        let group = if g.card {
-            Self::group(c, g.title.map(|t| cx.t(t)), elements)
-        } else {
-            div().flex().flex_col().gap_6().children(elements)
-        };
-        match g.marker {
-            Some(marker) => div().flex().flex_col().child(marker).child(group).into_any_element(),
-            None => group.into_any_element(),
+    /// A tab's groups, and the strokes that stand for them. Under a search,
+    /// each knows whether it was found.
+    fn part(
+        &mut self,
+        category: Category,
+        query: Option<&str>,
+        c: &Chrome,
+        cx: &mut Context<Self>,
+    ) -> (Vec<Group>, Vec<StrokeGroup>) {
+        let mut groups = self.groups_for(category, c, cx);
+        if category == Category::Keyboard {
+            // One stroke for each shortcut would be longer than all the other
+            // tabs together, so one stands for a menu of them.
+            let mut entries = groups.iter().flat_map(|g| &g.entries);
+            let whole = query.is_some_and(|q| entries.any(|e| matches_terms(q, &e.terms)));
+            let strokes = self.shortcuts.update(cx, |s, cx| {
+                s.search_within(query.map(|q| if whole { "" } else { q }));
+                s.strokes(cx)
+            });
+            let found: usize = strokes.iter().flat_map(|g| &g.strokes).map(|s| s.found).sum();
+            for e in groups.iter_mut().flat_map(|g| &mut g.entries) {
+                e.element.stroke.found = found;
+            }
+            return (groups, strokes);
         }
+        if let Some(q) = query {
+            mark_found(category.key(), &mut groups, q);
+        }
+        let strokes = groups.iter().map(|g| g.strokes(cx)).collect();
+        (groups, strokes)
     }
 
-    fn header(&self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let lang = cx.lang();
-        let back = widgets::button("settings-back")
-            .debug_selector(|| "settings-back".into())
-            .ghost()
-            .large()
-            .h(scale::CONTROL)
-            .icon(IconName::ArrowLeft)
-            .named(lang.t("common.back"))
-            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
-            .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
-        let tabs = Category::ALL.into_iter().map(|k| page::Tab {
-            name: lang.t(k.key()),
-            icon: k.icon(),
-            selected: !searching && self.category == k,
-            focus: None,
-        }).collect();
-        let bar = page::tab_bar(lang.t("settings.title"), tabs,
-            |this, i, window, cx| this.show(Category::ALL[i], window, cx), window, cx);
-        page::header(back, &self.search, bar, cx)
+    /// The open tab, each row where its stroke on the band finds it.
+    fn page_of(&self, groups: Vec<Group>, c: &Chrome, cx: &App) -> Vec<AnyElement> {
+        // The shortcuts put their own menus on the body.
+        let own = self.category == Category::Keyboard;
+        let body = &self.body;
+        let mut next = 0;
+        let mut drawn = Vec::with_capacity(groups.len());
+        for g in groups {
+            let first = next;
+            next += g.entries.len();
+            let group = Self::draw_group(c, g, cx, |i, row| {
+                if own {
+                    return row;
+                }
+                let row = body.row(first + i, row, c, cx);
+                if i == 0 { row.into_any_element() } else { body.stop(first + i, row).into_any_element() }
+            });
+            drawn.push(if own { group } else { body.stop(first, group).into_any_element() });
+        }
+        drawn
     }
 
     /// One tab's matches under a search: the tab's name over its groups.
@@ -2697,19 +2320,25 @@ impl SettingsPage {
         let title = div()
             .flex()
             .items_center()
-            .gap_2()
-            .text_color(c.muted)
-            .child(category.icon())
-            .child(widgets::bold(div().ui_heading(), cx).child(cx.t(category.key())));
+            .gap(px(9.0))
+            .pt(px(12.0))
+            .child(category.icon().with_size(scale::ICON))
+            .child(widgets::heading(cx.t(category.key()), cx));
         div()
             .id(SharedString::from(format!("results-{}", category.key())))
             .role(Role::Group)
             .aria_label(cx.t(category.key()))
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(10.0))
             .child(title)
-            .children(groups.into_iter().map(|g| Self::render_group(c, g, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(BETWEEN))
+                    .children(groups.into_iter().map(|g| Self::draw_group(c, g, cx, |_, row| row))),
+            )
             .into_any_element()
     }
 
@@ -2723,76 +2352,106 @@ impl SettingsPage {
     }
 }
 
+/// The space over a group's title.
+const BETWEEN: f32 = 26.0;
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_editor_colour(window, cx);
         self.sync_preset_editor(window, cx);
         let lang = cx.lang();
         let c = chrome(cx);
-        let query = self.search.read(cx).value().to_string();
-        let searching = !query.trim().is_empty();
+        let query = self.search.read(cx).value().trim().to_string();
+        let searching = !query.is_empty();
         let remaining = crate::motion::change(
-            "settings-section", (!searching).then_some(self.category), crate::motion::PANEL, window, cx,
+            "settings-section",
+            (!searching).then_some(self.category),
+            crate::motion::PANEL,
+            window,
+            cx,
         );
 
-        let (sections, app_settings): (Vec<AnyElement>, bool) = if searching {
-            let mut out = Vec::new();
-            let mut any_app = false;
-            for k in Category::ALL {
-                let groups = self.matching_groups(k, &query, &c, cx);
-                if !groups.is_empty() {
-                    any_app |= k.is_app_setting();
-                    out.push(Self::results(&c, k, groups, cx));
+        self.look.fit(page::width(window));
+        let mut sections = Vec::new();
+        let mut strokes = Vec::with_capacity(Category::ALL.len());
+        let mut app_settings = !searching && self.category.is_app_setting();
+        for category in Category::ALL {
+            let open = !searching && category == self.category;
+            self.drawing = open || searching;
+            let (groups, band) = self.part(category, searching.then_some(query.as_str()), &c, cx);
+            if searching {
+                let found = only_found(groups);
+                if !found.is_empty() {
+                    app_settings |= category.is_app_setting();
+                    sections.push(Self::results(&c, category, found, cx));
                 }
+            } else if open {
+                self.starts.clear();
+                let mut next = 0;
+                for g in &band {
+                    self.starts.push(next);
+                    next += g.strokes.len();
+                }
+                self.body.begin(next, window, cx);
+                if let Some(title) = self.reveal.take()
+                    && let Some(g) = groups.iter().position(|g| g.title == Some(title))
+                {
+                    self.body.show(self.starts[g], false, cx);
+                }
+                sections = self.page_of(groups, &c, cx);
             }
-            if out.is_empty() {
-                out.push(
-                    div()
-                        .py_10()
-                        .flex()
-                        .justify_center()
-                        .ui_list()
-                        .text_color(c.muted)
-                        .child(lang.t("settings.search_none"))
-                        .into_any_element(),
-                );
-            }
-            (out, any_app)
-        } else {
-            let groups = self.groups_for(self.category, &c, cx);
-            (groups.into_iter().map(|g| Self::render_group(&c, g, cx)).collect(), self.category.is_app_setting())
-        };
+            strokes.push(band);
+        }
+        self.first_found =
+            strokes.iter().map(|t| t.iter().flat_map(|g| &g.strokes).position(|s| s.found > 0)).collect();
+        if searching {
+            self.body.begin(0, window, cx);
+        }
+        if sections.is_empty() {
+            let none = div().py_10().flex().justify_center().ui_list().text_color(c.muted);
+            sections.push(none.child(lang.t("settings.search_none")).into_any_element());
+        }
+
         let unreadable = app_settings.then(|| Self::settings_unreadable(&c, cx)).flatten();
-        let header = self.header(searching, window, cx);
-        let body = div()
-            .id("settings-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(px(page::MARGIN))
-            .pt_6()
-            .pb_12()
+        // Where a row is, a rising page would get wrong.
+        let remaining = if self.body.is_waiting() { 0.0 } else { remaining };
+        let column = div()
+            .w_full()
+            .max_w(px(page::COLUMN_W))
+            .flex_none()
             .flex()
             .flex_col()
-            .items_center()
-            .child(crate::motion::rise(
-                div()
-                    .w_full()
-                    .max_w(px(page::COLUMN_W))
-                    .flex()
-                    .flex_col()
-                    .gap(px(if searching { 40.0 } else { 24.0 }))
-                    .children(unreadable)
-                    .children(sections),
-                remaining,
-            ));
+            .gap(px(BETWEEN))
+            .children(unreadable)
+            .children(sections);
+        let body = self.body.draw("settings-body", c.surround, crate::motion::rise(column, remaining));
+        let tabs = Category::ALL
+            .into_iter()
+            .zip(&self.tabs)
+            .zip(strokes)
+            .map(|((k, focus), groups)| page::Tab { name: lang.t(k.key()), icon: k.icon(), focus, groups })
+            .collect();
+        let open = Category::ALL.iter().position(|k| *k == self.category).unwrap_or(0);
+        let band = page::Band { title: lang.t("settings.title"), tabs, open, searching };
+        let band = page::band(band, &self.body, Self::go, window, cx);
+        let back = widgets::tool("settings-back")
+            .debug_selector(|| "settings-back".into())
+            .icon(IconName::ArrowLeft)
+            .named(lang.t("common.back"))
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+            .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
+        let bar = crate::toolbar::bar(self.project.is_some(), back, window, cx);
+        let search = page::search(&self.search, window, cx);
+        let dialog = self.look_dialog(&c, cx);
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
-            // Escape clears a search first, and closes settings once there
-            // is none.
+            // Escape closes a dialog first, then clears a search, and closes
+            // settings once there is neither.
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                if this.close_look_dialog(window, cx) {
+                    return;
+                }
                 if this.search.read(cx).value().is_empty() {
                     this.close(window, cx);
                 } else {
@@ -2808,13 +2467,15 @@ impl Render for SettingsPage {
             // nothing to take it here, it would type over a selected value.
             .on_action(|_: &Enter, _, _| {})
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            // The ground the cards stand a step above.
-            .bg(c.surround)
+            .bg(c.bg)
             .text_color(c.fg)
-            .child(crate::toolbar::titled(lang.t("settings.title"), window, cx))
-            .child(header)
-            .child(body)
+            .child(bar)
+            .child(search)
+            .child(band)
+            .child(body.children(page::shade(&c)))
+            .children(dialog)
     }
 }

@@ -203,7 +203,7 @@ impl Manifest {
             title: title.to_string(),
             author: String::new(),
             cover: None,
-            created: Some(Timestamp::now()),
+            created: Some(Timestamp::here()),
             primary_count: Default::default(),
             default_mode: mode,
             editor: EditorAppearance::default(),
@@ -351,7 +351,7 @@ impl Manifest {
             d.remove("cover");
         }
         if let Some(t) = self.created {
-            d["created"] = t.to_toml();
+            d["created"] = t.to_toml_with_offset();
         }
         d["app_version"] = value(APP_VERSION);
         let tbl = |d: &mut DocumentMut, k: &str| {

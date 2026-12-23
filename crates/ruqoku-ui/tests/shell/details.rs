@@ -1,3 +1,510 @@
 //! The inspector and the memos in their three places.
 
 use super::*;
+use gpui_kit::{ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
+use ruqoku_core::memos::{self, MemoRef};
+use ruqoku_core::workspace::InspectorTab;
+use ruqoku_ui::inspector::Inspector;
+
+fn inspector(cx: &mut TestAppContext, win: &Win) -> Entity<Inspector> {
+    win.ws.read_with(cx, |ws, _| ws.inspector().clone())
+}
+
+/// A window with room for every part of the details, and a document open.
+fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
+    let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
+    VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    win
+}
+
+/// The same with a memo on the document, at home in the details.
+fn with_memo(cx: &mut TestAppContext, words: &str) -> (Fixture, Win) {
+    setup(cx);
+    let f = fixture();
+    let win = wide(cx, &f);
+    write_memo(cx, &win, words);
+    (f, win)
+}
+
+fn write_memo(cx: &mut TestAppContext, win: &Win, words: &str) {
+    win.click_on(cx, "add-memo");
+    win.type_text(cx, words);
+    win.settle(cx);
+}
+
+fn notes_of(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> String {
+    win.project(cx).read_with(cx, |p, _| p.project().plain_file(id, TextKind::Notes).read().unwrap())
+}
+
+/// Drops a picture from the file manager on what `selector` names.
+fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'static str) {
+    let paths = ExternalPaths([path.to_path_buf()].into_iter().collect());
+    let position = win.bounds_of(cx, selector).center();
+    win.with(cx, |w, cx| {
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            w.dispatch_event(event.to_platform_input(), cx);
+            frame(w, cx);
+        }
+    });
+    win.settle(cx);
+}
+
+/// Presses at `from` and carries what is there to `to`, still in the hand.
+fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    for position in [from + point(px(0.0), px(8.0)), to] {
+        win.with(cx, |w, cx| {
+            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        win.settle(cx);
+    }
+}
+
+fn let_go(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
+    win.with(cx, |w, cx| {
+        let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+        w.dispatch_event(up.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+}
+
+fn right_click(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
+    let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+}
+
+/// Where a slip is taken hold of, clear of the buttons on its strip.
+fn hold(cx: &mut TestAppContext, win: &Win, strip: &'static str) -> Point<Pixels> {
+    let strip = win.bounds_of(cx, strip);
+    point(strip.left() + px(12.0), strip.center().y)
+}
+
+/// Whether two boxes are the same but for what rounding makes of them.
+fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let near = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() < 1.0;
+    near(a.left(), b.left()) && near(a.top(), b.top()) && near(a.right(), b.right()) && near(a.bottom(), b.bottom())
+}
+
+fn caret_box(cx: &mut TestAppContext, win: &Win) -> Bounds<Pixels> {
+    let pane = win.pane(cx, 0);
+    let page = pane.read_with(cx, |p, cx| p.editor().expect("a document").read(cx).page_box());
+    page.expect("a painted page").caret.expect("a caret in view")
+}
+
+fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("a document");
+    editor.update(cx, |e, cx| e.set_mode(mode, cx));
+    win.settle(cx);
+}
+
+/// Goes from control to control until the one called `label` has the keys.
+fn focus_on(cx: &mut TestAppContext, win: &Win, label: &str) {
+    for _ in 0..200 {
+        win.tab_from_button(cx);
+        if focused_is(cx, win, label) {
+            return;
+        }
+    }
+    panic!("{label} can't be reached by the keyboard");
+}
+
+fn focused_is(cx: &mut TestAppContext, win: &Win, label: &str) -> bool {
+    let tree = win.a11y(cx);
+    let Some((_, rest)) = tree.split_once("\"gpui_focus\": \"") else { return false };
+    let id = rest.split('"').next().unwrap_or_default();
+    let Some((_, node)) = tree.split_once(&format!("\n    \"{id}\": {{")) else { return false };
+    node.split("\n    }").next().unwrap_or_default().contains(&format!("\"{label}\""))
+}
+
+#[gpui::test]
+fn a_memo_on_the_page_stays_as_documents_change_and_takes_dropped_pictures(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let root = win.manuscript(cx);
+    let inspector = inspector(cx, &win);
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    assert!(win.shown(cx, "inspector-pickers"));
+    assert!(win.shown(cx, "inspector-metadata"));
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![root.clone()], w, cx)));
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [root.clone()]);
+    assert!(!win.shown(cx, "inspector-pickers"));
+    assert!(!win.shown(cx, "inspector-metadata"));
+    write_memo(cx, &win, "原稿");
+    let path = f.root.join("map.png");
+    let bytes = png(45, 35);
+    fs::write(&path, &bytes).unwrap();
+    win.point_at(cx, 1200.0, 300.0);
+    drop_picture(cx, &win, &path, "memo-0");
+    assert!(win.shown(cx, "memo-image"), "{:?} {:?}", notes_of(cx, &win, &root), win.notice_texts(cx));
+    fs::remove_file(path).unwrap();
+
+    // From its card down to the foot of the page, clear of the text.
+    let body = win.bounds_of(cx, "pane-editor-body");
+    let low = point(body.center().x, body.bottom() - px(330.0));
+    let grip = win.bounds_of(cx, "memo-grip").center();
+    carry(cx, &win, grip, low);
+    assert!(win.shown(cx, "memo-held"), "it is seen in the hand");
+    let_go(cx, &win, low);
+    assert!(!win.shown(cx, "memo-held"));
+    assert!(win.shown(cx, "slip-0") && win.shown(cx, "memo-image"));
+    assert!(win.shown(cx, "memo-home"), "its card says where it is");
+
+    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    write_memo(cx, &win, "別のメモ");
+    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::ToggleInspector", None).unwrap(), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "inspector"));
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    assert!(win.shown(cx, "slip-0") && win.shown(cx, "memo-image"));
+    win.focus_input_area(cx, &input);
+    win.press(cx, "end");
+    win.type_text(cx, "。");
+    win.settle(cx);
+
+    let (slip, image) = (win.bounds_of(cx, "slip-0"), win.bounds_of(cx, "memo-image"));
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = from + point(px(16.0), px(-60.0));
+    carry(cx, &win, from, to);
+    let (held, picture) = (win.bounds_of(cx, "memo-held"), win.bounds_of(cx, "memo-image"));
+    let moved = |now: Bounds<Pixels>, was: Bounds<Pixels>| (now.left() - was.left()).as_f32();
+    assert!((moved(held, slip) - 16.0).abs() < 1.0, "the slip moves before the button is let go");
+    assert!((moved(picture, image) - 16.0).abs() < 1.0, "with its picture");
+    assert!(held.top() < slip.top());
+    let_go(cx, &win, to);
+    let lying = win.bounds_of(cx, "slip-0");
+    assert!(same(lying, held), "it stays where it was held: {held:?}, {lying:?}");
+
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = from + point(px(60.0), px(40.0));
+    carry(cx, &win, from, to);
+    win.press(cx, "escape");
+    win.settle(cx);
+    let_go(cx, &win, to);
+    assert!(same(win.bounds_of(cx, "slip-0"), lying), "Esc puts it back");
+
+    win.click_on(cx, "slip-home-0");
+    win.settle(cx);
+    assert!(!win.shown(cx, "slip-0"));
+    assert!(win.ws.read_with(cx, |ws, _| ws.memos_out().is_empty()));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let text = p.plain_file(&root, TextKind::Notes).read().unwrap();
+    let parts: Vec<_> = text.split(memos::SEPARATOR).map(memos::parse).collect();
+    assert_eq!(parts[0].text, "原稿。");
+    assert_eq!(parts[1].text, "別のメモ");
+    assert_eq!(p.memo_image(&parts[0].images[0]).read().unwrap(), bytes);
+}
+
+#[gpui::test]
+fn a_memo_tucked_into_the_band_is_read_there_and_taken_out_again(cx: &mut TestAppContext) {
+    let (_f, win) = with_memo(cx, "石段は百十八段");
+    win.click_on(cx, "memo-menu");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Put on the page"]);
+    win.settle(cx);
+    let lying = win.bounds_of(cx, "slip-0");
+
+    win.click_on(cx, "slip-tuck-0");
+    win.settle(cx);
+    assert!(!win.shown(cx, "slip-0"));
+    let (end, band) = (win.bounds_of(cx, "memo-end-0"), win.bounds_of(cx, "band"));
+    assert!(end.bottom() <= band.top() + px(1.0), "{end:?} stands on the band's edge, {band:?}");
+    assert!(!win.shown(cx, "memo-peek"));
+    win.point_at(cx, end.center().x.as_f32(), end.center().y.as_f32());
+    win.settle(cx);
+    let peek = win.bounds_of(cx, "memo-peek");
+    assert!(peek.bottom() <= win.bounds_of(cx, "memo-end-0").top() + px(1.0), "all of it shows over its end");
+    win.point_at(cx, 700.0, 300.0);
+    win.settle(cx);
+    assert!(!win.shown(cx, "memo-peek"), "gone with the pointer");
+
+    win.click_on(cx, "memo-end-0");
+    win.settle(cx);
+    assert!(!win.shown(cx, "memo-end-0"));
+    assert!(same(win.bounds_of(cx, "slip-0"), lying), "it goes back to where it lay");
+    win.click_on(cx, "memo-home");
+    win.settle(cx);
+    assert!(!win.shown(cx, "slip-0") && win.shown(cx, "memo-menu"), "home, to be written on in its card");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_memo_is_dragged_between_its_three_places(cx: &mut TestAppContext) {
+    let (_f, win) = with_memo(cx, "石段は百十八段");
+    let page = win.bounds_of(cx, "pane-editor-body").center();
+    let grip = win.bounds_of(cx, "memo-grip").center();
+    carry(cx, &win, grip, page);
+    assert!(win.shown(cx, "memo-place"), "the band has a place for it");
+    let_go(cx, &win, page);
+    assert!(win.shown(cx, "slip-0") && !win.shown(cx, "memo-place"));
+
+    let band = win.bounds_of(cx, "band").center();
+    let from = hold(cx, &win, "memo-strip-0");
+    carry(cx, &win, from, band);
+    let_go(cx, &win, band);
+    assert!(win.shown(cx, "memo-end-0") && !win.shown(cx, "slip-0"));
+
+    let details = win.bounds_of(cx, "inspector").center();
+    let end = win.bounds_of(cx, "memo-end-0").center();
+    carry(cx, &win, end, details);
+    let_go(cx, &win, details);
+    assert!(!win.shown(cx, "memo-end-0") && win.shown(cx, "memo-menu"));
+    assert!(win.ws.read_with(cx, |ws, _| ws.memos_out().is_empty()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_deleted_memo_comes_back_from_its_notice_to_where_it_lay(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "一枚目");
+    write_memo(cx, &win, "二枚目");
+    win.ws(cx, |ws, w, cx| ws.show_memo(f.a.clone(), 0, w, cx));
+    win.settle(cx);
+    let first = win.bounds_of(cx, "slip-0");
+    win.ws(cx, |ws, w, cx| ws.show_memo(f.a.clone(), 1, w, cx));
+    win.settle(cx);
+    let second = win.bounds_of(cx, "slip-1");
+    assert!(same(win.bounds_of(cx, "slip-0"), first), "a new slip leaves the others where they are");
+    assert!(!first.intersects(&second), "{first:?} {second:?}");
+
+    let strip = hold(cx, &win, "memo-strip-0");
+    right_click(cx, &win, strip);
+    let entries = ["Tuck into the band", "Back to Details", "Tuck all into the band", "Add images…", "Delete"];
+    win.choose_from_menu(cx, &entries);
+    win.settle(cx);
+    assert!(!win.shown(cx, "slip-1"));
+    assert!(same(win.bounds_of(cx, "slip-0"), second), "the other one is the first now, in its own place");
+    assert!(win.notice_texts(cx).contains(&"Memo deleted".to_string()));
+
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let undo = notices.read_with(cx, |n, _| {
+        n.list().iter().find_map(|n| n.action.clone().filter(|a| matches!(a, NoticeAction::UndoMemo(_))))
+    });
+    let undo = undo.expect("the notice offers Undo");
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
+    win.settle(cx);
+    assert!(same(win.bounds_of(cx, "slip-0"), first) && same(win.bounds_of(cx, "slip-1"), second));
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let text = p.plain_file(&f.a, TextKind::Notes).read().unwrap();
+    assert_eq!(text, ["一枚目", "二枚目"].join(memos::SEPARATOR));
+}
+
+#[gpui::test]
+fn a_memo_has_a_place_for_each_direction_and_keeps_it_from_day_to_day(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "石段は百十八段");
+    win.click_on(cx, "memo-grip");
+    win.settle(cx);
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = from + point(px(-30.0), px(130.0));
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    let across = win.bounds_of(cx, "slip-0");
+
+    set_mode(cx, &win, WritingMode::Vertical);
+    let new = win.bounds_of(cx, "slip-0");
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = from + point(px(-90.0), px(0.0));
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    let down = win.bounds_of(cx, "slip-0");
+    assert!(down.left() < new.left(), "{new:?} went to {down:?}");
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    win.focus_input_area(cx, &input);
+    win.type_text(cx, "。");
+    win.settle(cx);
+    assert!(input.read_with(cx, |s, _| s.value().contains('。')), "and is written on in columns");
+
+    set_mode(cx, &win, WritingMode::Horizontal);
+    assert!(same(win.bounds_of(cx, "slip-0"), across));
+    set_mode(cx, &win, WritingMode::Vertical);
+    assert!(same(win.bounds_of(cx, "slip-0"), down));
+    set_mode(cx, &win, WritingMode::Horizontal);
+    win.close(cx);
+
+    let win = wide(cx, &f);
+    let again = win.bounds_of(cx, "slip-0");
+    assert!(same(again, across), "{across:?} has become {again:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_memo_turns_to_glass_over_the_line_being_written(cx: &mut TestAppContext) {
+    let (_f, win) = with_memo(cx, "石段は百十八段");
+    win.click_on(cx, "memo-grip");
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.settle(cx);
+    let caret = caret_box(cx, &win);
+    assert!(!win.bounds_of(cx, "slip-0").intersects(&caret), "a new one keeps off the line");
+
+    let from = hold(cx, &win, "memo-strip-0");
+    let to = caret.origin + point(px(-20.0), px(-10.0));
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    assert!(win.bounds_of(cx, "slip-0").intersects(&caret), "the writer lays it there all the same");
+    assert!(win.editor_focused(cx, 0), "the caret stays in the text");
+    win.type_text(cx, "あ");
+    win.settle(cx);
+    assert!(win.shown(cx, "slip-glass-0") && !win.shown(cx, "slip-0"));
+
+    let over = win.bounds_of(cx, "slip-glass-0").center();
+    win.point_at(cx, over.x.as_f32(), over.y.as_f32());
+    assert!(win.shown(cx, "slip-glass-0"), "the pointer going across it changes nothing");
+    win.wait(cx, 200);
+    assert!(win.shown(cx, "slip-0"), "it clears once the pointer rests on it");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn another_pages_memo_comes_onto_the_page_without_leaving_the_scene(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_plain(&f.b, TextKind::Notes, &["石段は百十八段", "踊り場は\n六十四段目"].join(memos::SEPARATOR));
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = wide(cx, &f);
+    win.focus_pane(cx, 0);
+    let caret = win.caret(cx, 0);
+    win.ws(cx, |ws, w, cx| ws.show_memo(f.b.clone(), 0, w, cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "slip-0"));
+
+    // The second line of the second memo, as a search counts them.
+    let words = "六十四".len();
+    win.ws(cx, |ws, w, cx| ws.show_memo_match(&f.b, 2, 0..words, w, cx));
+    win.settle(cx);
+    assert!(!win.bounds_of(cx, "slip-1").intersects(&win.bounds_of(cx, "slip-0")));
+    let out = win.ws.read_with(cx, |ws, _| ws.memos_out().iter().map(|o| o.memo.clone()).collect::<Vec<_>>());
+    assert_eq!(out, [MemoRef::new(f.b.clone(), 0), MemoRef::new(f.b.clone(), 1)]);
+    assert_eq!((win.items(cx), win.inspected(cx)), (vec![Some(f.a.clone())], vec![f.a.clone()]));
+    assert_eq!(win.caret(cx, 0), caret);
+    assert!(win.editor_focused(cx, 0));
+
+    win.click_on(cx, "memo-source-1");
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [f.b.clone()], "its page is shown in the details");
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "beside the scene");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "見取り図");
+    let path = f.root.join("plan.png");
+    fs::write(&path, png(45, 35)).unwrap();
+    win.point_at(cx, 1200.0, 300.0);
+    drop_picture(cx, &win, &path, "memo-0");
+    fs::remove_file(path).unwrap();
+    win.click_on(cx, "memo-picture-0");
+    win.settle(cx);
+    let small = win.bounds_of(cx, "memo-zoom-picture");
+    assert!(small.size.width > px(45.0), "a small picture is enlarged");
+    win.press(cx, "secondary-=");
+    win.settle(cx);
+    assert!(win.bounds_of(cx, "memo-zoom-picture").size.width > small.size.width);
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, "memo-zoom"));
+    assert!(win.editor_focused(cx, 0), "the keys go to the text again");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_slip_is_moved_sized_and_written_on_from_the_keyboard(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "石段は百十八段");
+    win.click_on(cx, "memo-grip");
+    win.settle(cx);
+    focus_on(cx, &win, "Move the memo of A");
+    let was = win.bounds_of(cx, "slip-0");
+    win.press(cx, "down");
+    win.settle(cx);
+    let lower = win.bounds_of(cx, "slip-0");
+    assert!(lower.top() > was.top() && lower.size == was.size, "{was:?} went to {lower:?}");
+    win.press(cx, "shift-down");
+    win.settle(cx);
+    let taller = win.bounds_of(cx, "slip-0");
+    assert!(taller.size.height > lower.size.height, "{lower:?} became {taller:?}");
+    win.press(cx, "enter");
+    win.type_text(cx, "。");
+    win.settle(cx);
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(win.editor_focused(cx, 0), "Esc goes back to the text");
+    assert!(win.shown(cx, "slip-0"), "and leaves the memo where it is");
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert!(p.plain_file(&f.a, TextKind::Notes).read().unwrap().contains('。'));
+}
+
+#[gpui::test]
+fn keywords_are_chosen_and_made_in_their_list(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = wide(cx, &f);
+    let project = win.project(cx);
+    let night = project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, "夜", "#5B8DEF", cx));
+    win.settle(cx);
+    let keywords = |cx: &mut TestAppContext| {
+        project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().keywords.clone())
+    };
+    win.click_on(cx, "insp-kw-add");
+    win.settle(cx);
+    win.type_text(cx, "雨");
+    win.settle(cx);
+    win.click_popup(cx, "kw-new");
+    let rain = project.read_with(cx, |m, _| {
+        m.project().manifest().value_named(ValueKind::Keyword, "雨").map(str::to_string)
+    });
+    let rain = rain.expect("the keyword typed is made");
+    assert_eq!(keywords(cx), [rain.clone()]);
+
+    let row: &'static str = Box::leak(format!("kw-s-{night}").into_boxed_str());
+    win.click_popup(cx, row);
+    assert_eq!(keywords(cx), [rain.clone(), night]);
+    win.click_popup(cx, row);
+    assert_eq!(keywords(cx), [rain], "a second click takes it off");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_snapshot_is_taken_with_the_title_written_for_it(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = wide(cx, &f);
+    let inspector = inspector(cx, &win);
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, w, cx)));
+    win.settle(cx);
+    let take = win.bounds_of(cx, "snap-take");
+    win.click_at(cx, take.left().as_f32() - 40.0, take.center().y.as_f32());
+    win.type_text(cx, "初稿");
+    win.click_on(cx, "snap-take");
+    win.settle(cx);
+    win.flush(cx);
+    assert!(win.shown(cx, "snap-row-0"));
+    let taken = win.project(cx).read_with(cx, |m, _| m.project().snapshots(&f.a).list());
+    assert_eq!(taken.iter().map(|s| (s.kind, s.title.as_str())).collect::<Vec<_>>(), [(SnapshotKind::Manual, "初稿")]);
+    win.close(cx);
+}

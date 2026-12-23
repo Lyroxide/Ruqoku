@@ -1,10 +1,19 @@
-use crate::{actions::*, project::ProjectModel, scale::TypeScale, theme::chrome, widgets};
-use crate::widgets::Named;
+use crate::widgets::{self, Named};
+use crate::{
+    actions::*,
+    project::ProjectModel,
+    scale::{self, TypeScale},
+    theme::{Chrome, chrome},
+};
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
-use gpui_kit::component::Disableable;
-use gpui_kit::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px};
+use gpui_kit::component::{Disableable, Icon};
+use gpui_kit::{
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription, Window, div,
+    prelude::*, px,
+};
 use ruqoku_core::project::{
     CaptureOptions, DocumentTarget, DocumentTemplate, ItemId, ItemKind, MetaChange, Place, ProjectBlueprint,
     TargetDefault, TemplateDefault,
@@ -209,6 +218,10 @@ enum Operation {
     Delete,
 }
 
+/// How many lines of the document the dialog shows when it is saved as a
+/// template.
+const PREVIEW_LINES: usize = 60;
+
 pub struct Dialog {
     project: Entity<ProjectModel>,
     source: Option<ItemId>,
@@ -220,7 +233,14 @@ pub struct Dialog {
     library_incomplete: bool,
     selected: Option<usize>,
     options: CaptureOptions,
-    confirm: Option<Operation>,
+    /// An operation begun with its button, which waits for a name or for a
+    /// yes.
+    pending: Option<Operation>,
+    /// Whether the document being saved was called for from the list of
+    /// templates to make a document from, which it goes back to.
+    returns: bool,
+    /// The first lines of the document being saved.
+    text: String,
     error: Option<String>,
     focus: FocusHandle,
     _enter: Subscription,
@@ -265,10 +285,10 @@ impl Dialog {
         }
         let enter = cx.subscribe_in(&name, window, |this: &mut Self, _, ev: &InputEvent, w, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.run(this.confirm.unwrap_or(Operation::Save), w, cx);
+                this.run(this.pending.unwrap_or(Operation::Save), w, cx);
             }
         });
-        Self {
+        let mut this = Self {
             project,
             source,
             mode,
@@ -279,11 +299,26 @@ impl Dialog {
             library_incomplete: library.incomplete,
             selected,
             options: CaptureOptions::default(),
-            confirm: None,
+            pending: None,
+            returns: false,
+            text: String::new(),
             error: None,
             focus,
             _enter: enter,
+        };
+        if mode == Mode::Document {
+            this.text = this.source_text(cx);
         }
+        this
+    }
+
+    /// Whether the list starts with a place for a new template.
+    fn makes_new(&self) -> bool {
+        self.mode != Mode::Create
+    }
+
+    fn count(&self) -> usize {
+        if self.mode == Mode::Project { self.library.len() } else { self.sheets.len() }
     }
 
     fn select(&mut self, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
@@ -293,13 +328,90 @@ impl Dialog {
                 (self.library[i].1.name.clone(), self.library[i].1.description.clone())
             }
             Some(i) => (self.sheets[i].name.clone(), String::new()),
-            None => Default::default(),
+            None => (self.title(cx), String::new()),
         };
         self.name.update(cx, |s, cx| s.set_value(name, w, cx));
         self.description.update(cx, |s, cx| s.set_value(desc, w, cx));
         self.error = None;
-        self.confirm = None;
+        self.pending = None;
         cx.notify();
+    }
+
+    fn step(&mut self, down: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // The place for a new one comes before the others.
+        let first = usize::from(self.makes_new());
+        let n = first + self.count();
+        if n == 0 {
+            return;
+        }
+        let at = self.selected.map_or(0, |i| i + first);
+        let next = if down { (at + 1) % n } else { (at + n - 1) % n };
+        self.select(next.checked_sub(first), w, cx);
+    }
+
+    /// The name to type first, chosen whole so that typing replaces it.
+    fn ask_name(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |s, cx| {
+            if let Some(name) = name {
+                s.set_value(name, window, cx);
+            }
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    /// From the list of templates to saving the document in hand as one.
+    fn save_as_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Document;
+        self.returns = true;
+        self.sheets = self.project.read(cx).project().manifest().templates.clone();
+        self.text = self.source_text(cx);
+        self.select(None, window, cx);
+        self.ask_name(None, window, cx);
+    }
+
+    /// Back to the list, at the template of `key`.
+    fn return_to_list(&mut self, key: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Create;
+        self.returns = false;
+        self.sheets = self.project.read(cx).project().document_templates();
+        let index = self.sheets.iter().position(|t| Some(t.key.as_str()) == key).unwrap_or(0);
+        self.select(Some(index), window, cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// The name of what is being saved.
+    fn title(&self, cx: &Context<Self>) -> String {
+        let p = self.project.read(cx).project();
+        if self.mode == Mode::Project {
+            return p.manifest().title.clone();
+        }
+        self.source.as_ref().and_then(|id| p.item(id)).map(|it| it.title.clone()).unwrap_or_default()
+    }
+
+    /// The first lines of the document being saved.
+    fn source_text(&self, cx: &Context<Self>) -> String {
+        let body = self.source_document(cx).and_then(|id| self.project.read(cx).current_body(id, cx).ok());
+        let text = body.map(|doc| doc.plain_text()).unwrap_or_default();
+        text.lines().take(PREVIEW_LINES).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The document that can be saved as a template.
+    fn source_document(&self, cx: &Context<Self>) -> Option<&ItemId> {
+        self.source.as_ref().filter(|id| self.project.read(cx).project().is_document(id))
+    }
+
+    /// Escape and Cancel take back an operation that waits for an answer, and
+    /// close the dialog when there is none.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            self.select(self.selected, window, cx);
+            self.focus.focus(window, cx);
+        } else if self.returns {
+            self.return_to_list(None, window, cx);
+        } else {
+            cx.emit(Closed(None));
+        }
     }
 
     fn run(&mut self, op: Operation, window: &mut Window, cx: &mut Context<Self>) {
@@ -307,20 +419,29 @@ impl Dialog {
             cx.emit(Closed(self.selected.map(|i| self.sheets[i].key.clone())));
             return;
         }
-        if self.selected.is_some() && matches!(op, Operation::Delete | Operation::Save) && self.confirm != Some(op) {
-            self.confirm = Some(op);
+        let begun = self.pending == Some(op);
+        let naming = matches!(op, Operation::Rename | Operation::Duplicate);
+        if self.selected.is_some() && !begun && !naming {
+            self.pending = Some(op);
             self.focus.focus(window, cx);
+        } else if self.mode == Mode::Create && !begun {
+            // Its name is asked for only now; elsewhere it is always in view.
+            self.pending = Some(op);
+            self.error = None;
+            let copy = self.name.read(cx).value().to_string();
+            let copy = (op == Operation::Duplicate).then(|| cx.t_args("tree.copy_title", &[("title", &copy)]));
+            self.ask_name(copy, window, cx);
         } else {
-            self.confirm = None;
             match self.save(op, cx) {
-                Ok(key) if self.mode == Mode::Create => {
-                    self.sheets = self.project.read(cx).project().document_templates();
-                    let index = self.sheets.iter().position(|t| Some(&t.key) == key.as_ref()).unwrap_or(0);
-                    self.select(Some(index), window, cx);
-                    self.focus.focus(window, cx);
+                Ok(key) if self.mode == Mode::Create || self.returns => {
+                    self.return_to_list(key.as_deref(), window, cx);
                 }
                 Ok(_) => cx.emit(Closed(None)),
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.error = Some(error);
+                    // A name can be mended where it is; a yes is asked again.
+                    self.pending = self.pending.filter(|_| naming);
+                }
             }
         }
         cx.notify();
@@ -394,7 +515,7 @@ impl Dialog {
 
     fn capture_options(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let o = &self.options;
-        let mut body = div().flex().flex_col().gap_1();
+        let mut body = div().flex().flex_col().gap(px(6.0)).pt(px(5.0));
         for (key, checked) in [
             ("sheet.folders", o.folders),
             ("sheet.sheets", o.defaults),
@@ -421,9 +542,22 @@ impl Dialog {
                 },
             )));
         }
-        body = body.child(widgets::section_label(cx.t("sheet.content"), &chrome(cx)));
+        let c = chrome(cx);
+        body = body.child(widgets::section_label(cx.t("sheet.content"), &c).pt(px(8.0)));
         let p = self.project.read(cx).project();
-        let mut list = div().id("template-folders").max_h(px(135.)).overflow_y_scroll().flex().flex_col().gap_1();
+        let mut list = div()
+            .id("template-folders")
+            .max_h(px(150.0))
+            .overflow_y_scroll()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .border_1()
+            .border_color(c.border_faint)
+            .bg(c.well)
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
         for root in p.roots() {
             if root == p.manifest().trash {
                 continue;
@@ -455,148 +589,220 @@ impl Dialog {
     }
 }
 
+/// What stands before a template's name.
+fn icon_of(sheet: &DocumentTemplate) -> AssetIcon {
+    match sheet.key.as_str() {
+        "blank" => AssetIcon::File,
+        "character" => AssetIcon::User,
+        "location" => AssetIcon::MapPin,
+        "beats" => AssetIcon::ListOrdered,
+        _ => AssetIcon::FileText,
+    }
+}
+
+impl Dialog {
+    fn row(&self, at: Option<usize>, icon: AssetIcon, name: String, c: &Chrome, cx: &Context<Self>) -> AnyElement {
+        let chosen = self.selected == at;
+        let ink = if chosen { c.chosen() } else { c.clone() };
+        let id: SharedString = at.map_or("template-new".into(), |i| format!("template-{i}").into());
+        let selector = id.to_string();
+        div()
+            .id(id)
+            .debug_selector(move || selector)
+            .role(Role::ListBoxOption)
+            .aria_label(name.clone())
+            .aria_selected(chosen)
+            .h(px(widgets::LIST_ROW))
+            .flex_none()
+            .px(px(5.0))
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .text_color(ink.fg)
+            .map(|d| if chosen { d.bg(c.selected) } else { d.hover(|d| d.bg(c.hover)) })
+            .child(Icon::from(icon).size(scale::ICON).flex_none().text_color(ink.muted))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if this.selected != at {
+                    this.select(at, w, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The templates, the app's own above the writer's.
+    fn list(&self, c: &Chrome, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if self.makes_new() {
+            rows.push(self.row(None, AssetIcon::Plus, cx.t("sheet.new"), c, cx));
+        }
+        let own: Vec<AnyElement> = if self.mode == Mode::Project {
+            let named = self.library.iter().enumerate();
+            named.map(|(i, (_, b))| self.row(Some(i), AssetIcon::BookOpen, b.name.clone(), c, cx)).collect()
+        } else {
+            let mut own = Vec::new();
+            for (i, t) in self.sheets.iter().enumerate() {
+                let row = self.row(Some(i), icon_of(t), t.name.clone(), c, cx);
+                if t.builtin() { rows.push(row) } else { own.push(row) }
+            }
+            own
+        };
+        let adds = (self.mode == Mode::Create && self.source_document(cx).is_some()).then(|| {
+            widgets::button("template-add")
+                .debug_selector(|| "template-add".into())
+                .ghost()
+                .icon(AssetIcon::Plus)
+                .named(cx.t("sheet.new"))
+                .self_start()
+                .text_color(c.muted)
+                .px(px(5.0))
+                .on_click(cx.listener(|this, _, w, cx| this.save_as_new(w, cx)))
+        });
+        let heading = (!own.is_empty() || adds.is_some())
+            .then(|| widgets::section_label(cx.t("sheet.library"), c).pt(px(10.0)).pb(px(4.0)));
+        div()
+            .id("template-list")
+            .debug_selector(|| "template-list".into())
+            .role(Role::ListBox)
+            .aria_label(cx.t("sheet.library"))
+            .w(px(240.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(rows)
+            .children(heading)
+            .children(own)
+            .children(adds)
+    }
+
+    /// The text a new document starts with, or that of the one being saved.
+    fn preview(&self) -> String {
+        self.selected.and_then(|i| self.sheets.get(i)).map_or_else(|| self.text.clone(), |sheet| sheet.preview())
+    }
+
+    /// The buttons that work on the chosen template, at the footer's start.
+    fn operations(&self, cx: &Context<Self>) -> Div {
+        let builtin = self.selected.and_then(|i| self.sheets.get(i)).is_some_and(|t| t.builtin());
+        let ops = [
+            (Operation::Duplicate, "sheet.duplicate"),
+            (Operation::Rename, "sheet.rename"),
+            (Operation::Delete, "sheet.delete"),
+        ];
+        let ops = ops.into_iter().filter(|(op, _)| {
+            self.selected.is_some() && self.pending.is_none() && (!builtin || *op == Operation::Duplicate)
+        });
+        div().flex_1().min_w_0().flex().flex_wrap().gap_2().children(ops.map(|(op, key)| {
+            widgets::button(key)
+                .debug_selector(move || key.into())
+                .named(cx.t(key))
+                .on_click(cx.listener(move |this, _, w, cx| this.run(op, w, cx)))
+        }))
+    }
+}
+
 impl Render for Dialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let project = self.mode == Mode::Project;
         let creating = self.mode == Mode::Create;
-        let mut choices = vec![];
-        if !creating {
-            choices.push((None, cx.t("sheet.new")));
+        let naming = matches!(self.pending, Some(Operation::Rename | Operation::Duplicate));
+        let field = |id: &'static str, key: &str, input: &Entity<InputState>| {
+            let name = cx.t(key);
+            let input = widgets::input(input).aria_label(name.clone());
+            widgets::field_row(name, input, &c).debug_selector(move || id.into())
+        };
+        let mut form = div().flex_1().min_w_0().flex().flex_col().gap(px(9.0));
+        if !creating || naming {
+            form = form.child(field("sheet-name", "sheet.name", &self.name));
         }
         if project {
-            choices.extend(self.library.iter().enumerate().map(|(i, (_, b))| (Some(i), b.name.clone())));
+            form = form
+                .child(field("sheet-description", "sheet.description", &self.description))
+                .child(self.capture_options(cx));
         } else {
-            choices.extend(self.sheets.iter().enumerate().map(|(i, t)| (Some(i), t.name.clone())));
+            form = form.child(
+                widgets::sample(&c, cx)
+                    .id("sheet-preview")
+                    .debug_selector(|| "sheet-preview".into())
+                    .h(px(if creating && !naming { 320.0 } else { 279.0 }))
+                    .overflow_y_scroll()
+                    .child(self.preview()),
+            );
         }
-        let sheet = self.selected.and_then(|i| self.sheets.get(i));
-        let builtin = sheet.is_some_and(|t| t.builtin());
-        let mut panel = div()
-            .id("template-dialog")
-            .debug_selector(|| "template-dialog".into())
+        let action = self.pending.unwrap_or(Operation::Save);
+        let asks = match action {
+            Operation::Delete if project => Some("sheet.confirm_project"),
+            Operation::Delete => Some("sheet.confirm_delete"),
+            Operation::Save if self.pending.is_some() => Some("sheet.confirm_update"),
+            _ => None,
+        };
+        let label = match action {
+            Operation::Delete => "sheet.delete",
+            Operation::Rename => "sheet.rename",
+            Operation::Duplicate => "sheet.duplicate",
+            Operation::Save if creating => "sheet.use",
+            Operation::Save if self.selected.is_some() => "sheet.update",
+            Operation::Save => "sheet.save",
+        };
+        let wrong = self.error.clone().or_else(|| self.library_incomplete.then(|| cx.t("sheet.unreadable")));
+        let wrong = wrong.map(|e| {
+            widgets::readout("template-error", e, true)
+                .debug_selector(|| "template-error".into())
+                .flex_none()
+                .px(px(20.0))
+                .pb(px(12.0))
+                .line_height(px(22.0))
+                .text_color(c.danger)
+        });
+        let title = cx.t(match self.mode {
+            Mode::Project => "sheet.save_project",
+            Mode::Create => "sheet.create",
+            Mode::Document => "sheet.save_doc",
+        });
+        let commit = widgets::button("commit-template")
+            .debug_selector(|| "commit-template".into())
+            .map(|b| if action == Operation::Delete { b.danger() } else { b.primary() })
+            .named(cx.t(label))
+            .on_click(cx.listener(move |this, _, w, cx| this.run(action, w, cx)));
+        let cancel = widgets::button("cancel-template")
+            .debug_selector(|| "cancel-template".into())
+            .named(cx.t("common.cancel"))
+            .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx)));
+        let footer = match asks {
+            Some(key) => widgets::footer(&c, cx.t(key), true, cancel, commit),
+            None => widgets::footer_bar(&c).child(self.operations(cx)).child(cancel).child(commit),
+        };
+        let name = title.trim_end_matches('…').to_string();
+        let panel = widgets::dialog("template-dialog", name, widgets::DIALOG_WIDE, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(Closed(None))))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Closed(None))))
+            .on_action(cx.listener(|this, _: &ChooserUp, w, cx| this.step(false, w, cx)))
+            .on_action(cx.listener(|this, _: &ChooserDown, w, cx| this.step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &ChooserCancel, w, cx| this.cancel(w, cx)))
+            .on_action(cx.listener(|this, _: &Escape, w, cx| this.cancel(w, cx)))
             .on_action(cx.listener(|this, _: &ChooserConfirm, w, cx| {
-                this.run(this.confirm.unwrap_or(Operation::Save), w, cx);
+                // A button that has the keyboard answers Enter itself.
+                if this.focus.is_focused(w) {
+                    this.run(this.pending.unwrap_or(Operation::Save), w, cx);
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(|_: &Enter, _, _| {})
-            .occlude()
-            .w(px(510.))
-            .max_h(window.viewport_size().height - px(100.))
-            .overflow_y_scroll()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.))
-            .shadow_lg()
-            .ui_body()
-            .child(widgets::section_label(
-                cx.t(match self.mode {
-                    Mode::Project => "sheet.save_project",
-                    Mode::Create => "sheet.create",
-                    Mode::Document => "sheet.save_doc",
-                }),
+            .child(widgets::header(
                 &c,
-            ))
-            .child(div().debug_selector(|| "template-picker".into()).child(widgets::menu_choice(
-                "pick-template",
-                choices,
-                self.selected,
+                title,
+                widgets::close_button("template-close", cx, cx.listener(|_, _, _, cx| cx.emit(Closed(None)))),
                 cx,
-                |this, i, w, cx| this.select(i, w, cx),
-            )));
-        if let Some(t) = sheet {
-            let preview = t.preview();
-            if !preview.is_empty() {
-                panel = panel
-                    .child(div().id("sheet-preview").max_h(px(165.)).overflow_y_scroll().ui_small().child(preview));
-            }
-        }
-        panel = panel.child(div().ui_small().text_color(c.muted).child(cx.t("sheet.name"))).child(
-            div()
-                .debug_selector(|| "sheet-name".into())
-                .child(crate::widgets::input(&self.name).aria_label(cx.t("sheet.name"))),
-        );
-        if project {
-            panel = panel
-                .child(div().ui_small().text_color(c.muted).child(cx.t("sheet.description")))
-                .child(crate::widgets::input(&self.description).aria_label(cx.t("sheet.description")))
-                .child(self.capture_options(cx));
-        }
-        if self.selected.is_some() {
-            let mut ops = div().flex().gap_2();
-            for (op, key) in [
-                (Operation::Rename, "sheet.rename"),
-                (Operation::Duplicate, "sheet.duplicate"),
-                (Operation::Delete, "sheet.delete"),
-            ] {
-                if builtin && op != Operation::Duplicate {
-                    continue;
-                }
-                ops = ops.child(
-                    widgets::button(key)
-                        .debug_selector(move || key.into())
-                        .outline()
-                        .named(cx.t(key))
-                        .on_click(cx.listener(move |this, _, w, cx| this.run(op, w, cx))),
-                );
-            }
-            panel = panel.child(ops);
-        }
-        if self.library_incomplete {
-            panel = panel.child(div().ui_small().text_color(c.danger).child(cx.t("sheet.unreadable")));
-        }
-        if let Some(e) = &self.error {
-            panel = panel.child(div().ui_small().text_color(c.danger).child(e.clone()));
-        }
-        let action = self.confirm.unwrap_or(Operation::Save);
-        if self.confirm.is_some() {
-            panel = panel.child(div().text_color(c.danger).child(cx.t(if action == Operation::Delete {
-                if project { "sheet.confirm_project" } else { "sheet.confirm_delete" }
-            } else {
-                "sheet.confirm_update"
-            })));
-        }
-        let label = if action == Operation::Delete {
-            "sheet.delete"
-        } else if creating {
-            "sheet.use"
-        } else if self.selected.is_some() {
-            "sheet.update"
-        } else {
-            "sheet.save"
-        };
-        panel = panel.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    widgets::button("cancel-template")
-                        .ghost()
-                        .named(cx.t("common.cancel"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed(None)))),
-                )
-                .child(
-                    widgets::button("commit-template")
-                        .primary()
-                        .named(cx.t(label))
-                        .on_click(cx.listener(move |this, _, w, cx| this.run(action, w, cx))),
-                ),
-        );
-        widgets::modal(
-            "templates-backdrop",
-            widgets::MODAL_TOP,
-            true,
-            false,
-            cx.listener(|_, _, _, cx| cx.emit(Closed(None))),
-            panel,
-        )
+            ))
+            .child(
+                widgets::dialog_body("template-body")
+                    .child(div().flex().items_start().gap(px(20.0)).child(self.list(&c, cx)).child(form)),
+            )
+            .children(wrong)
+            .child(footer);
+        widgets::centred_modal("templates-backdrop", cx.listener(|_, _, _, cx| cx.emit(Closed(None))), panel)
     }
 }

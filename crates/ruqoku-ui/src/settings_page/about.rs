@@ -2,7 +2,7 @@
 //! for a newer one, where its source and licences are, and who makes it.
 
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::{canvas, img};
+use gpui_kit::img;
 
 use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::updates::{self, UpdateError};
@@ -30,9 +30,6 @@ const SEAL_H: f32 = 72.0;
 
 /// A team member's monogram.
 const MONOGRAM: f32 = 40.0;
-
-/// How far under the body's top About stands when it is scrolled to.
-const REVEAL_ROOM: f32 = 24.0;
 
 /// Why a check found nothing, in the writer's words.
 fn failure(e: UpdateError, lang: Lang) -> String {
@@ -92,14 +89,14 @@ impl SettingsPage {
 
     /// A line under a row's label.
     fn hint(c: &Chrome, text: String) -> AnyElement {
-        div().ui_body().text_color(c.muted).child(text).into_any_element()
+        div().ui_small().text_color(c.muted).child(text).into_any_element()
     }
 
     /// The seal, the app's name, what it is for, and its version.
     fn about_header(c: &Chrome, lang: Lang, cx: &App) -> AnyElement {
         div()
             .debug_selector(|| "about-header".into())
-            .px_4()
+            .px(px(GUTTER))
             .py_4()
             .flex()
             .items_center()
@@ -124,7 +121,7 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn updates_row(c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn updates_row(c: &Chrome, cx: &mut Context<Self>) -> Shown {
         let lang = cx.lang();
         let state = crate::updates::state(cx);
         let checking = state == UpdateCheck::Checking;
@@ -133,7 +130,7 @@ impl SettingsPage {
             .id("about-update-status")
             .role(Role::Status)
             .aria_label(text.clone())
-            .ui_body()
+            .ui_small()
             .text_color(match tone {
                 Some(true) => c.accent_text,
                 Some(false) => c.warning,
@@ -180,7 +177,10 @@ impl SettingsPage {
         font_terms.extend(fonts.iter().map(|f| f.to_string()));
         let source = updates::REPOSITORY.trim_start_matches("https://").to_string();
         let about = vec![
-            Entry { terms: terms_of(&["settings.about", "app.tagline"]), element: Self::about_header(c, lang, cx) },
+            Entry {
+                terms: terms_of(&["settings.about", "app.tagline"]),
+                element: Self::about_header(c, lang, cx).into(),
+            },
             Entry {
                 terms: terms_of(&["about.updates", "about.check"]),
                 element: Self::updates_row(c, cx),
@@ -236,7 +236,7 @@ impl SettingsPage {
                         .size(px(MONOGRAM))
                         .flex_none()
                         .rounded_full()
-                        .bg(c.accent)
+                        .bg(c.primary)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -268,7 +268,7 @@ impl SettingsPage {
                         .role(Role::Group)
                         .aria_label(m.name)
                         .min_h(px(Self::ROW_H))
-                        .px_4()
+                        .px(px(GUTTER))
                         .py_3()
                         .flex()
                         .items_center()
@@ -276,7 +276,8 @@ impl SettingsPage {
                         .gap_6()
                         .child(who)
                         .child(Self::link_button(&format!("{id}-profile"), lang.t("about.profile"), m.profile.into()))
-                        .into_any_element(),
+                        .into_any_element()
+                        .into(),
                 }
             })
             .collect();
@@ -290,35 +291,12 @@ impl SettingsPage {
                 None,
             ),
         });
-        vec![Group::titled("settings.about", about).marked(self.about_marker()), Group::titled("settings.team", team)]
-    }
-
-    /// Over About's title, where it scrolls the body to About when it is
-    /// asked to, once it knows where About stands.
-    fn about_marker(&self) -> AnyElement {
-        let scroll = self.scroll.clone();
-        let reveal = self.reveal_about.clone();
-        canvas(
-            move |bounds, window, _| {
-                if reveal.take() {
-                    // Where About stands with the body at its top, and room
-                    // over it as at the top of the page.
-                    let top = bounds.origin.y - scroll.offset().y;
-                    let to = scroll.bounds().top() + px(REVEAL_ROOM) - top;
-                    scroll.set_offset(point(px(0.0), to.min(px(0.0))));
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .w_full()
-        .h(px(0.0))
-        .into_any_element()
+        vec![Group::titled("settings.about", about), Group::titled("settings.team", team)]
     }
 
     /// Settings ▸ General, scrolled to About.
     pub fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Category::General, window, cx);
-        self.reveal_about.set(true);
+        self.reveal = Some("settings.about");
     }
 }

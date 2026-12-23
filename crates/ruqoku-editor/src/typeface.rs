@@ -2,10 +2,11 @@
 //! only ever Noto Serif JP's at 18 px or more: bold thickens the strokes of
 //! small kanji until they close up.
 
-use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString, Styled};
+use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Styled};
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::settings::InterfaceFont;
 use ruqoku_text::FaceId;
+use ruqoku_text::fonts::LATIN_FAMILY;
 
 use crate::config::EditorConfig;
 
@@ -63,21 +64,19 @@ impl Typeface {
         FontWeight(f32::from(self.bundled(cx).1))
     }
 
-    /// For text the framework sets. A gothic takes its Latin letters from the
-    /// system's own interface font, since BIZ UDGothic's are all one width.
+    /// For text the framework sets. A gothic takes its Latin letters from a
+    /// face that holds only those, since BIZ UDGothic's are all one width. What
+    /// none of the bundled faces has comes from the system's own interface font.
     pub fn font(self, cx: &App) -> Font {
         let own = self.family(cx);
-        let family: SharedString = if self == Typeface::Gothic {
-            gpui_kit::component::ActiveTheme::theme(cx).font_family.clone()
-        } else {
-            own.into()
-        };
+        let family = if self == Typeface::Gothic { LATIN_FAMILY } else { own };
         let mut fallbacks = vec![own.to_string()];
         if self != Typeface::Gothic {
             fallbacks.push(Typeface::Gothic.family(cx).to_string());
         }
+        fallbacks.extend(cx.try_global::<gpui_kit::component::Theme>().map(|theme| theme.font_family.to_string()));
         Font {
-            family,
+            family: family.into(),
             features: FontFeatures::default(),
             fallbacks: Some(FontFallbacks::from_fonts(fallbacks)),
             weight: self.weight(cx),

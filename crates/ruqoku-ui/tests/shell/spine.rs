@@ -1,3 +1,484 @@
-//! The spine, the side panel, the tree, collections and project search.
+//! The spine and the panels beside it: the project's folders, collections and
+//! search.
 
 use super::*;
+use gpui_kit::{Pixels, Point};
+use ruqoku_core::memos::{MemoRef, SEPARATOR};
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn tab(id: &ItemId) -> &'static str {
+    leak(format!("spine-{id}"))
+}
+
+fn row(id: &ItemId) -> &'static str {
+    leak(format!("tr-{id}"))
+}
+
+/// A web novel, which has three folders of its own between the manuscript and
+/// the research.
+struct Novel {
+    _dir: tempfile::TempDir,
+    win: Win,
+    /// In their order, without the trash.
+    folders: [ItemId; 5],
+    trash: ItemId,
+}
+
+/// Opens a web novel whose own folders have `names`, or the names it is made
+/// with, after [`setup`].
+fn novel(cx: &mut TestAppContext, names: Option<[&str; 3]>, height: f32) -> Novel {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
+    let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
+    let mut folders = p.roots();
+    let trash = folders.pop().unwrap();
+    for (id, name) in folders[1..4].iter().zip(names.into_iter().flatten()) {
+        p.rename(id, name).unwrap();
+    }
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open_sized(cx, &root, size(px(1280.0), px(height)));
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.settle(cx);
+    Novel { _dir: dir, win, folders: folders.try_into().unwrap(), trash }
+}
+
+impl Novel {
+    fn roots(&self, cx: &mut TestAppContext) -> Vec<ItemId> {
+        self.win.project(cx).read_with(cx, |m, _| m.project().roots())
+    }
+
+    /// The numbers of the folders in the order they stand in now.
+    fn order(&self, cx: &mut TestAppContext) -> Vec<usize> {
+        let mut roots = self.roots(cx);
+        assert_eq!(roots.pop().as_ref(), Some(&self.trash), "the trash stays last");
+        roots.iter().map(|r| self.folders.iter().position(|f| f == r).unwrap()).collect()
+    }
+
+    fn title(&self, cx: &mut TestAppContext, i: usize) -> String {
+        self.win.project(cx).read_with(cx, |m, _| m.project().item(&self.folders[i]).unwrap().title.clone())
+    }
+
+    /// Carries the tab of folder `i` to just inside the top of what is drawn
+    /// as `over`, and lets go.
+    fn drag_tab(&self, cx: &mut TestAppContext, i: usize, over: &'static str) {
+        let from = self.win.bounds_of(cx, tab(&self.folders[i])).center();
+        let over = self.win.bounds_of(cx, over);
+        let to = point(over.center().x, over.top() + px(3.0));
+        carry(cx, &self.win, from, to);
+        assert!(self.win.shown(cx, "spine-gap"), "a mark shows where it goes");
+        let_go(cx, &self.win, to);
+        assert!(!self.win.shown(cx, "spine-gap"));
+    }
+}
+
+/// Takes hold of what is at `from` and carries it to `to`.
+fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+        for position in [from + point(px(0.0), px(8.0)), to + point(px(0.0), px(1.0)), to] {
+            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        }
+    });
+    win.settle(cx);
+}
+
+fn let_go(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    win.with(cx, |w, cx| {
+        w.dispatch_event(MouseUpEvent { button, position: at, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+}
+
+fn right_click(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
+    let position = win.bounds_of(cx, selector).center();
+    let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+    });
+    win.settle(cx);
+}
+
+/// The panel's folder, or `None` while no folder is open.
+fn open_folder(cx: &mut TestAppContext, win: &Win) -> Option<ItemId> {
+    let open = win.shown(cx, "tree") && win.ws.read_with(cx, |ws, _| ws.sidebar()) == SidebarTab::Tree;
+    open.then(|| win.tree(cx).read_with(cx, |t, _| t.root().clone()))
+}
+
+fn parent(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Option<ItemId> {
+    win.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().parent.clone())
+}
+
+#[gpui::test]
+fn folders_are_put_in_order_on_the_spine(cx: &mut TestAppContext) {
+    setup(cx);
+    let n = novel(cx, None, 990.0);
+    let win = &n.win;
+    let open = open_folder(cx, win);
+    n.drag_tab(cx, 3, tab(&n.folders[1]));
+    assert_eq!(n.order(cx), [0, 3, 1, 2, 4]);
+    assert_eq!(open_folder(cx, win), open, "a folder that is moved opens nothing");
+
+    // The tab has the keyboard now.
+    win.press(cx, "ctrl-down");
+    assert_eq!(n.order(cx), [0, 1, 3, 2, 4]);
+    win.press(cx, "ctrl-z");
+    win.press(cx, "ctrl-z");
+    assert_eq!(n.order(cx), [0, 1, 2, 3, 4], "each move is one step to undo");
+    win.press(cx, "ctrl-shift-z");
+    assert_eq!(n.order(cx), [0, 3, 1, 2, 4]);
+    win.press(cx, "ctrl-up");
+    win.press(cx, "ctrl-up");
+    assert_eq!(n.order(cx), [3, 0, 1, 2, 4], "the first one stays where it is");
+
+    n.drag_tab(cx, 3, "spine-trash");
+    assert_eq!(n.order(cx), [0, 1, 2, 4, 3], "under the tabs is the last place");
+    win.press(cx, "ctrl-down");
+    assert_eq!(n.order(cx), [0, 1, 2, 4, 3]);
+    n.win.close(cx);
+}
+
+#[gpui::test]
+fn a_folder_moves_from_its_menu(cx: &mut TestAppContext) {
+    setup(cx);
+    let n = novel(cx, None, 990.0);
+    let entries = [
+        "Open in",
+        "New document",
+        "New document from template…",
+        "New folder",
+        "Import image…",
+        "Link image instead of copying…",
+        "Import PDF…",
+        "Add web page…",
+        "Rename",
+        "Recognise names",
+        "Show character portraits",
+        "Item icon…",
+        "Move up",
+        "Move down",
+    ];
+    right_click(cx, &n.win, tab(&n.folders[2]));
+    let json = n.win.a11y(cx);
+    assert!(!json.contains("\"New child document\""), "a new document is a child already");
+    n.win.choose_from_menu(cx, &entries[..13]);
+    n.win.settle(cx);
+    assert_eq!(n.order(cx), [0, 2, 1, 3, 4]);
+    right_click(cx, &n.win, tab(&n.folders[2]));
+    n.win.choose_from_menu(cx, &entries);
+    n.win.settle(cx);
+    assert_eq!(n.order(cx), [0, 1, 2, 3, 4]);
+    n.win.close(cx);
+}
+
+#[gpui::test]
+fn a_folder_is_renamed_on_its_tab_and_the_books_own_are_not(cx: &mut TestAppContext) {
+    setup(cx);
+    let n = novel(cx, None, 990.0);
+    let win = &n.win;
+    let before = n.title(cx, 3);
+    n.drag_tab(cx, 3, tab(&n.folders[1]));
+    win.press(cx, "f2");
+    assert!(win.shown(cx, "spine-rename"));
+    win.type_text(cx, "結末");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "spine-rename"));
+    assert_eq!(n.title(cx, 3), "結末");
+    win.press(cx, "ctrl-z");
+    assert_eq!(n.title(cx, 3), before, "the keys are back on the tab");
+
+    win.press(cx, "f2");
+    win.type_text(cx, "別の名");
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, "spine-rename"));
+    assert_eq!(n.title(cx, 3), before, "Escape leaves the name as it was");
+
+    // Up goes to the manuscript's tab, and down to the research's at the end.
+    win.press(cx, "up f2");
+    assert!(!win.shown(cx, "spine-rename"));
+    win.press(cx, "down down down down f2");
+    assert!(!win.shown(cx, "spine-rename"));
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(open_folder(cx, win), Some(n.folders[4].clone()), "Enter opens the folder of the tab");
+    n.win.close(cx);
+}
+
+#[gpui::test]
+fn in_a_low_window_the_last_folders_go_under_one_tab(cx: &mut TestAppContext) {
+    setup(cx);
+    let names = ["登場人物とその来歴", "世界観と舞台の設定", "プロットと伏線の表"];
+    let n = novel(cx, Some(names), 600.0);
+    let win = &n.win;
+    let hidden: Vec<usize> = (0..5).filter(|&i| !win.shown(cx, tab(&n.folders[i]))).collect();
+    assert_eq!(hidden.last(), Some(&3), "the last of the folders that can go went first");
+    assert!(win.shown(cx, tab(&n.folders[0])) && win.shown(cx, tab(&n.folders[4])));
+
+    let apart = |cx: &mut TestAppContext| {
+        let folders: Vec<&'static str> = n.folders.iter().map(tab).filter(|&t| win.shown(cx, t)).collect();
+        let more = win.shown(cx, "spine-more").then_some("spine-more");
+        let rest = ["spine-collections", "spine-search", "spine-trash", "spine-settings"];
+        let parts: Vec<&'static str> =
+            std::iter::once("spine-title").chain(folders).chain(more).chain(rest).collect();
+        for pair in parts.windows(2) {
+            let (over, under) = (win.bounds_of(cx, pair[0]), win.bounds_of(cx, pair[1]));
+            assert!(over.bottom() <= under.top() + px(0.5), "{pair:?}: {over:?}, {under:?}");
+        }
+        let (last, spine) = (win.bounds_of(cx, "spine-settings"), win.bounds_of(cx, "spine"));
+        assert!(last.bottom() <= spine.bottom() + px(0.5), "{last:?} in {spine:?}");
+    };
+    apart(cx);
+
+    win.click_on(cx, "spine-more");
+    win.settle(cx);
+    let listed: Vec<&str> = hidden.iter().map(|&i| names[i - 1]).collect();
+    win.choose_from_menu(cx, &listed);
+    win.settle(cx);
+    assert_eq!(open_folder(cx, win), Some(n.folders[3].clone()));
+    assert!(win.shown(cx, tab(&n.folders[3])), "the open folder has a tab");
+    apart(cx);
+    n.win.close(cx);
+}
+
+#[gpui::test]
+fn a_click_on_a_tab_opens_its_panel_and_another_closes_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let research = win.research(cx);
+    win.open_item(cx, &f.a);
+    win.show_root(cx, &research);
+    win.settle(cx);
+    assert_eq!(open_folder(cx, &win), Some(research.clone()));
+    assert!(win.editor_focused(cx, 0), "the keys stay in the text");
+    win.show_root(cx, &research);
+    win.settle(cx);
+    assert_eq!(open_folder(cx, &win), None);
+    win.click_on(cx, "spine-search");
+    win.settle(cx);
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_title_opens_the_projects_menu(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let entries = |cx: &mut TestAppContext| win.a11y(cx).matches("\"Project settings\"").count();
+    let without = entries(cx);
+    win.click_on(cx, "spine-title");
+    win.settle(cx);
+    assert!(entries(cx) > without);
+    win.click_on(cx, "spine-title");
+    win.settle(cx);
+    assert_eq!(entries(cx), without, "a second click closes it");
+    win.click_on(cx, "spine-title");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Project settings", "Targets", "Statistics"]);
+    win.settle(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.stats_popover().is_some()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_spine_shows_icons_when_asked(cx: &mut TestAppContext) {
+    setup(cx);
+    let config = tempfile::tempdir().unwrap();
+    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+    let n = novel(cx, None, 990.0);
+    let height = |cx: &mut TestAppContext| n.win.bounds_of(cx, tab(&n.folders[0])).size.height;
+    let named = height(cx);
+    right_click(cx, &n.win, tab(&n.folders[0]));
+    // The choice stands at the end of the menu.
+    n.win.press(cx, "up enter");
+    n.win.settle(cx);
+    assert!(cx.update(|cx| cx.global::<EditorConfig>().settings().spine_icons));
+    assert!(height(cx) < named, "a tab with an icon is lower than one with a name");
+    assert!(n.win.a11y(cx).contains("\"原稿\""), "it still has its name");
+    n.win.close(cx);
+}
+
+#[gpui::test]
+fn an_icon_can_be_a_character(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    let icon =
+        |cx: &mut TestAppContext| win.project(cx).read_with(cx, |m, _| m.project().item(&f.a).unwrap().icon.clone());
+    emit(cx, &win, TreeEvent::PickIcon(vec![f.a.clone()]));
+    win.settle(cx);
+    assert!(win.shown(cx, "icon-picker"));
+    assert!(win.shown(cx, "icon-A"), "the characters of the title are offered");
+    win.type_text(cx, "雪");
+    win.settle(cx);
+    assert!(!win.shown(cx, "icon-picker"));
+    assert_eq!(icon(cx).as_deref(), Some("雪"));
+
+    emit(cx, &win, TreeEvent::PickIcon(vec![f.a.clone()]));
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "icon-picker"), "Enter in the empty field closes it");
+    assert_eq!(icon(cx).as_deref(), Some("雪"));
+    assert_eq!(win.items(cx), [None], "and opens nothing in the tree under it");
+
+    emit(cx, &win, TreeEvent::PickIcon(vec![f.a.clone()]));
+    win.settle(cx);
+    win.click_on(cx, "icon-default");
+    win.settle(cx);
+    assert_eq!(icon(cx), None);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn items_are_dropped_on_a_tab_and_on_the_trash(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (manuscript, research) = (win.manuscript(cx), win.research(cx));
+    let from = win.bounds_of(cx, row(&f.a)).center();
+    let to = win.bounds_of(cx, tab(&research)).center();
+    carry(cx, &win, from, to);
+    assert!(!win.shown(cx, "spine-gap"), "an item goes into a folder and not between two");
+    assert_eq!(open_folder(cx, &win), Some(research.clone()), "its panel opens under the item");
+    let_go(cx, &win, to);
+    assert_eq!(parent(cx, &win, &f.a), Some(research.clone()));
+
+    win.show_root(cx, &manuscript);
+    win.settle(cx);
+    let from = win.bounds_of(cx, row(&f.b)).center();
+    let to = win.bounds_of(cx, "spine-trash").center();
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    assert!(win.project(cx).read_with(cx, |m, _| m.project().in_trash(&f.b)));
+    assert_eq!(open_folder(cx, &win), Some(manuscript), "the panel stays where the writer was");
+    win.click_on(cx, "spine-trash");
+    win.settle(cx);
+    assert!(win.shown(cx, row(&f.b)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_row_shows_what_its_item_has(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let status = p.manifest().statuses[0].id.clone();
+        p.set_meta(std::slice::from_ref(&f.b), MetaChange::Status(Some(status))).unwrap();
+        p.set_meta(std::slice::from_ref(&f.b), MetaChange::IncludeInExport(false)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.tree(cx).update(cx, |t, cx| t.select_only(&f.b, cx));
+    win.settle(cx);
+    let marks = |cx: &mut TestAppContext, id: &ItemId| {
+        ["tree-open", "tree-status", "tree-left-out", "tree-locked"]
+            .map(|mark| win.shown(cx, leak(format!("{mark}-{id}"))))
+    };
+    assert_eq!(marks(cx, &f.a), [true, false, false, false]);
+    assert_eq!(marks(cx, &f.b), [false, true, true, false]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_memo_is_taken_out_from_the_row_of_its_item(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    {
+        let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        p.save_plain(&f.a, TextKind::Notes, &format!("{SEPARATOR}鍵は真鍮"));
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+    }
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    let mark = |id: &ItemId| leak(format!("tree-memos-{id}"));
+    assert!(win.shown(cx, mark(&f.a)) && !win.shown(cx, mark(&f.b)));
+    win.click_on(cx, mark(&f.a));
+    win.settle(cx);
+    let out = win.ws.read_with(cx, |ws, _| ws.memos_out().iter().map(|o| o.memo.clone()).collect::<Vec<_>>());
+    assert_eq!(out, [MemoRef::new(f.a.clone(), 1)], "an empty memo before it keeps its number");
+    assert!(win.shown(cx, mark(&f.a)), "the mark stays, as an outline");
+
+    // A text that is written in the panel of details follows at once.
+    win.project(cx).update(cx, |m, cx| m.save_plain(&f.b, TextKind::Notes, "潮の時刻", cx));
+    win.settle(cx);
+    assert!(win.shown(cx, mark(&f.b)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_filter_opens_from_the_heading(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.click_on(cx, "tree-toggle-filter");
+    win.settle(cx);
+    win.type_text(cx, "B");
+    win.settle(cx);
+    assert!(win.tree(cx).read_with(cx, |t, _| t.filtering()));
+    assert!(win.shown(cx, row(&f.b)) && !win.shown(cx, row(&f.a)));
+    win.click_on(cx, "tree-toggle-filter");
+    win.settle(cx);
+    assert!(!win.tree(cx).read_with(cx, |t, _| t.filtering()), "it closes with its words");
+    assert!(win.shown(cx, row(&f.a)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_collection_is_made_in_a_dialog(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "spine-collections");
+    win.settle(cx);
+    let names = |cx: &mut TestAppContext| {
+        win.project(cx).read_with(cx, |m, _| {
+            m.project().collections().iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+        })
+    };
+    let begin = |cx: &mut TestAppContext| {
+        win.click_on(cx, "col-new");
+        win.settle(cx);
+        win.choose_from_menu(cx, &["New manual collection"]);
+        win.settle(cx);
+        assert!(win.shown(cx, "col-editor"));
+    };
+    let before = names(cx);
+
+    begin(cx);
+    win.click_on(cx, "col-edit-save");
+    win.settle(cx);
+    assert!(win.shown(cx, "col-editor"), "one without a name isn't made");
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+    let name = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
+    win.focus_input(cx, &name);
+    win.type_text(cx, "好きな場面");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!win.shown(cx, "col-editor"));
+    assert_eq!(names(cx).len(), before.len() + 1);
+    assert!(names(cx).contains(&"好きな場面".to_string()));
+
+    for leave in ["escape", "col-edit-cancel"] {
+        begin(cx);
+        win.type_text(cx, "やめる");
+        match leave {
+            "escape" => win.press(cx, "escape"),
+            button => win.click_on(cx, button),
+        }
+        win.settle(cx);
+        assert!(!win.shown(cx, "col-editor"), "{leave} closes it");
+        assert_eq!(names(cx).len(), before.len() + 1);
+    }
+    win.close(cx);
+}

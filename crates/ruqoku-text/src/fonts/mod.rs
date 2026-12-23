@@ -14,6 +14,7 @@ mod face;
 mod imported;
 mod jis;
 mod mmap;
+mod outline;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use read_fonts::FontRef;
+use read_fonts::{FontRef, TableProvider};
 
 use ruqoku_core::font::FamilyId;
 
@@ -221,6 +222,25 @@ pub fn with_typo_line_metrics(mut bytes: Vec<u8>) -> Vec<u8> {
         field.copy_from_slice(&flags.to_be_bytes());
     }
     bytes
+}
+
+/// The name [`latin_face`] gives its face.
+pub const LATIN_FAMILY: &str = "Ruqoku UI Latin";
+
+/// The face with only its Latin letters, figures and punctuation left to be
+/// found, named [`LATIN_FAMILY`]. Set before a Japanese face whose Latin is all
+/// one width, it lends its own and leaves every other character to that one.
+pub fn latin_face(bytes: &[u8]) -> Option<Vec<u8>> {
+    use write_fonts::tables::cmap::Cmap;
+    let font = FontRef::new(bytes).ok()?;
+    let map = font.cmap().ok()?;
+    let latin = ('\u{20}'..='\u{7e}').chain('\u{a0}'..='\u{17f}').chain('\u{2010}'..='\u{203a}');
+    let kept: Vec<_> = latin.filter_map(|c| map.map_codepoint(c).map(|glyph| (c, glyph))).collect();
+    let mut b = write_fonts::FontBuilder::new();
+    b.add_table(&face::private_name_table(LATIN_FAMILY)).ok()?;
+    b.add_table(&Cmap::from_mappings(kept).ok()?).ok()?;
+    b.copy_missing_tables(font);
+    Some(b.build())
 }
 
 pub fn assets_dir() -> Option<PathBuf> {

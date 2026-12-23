@@ -1,15 +1,18 @@
+mod form;
 mod overview;
+
+pub use form::CollectionForm;
 
 use std::ops::Range;
 
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 
@@ -19,7 +22,7 @@ use ruqoku_core::collections::{
 };
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
-    CustomFieldKind, CustomNumber, ItemId, ItemKind, Manifest, Project, StoreError, VALUE_COLORS, display_title,
+    CustomFieldKind, CustomNumber, ItemId, ItemKind, Manifest, Project, StoreError, display_title,
 };
 use ruqoku_core::timestamp::{self, Timestamp};
 use ruqoku_core::util;
@@ -28,13 +31,24 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
 use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
 
-const MEMBER_ROW: f32 = 30.;
+/// How many of the chosen collection's items stand in the panel at once; the
+/// others are scrolled to.
+const MEMBERS_SHOWN: usize = 10;
+
+/// What the panel's row for a collection shows.
+struct CollectionRow {
+    of: CollectionRef,
+    id: String,
+    title: String,
+    icon: AssetIcon,
+    color: Option<Hsla>,
+    manual: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionsEvent {
@@ -43,6 +57,8 @@ pub enum CollectionsEvent {
     OpenInNext(ItemId),
     OpenCollection { collection: CollectionRef, view: Option<ViewKind> },
     SelectionChanged,
+    /// The dialog a collection is made or changed in is gone.
+    FormClosed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,8 +316,6 @@ impl CollectionsPanel {
                 CollectionEditorKind::Rules { match_mode, rules: rows }
             }
         };
-        self.reveal_selected = false;
-        self.sections.scroll_to_top_of_item(0);
         self.editing = Some(CollectionEditor {
             id,
             name,
@@ -315,6 +329,7 @@ impl CollectionsPanel {
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
+            cx.emit(CollectionsEvent::FormClosed);
             cx.notify();
         }
     }
@@ -365,9 +380,8 @@ impl CollectionsPanel {
         };
         match res {
             Ok(id) => {
-                self.editing = None;
+                self.cancel_edit(cx);
                 self.select_collection(CollectionRef::User(id), cx);
-                cx.notify();
                 true
             }
             Err(e) => {
@@ -399,7 +413,7 @@ impl CollectionsPanel {
         match self.project.update(cx, |p, cx| p.delete_collection(id, cx)) {
             Ok(()) => {
                 if self.editing.as_ref().and_then(|e| e.id.as_deref()) == Some(id) {
-                    self.editing = None;
+                    self.cancel_edit(cx);
                 }
                 if self.selected == CollectionRef::User(id.to_string()) {
                     self.select_collection(CollectionRef::RecentlyEdited, cx);
@@ -562,8 +576,9 @@ impl CollectionsPanel {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A row or a button that has the keyboard answers it itself.
+        if self.editing.is_some() || !self.focus.is_focused(window) {
             return;
         }
         match ev.keystroke.key.as_str() {
@@ -674,334 +689,177 @@ impl CollectionsPanel {
         }
     }
 
-    fn render_collection_list(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use gpui_kit::assets::IconName as Glyph;
+    /// A row for each collection.
+    fn collection_rows(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
-        let mut entries = vec![
-            (
-                CollectionRef::RecentlyEdited,
-                "col-builtin-recent".to_string(),
-                lang.t("collection.recently_edited"),
-                Glyph::Clock,
-                None,
-                false,
-            ),
-            (
-                CollectionRef::SearchResults,
-                "col-builtin-search".to_string(),
-                lang.t("collection.search_results"),
-                Glyph::Search,
-                None,
-                false,
-            ),
-        ];
-        for col in self.project.read(cx).project().collections() {
-            let manual = matches!(col.kind, CollectionKind::Manual { .. });
-            let icon = if manual { Glyph::Bookmark } else { Glyph::ListChecks };
-            entries.push((
-                CollectionRef::User(col.id.clone()),
-                format!("col-user-{}", col.id),
-                col.name.clone(),
-                icon,
-                col.color.as_deref().and_then(parse_hex),
-                manual,
-            ));
-        }
-
-        let mut list = Vec::with_capacity(entries.len());
-        for (col, id, title, icon, color, manual) in entries {
-            let selected = self.selected == col;
-            let members = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
-            let count = members.len();
-            let user = matches!(col, CollectionRef::User(_));
-            let accent = c.accent;
-            let click = col.clone();
-            let weak = cx.weak_entity();
-            let mut header = div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .role(Role::ListBoxOption)
-                .aria_label(title.clone())
-                .aria_selected(selected)
-                .flex_none()
-                .h(px(34.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .ui_body()
-                .cursor_pointer()
-                .when(selected, |d| d.bg(c.accent.opacity(if c.dark { 0.16 } else { 0.09 })))
-                .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(Icon::new(icon).small().text_color(color.unwrap_or(c.accent_text)))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(widgets::count_badge(count, c))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.select_collection(click.clone(), cx);
-                }));
-            if let CollectionRef::User(drop_id) = &col
-                && manual
-            {
-                let drop_id = drop_id.clone();
-                header = header
-                    .drag_over::<DraggedItems>(move |s, _, _, _| {
-                        s.border_1().border_color(accent).bg(accent.opacity(0.12))
-                    })
-                    .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
-                        this.drop_on_collection(&drop_id, &dragged.items, cx);
-                    }));
-            }
-            let mut section = div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .rounded(px(7.))
-                .overflow_hidden()
-                .bg(c.bg)
-                .border_1()
-                .border_color(if selected { c.card_edge } else { c.border })
-                .child(header.context_menu(move |menu, _, cx| collection_context_menu(&weak, &col, user, menu, cx)));
-            if selected {
-                if std::mem::take(&mut self.reveal_selected) {
-                    // The heading and optional editor precede the collection sections.
-                    self.sections.scroll_to_item(1 + usize::from(self.editing.is_some()) + list.len());
-                }
-                if count == 0 {
-                    section =
-                        section.child(div().p_2().ui_small().text_color(c.muted).child(lang.t("collection.empty")));
-                } else {
-                    let rows = uniform_list(
-                        "col-member-rows",
-                        count,
-                        cx.processor(move |this, range: Range<usize>, _, cx| {
-                            this.render_member_rows(&members, range, cx)
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full()
-                    .p_1();
-                    section = section.child(
-                        div()
-                            .id("col-members")
-                            .role(Role::ListBox)
-                            .aria_label(lang.t("collection.title"))
-                            .flex_none()
-                            .h(px(count.min(8) as f32 * MEMBER_ROW + 8.))
-                            .child(rows),
-                    );
-                }
-                section = section.child(self.member_actions(count, c, cx));
-            }
-            list.push(section.into_any_element());
-        }
-        list
-    }
-
-    fn render_editor(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ed = self.editing.as_ref()?;
-        let lang = cx.lang();
-        let name_input = ed.name.clone();
-        let current_color = ed.color.clone();
-        let error = ed.error.map(|k| lang.t(k));
-
-        let mut swatches = div().flex().flex_wrap().items_center().gap_1();
-        let none_selected = current_color.is_none();
-        swatches = swatches.child(
-            div()
-                .id("col-color-none")
-                .role(Role::RadioButton)
-                .aria_label(lang.t("settings.clear_colour"))
-                .aria_selected(none_selected)
-                .size(px(18.0))
-                .rounded_full()
-                .border_1()
-                .border_color(if none_selected { c.accent } else { c.border })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(Icon::new(IconName::Close).small().text_color(c.muted))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(ed) = this.editing.as_mut() {
-                        ed.color = None;
-                        cx.notify();
-                    }
-                })),
-        );
-        for (i, &hex) in VALUE_COLORS.iter().enumerate() {
-            let Some(color) = parse_hex(hex) else { continue };
-            let selected = current_color.as_deref().is_some_and(|cur| cur.eq_ignore_ascii_case(hex));
-            swatches = swatches.child(
-                div()
-                    .id(SharedString::from(format!("col-color-{i}")))
-                    .role(Role::RadioButton)
-                    .aria_label(hex)
-                    .aria_selected(selected)
-                    .size(px(18.0))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if selected { c.fg } else { color })
-                    .bg(color)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ed) = this.editing.as_mut() {
-                            ed.color = Some(hex.to_string());
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-
-        let mut box_el = div()
-            .id("col-editor")
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg.opacity(0.6))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit(cx)))
-            .child(crate::widgets::input(&name_input).aria_label(lang.t("collection.name_placeholder")))
-            .child(swatches);
-
-        if let CollectionEditorKind::Rules { match_mode, rules } = &ed.kind {
-            let mode_row = widgets::choices(
-                "col-match-mode",
-                [
-                    (MatchMode::All, lang.t("collection.match_all"), true),
-                    (MatchMode::Any, lang.t("collection.match_any"), true),
-                ],
-                *match_mode,
-                cx,
-                |this: &mut Self, mode, _, cx| {
-                    if let Some(ed) = this.editing.as_mut()
-                        && let CollectionEditorKind::Rules { match_mode, .. } = &mut ed.kind
-                    {
-                        *match_mode = mode;
-                        cx.notify();
-                    }
-                },
-            );
-            box_el = box_el.child(mode_row);
-
-            let (manifest, containers, name_pages) = {
-                let p = self.project.read(cx).project();
-                let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
-                let pages: Vec<(ItemId, String)> = name_pages_in_tree(p).map(|id| (id.clone(), title(&id))).collect();
-                (p.manifest().clone(), containers_in_tree(p, lang), pages)
-            };
-            let weak = cx.entity().downgrade();
-            let mut rules_col = div().id("col-rules-scroll").max_h(px(220.0)).overflow_y_scroll().flex().flex_col().gap_1p5();
-            for (idx, row) in rules.iter().enumerate() {
-                rules_col =
-                    rules_col.child(render_rule_row(idx, row, &manifest, &containers, &name_pages, &weak, lang, c, cx));
-            }
-            box_el = box_el.child(rules_col).child(
-                div().child(
-                    widgets::button("col-add-rule")
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .named(lang.t("collection.add_rule"))
-                        .on_click(cx.listener(|this, _, window, cx| this.add_rule_row(window, cx))),
-                ),
-            );
-        }
-
-        if let Some(err) = error {
-            box_el = box_el.child(widgets::readout("col-editor-error", err, true).ui_small().text_color(c.danger));
-        }
-
-        let actions = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_1()
-            .child(
-                widgets::button("col-edit-cancel")
-                    .ghost()
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
-            )
-            .child(
-                widgets::button("col-edit-save")
-                    .primary()
-                    .named(lang.t("collection.save"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save_edit(cx);
-                    })),
-            );
-
-        Some(box_el.child(actions).into_any_element())
-    }
-
-    fn member_actions(&self, count: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let edit_id = match &self.selected {
-            CollectionRef::User(id) => Some(id.clone()),
-            _ => None,
+        let row = |of, id: &str, title, icon| {
+            let id = id.to_string();
+            CollectionRow { of, id, title, icon, color: None, manual: false }
         };
-        let col_cont = self.selected.clone();
-        let col_cards = self.selected.clone();
-        let col_outline = self.selected.clone();
-        div()
-            .flex_none()
-            .px_2()
-            .py_0p5()
-            .border_t_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .justify_end()
-            .child(
-                widgets::trailing_icons(widgets::icon_run())
-                    .child(
-                        crate::widgets::bar_icon("col-open-continuous")
-                            .disabled(count == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(CollectionsEvent::OpenCollection {
-                                    collection: col_cont.clone(),
-                                    view: Some(ViewKind::Continuous),
-                                });
-                            }))
-                            .icon_tip(gpui_kit::assets::IconName::Files, lang.t("tree.open_continuous")),
-                    )
-                    .child(
-                        crate::widgets::bar_icon("col-open-cards")
-                            .disabled(count == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(CollectionsEvent::OpenCollection {
-                                    collection: col_cards.clone(),
-                                    view: Some(ViewKind::Cards),
-                                });
-                            }))
-                            .icon_tip(gpui_kit::assets::IconName::LayoutGrid, lang.t("tree.open_cards")),
-                    )
-                    .child(
-                        crate::widgets::bar_icon("col-open-outline")
-                            .disabled(count == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(CollectionsEvent::OpenCollection {
-                                    collection: col_outline.clone(),
-                                    view: Some(ViewKind::Outline),
-                                });
-                            }))
-                            .icon_tip(gpui_kit::assets::IconName::ListTree, lang.t("tree.open_outline")),
-                    )
-                    .when_some(edit_id, |d, id| {
-                        d.child(
-                            crate::widgets::bar_icon("col-edit-current")
-                                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx)))
-                                .icon_tip(IconName::Settings, lang.t("collection.edit")),
-                        )
-                    }),
-            )
-            .into_any_element()
+        let (recent, found) = (lang.t("collection.recently_edited"), lang.t("collection.search_results"));
+        let mut rows = vec![
+            row(CollectionRef::RecentlyEdited, "col-builtin-recent", recent, AssetIcon::RotateCcwClock),
+            row(CollectionRef::SearchResults, "col-builtin-search", found, AssetIcon::Search),
+        ];
+        rows.extend(self.project.read(cx).project().collections().iter().map(|col| {
+            let manual = matches!(col.kind, CollectionKind::Manual { .. });
+            CollectionRow {
+                of: CollectionRef::User(col.id.clone()),
+                id: format!("col-user-{}", col.id),
+                title: col.name.clone(),
+                icon: if manual { AssetIcon::Layers } else { AssetIcon::ListFilter },
+                color: col.color.as_deref().and_then(parse_hex),
+                manual,
+            }
+        }));
+        rows.into_iter().map(|row| self.collection_row(row, c, cx)).collect()
     }
 
-    fn render_member_rows(&mut self, members: &[ItemId], range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn collection_row(&mut self, row: CollectionRow, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+        let CollectionRow { of, id, title, icon, color, manual } = row;
+        let count = self.project.update(cx, |m, cx| m.collection_members(&of, cx).len());
+        let selected = self.selected == of;
+        let on = if selected { c.chosen() } else { c.clone() };
+        let ink = match color {
+            // On e-paper a chosen row has one ink.
+            Some(_) if selected && c.eink => on.fg,
+            // Thin strokes need a lighter shade on dark surfaces.
+            Some(color) if c.dark => widgets::blend_hsla(color, c.fg, 0.3),
+            Some(color) => color,
+            None if selected => on.fg,
+            None => on.muted,
+        };
+        let (accent, into) = (c.accent, c.accent.opacity(0.12));
+        let (click, menu_of) = (of.clone(), of.clone());
+        let weak = cx.weak_entity();
+        let selector = id.clone();
+        let mut el = div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector)
+            .role(Role::ListBoxOption)
+            .aria_label(title.clone())
+            .aria_selected(selected)
+            .tab_index(0)
+            .flex_none()
+            .w_full()
+            .h(px(widgets::LIST_ROW))
+            .pl(px(10.0))
+            .pr_2()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .ui_list()
+            .text_color(on.fg)
+            .rounded(px(widgets::CONTROL_RADIUS))
+            .border_1()
+            .border_color(accent.opacity(0.0))
+            .cursor_pointer()
+            .map(|d| if selected { d.bg(c.selected) } else { d.hover(|d| d.bg(c.hover)) })
+            .focus_visible(|d| d.border_color(accent))
+            .child(Icon::new(icon).with_size(scale::ICON).flex_none().text_color(ink))
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(div().flex_none().ui_small().text_color(on.muted).child(i18n::format_int(count)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.select_collection(click.clone(), cx);
+            }));
+        if let CollectionRef::User(user) = &of
+            && manual
+        {
+            let user = user.clone();
+            el = el
+                .drag_over::<DraggedItems>(move |s, _, _, _| s.border_color(accent).bg(into))
+                .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
+                    this.drop_on_collection(&user, &dragged.items, cx);
+                }));
+        }
+        let user = matches!(of, CollectionRef::User(_));
+        el.context_menu(move |menu, _, cx| collection_context_menu(&weak, &menu_of, user, menu, cx)).into_any_element()
+    }
+
+    /// The chosen collection: its name with the ways to open it, over what is
+    /// in it.
+    fn chosen_collection(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let members = self.members(cx);
+        let count = members.len();
+        let (user, title) = match &self.selected {
+            CollectionRef::RecentlyEdited => (None, lang.t("collection.recently_edited")),
+            CollectionRef::SearchResults => (None, lang.t("collection.search_results")),
+            CollectionRef::User(id) => {
+                let col = self.project.read(cx).project().collection(id);
+                (Some(id.clone()), col.map(|col| col.name.clone()).unwrap_or_default())
+            }
+        };
+        let open = |id: &'static str, view: ViewKind, icon: AssetIcon, tip: &str| {
+            let of = self.selected.clone();
+            widgets::mini_icon(id)
+                .debug_selector(move || id.into())
+                .disabled(count == 0)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(CollectionsEvent::OpenCollection { collection: of.clone(), view: Some(view) });
+                }))
+                .icon_tip(icon, lang.t(tip))
+        };
+        let edit = user.map(|id| {
+            widgets::mini_icon("col-edit-current")
+                .debug_selector(|| "col-edit-current".into())
+                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx)))
+                .icon_tip(AssetIcon::Settings2, lang.t("collection.edit"))
+        });
+        let head = section_head()
+            .child(widgets::section_label(title, c).flex_1().min_w_0().truncate())
+            .child(open("col-open-continuous", ViewKind::Continuous, AssetIcon::Files, "tree.open_continuous"))
+            .child(open("col-open-cards", ViewKind::Cards, AssetIcon::LayoutGrid, "tree.open_cards"))
+            .child(open("col-open-outline", ViewKind::Outline, AssetIcon::ListTree, "tree.open_outline"))
+            .children(edit);
+        let body = if count == 0 {
+            let manual = self.selected_manual_id(cx);
+            let into = c.accent.opacity(0.12);
+            div()
+                .debug_selector(|| "col-empty".into())
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(widgets::CONTROL_RADIUS))
+                .ui_body()
+                .text_color(c.muted)
+                .child(lang.t("collection.empty"))
+                .when_some(manual, |d, id| {
+                    d.drag_over::<DraggedItems>(move |s, _, _, _| s.bg(into)).on_drop(cx.listener(
+                        move |this, dragged: &DraggedItems, _, cx| {
+                            this.drop_on_collection(&id, &dragged.items, cx);
+                        },
+                    ))
+                })
+                .into_any_element()
+        } else {
+            // Where there are more, the last row is cut in half, which says
+            // that the list goes on.
+            let rows = if count > MEMBERS_SHOWN { MEMBERS_SHOWN as f32 - 0.5 } else { count as f32 };
+            let list = uniform_list(
+                "col-member-rows",
+                count,
+                cx.processor(move |this, range: Range<usize>, _, cx| this.render_member_rows(&members, range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .size_full();
+            div()
+                .id("col-members")
+                .role(Role::ListBox)
+                .aria_label(lang.t("collection.title"))
+                .h(px(rows * widgets::LIST_ROW))
+                .child(list)
+                .into_any_element()
+        };
+        div().flex_none().w_full().flex().flex_col().child(head).child(body)
+    }
+
+    fn render_member_rows(
+        &mut self,
+        members: &[ItemId],
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let lang = cx.lang();
         let c = chrome(cx);
         let dragging = cx.has_active_drag();
@@ -1050,9 +908,15 @@ impl CollectionsPanel {
         for (id, badge) in slice.iter().zip(badges) {
             let Some(it) = p.item(id) else { continue };
             let selected = self.member_selection.contains(id);
-            let icon = Icon::new(widgets::item_icon(p, it, false));
             let title = display_title(it, lang);
-            let dot = it.label.as_deref().and_then(|l| p.manifest().label(l)).and_then(|l| parse_hex(&l.color));
+            let on = if selected { c.chosen() } else { c.clone() };
+            let ink = match widgets::item_icon_color(p, it, &c) {
+                // On e-paper a chosen row has one ink.
+                Some(_) if selected && c.eink => on.fg,
+                Some(ink) => ink,
+                None if selected => on.fg,
+                None => on.muted,
+            };
             let dragged: Vec<ItemId> = if selected { self.member_selection.clone() } else { vec![id.clone()] };
             let drag_label = match dragged.as_slice() {
                 [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
@@ -1070,30 +934,30 @@ impl CollectionsPanel {
                 .aria_label(title.clone())
                 .aria_selected(selected)
                 .relative()
-                .h(px(MEMBER_ROW))
+                .h(px(widgets::LIST_ROW))
                 // The list's width, so the counts stand in a column at its end.
                 .w_full()
-                .px_2()
-                .rounded(px(6.0))
+                .pl(px(10.0))
+                .pr_2()
+                .rounded(px(widgets::CONTROL_RADIUS))
                 .flex()
                 .items_center()
-                .gap_1()
-                .ui_body()
+                .gap_1p5()
+                .ui_list()
+                .text_color(on.fg)
                 .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
-                .when(!selected, |d| d.hover(|d| d.bg(c.hover)))
-                .child(icon.small().text_color(c.muted))
-                .when_some(dot, |d, color| d.child(div().size(px(7.0)).flex_none().rounded_full().bg(color)))
+                .map(|d| if selected { d.bg(c.selected) } else { d.hover(|d| d.bg(c.hover)) })
+                .child(Icon::new(widgets::item_icon(p, it, false)).with_size(scale::ICON).flex_none().text_color(ink))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .when(it.title.trim().is_empty(), |d| d.text_color(c.muted))
+                        .when(it.title.trim().is_empty(), |d| d.text_color(on.muted))
                         .child(title),
                 )
                 .when_some(badge, |d, text| {
-                    d.child(div().flex_none().ui_small().text_color(c.muted).child(text))
+                    d.child(div().flex_none().ui_small().text_color(on.muted).child(text))
                 })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.click_member(&id_click, ev, window, cx);
@@ -1212,35 +1076,41 @@ fn member_context_menu(
     menu
 }
 
+/// The line over a list of the panel.
+fn section_head() -> Div {
+    div().flex_none().pt(px(14.0)).pb(px(4.0)).pl(px(8.0)).pr(px(6.0)).flex().items_center().gap_1()
+}
+
 impl Render for CollectionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
         let weak = cx.entity().downgrade();
-        let new_manual_label = lang.t("collection.new_manual");
-        let new_rules_label = lang.t("collection.new_rules");
-        let new_tip = lang.t("collection.new");
-        let new_collection = widgets::tip(
+        let (manual, rules) = (lang.t("collection.new_manual"), lang.t("collection.new_rules"));
+        let new = widgets::tip(
             "col-new",
-            crate::widgets::bar_icon("col-new")
+            widgets::mini_icon("col-new")
+                .debug_selector(|| "col-new".into())
                 .icon(IconName::Plus)
-                .accessibility_label(new_tip.clone())
+                .accessibility_label(lang.t("collection.new"))
                 .dropdown_menu(move |menu, _, _| {
-                    let w1 = weak.clone();
-                    let w2 = weak.clone();
-                    menu.item(PopupMenuItem::new(new_manual_label.clone()).on_click(move |_, window, cx| {
-                        let _ = w1.update(cx, |this, cx| this.start_create_manual(window, cx));
+                    let (to_pick, to_gather) = (weak.clone(), weak.clone());
+                    menu.item(PopupMenuItem::new(manual.clone()).on_click(move |_, window, cx| {
+                        let _ = to_pick.update(cx, |this, cx| this.start_create_manual(window, cx));
                     }))
-                    .item(PopupMenuItem::new(new_rules_label.clone()).on_click(move |_, window, cx| {
-                        let _ = w2.update(cx, |this, cx| this.start_create_rules(window, cx));
+                    .item(PopupMenuItem::new(rules.clone()).on_click(move |_, window, cx| {
+                        let _ = to_gather.update(cx, |this, cx| this.start_create_rules(window, cx));
                     }))
                 }),
-            new_tip,
+            lang.t("collection.new"),
         );
-
-        let heading = self.project_heading(new_collection, &c, cx);
-        let editor = self.render_editor(&c, cx);
-        let collection_list = self.render_collection_list(&c, cx);
+        let heading = self.project_heading(&c, cx);
+        let rows = self.collection_rows(&c, cx);
+        if std::mem::take(&mut self.reveal_selected) {
+            // After the project's cover, the heading and the rows.
+            self.sections.scroll_to_item(2 + rows.len());
+        }
+        let chosen = self.chosen_collection(&c, cx);
         let references = self.references(&c, cx);
         div()
             .id("collections-view")
@@ -1252,13 +1122,15 @@ impl Render for CollectionsPanel {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .p_2()
-            .gap_2()
+            .px_2()
+            .pt(px(10.0))
+            .pb(px(24.0))
             .overflow_y_scroll()
             .track_scroll(&self.sections)
             .child(heading)
-            .children(editor)
-            .children(collection_list)
+            .child(section_head().child(widgets::section_label(lang.t("collection.title"), &c)).child(new))
+            .children(rows)
+            .child(chosen)
             .child(references)
     }
 }
@@ -1726,245 +1598,4 @@ impl RuleRow {
             }
         }
     }
-}
-
-fn render_rule_row(
-    idx: usize,
-    row: &RuleRow,
-    manifest: &Manifest,
-    containers: &[(ItemId, String)],
-    name_pages: &[(ItemId, String)],
-    weak: &WeakEntity<CollectionsPanel>,
-    lang: Lang,
-    c: &Chrome,
-    cx: &mut Context<CollectionsPanel>,
-) -> AnyElement {
-    let current_field = row.field.clone();
-    let current_op = row.op;
-    let f_label = field_label(&current_field, manifest, lang);
-    let o_label = op_label(current_op, lang);
-
-    let builtin_fields = [
-        RuleField::Title,
-        RuleField::Text,
-        RuleField::Synopsis,
-        RuleField::Notes,
-        RuleField::Label,
-        RuleField::Status,
-        RuleField::Keywords,
-        RuleField::Names,
-        RuleField::Kind,
-        RuleField::Characters,
-        RuleField::Target,
-        RuleField::Created,
-        RuleField::Modified,
-        RuleField::Location,
-        RuleField::IncludeInExport,
-    ];
-    let field_entries: Vec<(RuleField, String)> =
-        builtin_fields.into_iter().map(|f| (f.clone(), field_label(&f, manifest, lang))).collect();
-    let custom_entries: Vec<(RuleField, String)> =
-        manifest.custom_fields.iter().map(|cf| (RuleField::Custom(cf.id.clone()), cf.name.clone())).collect();
-    let w_field = weak.clone();
-    let cur_f = current_field.clone();
-    let field_btn = widgets::button(SharedString::from(format!("col-rule-field-{idx}")))
-        .ghost()
-        .named(f_label)
-        .dropdown_menu(move |mut menu, _, _| {
-            for (f, label) in &field_entries {
-                let (w, f_pick) = (w_field.clone(), f.clone());
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(*f == cur_f)
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.set_rule_field(idx, f_pick.clone(), window, cx));
-                        }),
-                );
-            }
-            if !custom_entries.is_empty() {
-                menu = menu.separator();
-                for (f, label) in &custom_entries {
-                    let (w, f_pick) = (w_field.clone(), f.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(*f == cur_f)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.set_rule_field(idx, f_pick.clone(), window, cx));
-                            }),
-                    );
-                }
-            }
-            menu
-        });
-
-    let ops: Vec<(RuleOp, String)> =
-        valid_ops(&current_field, manifest).iter().map(|&o| (o, op_label(o, lang))).collect();
-    let w_op = weak.clone();
-    let op_btn = widgets::button(SharedString::from(format!("col-rule-op-{idx}")))
-        .ghost()
-        .named(o_label)
-        .dropdown_menu(move |mut menu, _, _| {
-            for &(o, ref label) in &ops {
-                let w = w_op.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(o == current_op)
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.set_rule_op(idx, o, window, cx));
-                        }),
-                );
-            }
-            menu
-        });
-
-    let remove_btn = widgets::button(SharedString::from(format!("col-rule-del-{idx}")))
-        .ghost()
-        .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(idx, cx)))
-        .icon_tip(IconName::Close, lang.t("collection.remove_rule"));
-
-    let value_el: Option<AnyElement> = match value_control_kind(&current_field, current_op, manifest) {
-        ValueKindControl::None => None,
-        ValueKindControl::Text | ValueKindControl::Number => Some(
-            div().flex_1().min_w_0().child(crate::widgets::input(&row.input)).into_any_element(),
-        ),
-        ValueKindControl::Date => Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(crate::widgets::input(&row.input).aria_label(lang.t("date.placeholder")))
-                .into_any_element(),
-        ),
-        ValueKindControl::Days => Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().w(px(64.0)).child(crate::widgets::input(&row.input)))
-                .child(div().ui_small().text_color(c.muted).child(lang.t("collection.days_unit")))
-                .into_any_element(),
-        ),
-        ValueKindControl::Label => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone(), parse_hex(&l.color))).collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::Status => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone(), None)).collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::Keyword => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                manifest.keywords.iter().map(|k| (k.id.clone(), k.name.clone(), parse_hex(&k.color))).collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::Kind => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                [ItemKind::Text, ItemKind::Folder, ItemKind::Image, ItemKind::Pdf, ItemKind::Webpage]
-                    .into_iter()
-                    .map(|k| (util::name_of(&k), kind_label(k, lang), None))
-                    .collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::Location => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> = containers
-                .iter()
-                .map(|(id, name)| (id.as_str().to_string(), name.clone(), None))
-                .collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::NamePage => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> =
-                name_pages.iter().map(|(id, name)| (id.as_str().to_string(), name.clone(), None)).collect();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-        ValueKindControl::Choice(field_id) => {
-            let options: Vec<(String, String, Option<gpui_kit::Hsla>)> = manifest
-                .custom_field(&field_id)
-                .map(|cf| {
-                    cf.kind
-                        .options()
-                        .iter()
-                        .map(|o| (o.id.clone(), o.name.clone(), o.color.as_deref().and_then(parse_hex)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(render_choice_dropdown(idx, &row.choice, options, weak, lang))
-        }
-    };
-
-    div()
-        .p_1p5()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(c.border)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(div().debug_selector(move || format!("col-rule-field-{idx}")).child(field_btn))
-                        .child(op_btn),
-                )
-                .child(remove_btn),
-        )
-        .when_some(value_el, |d, val| d.child(div().flex().items_center().gap_1().child(val)))
-        .into_any_element()
-}
-
-fn render_choice_dropdown(
-    idx: usize,
-    current: &str,
-    options: Vec<(String, String, Option<gpui_kit::Hsla>)>,
-    weak: &WeakEntity<CollectionsPanel>,
-    lang: Lang,
-) -> AnyElement {
-    let label = options
-        .iter()
-        .find(|(id, _, _)| id == current)
-        .map(|(_, name, _)| name.trim().to_string())
-        .unwrap_or_else(|| lang.t("collection.choose_value"));
-    let cur = current.to_string();
-    let w_val = weak.clone();
-    widgets::button(SharedString::from(format!("col-rule-val-{idx}")))
-        .ghost()
-        .named(label)
-        .dropdown_menu(move |mut menu, _, _| {
-            for (id, name, color) in &options {
-                let (w, val) = (w_val.clone(), id.clone());
-                let checked = *id == cur;
-                let item = match *color {
-                    Some(dot) => {
-                        let text = name.clone();
-                        PopupMenuItem::element(move |_, _| {
-                            div()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
-                                .child(gpui_kit::Text::new("label".into(), text.clone().into()))
-                        })
-                    }
-                    None => PopupMenuItem::new(name.clone()),
-                };
-                menu = menu.item(item.checked(checked).on_click(move |_, _, cx| {
-                    let _ = w.update(cx, |this, cx| this.set_rule_choice(idx, val.clone(), cx));
-                }));
-            }
-            menu
-        })
-        .into_any_element()
 }

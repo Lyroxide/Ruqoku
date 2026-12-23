@@ -74,13 +74,13 @@ impl SettingsPage {
                     );
                 entries.push(Entry {
                     terms: terms_of(&["discord.share", "discord.show_title", "settings.preview"]),
-                    element: row.into_any_element(),
+                    element: row.into_any_element().into(),
                 });
             }
         } else if share {
             entries.push(Entry {
                 terms: terms_of(&["discord.share"]),
-                element: Self::note(c, cx.t("discord.no_project")),
+                element: Self::note(c, cx.t("discord.no_project")).into(),
             });
         }
         Group::titled("settings.discord", entries)

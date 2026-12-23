@@ -1,28 +1,29 @@
 mod bar;
 mod board_filter;
+mod board_parts;
 mod board_tools;
 mod find;
+mod links;
+mod menu;
+mod place;
+mod synopses;
+mod text_tools;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, div, prelude::*, px, relative,
+    AnyElement, App, AppContext, Bounds, Context, Div, Empty, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, Role,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 
-use ruqoku_core::cards::{
-    CARD_WIDTH, CardArrangement, CardAspect, CardFace, CardField, CardSpacing, CardsBoardState, CardsLayout,
-    LaneField, LanesConfig,
-};
+use ruqoku_core::cards::{CardArrangement, CardFace, CardField, CardsBoardState, CardsLayout, LanesConfig};
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::count::{self, Counts};
 use ruqoku_core::doc::Pos;
@@ -30,7 +31,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
 use ruqoku_core::outline::OutlineConfig;
 use ruqoku_core::project::{
-    CustomFieldKind, ItemId, ItemKind, MetaChange, Project, SnapshotId, WritingMode, display_title,
+    ItemId, ItemKind, MetaChange, Project, SnapshotId, TextKind, WritingMode, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind, WorkspaceState};
@@ -42,17 +43,20 @@ use crate::compare_view::{CompareEvent, CompareView, Versions};
 use crate::image_view::ImageView;
 use crate::motion;
 use crate::name_card::{NameCard, NameCardEvent};
-use crate::scale::{self, TypeScale};
+use crate::scale::TypeScale;
 use crate::web_view::WebView;
 use crate::notices::Notices;
-use crate::outline::{self, OutlineEvent, OutlineView};
+use crate::outline::{OutlineEvent, OutlineView};
 use crate::pdf_view::PdfView;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
-use crate::viewer_find::FindBeyond;
-use crate::widgets::{self, HoverPill, IconButton};
-use crate::widgets::Named;
+use crate::tree::TreeCommand;
+use crate::viewer_find::{FindBeyond, FindTarget};
+use crate::widgets::{self, HoverPill, Named};
 use gpui_kit::assets::IconName as AssetIcon;
+
+pub(crate) use bar::Around;
+pub(crate) use place::ItemMenu;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneEvent {
@@ -85,6 +89,13 @@ pub enum PaneEvent {
     /// The find bar, opened from project search, went past the last match
     /// or before the first: the next or previous result goes on.
     FindBeyond { forward: bool },
+    /// The range of the search in the text was switched to the project,
+    /// which looks for the same words.
+    SearchProject(String),
+    /// A command on one item, from the menu on its name in the toolbar.
+    Run(TreeCommand, ItemId),
+    Trash(ItemId),
+    OpenEditorSettings,
     /// "Restore this version" was pressed in the compare view.
     RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
     ComparePresented(ComparePresentation),
@@ -92,6 +103,10 @@ pub enum PaneEvent {
     Looked,
     /// The secondary modifier is held over a name in the text, or let go.
     Traced(Option<ruqoku_editor::NameAt>),
+    /// Show on the band where a page's names are, asked for on its card.
+    Trace(ItemId),
+    /// Lay a memo of a page on the text, asked for on the page's card.
+    TakeMemo(ruqoku_core::memos::MemoRef),
     /// A note in the margin was pressed: `comments` of `item`, or none of
     /// them for its synopsis.
     NoteOpened { item: ItemId, comments: Vec<String> },
@@ -99,8 +114,6 @@ pub enum PaneEvent {
 
 #[derive(Clone, Copy)]
 pub(crate) struct DraggedPane(pub EntityId);
-
-const VIEW_NAME_WIDTH: f32 = 520.0;
 
 impl Render for DraggedPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -202,6 +215,9 @@ pub struct Pane {
     mode: Option<WritingMode>,
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
+    /// The documents left since the pane was made, which come back as they
+    /// were left even where the caret is out of view.
+    left: HashSet<ItemId>,
     cards_layout: CardsLayout,
     card_face: CardFace,
     cards_board: CardsBoardState,
@@ -214,9 +230,12 @@ pub struct Pane {
     can_close: bool,
     detached: bool,
     find: Option<find::FindBar>,
+    /// Whether the project's search stands beside the page.
+    search_beside: bool,
     board_filter: Option<board_filter::FilterBar>,
     /// In focus mode, its appearance; the pane then shows only the text.
     look: Option<Look>,
+    synopses: synopses::Synopses,
     history: NavHistory,
     locked: bool,
     title_edit: Option<FieldEdit>,
@@ -260,6 +279,8 @@ impl Pane {
             cx.subscribe(&name_card, |this: &mut Self, _, ev: &NameCardEvent, cx| match ev {
                 NameCardEvent::Open(page) => cx.emit(PaneEvent::OpenInOther(page.clone())),
                 NameCardEvent::Follow(target) => cx.emit(PaneEvent::Follow(target.clone())),
+                NameCardEvent::Trace(page) => cx.emit(PaneEvent::Trace(page.clone())),
+                NameCardEvent::TakeMemo(memo) => cx.emit(PaneEvent::TakeMemo(memo.clone())),
                 NameCardEvent::Dismissed => {
                     if let Some(editor) = this.editor().cloned() {
                         editor.update(cx, |e, _| e.forget_pointed());
@@ -284,6 +305,7 @@ impl Pane {
                         this.refresh_members(window, cx);
                     }
                 }
+                ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) => this.synopsis_changed(id, text, cx),
                 ProjectEvent::CommentsChanged(id) if this.shows(id) => this.mark_broken_links(cx),
                 _ => {}
             }),
@@ -305,6 +327,7 @@ impl Pane {
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
+            left: HashSet::new(),
             cards_layout: workspace.cards.clamped(),
             card_face: workspace.card_face.clone(),
             cards_board: CardsBoardState {
@@ -320,8 +343,10 @@ impl Pane {
             can_close: false,
             detached: false,
             find: None,
+            search_beside: false,
             board_filter: None,
             look: None,
+            synopses: Default::default(),
             history: NavHistory::default(),
             locked: state.locked,
             title_edit: None,
@@ -437,6 +462,23 @@ impl Pane {
         match &self.content {
             PaneContent::Viewer { view: Viewer::Pdf(view), .. } => Some(view),
             _ => None,
+        }
+    }
+
+    pub(crate) fn viewer(&self) -> Option<&Viewer> {
+        match &self.content {
+            PaneContent::Viewer { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Called as the window is drawn, before the pane is.
+    pub(crate) fn set_search_beside(&mut self, beside: bool, cx: &mut Context<Self>) {
+        self.search_beside = beside;
+        match self.viewer() {
+            Some(Viewer::Page(view)) => view.clone().update(cx, |v, _| v.set_search_beside(beside)),
+            Some(Viewer::Pdf(view)) => view.clone().update(cx, |v, _| v.set_search_beside(beside)),
+            Some(Viewer::Image(_)) | None => {}
         }
     }
 
@@ -750,6 +792,7 @@ impl Pane {
     fn remember_caret(&mut self, cx: &App) {
         if matches!(self.content, PaneContent::Editor { .. }) {
             let here = self.caret(cx);
+            self.left.extend(here.iter().map(|(id, _)| id.clone()));
             self.carets.extend(here);
         }
     }
@@ -833,8 +876,9 @@ impl Pane {
         self.find = None;
         self.content_subs = vec![
             cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe(&view, |_, _, ev: &FindBeyond, cx| {
-                cx.emit(PaneEvent::FindBeyond { forward: ev.forward });
+            cx.subscribe(&view, |_, _, ev: &FindBeyond, cx| match ev {
+                FindBeyond::Step { forward } => cx.emit(PaneEvent::FindBeyond { forward: *forward }),
+                FindBeyond::Project(words) => cx.emit(PaneEvent::SearchProject(words.clone())),
             }),
         ];
         self.content = PaneContent::Viewer { item: id, view: reader(view) };
@@ -1257,12 +1301,11 @@ impl Pane {
         }
     }
 
-    /// The item whose title the header can edit: the single subject item, if
-    /// it is not a fixed root.
+    /// The item that the toolbar names and can rename: a continuous text goes
+    /// by the document its caret is in. A fixed root keeps its name.
     pub fn titled_item(&self, cx: &App) -> Option<ItemId> {
-        let (id, _) = self.subject_view()?;
-        let p = self.project.read(cx).project();
-        (p.item(&id).is_some() && !p.is_fixed_root(&id)).then_some(id)
+        let id = self.whereabouts(cx).item?;
+        (!self.project.read(cx).project().is_fixed_root(&id)).then_some(id)
     }
 
     pub fn title_input(&self) -> Option<&Entity<InputState>> {
@@ -1532,6 +1575,7 @@ impl Pane {
                 };
                 if !same {
                     e.update(cx, |e, cx| e.set_sources(models, cx));
+                    self.feed_synopses(cx);
                     self.mark_broken_links(cx);
                     self.caret_moved(cx);
                 }
@@ -1620,6 +1664,9 @@ impl Pane {
     fn show_editor(&mut self, id: ItemId, model: Entity<DocModel>, window: &mut Window, cx: &mut Context<Self>) {
         let lock = self.project.read(cx).project().item(&id).and_then(|it| it.mode_lock);
         let editor = self.build_editor(vec![model], lock, self.carets.get(&id).copied(), window, cx);
+        if self.left.contains(&id) {
+            editor.update(cx, |e, _| e.stay_where_left());
+        }
         self.content = PaneContent::Editor { item: id, editor: Some(editor) };
         self.after_editor_shown(cx);
     }
@@ -1702,31 +1749,6 @@ impl Pane {
         }
     }
 
-    fn mark_broken_links(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor().cloned() else { return };
-        let has_links = {
-            let e = editor.read(cx);
-            (0..e.source_count()).any(|i| e.source(i).read(cx).comments().iter().any(|c| c.target().is_some()))
-        };
-        if !has_links {
-            if !editor.read(cx).broken_links().is_empty() {
-                editor.update(cx, |e, cx| e.set_broken_links(std::sync::Arc::default(), cx));
-            }
-            return;
-        }
-        let targets: Vec<(String, ruqoku_core::comments::Target)> = {
-            let e = editor.read(cx);
-            (0..e.source_count())
-                .flat_map(|i| e.source(i).read(cx).comments().iter())
-                .filter_map(|c| Some((c.id.clone(), c.target()?.clone())))
-                .collect()
-        };
-        let broken: std::collections::HashSet<String> = self.project.update(cx, |m, cx| {
-            targets.into_iter().filter(|(_, t)| m.reach(t, cx).is_broken()).map(|(id, _)| id).collect()
-        });
-        editor.update(cx, |e, cx| e.set_broken_links(std::sync::Arc::new(broken), cx));
-    }
-
     fn editor_event(&mut self, ev: &EditorEvent, cx: &mut Context<Self>) {
         match ev {
             EditorEvent::Hint(s) => self.notices.update(cx, |n, cx| n.text(s.clone(), cx)),
@@ -1747,7 +1769,14 @@ impl Pane {
                 self.close_name_card(cx);
                 cx.emit(PaneEvent::Looked);
             }
-            EditorEvent::Traced(at) => cx.emit(PaneEvent::Traced(at.clone())),
+            EditorEvent::Traced(at) => {
+                // The band says more of the name than the card does. Focus
+                // mode has no band.
+                if at.is_some() && self.look.is_none() {
+                    self.close_name_card(cx);
+                }
+                cx.emit(PaneEvent::Traced(at.clone()));
+            }
             EditorEvent::NoteOpened { item, comments } => {
                 cx.emit(PaneEvent::NoteOpened { item: item.clone(), comments: comments.clone() })
             }
@@ -1810,6 +1839,7 @@ impl Pane {
     }
 
     fn after_editor_shown(&mut self, cx: &mut Context<Self>) {
+        self.feed_synopses(cx);
         self.mark_broken_links(cx);
         self.caret_moved(cx);
         if let Some((id, c)) = self.pending_caret.take() {
@@ -1902,7 +1932,7 @@ impl Pane {
     }
 
     /// The focus handle of the view the pane shows, once it has one.
-    fn content_focus(&self, cx: &App) -> Option<FocusHandle> {
+    pub(crate) fn content_focus(&self, cx: &App) -> Option<FocusHandle> {
         match &self.content {
             PaneContent::Editor { editor: Some(e), .. } | PaneContent::Continuous { editor: Some(e), .. } => {
                 Some(e.read(cx).focus_handle(cx))
@@ -1949,6 +1979,8 @@ impl Pane {
             return;
         }
         self.look = look.clone();
+        let shown = look.is_none();
+        self.name_card.update(cx, |card, _| card.has_band(shown));
         if let Some(e) = self.editor().cloned() {
             e.update(cx, |e, cx| e.set_look(look, cx));
         }
@@ -2050,10 +2082,6 @@ impl Pane {
         if let Some(e) = self.editor() {
             e.update(cx, |e, cx| e.goto_next_warning(cx));
         }
-    }
-
-    pub fn caret_anchor(&mut self, cx: &mut Context<Self>) -> Option<Point<Pixels>> {
-        self.editor()?.update(cx, |e, cx| e.caret_anchor(cx))
     }
 
     /// Full statistics for the pane's active document/continuous subject and its
@@ -2188,7 +2216,8 @@ impl Pane {
                 .w(px(110.0))
                 .on_action(|_: &text_input::Enter, _, _| {})
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_target(window, cx)))
-                .child(crate::widgets::input(&t.input).aria_label(lang.t("target.document")))
+                // It stands in a row of the band, which is no taller.
+                .child(crate::widgets::input(&t.input).h(px(26.0)).aria_label(lang.t("target.document")))
                 .into_any_element();
         }
         if !editor.read(cx).selection().is_empty() {
@@ -2228,7 +2257,7 @@ impl Pane {
                     .gap_2()
                     .hover_pill(c)
                     .child(counts_label)
-                    .child(widgets::target_bar(status, Some(96.0), 4.0, c))
+                    .child(widgets::target_bar(status, Some(64.0), 4.0, c))
                     .child(div().text_color(tone).child(pct_label))
                     .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
                     .into_any_element()
@@ -2239,58 +2268,6 @@ impl Pane {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_target(window, cx)))
                 .into_any_element(),
         }
-    }
-
-    fn crumb_path(&self, cx: &App) -> (Vec<(ItemId, String)>, String) {
-        let lang = cx.lang();
-        let p = self.project.read(cx).project();
-        // The item and the folders above it, outermost first.
-        let chain_of = |id: &ItemId| {
-            let mut chain = Vec::new();
-            let mut seen = HashSet::new();
-            let mut cur = p.item(id);
-            while let Some(it) = cur {
-                if !seen.insert(it.id.clone()) {
-                    break;
-                }
-                chain.push((it.id.clone(), display_title(it, lang)));
-                cur = it.parent.as_ref().and_then(|pid| p.item(pid));
-            }
-            chain.reverse();
-            chain
-        };
-        let single = match &self.content {
-            PaneContent::Empty => return (Vec::new(), String::new()),
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } | PaneContent::Viewer { item, .. } => item,
-            PaneContent::Continuous { subject, .. }
-            | PaneContent::Cards { subject, .. }
-            | PaneContent::Outline { subject, .. } => match subject {
-                Subject::Collection(col) => return (Vec::new(), collection_name(col, p, lang).unwrap_or_default()),
-                Subject::Items(items) => match items.as_slice() {
-                    [one] => one,
-                    // Several items: the folders they all sit in lead to them.
-                    many => {
-                        let mut common: Vec<(ItemId, String)> = Vec::new();
-                        for (k, id) in many.iter().enumerate() {
-                            let mut chain = chain_of(id);
-                            chain.pop();
-                            if k == 0 {
-                                common = chain;
-                            } else {
-                                let shared = common.iter().zip(&chain).take_while(|(a, b)| a.0 == b.0).count();
-                                common.truncate(shared);
-                            }
-                        }
-                        // Titled by the count alone: called the selected
-                        // items, they read as the cards chosen in the pane.
-                        return (common, lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))]));
-                    }
-                },
-            },
-        };
-        let mut chain = chain_of(single);
-        let last = chain.pop().map(|(_, t)| t).unwrap_or_default();
-        (chain, last)
     }
 
     fn click_crumb(&mut self, anc: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2336,216 +2313,11 @@ impl Pane {
         .detach();
     }
 
-    /// Unlocks the document the caret is in, as its lock in the header offers.
+    /// Unlocks the document the caret is in, as its lock on the toolbar offers.
     fn unlock(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor() else { return };
         let id = editor.read(cx).caret_source().read(cx).item().clone();
-        if let Err(e) = self.project.update(cx, |p, cx| {
-            p.command(cx, |s| s.set_meta(std::slice::from_ref(&id), MetaChange::Locked(false)))
-        }) {
-            self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
-        }
-    }
-
-    fn pane_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let weak = cx.entity().downgrade();
-        let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
-        let detached = self.detached;
-        let movable = self.movable() && (can_split || can_close);
-        let labels =
-            [lang.t("pane.split_right"), lang.t("pane.split_down"), lang.t("pane.lock"), lang.t("pane.close")];
-        // "Open selection in other pane", for the views whose selection can drive another pane.
-        let open_other = match &self.content {
-            PaneContent::Cards { .. } => Some(lang.t("cards.open_in_other")),
-            PaneContent::Outline { .. } => Some(lang.t("outline.open_in_other")),
-            _ => None,
-        }
-        .map(|label| (label, self.open_in_other));
-        let tip = lang.t("pane.menu");
-        let button = if self.is_cards() || self.is_outline() {
-            board_tools::icon("pane-menu", cx)
-        } else {
-            widgets::bar_icon("pane-menu")
-        };
-        let button = button.icon(IconName::Ellipsis).accessibility_label(tip.clone());
-        widgets::tip(
-            "pane-menu",
-            button.dropdown_menu(
-                move |menu, _, cx| {
-                    let emit = |ev: PaneEvent| {
-                        let w = weak.clone();
-                        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                            let _ = w.update(cx, |_, cx| cx.emit(ev.clone()));
-                        }
-                    };
-                    let w = weak.clone();
-                    let menu = match &open_other {
-                        Some((label, on)) => {
-                            let (w, on) = (weak.clone(), *on);
-                            menu.item(PopupMenuItem::new(label.clone()).checked(on).on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |p, cx| {
-                                    p.set_open_in_other(!on, cx);
-                                    p.focus(window, cx);
-                                });
-                            }))
-                            .separator()
-                        }
-                        None => menu,
-                    };
-                    if detached {
-                        return menu
-                            .item(
-                                widgets::menu_item(lang.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx)
-                                    .on_click(emit(PaneEvent::ToggleWindow)),
-                            )
-                            .item(
-                                widgets::menu_item(lang.t("cmd.close_window"), "ruqoku::ClosePane", cx)
-                                    .on_click(emit(PaneEvent::Close)),
-                            );
-                    }
-                    menu.item(
-                        widgets::menu_item(labels[0].clone(), "ruqoku::SplitRight", cx)
-                            .disabled(!can_split)
-                            .on_click(emit(PaneEvent::SplitRight)),
-                    )
-                    .item(
-                        widgets::menu_item(labels[1].clone(), "ruqoku::SplitDown", cx)
-                            .disabled(!can_split)
-                            .on_click(emit(PaneEvent::SplitDown)),
-                    )
-                    .item(
-                        widgets::menu_item(lang.t("cmd.move_pane_to_window"), "ruqoku::MovePaneToWindow", cx)
-                            .disabled(!movable)
-                            .on_click(emit(PaneEvent::ToggleWindow)),
-                    )
-                    .item(
-                        widgets::menu_item(labels[2].clone(), "ruqoku::ToggleLockPane", cx)
-                            .checked(locked)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |p, cx| {
-                                    p.set_locked(!p.locked, cx);
-                                    p.focus(window, cx);
-                                });
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        widgets::menu_item(labels[3].clone(), "ruqoku::ClosePane", cx)
-                            .disabled(!can_close)
-                            .on_click(emit(PaneEvent::Close)),
-                    )
-                },
-            ),
-            tip,
-        )
-    }
-
-    /// The writing-mode toggle, as a pair whose current half is raised.
-    fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
-        let lang = cx.lang();
-        let tip = lang.t("mode.toggle");
-        let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
-        let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
-        for (m, id, label, name) in [
-            (WritingMode::Vertical, "pane-mode-v", "mode.toggle_v", "mode.vertical"),
-            (WritingMode::Horizontal, "pane-mode-h", "mode.toggle_h", "mode.horizontal"),
-        ] {
-            let chosen = m == mode;
-            group = group.child(
-                widgets::segment(widgets::button(id).px(px(12.0)), chosen, cx)
-                    .disabled(locked && !chosen)
-                    .named(lang.t(label))
-                    .accessibility_label(lang.t(name))
-                    .role(Role::RadioButton)
-                    .toggled(chosen)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // Buttons don't take focus, so the pane takes it.
-                        this.focus(window, cx);
-                        if !chosen {
-                            this.toggle_mode(cx);
-                        }
-                    }))
-                    .key_tip(tip.clone(), "rq_editor::ToggleWritingMode", cx),
-            );
-        }
-        group
-    }
-
-    /// The view switch: the current view by name, opening a menu of
-    /// all four. Every view keeps its place in the menu; one the subject
-    /// can't show is disabled rather than removed.
-    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let current = self.view_kind();
-        let editor_target: Option<ItemId> = match &self.content {
-            PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
-            PaneContent::Continuous { item, .. } => item.clone(),
-            PaneContent::Cards { subject: Subject::Items(items), .. }
-            | PaneContent::Outline { subject: Subject::Items(items), .. } => match items.as_slice() {
-                [one] if self.project.read(cx).project().item(one).is_some_and(|it| it.kind == ItemKind::Text) => {
-                    Some(one.clone())
-                }
-                _ => None,
-            },
-            PaneContent::Cards { subject: Subject::Collection(_), .. }
-            | PaneContent::Outline { subject: Subject::Collection(_), .. }
-            | PaneContent::Viewer { .. }
-            | PaneContent::Empty => None,
-        };
-        // A page, as the tree draws a document: a pen would read as a tool.
-        // Continuous is the same page stacked, so the two text views pair.
-        let views = [
-            (ViewKind::Editor, Icon::from(IconName::FileText), lang.t("pane.view_editor")),
-            (ViewKind::Continuous, Icon::from(AssetIcon::Files), lang.t("pane.view_continuous")),
-            (ViewKind::Cards, Icon::from(AssetIcon::LayoutGrid), lang.t("pane.view_cards")),
-            (ViewKind::Outline, Icon::from(AssetIcon::ListTree), lang.t("pane.view_outline")),
-        ];
-        let shown = views.iter().find(|(kind, ..)| Some(*kind) == current).unwrap_or(&views[0]);
-        let (shown_kind, icon, name) = (shown.0, shown.1.clone(), shown.2.clone());
-        // Every view's name, the others folded to no height, so the switch is
-        // as wide as its longest name whatever it shows, and the controls
-        // before it line up down a column of panes.
-        let names = div().flex().flex_col().children(views.iter().map(|(kind, _, label)| {
-            div().whitespace_nowrap().child(label.clone()).when(*kind != shown_kind, |d| d.h_0().overflow_hidden())
-        }));
-        let weak = cx.entity().downgrade();
-        let c = chrome(cx);
-        let show_name = self.bounds().size.width >= px(VIEW_NAME_WIDTH);
-        let trigger = if self.is_cards() || self.is_outline() {
-            // Without a label the kit gives the icon and caret a single icon's square.
-            board_tools::accent(board_tools::tool("pane-view", cx), cx)
-                .when(!show_name, |b| b.w(px(46.0)).px_1p5())
-        } else {
-            // Match the writing direction's track, including on hover.
-            let fill = if c.dark { c.track } else { c.track.opacity(0.7) };
-            let lit = crate::theme::over(c.hover, fill);
-            let look = ButtonCustomVariant::new(cx).foreground(c.fg).hover_foreground(c.fg).hover(lit).active(lit);
-            widgets::tool("pane-view").custom(look).rounded(px(widgets::CONTROL_RADIUS)).bg(fill)
-        };
-        let trigger = trigger
-            .icon(icon)
-            .when(show_name, |b| b.child(names))
-            .accessibility_label(name)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.check_side(gpui_kit::component::Side::Right);
-                for (kind, icon, name) in &views {
-                    let (kind, w, target) = (*kind, weak.clone(), editor_target.clone());
-                    let enabled = target.is_some() || kind != ViewKind::Editor;
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .icon(icon.clone())
-                            .checked(Some(kind) == current)
-                            .disabled(!enabled)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.choose_view(kind, target.as_ref(), window, cx));
-                            }),
-                    );
-                }
-                menu
-            });
-        widgets::tip("pane-view", trigger, lang.t("pane.view"))
+        self.set_item_lock(std::slice::from_ref(&id), false, cx);
     }
 
     /// What picking `kind` in the view switch does from the current view;
@@ -2568,501 +2340,6 @@ impl Pane {
             }
             (ViewKind::Cards | ViewKind::Outline, Some(_)) => self.view_board(kind, window, cx),
         }
-    }
-
-    /// The outline's tools, set in the pane header before the view switch.
-    fn outline_controls(&self, view: Entity<OutlineView>, cx: &mut Context<Self>) -> Div {
-        let lang = cx.lang();
-        let manifest = self.project.read(cx).project().manifest().clone();
-        let config = self.outline_config.sanitized_for(&manifest.custom_fields);
-        let weak = cx.entity().downgrade();
-        let builtin_cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
-            .columns
-            .iter()
-            .filter(|spec| !spec.column.is_required() && spec.column.custom_id().is_none())
-            .map(|spec| (spec.column.clone(), outline::column_title(&spec.column, &manifest, lang), spec.visible))
-            .collect();
-        let custom_cols: Vec<(ruqoku_core::outline::OutlineColumn, String, bool)> = config
-            .columns
-            .iter()
-            .filter(|spec| spec.column.custom_id().is_some())
-            .map(|spec| (spec.column.clone(), outline::column_title(&spec.column, &manifest, lang), spec.visible))
-            .collect();
-        let show_synopsis = config.show_synopsis;
-        let show_syn_label = lang.t("outline.show_synopsis");
-        let reset_label = lang.t("outline.reset_columns");
-
-        let columns_menu = board_tools::tool("outline-columns", cx)
-            .icon(AssetIcon::Columns3)
-            .named(lang.t("outline.columns"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (col, label, visible) in &builtin_cols {
-                    let col = col.clone();
-                    let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(*visible)
-                            .on_click(move |_, _, cx| {
-                                let col = col.clone();
-                                let _ = w.update(cx, |p, cx| p.update_outline_config(|cfg| cfg.toggle_column(col), cx));
-                            }),
-                    );
-                }
-                if !custom_cols.is_empty() {
-                    menu = menu.separator();
-                    for (col, label, visible) in &custom_cols {
-                        let col = col.clone();
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(*visible)
-                                .on_click(move |_, _, cx| {
-                                    let col = col.clone();
-                                    let _ = w.update(cx, |p, cx| {
-                                        p.update_outline_config(|cfg| cfg.toggle_column(col), cx)
-                                    });
-                                }),
-                        );
-                    }
-                }
-                let w_syn = weak.clone();
-                let w_reset = weak.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(show_syn_label.clone())
-                            .checked(show_synopsis)
-                            .on_click(move |_, _, cx| {
-                                let _ = w_syn.update(cx, |p, cx| {
-                                    p.update_outline_config(|cfg| cfg.set_show_synopsis(!show_synopsis), cx)
-                                });
-                            }),
-                    )
-                    .separator()
-                    .item(PopupMenuItem::new(reset_label.clone()).on_click(move |_, _, cx| {
-                        let _ = w_reset.update(cx, |p, cx| p.update_outline_config(|cfg| cfg.reset(), cx));
-                    }))
-            });
-
-        let filtering = view.read(cx).filter_counts().is_some();
-        let view_exp = view.clone();
-        let view_col = view;
-        let expand_all = board_tools::tool("outline-expand-all", cx)
-            .icon(AssetIcon::ListChevronsUpDown)
-            .named(lang.t("outline.expand_all"))
-            .disabled(filtering)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                view_exp.update(cx, |v, cx| v.expand_all(cx));
-                this.focus(window, cx);
-            }));
-        let collapse_all = board_tools::tool("outline-collapse-all", cx)
-            .icon(AssetIcon::ListChevronsDownUp)
-            .named(lang.t("outline.collapse_all"))
-            .disabled(filtering)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                view_col.update(cx, |v, cx| v.collapse_all(cx));
-                this.focus(window, cx);
-            }));
-
-        board_tools::row()
-            .when(self.collection().is_none(), |d| d.child(board_tools::pair(expand_all, collapse_all, &chrome(cx))))
-            .child(columns_menu)
-    }
-
-    /// The cards' tools, set in the pane header before the view switch:
-    /// the new card, then what sets how the cards lie, the arrangement with
-    /// its own tools and the card width, beside the view switch they go with.
-    fn cards_controls(&self, view: Entity<CardsView>, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> Div {
-        let lang = cx.lang();
-        let layout = self.cards_layout.clamped();
-        let (min_w, max_w) = CARD_WIDTH;
-        let frac = ((layout.width - min_w) / (max_w - min_w)).clamp(0.0, 1.0);
-        let sb = self.slider_bounds.clone();
-        let sb_click = self.slider_bounds.clone();
-        let width_label = lang.t("cards.width");
-        let width_value = format!("{}px", layout.width.round() as i32);
-        let tip = format!("{width_label}: {width_value}");
-
-        let slider_probe = canvas(
-            move |bounds, _, _| {
-                sb.set(bounds);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-
-        let width_from_x = move |x: Pixels, bounds: Bounds<Pixels>| {
-            let f = ((x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.0)).clamp(0.0, 1.0);
-            (min_w + f * (max_w - min_w)).round()
-        };
-
-        let filled = c.fg.opacity(0.6);
-        let slider = div()
-            .id("cards-width-slider")
-            .role(Role::Slider)
-            .aria_label(width_label)
-            .aria_value(width_value)
-            .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
-            .relative()
-            .w(px(84.0))
-            .h(scale::CONTROL)
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(slider_probe)
-            // In the header's ink, as its other tools are: the accent is for
-            // what is chosen, and a width is a setting, not a choice. The
-            // rest of the track is a film of that ink, firm enough to find
-            // on either header, where a hairline's tone sank into it; the
-            // knob stands a clear step past the filled part, in the text's
-            // own light on the dark browns and as paper with an edge on the
-            // light ones.
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(4.0))
-                    .rounded_full()
-                    .bg(c.fg.opacity(if c.dark { 0.24 } else { 0.3 }))
-                    .child(div().h_full().rounded_full().bg(filled).w(relative(frac))),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(frac))
-                    .ml(px(-6.0))
-                    .size(px(12.0))
-                    .rounded_full()
-                    .bg(if c.dark { c.fg } else { c.raised })
-                    .border_1()
-                    .border_color(c.fg.opacity(if c.dark { 0.0 } else { 0.6 }))
-                    .shadow_sm(),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    let bounds = sb_click.get();
-                    if bounds.size.width.as_f32() > 0.0 {
-                        let w = width_from_x(ev.position.x, bounds);
-                        this.update_cards_layout(|l| l.width = w, cx);
-                    }
-                }),
-            )
-            .on_drag(DragCardWidth(cx.entity_id()), |d, _, _, cx| cx.new(|_| d.clone()))
-            .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DragCardWidth>, _, cx| {
-                if ev.drag(cx).0 != cx.entity_id() {
-                    return;
-                }
-                let w = width_from_x(ev.event.position.x, ev.bounds);
-                this.update_cards_layout(|l| l.width = w, cx);
-            }));
-
-        let weak = cx.entity().downgrade();
-        let current_arr = self.cards_board.arrangement;
-        let arr_labels: Vec<(CardArrangement, String)> =
-            CardArrangement::ALL.into_iter().map(|a| (a, lang.t(a.key()))).collect();
-        let aspect_heading = lang.t("cards.aspect");
-        let spacing_heading = lang.t("cards.spacing");
-        let spacing_labels: Vec<(CardSpacing, String)> =
-            CardSpacing::ALL.into_iter().map(|s| (s, lang.t(s.key()))).collect();
-
-        let arrangement_icon = match current_arr {
-            CardArrangement::Grid => AssetIcon::Grid2x2,
-            CardArrangement::Lanes => AssetIcon::Columns3,
-            CardArrangement::Freeform => AssetIcon::LayoutFreeform,
-        };
-        let arrangement = lang.t(current_arr.key());
-        let layout_name = lang.t_args(
-            "cards.field_value",
-            &[("field", &lang.t("cards.arrangement_short")), ("value", &arrangement)],
-        );
-        let options = widgets::tip(
-            "cards-options",
-            board_tools::tool("cards-options", cx)
-                .icon(arrangement_icon)
-                .accessibility_label(layout_name)
-                .named(arrangement)
-                .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, window, cx| {
-                    for (arr, label) in &arr_labels {
-                        let arr = *arr;
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(current_arr == arr)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |p, cx| p.set_cards_arrangement(arr, cx));
-                                }),
-                        );
-                    }
-                    let pane = weak.clone();
-                    menu = menu.separator().submenu(lang.t("cards.fields"), window, cx, move |mut sub, _, cx| {
-                        use ruqoku_core::outline::OutlineColumn;
-                        let Some(view) = pane.upgrade() else { return sub };
-                        let p = view.read(cx);
-                        let m = p.project.read(cx).project().manifest();
-                        let item = |field: CardField, label: String| {
-                            PopupMenuItem::new(label)
-                                .checked(p.card_face.shows(&field))
-                                .on_click(widgets::act(&pane, move |_, _, cx| {
-                                    cx.emit(PaneEvent::ToggleCardField(field.clone()));
-                                }))
-                        };
-                        sub = sub
-                            .item(item(CardField::Label, outline::column_title(&OutlineColumn::Label, m, lang)))
-                            .item(item(CardField::Keywords, lang.t("field.keywords")))
-                            .item(item(CardField::Status, outline::column_title(&OutlineColumn::Status, m, lang)))
-                            .item(item(CardField::Count, lang.t("inspector.chars_own")));
-                        if !m.custom_fields.is_empty() {
-                            sub = sub.separator();
-                            for field in &m.custom_fields {
-                                sub = sub.item(item(CardField::Custom(field.id.clone()), field.name.clone()));
-                            }
-                        }
-                        sub.scrollable(true)
-                    });
-                    menu = menu.separator().label(aspect_heading.clone());
-                    for aspect in CardAspect::ALL {
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(aspect.label())
-                                .checked(layout.aspect == aspect)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.aspect = aspect, cx));
-                                }),
-                        );
-                    }
-                    menu = menu.separator().label(spacing_heading.clone());
-                    for (spacing, label) in &spacing_labels {
-                        let sp = *spacing;
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(layout.spacing == sp)
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |p, cx| p.update_cards_layout(|l| l.spacing = sp, cx));
-                                }),
-                        );
-                    }
-                    menu
-                }),
-            lang.t("cards.options"),
-        );
-
-        let new_card = view.read(cx).is_single_container().then(|| {
-            let view = view.clone();
-            board_tools::accent(board_tools::tool("cards-new", cx), cx)
-                .icon(IconName::Plus)
-                .named(lang.t("cards.new_card"))
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |v, cx| v.new_card(window, cx));
-                })
-        });
-        let mut tools = board_tools::row().children(new_card).child(options);
-        let mut sizing = board_tools::row();
-
-        match current_arr {
-            CardArrangement::Grid => {}
-            CardArrangement::Lanes => {
-                let manifest = self.project.read(cx).project().manifest().clone();
-                let sanitized = self.cards_board.lanes.sanitized(&manifest);
-                let active_field_title = match &sanitized.field {
-                    LaneField::Label => manifest.label_title.clone(),
-                    LaneField::Status => manifest.status_title.clone(),
-                    LaneField::Keywords => lang.t("field.keywords"),
-                    LaneField::Custom { id } => manifest
-                        .custom_field(id)
-                        .map(|cf| cf.name.clone())
-                        .unwrap_or_else(|| manifest.label_title.clone()),
-                };
-                let choice_fields: Vec<(String, String)> = manifest
-                    .custom_fields
-                    .iter()
-                    .filter(|cf| matches!(cf.kind, CustomFieldKind::Choice(_)))
-                    .map(|cf| (cf.id.clone(), cf.name.clone()))
-                    .collect();
-                let label_title = manifest.label_title.clone();
-                let status_title = manifest.status_title.clone();
-                let keywords_title = lang.t("field.keywords");
-                let all_kw_ids: Vec<String> = manifest.keywords.iter().map(|k| k.id.clone()).collect();
-                let active_field = sanitized.field.clone();
-                let weak_field = cx.entity().downgrade();
-
-                let field_name = lang.t_args(
-                    "cards.field_value",
-                    &[("field", &lang.t("cards.lane_field")), ("value", &active_field_title)],
-                );
-                let field_menu = widgets::tip(
-                    "cards-lane-field",
-                    board_tools::tool("cards-lane-field", cx)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .ui_body()
-                                .child(div().text_color(c.muted).child(lang.t("cards.lane_field_short")))
-                                .child(div().max_w(px(140.0)).truncate().child(active_field_title)),
-                        )
-                        .dropdown_caret(true)
-                        .accessibility_label(field_name.clone())
-                        .dropdown_menu(move |mut menu, _, _| {
-                            let w1 = weak_field.clone();
-                            let w2 = weak_field.clone();
-                            let w3 = weak_field.clone();
-                            let seed_kws = all_kw_ids.clone();
-                            menu = menu
-                                .item(
-                                    PopupMenuItem::new(label_title.clone())
-                                        .checked(active_field == LaneField::Label)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w1.update(cx, |p, cx| {
-                                                p.update_cards_lanes(|l| l.field = LaneField::Label, cx);
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(status_title.clone())
-                                        .checked(active_field == LaneField::Status)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w2.update(cx, |p, cx| {
-                                                p.update_cards_lanes(|l| l.field = LaneField::Status, cx);
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(keywords_title.clone())
-                                        .checked(active_field == LaneField::Keywords)
-                                        .on_click(move |_, _, cx| {
-                                            let seed = seed_kws.clone();
-                                            let _ = w3.update(cx, |p, cx| {
-                                                p.update_cards_lanes(
-                                                    |l| {
-                                                        l.field = LaneField::Keywords;
-                                                        if l.keywords.is_empty() {
-                                                            l.keywords = seed;
-                                                        }
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            if !choice_fields.is_empty() {
-                                menu = menu.separator();
-                                for (cf_id, cf_name) in &choice_fields {
-                                    let id = cf_id.clone();
-                                    let w = weak_field.clone();
-                                    let is_active =
-                                        matches!(&active_field, LaneField::Custom { id: cur } if cur == cf_id);
-                                    menu = menu.item(
-                                        PopupMenuItem::new(cf_name.clone()).checked(is_active).on_click(
-                                            move |_, _, cx| {
-                                                let id = id.clone();
-                                                let _ = w.update(cx, |p, cx| {
-                                                    p.update_cards_lanes(|l| l.field = LaneField::Custom { id }, cx);
-                                                });
-                                            },
-                                        ),
-                                    );
-                                }
-                            }
-                            menu
-                        }),
-                    field_name,
-                );
-                tools = tools.child(field_menu);
-
-                if sanitized.field == LaneField::Keywords {
-                    let kw_list: Vec<(String, String, bool)> = manifest
-                        .keywords
-                        .iter()
-                        .map(|kw| (kw.id.clone(), kw.name.clone(), sanitized.keywords.contains(&kw.id)))
-                        .collect();
-                    let no_kw_label = lang.t("cards.no_keywords");
-                    let weak_kw = cx.entity().downgrade();
-                    let kw_menu = board_tools::tool("cards-lane-keywords", cx)
-                        .named(lang.t("cards.lane_keywords"))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            if kw_list.is_empty() {
-                                menu = menu.item(PopupMenuItem::new(no_kw_label.clone()).disabled(true));
-                            } else {
-                                for (kw_id, kw_name, checked) in &kw_list {
-                                    let id = kw_id.clone();
-                                    let w = weak_kw.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(kw_name.clone()).checked(*checked).on_click(
-                                            move |_, _, cx| {
-                                                let id = id.clone();
-                                                let _ = w.update(cx, |p, cx| {
-                                                    p.update_cards_lanes(
-                                                        |l| {
-                                                            if let Some(pos) =
-                                                                l.keywords.iter().position(|k| k == &id)
-                                                            {
-                                                                l.keywords.remove(pos);
-                                                            } else {
-                                                                l.keywords.push(id);
-                                                            }
-                                                        },
-                                                        cx,
-                                                    );
-                                                });
-                                            },
-                                        ),
-                                    );
-                                }
-                            }
-                            menu
-                        });
-                    tools = tools.child(kw_menu);
-                }
-            }
-            CardArrangement::Freeform => {
-                let cards = view.read(cx);
-                let can_tidy = !cards.cards().is_empty() && cards.filter_counts().is_none();
-                let can_apply = cards.can_apply_order(cx);
-                let v_tidy = view.clone();
-                let v_apply = view.clone();
-                let tidy = board_tools::tool("cards-tidy", cx)
-                    .icon(AssetIcon::Grid2x2)
-                    .named(lang.t("cards.tidy"))
-                    .disabled(!can_tidy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        v_tidy.update(cx, |v, cx| v.tidy_freeform(cx));
-                        this.focus(window, cx);
-                    }));
-                let apply = board_tools::tool("cards-apply-order", cx)
-                    .named(lang.t("cards.apply_order"))
-                    .disabled(!can_apply)
-                    .on_click(move |_, window, cx| {
-                        v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
-                    });
-                let zoom = board_tools::zoom(view.clone(), c, cx);
-                let fit = board_tools::icon("cards-zoom-fit", cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        view.update(cx, |v, cx| v.fit_freeform(cx));
-                        this.focus(window, cx);
-                    }))
-                    .icon_tip(AssetIcon::Maximize, lang.t("cards.zoom_fit"));
-                tools = tools.child(board_tools::pair(tidy, apply, c).mr_3());
-                sizing = sizing.child(zoom).child(fit);
-            }
-        }
-
-        // Leave room for the knob to overhang either end of its track.
-        let slider = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .pr_1p5()
-            .child(div().ui_body().text_color(c.fg).child(lang.t("cards.width_short")))
-            .child(slider);
-        tools.child(sizing.child(board_tools::rule(c)).child(slider))
     }
 }
 
@@ -3155,12 +2432,12 @@ impl Pane {
                     div()
                         .debug_selector(|| "focus-find".into())
                         .occlude()
-                        .w(px(640.0))
+                        .w(px(800.0))
                         .max_w(relative(0.9))
-                        .rounded_md()
+                        .rounded(px(widgets::CONTROL_RADIUS))
                         .border_1()
                         .border_color(c.border)
-                        .shadow_lg()
+                        .when(!c.eink, |d| d.shadow_lg())
                         .overflow_hidden()
                         .child(bar),
                 )

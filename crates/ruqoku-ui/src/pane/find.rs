@@ -1,11 +1,12 @@
 use std::ops::Range;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Selectable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -17,11 +18,11 @@ use super::{Pane, PaneEvent};
 use crate::scale::TypeScale;
 use crate::search::{HistoryField, history_input, remember, selection_query, track_history};
 use crate::theme::chrome;
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::viewer_find::{BAR_COUNT, BAR_GAP, bar_field, bar_field_box};
+use crate::widgets::{self, IconButton, Named};
 
-/// The space around each field in the find bar: twice a focus ring's width.
-const FIELD_ROOM: f32 = 6.0;
+/// The height of an option's toggle, between a field's and a row's icon.
+const OPTION: f32 = 26.0;
 
 pub(super) struct FindBar {
     query: Entity<InputState>,
@@ -76,6 +77,11 @@ impl FindBar {
         }
     }
 
+    /// Goes on through a project search's results rather than round the text.
+    pub(super) fn linked(&self) -> bool {
+        self.linked
+    }
+
     pub(super) fn forget_scope(&mut self) {
         self.within = false;
         self.scope = None;
@@ -98,6 +104,17 @@ impl Pane {
 
     pub fn replace_input(&self) -> Option<&Entity<InputState>> {
         self.find.as_ref().filter(|b| b.replacing).map(|b| &b.with)
+    }
+
+    /// Whether the bar only goes through the results of the project search that
+    /// stands beside the page. It isn't drawn then: it would say the same again.
+    fn find_follows(&self) -> bool {
+        self.search_beside && self.find.as_ref().is_some_and(|b| b.linked())
+    }
+
+    /// The words in the bar, while it is drawn.
+    pub(crate) fn bar_words(&self, cx: &App) -> Option<String> {
+        if self.find_follows() { None } else { self.find_text(cx) }
     }
 
     /// "3 / 17": the current match, if the selection is one, and how
@@ -129,6 +146,18 @@ impl Pane {
     /// takes the selection as its query when it lies within one document,
     /// and its field takes focus with the query selected.
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find_for(None, replace, window, cx);
+    }
+
+    /// [`Self::open_find`] looking for `words`, brought from elsewhere, in
+    /// place of the selection.
+    pub(crate) fn open_find_for(
+        &mut self,
+        words: Option<String>,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_composition(window, cx);
         if self.find.is_none() {
             self.find = Some(FindBar::new(&self.project, window, cx));
@@ -136,7 +165,11 @@ impl Pane {
         let sel = self.selection(cx);
         let spans_lines = sel.is_some_and(|s| s.start().pos.para != s.end().pos.para);
         let keep_query = replace && spans_lines && self.find_input().is_some_and(|q| !q.read(cx).value().is_empty());
-        let phrase = if keep_query { None } else { self.selected_phrase(cx) };
+        let phrase = match words {
+            Some(words) => Some(words),
+            None if keep_query => None,
+            None => self.selected_phrase(cx),
+        };
         let Some(bar) = &mut self.find else { return };
         bar.replacing |= replace;
         bar.linked = false;
@@ -303,6 +336,20 @@ impl Pane {
         cx.notify();
     }
 
+    /// The range was chosen at the start of the bar. The words go on into the
+    /// project's search, and the bar closes; the other way round, the bar goes
+    /// back to looking in this text alone.
+    fn choose_find_range(&mut self, project: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if project {
+            let words = self.find_text(cx).unwrap_or_default();
+            self.close_find(window, cx);
+            cx.emit(PaneEvent::SearchProject(words));
+        } else if let Some(bar) = &mut self.find {
+            bar.linked = false;
+            cx.notify();
+        }
+    }
+
     fn toggle_option(&mut self, f: fn(&mut QueryOptions), cx: &mut Context<Self>) {
         if let Some(bar) = &mut self.find {
             f(&mut bar.opts);
@@ -330,6 +377,9 @@ impl Pane {
     }
 
     pub(super) fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.find_follows() {
+            return None;
+        }
         let count = self.find_count(cx);
         let bar = self.find.as_ref()?;
         let lang = cx.lang();
@@ -339,7 +389,7 @@ impl Pane {
         let status = match (&bar.error, count) {
             (Some(e), _) => Some((lang.t(e), c.danger)),
             _ if empty => None,
-            (None, Some((_, 0)) | None) => Some((lang.t("find.none"), c.danger)),
+            (None, Some((_, 0)) | None) => Some((lang.t("find.none"), c.muted)),
             (None, Some((Some(i), n))) => Some((
                 lang.t_args("find.count", &[("n", &i18n::format_int(i + 1)), ("total", &i18n::format_int(n))]),
                 c.muted,
@@ -347,20 +397,23 @@ impl Pane {
             (None, Some((None, n))) => Some((lang.t_args("find.total", &[("total", &i18n::format_int(n))]), c.muted)),
         };
         let o = &bar.opts;
+        // One width for all, the widest's (あア), so they stand at an even pitch.
+        let option = |id: &'static str, label: &'static str, tip: &str, on: bool| {
+            widgets::button(id)
+                .ghost()
+                .h(px(OPTION))
+                .w(px(36.0))
+                .px_0()
+                .named(label)
+                .selected(on)
+                .toggled(on)
+                // Inked when on and a step back when off, as segments are.
+                .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
+                .accessibility_label(lang.t(tip))
+        };
         let toggle =
             |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
-                widgets::button(id)
-                    .ghost()
-                    // One width for all, the widest's (あア), so they stand
-                    // at an even pitch.
-                    .px_0()
-                    .w(px(36.0))
-                    .named(label)
-                    .selected(on)
-                    .toggled(on)
-                    // Inked when on and a step back when off, as segments are.
-                    .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                    .accessibility_label(lang.t(tip))
+                option(id, label, tip, on)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
                     .tip(lang.t(tip))
             };
@@ -368,6 +421,7 @@ impl Pane {
             .flex()
             .flex_none()
             .items_center()
+            .gap(px(2.0))
             .child(toggle("find-case", "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case, cx))
             .child(toggle("find-width", "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width, cx))
             .child(toggle("find-kana", "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana, cx))
@@ -381,86 +435,68 @@ impl Pane {
                 cx,
             ))
             .child(
-                widgets::button("find-within")
-                    .ghost()
-                    .px_0()
-                    .w(px(36.0))
-                    .named("[ ]")
-                    .selected(bar.within)
-                    .toggled(bar.within)
-                    .text_color(if bar.within { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                    .accessibility_label(lang.t("find.within"))
+                option("find-within", "[ ]", "find.within", bar.within)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx)))
                     .tip(lang.t("find.within")),
             );
-        let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
-            widgets::bar_icon(id)
+        let nav = |id: &'static str, icon: AssetIcon, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
+            widgets::mini_icon(id)
                 .disabled(empty)
                 .on_click(cx.listener(move |this, _, window, cx| this.find_step(forward, window, cx)))
                 .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
         };
         let replacing = bar.replacing;
-        let first = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                crate::widgets::bar_icon("find-toggle-replace")
-                    .toggled(replacing)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(b) = &mut this.find {
-                            b.replacing = !b.replacing;
-                        }
-                        cx.notify();
-                    }))
-                    .icon_key_tip(
-                        if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
-                        cx.t("find.show_replace"),
-                        "ruqoku::Replace",
-                        cx,
-                    ),
-            )
-            .child(div().flex_1().min_w_0().child(history_input(
+        let view = cx.entity().downgrade();
+        let scope = widgets::search_scope("find-scope", bar.linked, cx, move |project, window, cx| {
+            let _ = view.update(cx, |p, cx| p.choose_find_range(project, window, cx));
+        });
+        let line = || -> Div { div().flex().flex_wrap().items_center().gap(px(BAR_GAP)) };
+        let first = line()
+            .child(scope.flex_none())
+            .child(bar_field_box(history_input(
                 &self.project,
                 &bar.query,
                 HistoryField::Query { regex: o.regex },
-                Input::new(&bar.query),
+                bar_field(&bar.query, AssetIcon::Search, &c),
                 cx,
             )))
             .child(options)
-            .child(div().flex_none().min_w(px(64.0)).ui_small().when_some(status, |d, (s, color)| {
-                d.text_color(color).child(widgets::readout("find-status", s, alert))
-            }))
-            .child(nav("find-prev", IconName::ArrowUp, "find.previous", "ruqoku::FindPrevious", false, cx))
-            .child(nav("find-next", IconName::ArrowDown, "find.next", "ruqoku::FindNext", true, cx))
             .child(
-                crate::widgets::bar_icon("find-close")
-                    .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
-                    .icon_key_tip(IconName::Close, cx.t("find.close"), "ruqoku::CloseFind", cx),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(BAR_GAP))
+                    .child(div().min_w(px(BAR_COUNT)).ui_small().when_some(status, |d, (s, color)| {
+                        d.text_color(color).child(widgets::readout("find-status", s, alert))
+                    }))
+                    .child(nav("find-prev", AssetIcon::ArrowUp, "find.previous", "ruqoku::FindPrevious", false, cx))
+                    .child(nav("find-next", AssetIcon::ArrowDown, "find.next", "ruqoku::FindNext", true, cx))
+                    .child(
+                        widgets::mini_icon("find-close")
+                            .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
+                            .icon_key_tip(IconName::Close, cx.t("find.close"), "ruqoku::CloseFind", cx),
+                    ),
             );
         let second = replacing.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .pl(px(26.0))
-                .child(div().flex_1().min_w_0().child(history_input(
+            line()
+                .child(bar_field_box(history_input(
                     &self.project,
                     &bar.with,
                     HistoryField::Replacement,
-                    Input::new(&bar.with),
+                    bar_field(&bar.with, AssetIcon::Replace, &c),
                     cx,
                 )))
                 .child(
                     widgets::button("find-replace")
-                        .ghost()
+                        .outline()
                         .named(lang.t("find.replace"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, _, cx| this.replace_one(cx))),
                 )
                 .child(
                     widgets::button("find-replace-all")
-                        .ghost()
+                        .outline()
                         .named(lang.t("find.replace_all"))
                         .disabled(empty)
                         .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
@@ -469,22 +505,13 @@ impl Pane {
         Some(
             div()
                 .id("find-bar")
+                .debug_selector(|| "find-bar".into())
                 .flex_none()
                 .flex()
-                .flex_col()
-                // Twice a focus ring's width around each field, so a focused
-                // field's ring stands clear of the lines and the other field.
-                .gap(px(FIELD_ROOM))
-                // The header's inset, so the close button stands under its
-                // menu button.
-                .px_3()
-                // Under a header, the active pane's line lies over the top of
-                // the bar (find is mostly open in the active pane): this much
-                // more room above keeps the fields as far from that line as
-                // from the hairline under them. In focus mode the bar floats
-                // on its own.
-                .pt(px(FIELD_ROOM))
-                .pb(px(FIELD_ROOM))
+                .items_start()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(7.0))
                 .border_b_1()
                 .border_color(c.border)
                 .bg(c.bg)
@@ -492,8 +519,30 @@ impl Pane {
                 // The fields report Enter and pass it on; taken here, so that
                 // it is not typed as text over a selected query.
                 .on_action(|_: &Enter, _, _| {})
-                .child(first)
-                .when_some(second, |d, s| d.child(s))
+                .child(
+                    // Level with the first line, however many the bar has.
+                    div().flex_none().h(crate::scale::CONTROL).flex().items_center().child(
+                        widgets::mini_icon("find-toggle-replace")
+                            .toggled(replacing)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(b) = &mut this.find {
+                                    b.replacing = !b.replacing;
+                                }
+                                cx.notify();
+                            }))
+                            .icon_key_tip(
+                                if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
+                                cx.t("find.show_replace"),
+                                "ruqoku::Replace",
+                                cx,
+                            ),
+                    ),
+                )
+                .child(
+                    // Twice a focus ring's width between the lines, so a
+                    // focused field's ring stands clear of the other field.
+                    div().flex_1().min_w_0().flex().flex_col().gap(px(6.0)).child(first).children(second),
+                )
                 .into_any_element(),
         )
     }

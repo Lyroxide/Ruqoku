@@ -1052,12 +1052,17 @@ impl Project {
         Ok(())
     }
 
+    /// The Trash stays last: it can't be moved, and nothing goes after it.
     fn move_roots(&mut self, moving: &[ItemId], place: &Place) -> Result<(), StoreError> {
+        let trash = self.manifest.trash.clone();
         let (target, after) = match place {
             Place::Before(id) => (id, false),
-            Place::After(id) => (id, true),
+            Place::After(id) => (id, *id != trash),
             _ => return Err(StoreError::Root),
         };
+        if moving.contains(&trash) {
+            return Err(StoreError::BadPlace);
+        }
         let current = self.roots();
         let mut order: Vec<_> = current.iter().filter(|id| !moving.contains(id)).cloned().collect();
         let index = order.iter().position(|id| id == target).ok_or(StoreError::BadPlace)? + usize::from(after);
@@ -1093,7 +1098,8 @@ impl Project {
         let sibs = if let Some(parent) = parent {
             self.children(parent)
         } else {
-            roots = self.roots();
+            let trash = &self.manifest.trash;
+            roots = self.roots().into_iter().filter(|r| r != trash).collect::<Vec<_>>();
             &roots
         };
         let i = sibs.iter().position(|s| s == id)?;
@@ -1105,6 +1111,21 @@ impl Project {
                 let parent = parent?;
                 self.items[parent].parent.as_ref().map(|_| Place::After(parent.clone()))
             }
+        }
+    }
+
+    /// The place that takes a top-level folder to the `gap`th gap between the
+    /// folders as they stand, the first being above them all. None where it
+    /// would stay where it is, and for the trash, which isn't one of them.
+    pub fn root_place(&self, id: &ItemId, gap: usize) -> Option<Place> {
+        let folders: Vec<_> = self.roots().into_iter().filter(|r| *r != self.manifest.trash).collect();
+        let from = folders.iter().position(|r| r == id)?;
+        if gap == from || gap == from + 1 {
+            return None;
+        }
+        match folders.get(gap) {
+            Some(next) => Some(Place::Before(next.clone())),
+            None => folders.last().map(|last| Place::After(last.clone())),
         }
     }
 

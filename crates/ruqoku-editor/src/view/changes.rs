@@ -62,8 +62,21 @@ impl Changes {
                 wavy: false,
             };
             for &(line, i0, i1) in &covered.tinted {
-                let b0 = pb + line as f32 * pitch;
-                f.quads.push((g.rect(i0, i1, b0, b0 + pitch, scroll), tint));
+                // A paragraph's lines whole, from one ruled line to the next.
+                // Words like any other mark on them, and their readings apart.
+                let (b0, b1) = if covered.whole_lines {
+                    let b0 = line as f32 * pitch + g.box_start(0);
+                    (b0, b0 + pitch - g.hair())
+                } else {
+                    g.marked(l.line_em(line))
+                };
+                f.fill(g.rect(i0, i1, pb + b0, pb + b1, scroll), tint);
+            }
+            let over = pb - g.lift;
+            if !covered.whole_lines {
+                for rb in &covered.readings {
+                    f.fill(g.rect(rb.inline0, rb.inline1, over + rb.block0, over + rb.block1, scroll), tint);
+                }
             }
             for &(line, i0, i1) in &covered.lined {
                 let (e0, e1) = l.line_em(line);
@@ -74,7 +87,7 @@ impl Changes {
                 f.lines.push(stroke(i0, i1, b));
             }
             if m.kind == MarkKind::Deleted {
-                let through = |rb: &&RubyBox| stroke(rb.inline0, rb.inline1, pb + (rb.block0 + rb.block1) / 2.0);
+                let through = |rb: &&RubyBox| stroke(rb.inline0, rb.inline1, over + (rb.block0 + rb.block1) / 2.0);
                 f.lines.extend(covered.readings.iter().map(through));
             }
         }
@@ -85,6 +98,7 @@ struct Covered<'l> {
     tinted: Vec<(usize, f32, f32)>,
     lined: Vec<(usize, f32, f32)>,
     readings: Vec<&'l RubyBox>,
+    whole_lines: bool,
 }
 
 fn covered<'l>(extent: &Extent, p: &Paragraph, l: &'l ParagraphLayout, measure: f32) -> Option<Covered<'l>> {
@@ -94,7 +108,7 @@ fn covered<'l>(extent: &Extent, p: &Paragraph, l: &'l ParagraphLayout, measure: 
             let tinted: Vec<_> = (0..l.line_count()).map(|line| (line, 0.0, whole_line(line))).collect();
             let text = l.range_rects(0..p.text.len());
             let lined = if text.is_empty() { tinted.clone() } else { text };
-            Some(Covered { tinted, lined, readings: l.rubies.iter().collect() })
+            Some(Covered { tinted, lined, readings: l.rubies.iter().collect(), whole_lines: true })
         }
         Extent::Range(r) => {
             p.text.get(r.clone())?;
@@ -106,7 +120,7 @@ fn covered<'l>(extent: &Extent, p: &Paragraph, l: &'l ParagraphLayout, measure: 
                     (at.1, at.2) = (at.1.min(rb.inline0), at.2.max(rb.inline1));
                 }
             }
-            Some(Covered { tinted: lines.clone(), lined: lines, readings })
+            Some(Covered { tinted: lines.clone(), lined: lines, readings, whole_lines: false })
         }
     }
 }

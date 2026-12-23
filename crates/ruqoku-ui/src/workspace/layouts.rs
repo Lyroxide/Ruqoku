@@ -31,7 +31,8 @@ impl Workspace {
         let Some(layouts) = self.project.read(cx).saved_layouts() else { return };
         let saved = layouts.get(name);
         let replacement = match kind {
-            FinderKind::Commands | FinderKind::ApplyLayout => {
+            // The titles list the commands too, after a `>`.
+            FinderKind::Items | FinderKind::Commands | FinderKind::ApplyLayout => {
                 if let Some(layout) = saved.cloned() {
                     self.apply_layout(layout, window, cx);
                 }

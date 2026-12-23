@@ -1,8 +1,8 @@
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Disableable, Icon, IconName};
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, Task, Window, div, prelude::*,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, Stateful, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use std::sync::Arc;
@@ -22,8 +22,7 @@ use crate::inspector::snapshot_title;
 use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::widgets::{self, IconButton, Named};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Versions {
@@ -185,6 +184,13 @@ impl CompareView {
         } else if r.diff.read(cx).current_change() == Some(k) {
             self.restore_change(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Reads and compares the versions once more, after that failed.
+    pub fn compare_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = Shown::Comparing;
+        self.compare_after(Task::ready(()), window, cx);
         cx.notify();
     }
 
@@ -419,38 +425,162 @@ fn named(s: &SnapshotInfo, lang: Lang) -> String {
     lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &when)])
 }
 
+/// How the newer version's length differs from the older's, in characters.
+fn net_text(lang: Lang, net: i64) -> String {
+    match net {
+        0 => lang.t("compare.same_length"),
+        n if n > 0 => format!("+{}", lang.format_chars(n as usize)),
+        n => widgets::format_signed_chars(lang, n),
+    }
+}
+
+impl CompareView {
+    fn close_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        widgets::bar_icon("compare-close")
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .icon_tip(IconName::Close, cx.t("compare.close"))
+    }
+
+    /// The bar over the comparison: how it is shown and what it comes to, the
+    /// way through the changes, and the ways back to an older text.
+    fn render_bar(&self, r: &Ready, bar: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let changes = r.diff.read(cx).changes();
+        let status = match r.restore {
+            Restore::Applied => lang.t("compare.comparing"),
+            _ => r.diff.read(cx).status(lang),
+        };
+        // The arrows point the way the text runs: a later change is to the
+        // left in vertical writing, and further down in horizontal.
+        let (back, on) = match self.mode {
+            WritingMode::Horizontal => (IconName::ChevronUp, IconName::ChevronDown),
+            WritingMode::Vertical => (IconName::ChevronRight, IconName::ChevronLeft),
+        };
+        let step = |id: &'static str, icon: IconName, tip: &str, command: &str, forward: bool, cx: &mut Context<Self>| {
+            widgets::bar_icon(id)
+                .debug_selector(move || id.into())
+                .disabled(changes == 0)
+                .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
+                .icon_key_tip(icon, cx.t(tip), command, cx)
+        };
+        let presentations = [
+            (ComparePresentation::Inline, lang.t("compare.inline"), true),
+            (ComparePresentation::SideBySide, lang.t("compare.side_by_side"), true),
+        ];
+        let switch = widgets::choices("compare-presentation", presentations, self.presentation, cx, |this, p, w, cx| {
+            this.present(p, w, cx)
+        });
+        let net = widgets::readout("compare-net", net_text(lang, r.net), false)
+            .debug_selector(|| "compare-net".into())
+            .aria_description(lang.t("compare.net"))
+            .ui_small()
+            .text_color(c.muted);
+        let through = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(step("compare-prev", back, "cmd.previous_change", "ruqoku::PreviousChange", false, cx))
+            .child(widgets::readout("compare-status", status, false).min_w(px(76.0)).text_center())
+            .child(step("compare-next", on, "cmd.next_change", "ruqoku::NextChange", true, cx));
+        bar.child(switch.flex_none().aria_label(lang.t("compare.presentation")))
+            .child(widgets::tip("compare-net", net, lang.t("compare.net")).flex_none().ml_1())
+            .child(div().flex_1())
+            .child(through)
+            .child(div().flex_1())
+            .children(self.restore_buttons(cx))
+            .child(self.close_button(cx))
+    }
+
+    /// Against the current text, the older version whole or the current
+    /// change alone. Between two snapshots, either of them whole.
+    fn restore_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lang = cx.lang();
+        let whole = |id: &'static str, label: &str, tip: String, side: Side, cx: &mut Context<Self>| {
+            widgets::tool(id)
+                .debug_selector(move || id.into())
+                .named(lang.t(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.restore(side, cx)))
+                .tip(tip)
+                .into_any_element()
+        };
+        let Some(newer) = self.versions.snapshot(Side::Newer) else {
+            let change = widgets::button("compare-restore-change")
+                .debug_selector(|| "compare-restore-change".into())
+                .primary()
+                .named(lang.t("cmd.restore_change"))
+                .disabled(self.restorable_change(cx).is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.restore_change(window, cx)))
+                .key_tip(lang.t("compare.restore_change_detail"), "ruqoku::RestoreChange", cx)
+                .into_any_element();
+            let detail = lang.t("compare.restore_detail");
+            return vec![whole("compare-restore", "compare.restore", detail, Side::Older, cx), change];
+        };
+        let named_tip = |s: &SnapshotInfo| lang.t_args("compare.restore_named", &[("version", &named(s, lang))]);
+        let (older, newer) = (named_tip(&self.versions.older), named_tip(newer));
+        vec![
+            whole("compare-restore-older", "compare.restore_older", older, Side::Older, cx),
+            whole("compare-restore-newer", "compare.restore_newer", newer, Side::Newer, cx),
+        ]
+    }
+
+    fn render_failed(&self, error: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let again = widgets::button("compare-again")
+            .debug_selector(|| "compare-again".into())
+            .named(lang.t("compare.again"))
+            .on_click(cx.listener(|this, _, window, cx| this.compare_again(window, cx)));
+        let back = widgets::button("compare-back")
+            .debug_selector(|| "compare-back".into())
+            .named(lang.t("compare.back"))
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let why = widgets::readout("compare-message", error.to_string(), true);
+        let ways = [again, back].map(IntoElement::into_any_element);
+        widgets::standstill("compare-failed", lang.t("compare.failed"), why, ways, &c, cx)
+    }
+}
+
 impl Render for CompareView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let (lang, c) = (cx.lang(), chrome(cx));
         let older = named(&self.versions.older, lang);
         let newer = self.versions.snapshot(Side::Newer).map(|s| named(s, lang));
         let what = match &newer {
             None => lang.t_args("compare.against", &[("older", &older)]),
             Some(newer) => lang.t_args("compare.between", &[("older", &older), ("newer", newer)]),
         };
-        let close = widgets::button("compare-close")
-            .ghost()
-            .icon(IconName::Close)
-            .named(lang.t("compare.close"))
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
-        let header = div()
+        let bar = div()
             .id("compare-header")
+            .debug_selector(|| "compare-header".into())
             .role(Role::Group)
-            .aria_label(what.clone())
+            .aria_label(what)
             .flex_none()
             .flex()
+            // A pane too narrow for the bar gives it another line rather than
+            // hide a button.
             .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .py(px(7.0))
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
-            .ui_small()
-            .child(div().flex_1().min_w_0().truncate().text_color(c.fg).child(what));
-        let root = div()
+            .ui_body();
+        let middle = || div().flex_1().min_h_0().flex().items_center().justify_center().bg(c.surround);
+        let (bar, body) = match &self.shown {
+            Shown::Comparing => {
+                let comparing = widgets::readout("compare-message", lang.t("compare.comparing"), false);
+                let bar = bar.child(div().flex_1()).child(self.close_button(cx));
+                (bar, middle().ui_body().text_color(c.muted).child(comparing))
+            }
+            Shown::Failed(error) => {
+                let bar = bar.child(div().flex_1()).child(self.close_button(cx));
+                (bar, middle().child(self.render_failed(error, cx)))
+            }
+            Shown::Ready(r) => (self.render_bar(r, bar, cx), div().flex_1().min_h_0().child(r.diff.clone())),
+        };
+        div()
             .key_context(COMPARE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step(true, cx)))
@@ -468,98 +598,8 @@ impl Render for CompareView {
             }))
             .size_full()
             .flex()
-            .flex_col();
-        let message = |text: String, alert: bool| {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(c.surround)
-                .ui_body()
-                .text_color(if alert { c.danger } else { c.muted })
-                .child(widgets::readout("compare-message", text, alert))
-        };
-        let r = match &self.shown {
-            Shown::Comparing => {
-                return root.child(header.child(close)).child(message(lang.t("compare.comparing"), false));
-            }
-            Shown::Failed(e) => {
-                let text = lang.t_args("compare.failed", &[("error", e)]);
-                return root.child(header.child(close)).child(message(text, true));
-            }
-            Shown::Ready(r) => r,
-        };
-        let n = r.diff.read(cx).changes();
-        let status = match r.restore {
-            Restore::Applied => lang.t("compare.comparing"),
-            _ => r.diff.read(cx).status(lang),
-        };
-        let net = match r.net {
-            0 => lang.t("compare.same_length"),
-            d if d > 0 => format!("+{}", lang.format_chars(d as usize)),
-            d => widgets::format_signed_chars(lang, d),
-        };
-        let nav = |id: &'static str, icon: IconName, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
-            widgets::bar_icon(id)
-                .disabled(n == 0)
-                .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
-                .icon_key_tip(icon, cx.t(tip), cmd_id, cx)
-        };
-        let presentations = [
-            (ComparePresentation::Inline, lang.t("compare.inline"), true),
-            (ComparePresentation::SideBySide, lang.t("compare.side_by_side"), true),
-        ];
-        let switch = widgets::choices("compare-presentation", presentations, self.presentation, cx, |this, p, w, cx| {
-            this.present(p, w, cx)
-        });
-        let restore_change = newer.is_none().then(|| {
-            widgets::button("compare-restore-change")
-                .debug_selector(|| "compare-restore-change".into())
-                .ghost()
-                .icon(Icon::new(gpui_kit::assets::IconName::RotateCcw))
-                .named(lang.t("cmd.restore_change"))
-                .disabled(self.restorable_change(cx).is_none())
-                .on_click(cx.listener(|this, _, window, cx| this.restore_change(window, cx)))
-                .key_tip(lang.t("compare.restore_change_detail"), "ruqoku::RestoreChange", cx)
-        });
-        let restores = match &newer {
-            None => vec![("compare-restore", lang.t("compare.restore"), lang.t("compare.restore_detail"), Side::Older)],
-            Some(newer) => {
-                let tip = |version: &str| lang.t_args("compare.restore_named", &[("version", version)]);
-                vec![
-                    ("compare-restore-older", lang.t("compare.restore_older"), tip(&older), Side::Older),
-                    ("compare-restore-newer", lang.t("compare.restore_newer"), tip(newer), Side::Newer),
-                ]
-            }
-        };
-        let restores: Vec<widgets::KeyTip> = restores
-            .into_iter()
-            .map(|(id, label, tip, side)| {
-                widgets::button(id)
-                    .debug_selector(move || id.into())
-                    .ghost()
-                    .icon(IconName::Undo2)
-                    .named(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.restore(side, cx)))
-                    .tip(tip)
-            })
-            .collect();
-        let header = header
-            .child(switch.flex_none().aria_label(lang.t("compare.presentation")))
-            .child(div().flex_none().text_color(c.muted).child(widgets::readout("compare-status", status, false)))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(c.muted)
-                    .child(widgets::readout("compare-net", net, false).aria_description(lang.t("compare.net"))),
-            )
-            .child(nav("compare-prev", IconName::ArrowUp, "cmd.previous_change", "ruqoku::PreviousChange", false, cx))
-            .child(nav("compare-next", IconName::ArrowDown, "cmd.next_change", "ruqoku::NextChange", true, cx))
-            .children(restore_change)
-            .children(restores)
-            .child(close);
-        let body = div().flex_1().min_h_0().child(r.diff.clone());
-        root.child(header).child(body)
+            .flex_col()
+            .child(bar)
+            .child(body)
     }
 }

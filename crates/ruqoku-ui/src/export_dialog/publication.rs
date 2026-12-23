@@ -1,20 +1,25 @@
 //! Book formats share one snapshot with the export dialog's text scopes.
 //! The PDF pending export owns the exact pages currently on screen.
 use super::*;
-use crate::widgets::Named;
 use std::path::Path;
 
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
-    Bounds, GlyphId, Image, ImageFormat, KeyDownEvent, TransformationMatrix, canvas, fill, img, point, rgb, size,
+    Bounds, BoxShadow, GlyphId, Image, ImageFormat, KeyDownEvent, TransformationMatrix, black, canvas, fill, img,
+    point, rgb, size,
 };
 use ruqoku_core::book::{Artwork, Block, Book, ChapterSet, Layout};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::{Project, WritingMode};
-use ruqoku_core::{docx, epub, fsx};
+use ruqoku_core::{docx, epub, fsx, rqbn};
 use ruqoku_editor::{EditorConfig, config};
 use ruqoku_text::pdf;
 use ruqoku_text::proof::{Proof, ProofError, Typesetter};
+
+/// The room the bar needs to hold the settings of the pages beside the rest.
+const ONE_BAR: f32 = 1210.0;
+/// How tall the bar at the foot is.
+const FOOT: f32 = 49.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -79,6 +84,7 @@ pub struct Publication {
     pub(super) format: Format,
     layout: Layout,
     cover: bool,
+    identifier: String,
     title: String,
     author: String,
     art: Arc<Artwork>,
@@ -96,6 +102,7 @@ impl Publication {
             format: if proof { Format::Pdf } else { Format::Text },
             layout,
             cover: false,
+            identifier: rqbn::identifier(project.manifest()),
             title: project.manifest().title.clone(),
             author: project.manifest().author.clone(),
             art: Arc::new(Artwork::new(project)),
@@ -161,6 +168,7 @@ impl ExportDialog {
         let settings = cfg.settings();
         let mode = WritingMode::Vertical;
         let mut book = Book {
+            identifier: p.identifier.clone(),
             title: p.title.clone(),
             author: if format == Format::Epub || layout.paper().running_title {
                 p.author.clone()
@@ -301,95 +309,105 @@ impl ExportDialog {
 
     pub(super) fn format_picker(&self, cx: &Context<Self>) -> AnyElement {
         let options = Format::ALL.map(|v| (v, v.label(cx.lang()), true));
-        widgets::wide_choices("export-format", options, self.publication.format, cx, |this, v, _, cx| {
+        widgets::form_choices("export-format", options, self.publication.format, cx, |this, v, _, cx| {
             this.set_format(v, cx)
         })
         .into_any_element()
     }
 
-    pub(super) fn render_publication(&self, window: &Window, cx: &Context<Self>) -> Div {
+    /// The bar that says what is made and how. The settings of the pages
+    /// have a strip of their own under it where the window has no room for
+    /// them beside the rest.
+    fn publication_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, f32) {
         let lang = cx.lang();
         let c = chrome(cx);
         let p = &self.publication;
-        let art = p.art.cover.is_some();
-        let header = div()
-            .flex_none()
+        let mut settings = div().flex().items_center().gap(px(12.0));
+        if p.format != Format::Epub {
+            let options = Layout::ALL.map(|v| (v, lang.t(v.key()))).to_vec();
+            let layout = widgets::menu_choice("book-layout", options, p.layout, cx, |this, layout, _, cx| {
+                this.set_layout(layout, cx)
+            });
+            settings = settings.child(div().w(px(240.)).flex_none().child(layout));
+        } else if p.art.cover.is_some() {
+            settings = settings.child(Checkbox::new("book-cover").checked(p.cover).label(lang.t("book.cover")).on_click(
+                cx.listener(|this, on: &bool, _, cx| {
+                    this.publication.cover = *on;
+                    this.changed(cx);
+                }),
+            ));
+        }
+        if p.format != Format::Pdf || p.layout.paper().running_title {
+            settings = settings
+                .child(div().flex_none().text_color(c.muted).child(lang.t("export.heading")))
+                .child(div().w(px(176.)).flex_none().child(self.heading_picker(cx)));
+        }
+        let beside = crate::toolbar::room(window) >= ONE_BAR;
+        let (inline, under) = if beside { (Some(settings), None) } else { (None, Some(settings)) };
+        let name = p.ready().and_then(|output| output.names().pop()).unwrap_or_default();
+        let parts = div()
+            .size_full()
             .flex()
             .items_center()
-            .flex_wrap()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
+            .gap(px(12.0))
+            .ui_body()
             .child(
                 widgets::tool("book-back")
+                    .debug_selector(|| "book-back".into())
                     .icon(IconName::ArrowLeft)
                     .named(lang.t("book.edit"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
             )
-            .child(div().w(px(308.)).child(self.format_picker(cx)))
-            .when(p.format != Format::Epub, |d| {
-                let options = Layout::ALL.map(|v| (v, lang.t(v.key()))).to_vec();
-                d.child(div().w(px(240.)).child(widgets::menu_choice(
-                    "book-layout",
-                    options,
-                    p.layout,
-                    cx,
-                    |this, layout, _, cx| this.set_layout(layout, cx),
-                )))
-            })
-            .when(p.format == Format::Epub && art, |d| {
-                d.child(Checkbox::new("book-cover").checked(p.cover).label(lang.t("book.cover")).on_click(cx.listener(
-                    |this, on: &bool, _, cx| {
-                        this.publication.cover = *on;
-                        this.changed(cx);
-                    },
-                )))
-            })
-            .when(p.format != Format::Pdf || p.layout.paper().running_title, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_color(widgets::label_ink(&c)).child(lang.t("export.heading")))
-                        .child(div().w(px(176.)).child(self.heading_picker(cx))),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_color(c.muted)
-                    .child(p.ready().and_then(|output| output.names().pop()).unwrap_or_default()),
-            )
+            .child(div().flex_none().child(self.format_picker(cx)))
+            .children(inline)
+            .child(div().flex_1().min_w_0().truncate().text_right().text_color(c.muted).child(name))
             .child(
                 widgets::button("book-export")
+                    .debug_selector(|| "book-export".into())
                     .primary()
+                    .flex_none()
+                    .mr(px(5.0))
                     .disabled(p.ready().is_none())
                     .named(lang.t("export.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             );
+        let bars = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(c.bg)
+            .border_b_1()
+            .border_color(c.border)
+            .child(crate::toolbar::bar(false, parts, window, cx))
+            .children(under.map(|settings| {
+                div().debug_selector(|| "book-settings".into()).px(px(12.0)).pb(px(8.0)).child(settings)
+            }));
+        (bars, widgets::TOOLBAR + 1.0 + if beside { 0.0 } else { 40.0 })
+    }
+
+    pub(super) fn render_publication(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let c = chrome(cx);
+        let p = &self.publication;
+        let (header, above) = self.publication_bars(window, cx);
         let mut footer = div()
             .flex_none()
             .flex()
             .items_center()
             .flex_wrap()
-            .gap_3()
-            .px_3()
-            .py_2()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .border_t_1()
             .border_color(c.border)
             .bg(c.bg)
             .child(div().w(px(428.)).flex().child(self.scope_picker(cx)));
         let count = self.page_count();
         let content = match &p.output {
-            None => div().child(lang.t("export.reading")),
-            Some(Err(e)) => div().max_w(gpui_kit::relative(0.8)).text_color(c.danger).child(e.clone()),
+            None => div().text_color(c.muted).child(lang.t("export.reading")),
+            Some(Err(e)) => {
+                div().max_w(px(640.0)).px(px(20.0)).line_height(px(26.0)).text_color(c.danger).child(e.clone())
+            }
             Some(Ok(Output::Pdf(_, proof))) => {
                 let page = self.page();
                 let zoom = p.zoom;
@@ -442,7 +460,7 @@ impl ExportDialog {
                                     .icon_tip(IconName::Plus, lang.t("book.zoom_in")),
                             ),
                     );
-                paper_view(proof.clone(), p, window)
+                paper_view(proof.clone(), p, above + FOOT, &c, window)
             }
             Some(Ok(Output::Epub(_, book) | Output::Docx { book, .. })) => {
                 let subtitle = if p.format == Format::Epub { "book.epub" } else { "book.docx" };
@@ -451,36 +469,50 @@ impl ExportDialog {
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .py_2()
+                        .gap(px(12.0))
+                        .py(px(7.0))
                         .border_t_1()
-                        .border_color(c.border)
+                        .border_color(c.border_faint)
                         .when(self.choice.files.heading == Heading::Original, |d| {
-                            d.child(div().ui_small().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
+                            d.child(div().flex_none().text_color(c.muted).w(px(32.)).child((i + 1).to_string()))
                         })
                         .child(div().flex_1().min_w_0().truncate().child(chapter.title.clone()))
                         .when(n > 0, |d| {
                             d.child(
                                 div()
-                                    .ui_small()
+                                    .flex_none()
                                     .text_color(c.muted)
                                     .child(lang.t_args("book.pictures", &[("n", &n.to_string())])),
                             )
                         })
                 });
+                let said = |text: String| div().text_color(c.muted).child(text);
                 div()
                     .w(px(620.))
                     .max_w(gpui_kit::relative(0.9))
                     .h_full()
-                    .py_4()
+                    .px(px(28.0))
+                    .pt(px(22.0))
+                    .bg(c.card)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(c.card_edge)
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(div().child(book.title.clone()))
+                    .gap(px(4.0))
+                    .child(widgets::heading(book.title.clone(), cx))
                     .when(!book.author.is_empty(), |d| d.child(book.author.clone()))
-                    .child(div().ui_small().text_color(c.muted).child(lang.t(subtitle)))
-                    .child(widgets::section_label(lang.t("book.contents"), &c).mt_3())
-                    .child(div().id("book-chapters").flex_1().min_h_0().overflow_y_scroll().children(items))
+                    .child(said(lang.t(subtitle)))
+                    .child(widgets::section_label(lang.t("book.contents"), &c).pt(px(16.0)).pb(px(4.0)))
+                    .child(
+                        div()
+                            .id("book-chapters")
+                            .flex_1()
+                            .min_h_0()
+                            .pb(px(18.0))
+                            .overflow_y_scroll()
+                            .children(items),
+                    )
             }
             Some(Ok(Output::Text(..))) => unreachable!(),
         };
@@ -492,7 +524,10 @@ impl ExportDialog {
                 .aria_label(lang.t("cmd.print_preview"))
                 .key_context(CHOOSER)
                 .track_focus(&self.focus)
-                .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
+                .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
+                    // A button that has the keyboard answers Enter itself.
+                    if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
+                }))
                 .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step_layout(-1, cx)))
                 .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step_layout(1, cx)))
                 .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
@@ -512,14 +547,22 @@ impl ExportDialog {
     }
 }
 
-fn paper_view(proof: Arc<Proof>, p: &Publication, window: &Window) -> Div {
+/// The page being looked at, as large as the window has room for beside
+/// `bars`, the height of what stands above and below it.
+fn paper_view(proof: Arc<Proof>, p: &Publication, bars: f32, c: &Chrome, window: &Window) -> Div {
     let viewport = window.viewport_size();
-    let fit =
-        ((viewport.width.as_f32() - 48.) / proof.width).min((viewport.height.as_f32() - 160.) / proof.height).max(0.1);
+    let (across, down) = (viewport.width.as_f32() - 48., viewport.height.as_f32() - bars - 48.);
+    let fit = (across / proof.width).min(down / proof.height).max(0.1);
     let scale = fit * (1. + p.zoom as f32 * 0.5);
     let (w, h) = (px(proof.width * scale), px(proof.height * scale));
     let page = p.page;
-    let mut sheet = div().relative().flex_none().w(w).h(h).bg(rgb(0xffffff)).shadow_md();
+    // An e-reader casts no shadows, so there the sheet has an edge.
+    let shadow = if c.eink {
+        BoxShadow::new(px(0.0), px(0.0), c.border).spread_radius(px(1.0))
+    } else {
+        BoxShadow::new(px(0.0), px(3.0), black().opacity(0.2)).blur_radius(px(16.0))
+    };
+    let mut sheet = div().relative().flex_none().w(w).h(h).bg(rgb(0xffffff)).shadow(vec![shadow]);
     if let (Some(pic), Some(image)) = (&proof.pages[page].picture, &p.image) {
         sheet = sheet.child(
             img(image.clone())

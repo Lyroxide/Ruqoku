@@ -11,17 +11,21 @@ use gpui_kit::{
 };
 use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::layout::{Dir, Layout};
+use ruqoku_core::keymap::Platform;
 use ruqoku_core::project::ItemId;
+use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::workspace::{MIN_PANE_WINDOW, PaneState, ViewKind, WindowLayout, WindowState, WorkspaceState};
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::WORKSPACE;
+use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use super::{Workspace, WorkspaceEvent, make_slot};
 use crate::actions::*;
-use crate::notices::Notices;
-use crate::pane::Pane;
+use crate::finder::{Finder, FinderEvent, FinderKind};
+use crate::notices::{Line, Notices};
+use crate::pane::{Around, Pane, PaneEvent};
 use crate::project::ProjectModel;
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
+use crate::toolbar::fit::{Part, Ruler, Turn};
 use crate::widgets::IconButton;
 use crate::{app, placement, theme, widgets};
 
@@ -315,6 +319,21 @@ impl Workspace {
             Request::Save => self.save_now(&SaveNow, window, cx),
             Request::Quit => cx.emit(WorkspaceEvent::Quit),
             Request::BringAllBack => self.bring_all_back(window, cx),
+            Request::Open(item) => {
+                let pane = view.read(cx).pane.clone();
+                let Some(handle) = self.pane_window(&pane, cx) else { return };
+                let (item, kind) = (item.clone(), self.view_for(item, cx));
+                let _ = handle.update(cx, |_, w, cx| {
+                    pane.update(cx, |p, cx| {
+                        match kind {
+                            ViewKind::Editor => p.open(&item, w, cx),
+                            ViewKind::Continuous => p.open_continuous(vec![item], w, cx),
+                            ViewKind::Cards | ViewKind::Outline => p.open_board(kind, vec![item], None, w, cx),
+                        }
+                        p.focus(w, cx);
+                    })
+                });
+            }
             Request::Return | Request::Close => {
                 let Some(handle) = self.pane_window(&view.read(cx).pane, cx) else { return };
                 if matches!(request, Request::Return) {
@@ -383,6 +402,8 @@ enum Request {
     Return,
     BringAllBack,
     Moved,
+    /// Show an item in this window as the main one would.
+    Open(ItemId),
 }
 
 pub(super) struct PaneWindow {
@@ -390,6 +411,7 @@ pub(super) struct PaneWindow {
     pane: Entity<Pane>,
     notices: Entity<Notices>,
     bounds: WindowState,
+    finder: Option<(Entity<Finder>, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
@@ -420,7 +442,69 @@ impl PaneWindow {
                 }
             }),
         ];
-        Self { project, pane, notices, bounds: placement::state_of(window), _subs: subs }
+        Self { project, pane, notices, bounds: placement::state_of(window), finder: None, _subs: subs }
+    }
+
+    /// The list of titles, over this window and for its pane.
+    fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let finder = cx.new(|cx| Finder::new(FinderKind::Items, &self.project, window, cx));
+        let sub = cx.subscribe_in(&finder, window, |this: &mut Self, _, ev: &FinderEvent, window, cx| {
+            this.finder = None;
+            this.pane.update(cx, |p, cx| p.focus(window, cx));
+            match ev {
+                FinderEvent::Open { item, other_pane: false } => cx.emit(Request::Open(item.clone())),
+                FinderEvent::Open { item, other_pane: true } => {
+                    this.pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenInOther(item.clone())));
+                }
+                FinderEvent::Search(words) => {
+                    this.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.clone())));
+                }
+                FinderEvent::Run(id) => {
+                    if let Ok(action) = cx.build_action(id, None) {
+                        window.dispatch_action(action, cx);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        self.finder = Some((finder, sub));
+        cx.notify();
+    }
+
+    fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::find_in_pane(&self.pane, replace, None, window, cx);
+    }
+
+    /// Whether the texts are saved. That they are goes without saying in a
+    /// window with little room; that they are not does not.
+    fn save_part(&self, c: &theme::Chrome, window: &Window, cx: &App) -> Part {
+        const LONGEST: f32 = 180.0;
+        let status = self.project.read(cx).queue().status();
+        let words = match &status {
+            SaveStatus::Saved => cx.t("save.saved"),
+            SaveStatus::Saving => cx.t("save.saving"),
+            SaveStatus::Failed(_) | SaveStatus::Conflict(_) => String::new(),
+        };
+        let ruler = Ruler::new(window, cx);
+        let calm = !words.is_empty();
+        let width = if calm { (ruler.word(&words) + 23.0).min(LONGEST) } else { LONGEST };
+        let shown = || {
+            let status = Workspace::save_indicator(&status, c, cx);
+            div().ui_small().text_color(c.muted).child(status)
+        };
+        let part = Part::new(width, shown().max_w(px(width)));
+        if calm {
+            part.or_nothing(Turn::Readout)
+        } else {
+            part.or(Turn::Tool, 16.0, shown().w(px(16.0)).overflow_hidden())
+        }
+    }
+
+    /// The project's search stands in the main window; the words go there.
+    fn search_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = Workspace::leave_bar(&self.pane, window, cx).unwrap_or_default();
+        self.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words)));
     }
 }
 
@@ -439,9 +523,13 @@ impl Render for PaneWindow {
         if window.window_title() != caption {
             window.set_window_title(&caption);
         }
+        if window.is_window_active() {
+            let line = Line::in_pane(&self.pane, cx);
+            self.notices.update(cx, |n, _| n.keep_clear(line));
+        }
         let c = theme::chrome(cx);
-        let status = Workspace::save_indicator(&self.project.read(cx).queue().status(), &c, cx);
         let bar = {
+            // What the … menu has too, so it can go from a narrow window.
             let back = widgets::bar_icon("return-pane")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Return)))
                 .icon_key_tip(
@@ -450,18 +538,14 @@ impl Render for PaneWindow {
                     "ruqoku::ReturnPaneToMain",
                     cx,
                 );
-            let pane = self.pane.update(cx, |p, cx| p.bar(window, cx));
-            let parts = div()
-                .size_full()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(back)
-                .child(pane.nav)
-                .child(pane.place)
-                .child(div().flex_1())
-                .child(div().flex_none().ui_small().text_color(c.muted).child(status))
-                .child(pane.tools);
+            let around = Around {
+                first: vec![Part::new(scale::CONTROL.as_f32(), back).or_nothing(Turn::Tool)],
+                readout: vec![self.save_part(&c, window, cx)],
+                last: Vec::new(),
+                ink: 1.0,
+                item_menu: None,
+            };
+            let parts = self.pane.update(cx, |p, cx| p.bar(around, window, cx));
             crate::toolbar::bar(false, parts, window, cx)
         };
         div()
@@ -491,14 +575,16 @@ impl Render for PaneWindow {
             .on_action(main_only::<SplitAtCaret>)
             .on_action(main_only::<SplitWithTitle>)
             .on_action(main_only::<Merge>)
-            .on_action(cx.listener(|this, _: &Find, w, cx| Workspace::find_in_pane(&this.pane, false, w, cx)))
-            .on_action(cx.listener(|this, _: &Replace, w, cx| Workspace::find_in_pane(&this.pane, true, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &text_input::Search, w, cx| Workspace::find_in_pane(&this.pane, false, w, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &text_input::Replace, w, cx| Workspace::find_in_pane(&this.pane, true, w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.go_to_document(w, cx)))
+            .on_action(cx.listener(|this, _: &Find, w, cx| this.find(false, w, cx)))
+            .on_action(cx.listener(|this, _: &Replace, w, cx| this.find(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FindInProject, w, cx| this.search_project(w, cx)))
+            // What a text field leaves to its window, as in the main one.
+            .on_action(cx.listener(|this, _: &text_input::Search, w, cx| this.find(false, w, cx)))
+            .on_action(cx.listener(|this, _: &text_input::Replace, w, cx| match keymap::platform(cx) {
+                Platform::Mac => this.search_project(w, cx),
+                Platform::Other => this.find(true, w, cx),
+            }))
             .on_action(cx.listener(|this, _: &FindNext, w, cx| Workspace::step_in_pane(&this.pane, true, w, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, w, cx| Workspace::step_in_pane(&this.pane, false, w, cx)))
             .on_action(cx.listener(|this, _: &ruqoku_editor::actions::ToggleWritingMode, _, cx| {
@@ -519,8 +605,16 @@ impl Render for PaneWindow {
             .on_action(cx.listener(|this, _: &GoBack, w, cx| this.pane.update(cx, |p, cx| p.go(false, w, cx))))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| this.pane.update(cx, |p, cx| p.go(true, w, cx))))
             .child(bar)
-            .child(div().flex_1().min_h_0().flex().child(self.pane.clone()))
-            .when(window.is_window_active(), |d| d.child(self.notices.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .child(self.pane.clone())
+                    .when(window.is_window_active(), |d| d.child(self.notices.clone())),
+            )
+            .children(self.finder.as_ref().map(|(finder, _)| finder.clone()))
             .child(gpui_kit::base::TextSelectionLayer)
     }
 }

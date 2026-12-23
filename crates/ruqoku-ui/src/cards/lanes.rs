@@ -1,45 +1,49 @@
+//! The cards in lanes: one for each label, status, keyword or choice, with its
+//! own cards in manuscript order.
+
 use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyElement, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, GridMove, LaneAssignment, LaneId};
+use ruqoku_core::cards::{self, GridMove, LaneAssignment, LaneDef, LaneId, LanePlace, LanesPlan};
 use ruqoku_core::collections;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Place};
-use ruqoku_editor::Translate;
+use ruqoku_editor::{Translate, tategaki};
 
+use super::face::{CardDraw, drawn, drop_bar, label_tone};
+use super::grid::flat;
+use super::{CardDrop, CardsView};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, parse_hex};
 use crate::tree::DraggedItems;
 
-use super::{CardDraw, CardDrop, CardsView};
-
-const LANE_HEADER_WIDTH: f32 = 152.0;
-
-/// The space before the first card, after the last and around each lane's
-/// cards, all one: the grid's wider margin would leave a lane's cards further
-/// from its header than from the lines above and below them.
-const PAD: f32 = cards::LANE_PAD_Y;
+/// The dot in a lane's own colour, before its name.
+const DOT: f32 = 10.0;
 
 impl CardsView {
-    fn build_lanes_assignment(&self, cx: &gpui_kit::App) -> LaneAssignment {
+    fn build_lanes_assignment(&self, cx: &App) -> LaneAssignment {
         let unassigned = cx.t("cards.unassigned");
         let p = self.project.read(cx).project();
         cards::build_lanes(p, &self.cards, &self.board.lanes, &unassigned)
     }
 
+    fn plan(&self, lanes: &LaneAssignment) -> LanesPlan {
+        let width = self.effective_viewport().0;
+        cards::plan_lanes(&lanes.card_lanes, lanes.lanes.len(), self.layout, width, self.rtl)
+    }
+
+    fn lanes_plan(&self, cx: &App) -> LanesPlan {
+        self.plan(&self.build_lanes_assignment(cx))
+    }
+
     pub(super) fn step_lanes_selection(&mut self, dir: GridMove, extend: bool, cx: &mut Context<Self>) {
-        let assignment = self.build_lanes_assignment(cx);
-        let rtl = Self::is_rtl(cx);
         let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
-        let next_idx = match cur {
-            Some(i) => cards::lane_step_index(i, &assignment.card_lanes, dir, rtl),
-            None => 0,
-        };
+        let next_idx = cur.map_or(0, |i| self.lanes_plan(cx).step(i, dir));
         let id = self.cards[next_idx].clone();
         self.scroll_lane_card_into_view(next_idx, cx);
         if extend {
@@ -49,38 +53,12 @@ impl CardsView {
         }
     }
 
-    pub(super) fn scroll_lane_card_into_view(&self, index: usize, cx: &gpui_kit::App) {
-        let assignment = self.build_lanes_assignment(cx);
-        let Some(&lane_idx) = assignment.card_lanes.get(index) else { return };
-        let rtl = Self::is_rtl(cx);
-        let (x, y, w, h) = cards::lane_card_rect(index, self.cards.len(), lane_idx, self.layout, PAD, rtl);
-
-        let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
-        self.scroll_vertical_range_into_view(y, h, viewport_h);
-
-        let viewport_w = self.lanes_scroll_x.bounds().size.width.as_f32();
-        let avail_w = if viewport_w > 0.0 {
-            viewport_w
-        } else {
-            (self.effective_viewport().0 - LANE_HEADER_WIDTH).max(0.0)
-        };
-        if avail_w > 0.0 {
-            let off = self.lanes_scroll_x.offset();
-            let visible_left = -off.x.as_f32();
-            let visible_right = visible_left + avail_w;
-            let left = (x - PAD).max(0.0);
-            let right = x + w + PAD;
-            let new_x = if left < visible_left {
-                -left
-            } else if right > visible_right {
-                -(right - avail_w).max(0.0)
-            } else {
-                off.x.as_f32()
-            };
-            if (new_x - off.x.as_f32()).abs() > 0.5 {
-                self.lanes_scroll_x.set_offset(point(px(new_x), off.y));
-            }
-        }
+    pub(super) fn scroll_lane_card_into_view(&self, index: usize, cx: &App) {
+        let plan = self.lanes_plan(cx);
+        let Some(&(_, y, _, h)) = plan.rects.get(index) else { return };
+        // A lane's first card brings the name over it into view with it.
+        let named = plan.lanes.iter().find(|l| l.cards.first() == Some(&index)).map_or(y, |l| l.name.1.min(y));
+        self.scroll_vertical_range_into_view(named, y + h - named);
     }
 
     fn lanes_board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
@@ -88,19 +66,26 @@ impl CardsView {
         point(window_pos.x - origin.x, window_pos.y - origin.y)
     }
 
-    fn drag_over_lanes(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn drag_over_lanes(
+        &mut self,
+        items: &[ItemId],
+        pos: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let next = if self.filter.is_some() || !bounds.contains(&pos) {
             None
         } else {
-            let local = self.lanes_board_local(pos);
             let assignment = self.build_lanes_assignment(cx);
-            let (_, card_h) = self.layout.card_size();
-            let rtl = Self::is_rtl(cx);
-            cards::lane_at_y(local.y.as_f32(), assignment.lanes.len(), card_h).map(|lane| {
-                let slot = self
-                    .can_reorder(cx)
-                    .then(|| cards::lane_drop_slot(local.x.as_f32(), self.cards.len(), self.layout, PAD, rtl));
-                CardDrop::Lane { lane, slot }
+            self.plan(&assignment).place_at(flat(self.lanes_board_local(pos))).map(|(lane, place)| {
+                let slot = self.can_reorder(cx).then(|| {
+                    let from = items.first().and_then(|id| self.cards.iter().position(|c| c == id));
+                    let slot = cards::lane_slot(&assignment.card_lanes, lane, place, from);
+                    // An empty lane has no say in the order: a card of the
+                    // board keeps its place, and a new one goes to the end.
+                    slot.or_else(|| from.is_none().then_some(self.cards.len()))
+                });
+                CardDrop::Lane { lane, place, slot: slot.flatten() }
             })
         };
         if self.drop != next {
@@ -212,215 +197,141 @@ impl CardsView {
         self.commit_edit(false, window, cx);
         self.focus.focus(window, cx);
         let local = self.lanes_board_local(ev.position);
-        let assignment = self.build_lanes_assignment(cx);
-        let rtl = Self::is_rtl(cx);
-        if cards::lane_card_at_point(
-            &assignment.card_lanes,
-            self.layout,
-            PAD,
-            rtl,
-            (local.x.as_f32(), local.y.as_f32()),
-        )
-        .is_some()
-        {
-            return;
+        if cards::card_at(&self.lanes_plan(cx).rects, flat(local)).is_none() {
+            self.start_rubber_band(ev, local, cx);
         }
-        self.start_rubber_band(ev, local, cx);
     }
 
     fn lanes_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some((start, current)) = self.drag_rubber_band(ev, self.lanes_board_local(ev.position), cx) else { return };
-        let assignment = self.build_lanes_assignment(cx);
-        let rtl = Self::is_rtl(cx);
-        let indices = cards::lane_cards_in_rect(
-            &assignment.card_lanes,
-            self.layout,
-            PAD,
-            rtl,
-            (start.x.as_f32(), start.y.as_f32()),
-            (current.x.as_f32(), current.y.as_f32()),
-        );
-        self.apply_rubber_band_indices(indices, cx);
+        let touched = cards::cards_within(&self.lanes_plan(cx).rects, flat(start), flat(current));
+        self.apply_rubber_band_indices(touched, cx);
         cx.notify();
     }
 
-    pub(super) fn render_lanes(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let rtl = Self::is_rtl(cx);
-        let (_, card_h) = self.layout.card_size();
-        let lane_h = cards::lane_height(card_h);
+    /// A lane's name with its colour and the number of its cards: in a column
+    /// beside slips, and on a line over wide cards.
+    fn lane_name(&self, index: usize, lane: &LaneDef, place: &LanePlace, over: bool, c: &Chrome) -> AnyElement {
+        let (x, y, w, h) = place.name;
+        let ink = match (over, &lane.id) {
+            (true, _) => c.accent_text,
+            (false, LaneId::Unassigned) => c.muted,
+            (false, LaneId::Value(_)) => c.fg,
+        };
+        let count = i18n::format_int(place.cards.len());
+        let label = SharedString::from(format!("{} {count}", lane.name));
+        let dot = lane.color.as_deref().and_then(parse_hex).map(|color| {
+            div().flex_none().size(px(DOT)).rounded_full().bg(label_tone(color, c))
+        });
+        let name = div()
+            .id(SharedString::from(format!("cards-lane-header-{index}")))
+            .debug_selector(move || format!("cards-lane-header-{index}"))
+            .role(Role::Heading)
+            .aria_label(label)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .flex();
+        let count = div().flex_none().ui_small().text_color(c.muted).child(count);
+        if self.layout.form.is_slip() {
+            let em = 16.0;
+            // The dot over the name and the count under it, with their gaps.
+            let taken = 8.0 + 20.0 + if dot.is_some() { DOT + 8.0 } else { 0.0 };
+            let length = (cards::ems(&lane.name) * em * 1.1).clamp(em, (h - taken).max(em));
+            let text = tategaki(lane.name.clone()).em(px(em)).pitch(px(w)).ink(ink).columns(1);
+            name.flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .children(dot)
+                .child(div().flex_none().child(text.h(px(length)).w(px(w))))
+                .child(count)
+                .into_any_element()
+        } else {
+            name.when(self.rtl, |d| d.flex_row_reverse())
+                .items_center()
+                .pb(px(8.0))
+                .gap(px(8.0))
+                .children(dot)
+                .child(div().min_w_0().truncate().ui_list().text_color(ink).child(lane.name.clone()))
+                .child(count)
+                .into_any_element()
+        }
+    }
+
+    pub(super) fn render_lanes(&self, moves: f32, all: bool, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let assignment = self.build_lanes_assignment(cx);
+        let plan = self.plan(&assignment);
+        let slips = self.layout.form.is_slip();
         let count = self.cards.len();
-        let lane_count = assignment.lanes.len();
-        let (board_w, board_h) = cards::lane_board_size(count, lane_count, self.layout, PAD);
-        let viewport_w = self.effective_viewport().0;
-        let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
-        let avail_w = (viewport_w - LANE_HEADER_WIDTH).max(1.0);
-        let total_h = board_h.max(viewport_h);
-        let dragging = cx.has_active_drag();
-        let drop_lane = match &self.drop {
-            Some(CardDrop::Lane { lane, slot }) if dragging => Some((*lane, *slot)),
+        let (view_w, view_h) = (self.effective_viewport().0, self.viewport_h());
+        let total_h = plan.height.max(view_h);
+        let drop = match &self.drop {
+            Some(CardDrop::Lane { lane, place, slot }) if cx.has_active_drag() => Some((*lane, *place, slot.is_some())),
             _ => None,
         };
 
-        let mut lane_counts = vec![0usize; lane_count];
-        for &li in &assignment.card_lanes {
-            if let Some(slot) = lane_counts.get_mut(li) {
-                *slot += 1;
+        let mut names = Vec::with_capacity(assignment.lanes.len());
+        for (i, (lane, place)) in assignment.lanes.iter().zip(&plan.lanes).enumerate() {
+            let over = drop.is_some_and(|(at, ..)| at == i);
+            // Slips are ruled off from the lane over them; wide cards have its
+            // name between them already.
+            if slips && i > 0 {
+                let side = self.layout.lanes_pad().0;
+                let rule = div().absolute().left(px(side)).right(px(side)).top(px(place.top)).h(px(1.0)).bg(c.border);
+                names.push(rule.into_any_element());
             }
+            if over {
+                let film = div().absolute().left_0().right_0().top(px(place.top)).h(px(place.height));
+                let film = if c.eink { film.border_1().border_color(c.fg) } else { film.bg(c.accent.opacity(0.08)) };
+                names.push(film.into_any_element());
+            }
+            names.push(self.lane_name(i, lane, place, over, c));
         }
 
-        let mut header_rows = Vec::with_capacity(lane_count);
-        let mut band_els = Vec::with_capacity(lane_count);
-        for (li, lane) in assignment.lanes.iter().enumerate() {
-            let parsed_color = lane.color.as_deref().and_then(parse_hex);
-            let bar_color = parsed_color.unwrap_or(c.border);
-            let is_drop = drop_lane.is_some_and(|(dl, _)| dl == li);
-            let is_unassigned = lane.id == LaneId::Unassigned;
-
-            header_rows.push(
-                div()
-                    .id(SharedString::from(format!("cards-lane-header-{li}")))
-                    .h(px(lane_h))
-                    .w_full()
-                    .border_b_1()
-                    .border_color(c.border.opacity(0.6))
-                    .flex()
-                    .items_center()
-                    .when(is_drop, |d| d.bg(c.accent.opacity(0.10)))
-                    .child(div().w(px(4.0)).h_full().flex_none().bg(bar_color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_2p5()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .ui_body()
-                                    .text_color(if is_unassigned { c.muted } else { c.fg })
-                                    .child(lane.name.clone()),
-                            )
-                            .child(div().ui_small().text_color(c.muted).child(i18n::format_int(lane_counts[li]))),
-                    ),
-            );
-
-            band_els.push(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(li as f32 * lane_h))
-                    .w_full()
-                    .h(px(lane_h))
-                    .border_b_1()
-                    .border_color(if is_drop { c.accent.opacity(0.7) } else { c.border.opacity(0.45) })
-                    .when_some(parsed_color, |d, col| d.bg(col.opacity(0.06)))
-                    .when(is_drop, |d| d.bg(c.accent.opacity(0.08)).border_t_1().border_color(c.accent.opacity(0.7))),
-            );
+        let keep = self.edited_card().and_then(|id| self.cards.iter().position(|i| i == id));
+        let mut shown = Vec::new();
+        for i in drawn(&plan.rects, self.scrolled(total_h), self.sight_h(), keep, all) {
+            let draw = CardDraw { rect: plan.rects[i], scale: 1.0, drop_at: None };
+            shown.extend(self.render_card(&self.cards[i], draw, c, cx));
         }
+        // Without an order of its own a board only takes the lane, so there is
+        // no place to mark.
+        let mark = drop.filter(|&(_, _, placed)| placed).and_then(|(lane, place, _)| plan.mark(lane, place));
+        let bar = mark.map(|(x, y, h)| drop_bar(x, y, h, c));
 
-        let card_ids = self.cards.clone();
-        let mut rendered_cards = Vec::with_capacity(card_ids.len());
-        for (i, id) in card_ids.iter().enumerate() {
-            let li = assignment.card_lanes[i];
-            let rect = cards::lane_card_rect(i, count, li, self.layout, PAD, rtl);
-            if let Some(el) = self.render_card_box(id, CardDraw { rect, scale: 1.0, drop_at: None, rtl }, c, cx) {
-                rendered_cards.push(el);
-            }
-        }
-
-        let drop_guides: Vec<AnyElement> = match drop_lane {
-            Some((target_lane, Some(slot))) => {
-                let bx = cards::lane_drop_bar_x(slot, count, self.layout, PAD, rtl);
-                let guide = div()
-                    .absolute()
-                    .left(px(bx - 0.5))
-                    .top_0()
-                    .w(px(1.0))
-                    .h(px(board_h))
-                    .bg(c.accent.opacity(0.35))
-                    .into_any_element();
-                let (top, h) = (target_lane as f32 * lane_h + 4.0, (lane_h - 8.0).max(4.0));
-                let bar = super::drop_bar(bx - 1.5, top, h, c).into_any_element();
-                vec![guide, bar]
-            }
-            _ => Vec::new(),
-        };
-
-        let lb_measure = self.lanes_board_bounds.clone();
-        let lanes_board_probe = canvas(
-            move |bounds, _, _| {
-                lb_measure.set(bounds);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-
-        let empty_hint = (count == 0).then(|| self.render_empty_hint(lang, c));
-        let rubber_band_overlay = self.render_rubber_band(c);
-
-        let lanes_board = div()
+        let measure = self.lanes_board_bounds.clone();
+        let probe = canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {}).absolute().inset_0();
+        let sheet = self.sheet_over(&plan.rects, 1.0, (0.0, 0.0, view_w, total_h), moves, c, cx);
+        let board = div()
             .id("cards-lanes-board")
             .relative()
-            .w(px(board_w.max(avail_w)))
+            .w_full()
             .h(px(total_h))
-            .child(lanes_board_probe)
-            .children(band_els)
-            .children(empty_hint)
-            .children(rendered_cards)
-            .children(drop_guides)
-            .children(rubber_band_overlay)
+            .child(probe)
+            .children(names)
+            .children((count == 0).then(|| self.render_empty_hint(cx.lang(), c)))
+            .children(shown)
+            .children(bar)
+            .children(self.render_rubber_band(c))
+            .children(sheet)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::lanes_mouse_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.lanes_mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                this.drag_over_lanes(ev.event.position, ev.bounds, cx);
+                let items = ev.drag(cx).items.clone();
+                this.drag_over_lanes(&items, ev.event.position, ev.bounds, cx);
             }))
             .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
                 cx.stop_propagation();
-                if let Some(CardDrop::Lane { lane, slot }) = this.drop.clone() {
+                if let Some(CardDrop::Lane { lane, slot, .. }) = this.drop.clone() {
                     this.drop_in_lanes(lane, slot, &d.items, cx);
                 } else {
                     cx.notify();
                 }
             }));
-
-        let row = div()
-            .id("cards-lanes-row")
-            .flex()
-            .w_full()
-            .h(px(total_h))
-            .child(
-                div()
-                    .id("cards-lane-headers")
-                    .w(px(LANE_HEADER_WIDTH))
-                    .flex_none()
-                    // As tall as the lanes, so its edge ends with the last
-                    // of them rather than running on into the empty board.
-                    .h(px(board_h))
-                    .border_r_1()
-                    .border_color(c.border)
-                    .bg(c.bg)
-                    .flex()
-                    .flex_col()
-                    .children(header_rows),
-            )
-            .child(
-                div()
-                    .id("cards-lanes-scroll-x")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&self.lanes_scroll_x)
-                    .child(lanes_board),
-            );
 
         div()
             .id("cards-scroll")
@@ -428,7 +339,7 @@ impl CardsView {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .child(row)
+            .child(board)
             .into_any_element()
     }
 }

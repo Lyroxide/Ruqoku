@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_kit::{App, Bounds, Context, Pixels, Point, Window, point};
+use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::names::{Name, NameIndex, NameMatch};
@@ -8,11 +9,24 @@ use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_text::layout::ParagraphLayout;
 
 use super::element::Frame;
-use super::geom::{Geom, Scrolled};
+use super::geom::{Geom, HAIR, Scrolled};
+use super::links::{Meant, Pointed};
 use super::{DocPos, EditorView};
 use crate::glyphs::GlyphCtx;
 
-/// A name a frame underlines, once for each line it runs over.
+/// How a name in the text is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameLine {
+    /// Not at all: its page is named earlier in the document. Under the
+    /// pointer it is dotted like the first.
+    Unseen,
+    Dotted,
+    /// A solid line in ink, and a film over the word: its page is one of
+    /// those whose every use is marked.
+    Solid,
+}
+
+/// A name in a frame, once for each line it runs over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NameMark {
     pub start: DocPos,
@@ -20,6 +34,7 @@ pub struct NameMark {
     /// The names written so, one for each page that claims them, but for
     /// the page shown.
     pub names: Arc<[Name]>,
+    pub line: NameLine,
     /// The underline.
     pub bounds: Bounds<Pixels>,
     /// The name on this line, from the side its ruby is on to the far
@@ -58,6 +73,42 @@ impl NameAt {
     }
 }
 
+/// Where a document first names each page, as far as it has been read.
+#[derive(Default)]
+pub(super) struct FirstUses {
+    stamp: u64,
+    /// How many of its paragraphs have been read.
+    read: usize,
+    at: HashMap<ItemId, Pos>,
+}
+
+impl FirstUses {
+    /// Forgets the document from paragraph `para` on, where it changed.
+    pub(super) fn forget_from(&mut self, para: usize) {
+        if para < self.read {
+            self.read = para;
+            self.at.retain(|_, at| at.para < para);
+        }
+    }
+
+    fn read_on(&mut self, para: usize, found: &[NameMatch]) {
+        for m in found {
+            for n in m.names.iter() {
+                self.at.entry(n.page.clone()).or_insert(Pos::new(para, m.range.start));
+            }
+        }
+        self.read = para + 1;
+    }
+
+    fn holds(&self, m: &NameMatch, at: Pos) -> bool {
+        m.names.iter().any(|n| self.at.get(&n.page) == Some(&at))
+    }
+}
+
+/// How many paragraphs a frame reads for first uses. A jump far ahead takes
+/// a few frames to catch up, rather than one long one.
+const READ_AT_ONCE: usize = 400;
+
 impl EditorView {
     /// Underlines the names of `index` in every document shown, but for a
     /// page's own names on itself. An index with the stamp of the one in
@@ -71,7 +122,35 @@ impl EditorView {
 
     /// The names a frame painted at `bounds` underlines.
     pub fn name_marks(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<NameMark> {
-        self.prepare_frame(bounds, window, cx).names
+        let names = self.prepare_frame(bounds, window, cx).names;
+        names.into_iter().filter(|m| m.line != NameLine::Unseen).collect()
+    }
+
+    /// Reads document `src` for the first uses of names, down to paragraph
+    /// `last`. False while there is more to read.
+    pub(super) fn read_first_uses(&mut self, src: usize, last: usize, cx: &App) -> bool {
+        let stamp = self.names.stamp();
+        self.first_uses.resize_with(self.sources.len(), FirstUses::default);
+        if self.first_uses[src].stamp != stamp {
+            self.first_uses[src] = FirstUses { stamp, ..FirstUses::default() };
+        }
+        let (from, to) = (self.first_uses[src].read, (last + 1).min(self.rows.paras(src)));
+        for para in from..to.min(from + READ_AT_ONCE) {
+            let found = self.names_in(self.rows.para_row(src, para), src, cx);
+            self.first_uses[src].read_on(para, &found);
+        }
+        self.first_uses[src].read >= to
+    }
+
+    /// How the name at `at` is marked, if at all: `None` where names are not
+    /// underlined.
+    pub(super) fn name_line(&self, m: &NameMatch, at: DocPos, shown: bool, every: bool) -> Option<NameLine> {
+        if self.traced.as_ref().is_some_and(|pages| m.names.iter().any(|n| pages.contains(&n.page))) {
+            return Some(NameLine::Solid);
+        }
+        let pointed_at = matches!(&self.pointed, Pointed::On { meant: Meant::Name(n), .. } if n.start == at);
+        let first = || self.first_uses.get(at.src).is_some_and(|f| f.holds(m, at.pos));
+        shown.then(|| if every || pointed_at || first() { NameLine::Dotted } else { NameLine::Unseen })
     }
 
     pub(super) fn names_in(&mut self, row: usize, src: usize, cx: &App) -> Arc<[NameMatch]> {
@@ -117,8 +196,9 @@ impl EditorView {
     }
 }
 
+/// How thick the dots under a name are, in whole pixels of the screen.
 fn thickness(g: &Geom) -> f32 {
-    (g.style.size / 20.0).round().clamp(1.0, 2.0)
+    (1.5 * g.scale).floor().max(1.0) / g.scale
 }
 
 pub(super) fn hit_area(
@@ -152,6 +232,7 @@ pub(super) fn emit_names(
     l: &ParagraphLayout,
     pb: f32,
     c: &GlyphCtx<Scrolled>,
+    marked: impl Fn(&NameMatch) -> Option<NameLine>,
 ) {
     if found.is_empty() || l.lines.is_empty() || l.clusters.is_empty() {
         return;
@@ -170,15 +251,21 @@ pub(super) fn emit_names(
     let vis_end = l.lines[last_line - 1].end;
     let start_idx = found.partition_point(|m| m.range.end <= vis_start);
     let mut cluster_cursor = l.lines[first_line].first_cluster;
-    let thick = thickness(g);
+    let film = Hsla { a: f.ink.a * 0.09, ..f.ink };
 
-    let mut push_run = |line: usize, i0: f32, i1: f32, start: DocPos, end: DocPos, names: &Arc<[Name]>| {
-        let (_, e1) = l.line_em(line);
-        let b = pb + e1 + 2.0;
+    type Ends = (DocPos, DocPos);
+    let mut push_run = |ln: usize, i0: f32, i1: f32, (start, end): Ends, names: &Arc<[Name]>, line: NameLine| {
+        let em = l.line_em(ln);
+        let b = pb + em.1 + HAIR;
+        let thick = if line == NameLine::Solid { 2.0 } else { thickness(g) };
         let bounds = g.rect(i0, i1, b, b + thick, scroll);
         if c.cull.intersects(&bounds) {
-            let names = names.clone();
-            f.names.push(NameMark { start, end, names, bounds, hit_area: hit_area(g, l, line, i0, i1, pb, scroll) });
+            if line == NameLine::Solid {
+                let (b0, b1) = g.marked(em);
+                f.fill(g.rect(i0, i1, pb + b0, pb + b1, scroll), film);
+            }
+            let (names, hit_area) = (names.clone(), hit_area(g, l, ln, i0, i1, pb, scroll));
+            f.names.push(NameMark { start, end, names, line, bounds, hit_area });
         }
     };
 
@@ -186,14 +273,16 @@ pub(super) fn emit_names(
         if m.range.start >= vis_end {
             break;
         }
-        if !covered.is_empty() && covered.iter().any(|r| r.start < m.range.end && m.range.start < r.end) {
+        let Some(mark) = marked(m) else { continue };
+        let in_a_link = covered.iter().any(|r| r.start < m.range.end && m.range.start < r.end);
+        if in_a_link && mark != NameLine::Solid {
             continue;
         }
         if cluster_cursor < l.clusters.len() && (l.clusters[cluster_cursor].end as usize) <= m.range.start {
             cluster_cursor += l.clusters[cluster_cursor..].partition_point(|cl| (cl.end as usize) <= m.range.start);
         }
-        let start = DocPos::new(src, Pos::new(para, m.range.start));
-        let end = DocPos::new(src, Pos::new(para, m.range.end));
+        let at = |off| DocPos::new(src, Pos::new(para, off));
+        let ends = (at(m.range.start), at(m.range.end));
         let mut cur: Option<(usize, f32, f32)> = None;
         let mut ci = cluster_cursor;
         while let Some(cl) = l.clusters.get(ci) {
@@ -207,7 +296,7 @@ pub(super) fn emit_names(
                     *i1 = i1.max(cl.inline1);
                 }
                 Some((ln, i0, i1)) => {
-                    push_run(*ln, *i0, *i1, start, end, &m.names);
+                    push_run(*ln, *i0, *i1, ends, &m.names, mark);
                     cur = Some((line, cl.inline0, cl.inline1));
                 }
                 None => cur = Some((line, cl.inline0, cl.inline1)),
@@ -215,7 +304,7 @@ pub(super) fn emit_names(
             ci += 1;
         }
         if let Some((ln, i0, i1)) = cur {
-            push_run(ln, i0, i1, start, end, &m.names);
+            push_run(ln, i0, i1, ends, &m.names, mark);
         }
         cluster_cursor = ci.saturating_sub(1);
     }

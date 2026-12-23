@@ -1,16 +1,20 @@
-use std::cell::Cell;
+//! What is written on the memos and what is pinned to them, and their cards
+//! in the details. A memo that is out, on the page or in the band, leaves a
+//! line here that says where it went; its slip is the workspace's.
+
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::{
-    Bounds, DragMoveEvent, Empty, EntityId, ExternalPaths, MouseDownEvent, PathPromptOptions, Pixels, Point, canvas,
-    fill, point, size,
-};
-use ruqoku_core::memos::{SEPARATOR, encode, parse};
+use gpui_kit::{Empty, EntityId, ExternalPaths, PathPromptOptions, WeakEntity};
+use ruqoku_core::images::ImageError;
+use ruqoku_core::memos::{MemoRef, SEPARATOR, encode, parse};
 use ruqoku_core::project::{AssetName, NewImage};
+use ruqoku_editor::Typeface;
 
+use super::paper::{self, CarriedMemo, Lift, MemoAct, Picture};
 use super::*;
+
+/// How many lines a memo shows on its card before it scrolls.
+pub(crate) const CARD_LINES: usize = 12;
 
 pub(super) struct Memo {
     pub input: Entity<TextareaState>,
@@ -18,6 +22,8 @@ pub(super) struct Memo {
     // The first input also follows an empty web bookmark's Notes field.
     visible: bool,
     importing: usize,
+    /// How many lines the field grows to before it scrolls.
+    lines: usize,
     _subs: [Subscription; 2],
 }
 
@@ -25,61 +31,73 @@ impl Memo {
     fn id(&self) -> EntityId {
         self.input.entity_id()
     }
+
+    fn is_blank(&self, cx: &App) -> bool {
+        self.input.read(cx).value().is_empty() && self.images.is_empty()
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Memos {
-    // Keep the whole notes file for each floating memo, not just its
+    // Keep the whole notes file of each item with a memo out, not just its
     // paragraph: editing it must preserve its siblings after navigation.
     pub books: HashMap<ItemId, Vec<Memo>>,
-    floating: Vec<(EntityId, Point<Pixels>)>,
-    grab: Point<Pixels>,
-    bounds: Rc<Cell<Bounds<Pixels>>>,
-    thumbnails: HashMap<AssetName, Thumb>,
+    reading: HashSet<ItemId>,
+    /// An item whose memos stay read though none is shown: one of them is
+    /// just coming out, or was deleted and may come back.
+    kept: Option<ItemId>,
+    /// The memos that are out, and whether each is tucked into the band.
+    out: HashMap<MemoRef, bool>,
+    pictures: HashMap<AssetName, Picture>,
 }
 
 impl Memos {
-    fn floating(&self, key: EntityId) -> bool {
-        self.floating.iter().any(|(id, _)| *id == key)
+    fn find(&self, key: EntityId) -> Option<MemoRef> {
+        self.books.iter().find_map(|(id, memos)| {
+            memos.iter().position(|m| m.id() == key).map(|i| MemoRef::new(id.clone(), i))
+        })
     }
 
-    fn find(&self, key: EntityId) -> Option<(&ItemId, usize)> {
-        self.books.iter().find_map(|(id, memos)| memos.iter().position(|m| m.id() == key).map(|i| (id, i)))
+    fn at(&self, at: &MemoRef) -> Option<&Memo> {
+        self.books.get(&at.item)?.get(at.index)
+    }
+
+    fn at_mut(&mut self, at: &MemoRef) -> Option<&mut Memo> {
+        self.books.get_mut(&at.item)?.get_mut(at.index)
     }
 
     fn text(&self, id: &ItemId, cx: &App) -> String {
-        self.books[id].iter().map(|m| encode(&m.input.read(cx).value(), &m.images)).collect::<Vec<_>>().join(SEPARATOR)
+        let book = self.books.get(id).map(Vec::as_slice).unwrap_or_default();
+        book.iter().map(|m| encode(&m.input.read(cx).value(), &m.images)).collect::<Vec<_>>().join(SEPARATOR)
+    }
+
+    fn picture(&self, name: &AssetName) -> Picture {
+        self.pictures.get(name).cloned().unwrap_or_else(|| Picture::without_image(Thumb::Pending))
     }
 }
 
-struct DragMemo {
-    key: EntityId,
-    offset: Cell<Point<Pixels>>,
+/// What a slip shows of its memo.
+pub(crate) struct Written {
+    pub input: Entity<TextareaState>,
+    pub pictures: Vec<Picture>,
 }
 
-struct MoveMemo(EntityId);
-
-struct Preview(String);
-
-impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = chrome(cx);
-        div()
-            .font(crate::app::interface_font(cx))
-            .w(px(250.0))
-            .p_3()
-            .bg(c.card)
-            .rounded_md()
-            .shadow_md()
-            .ui_body()
-            .text_color(c.fg)
-            .child(div().truncate().child(self.0.clone()))
-    }
+/// The writing of a memo in horizontal lines, flush with its box.
+pub(crate) fn writing(input: &Entity<TextareaState>, label: String, cx: &App) -> Div {
+    let field = Textarea::new(input)
+        .with_size(gpui_kit::component::Size::XSmall)
+        .appearance(false)
+        .aria_label(label)
+        .face(Typeface::Pencil, cx)
+        .ui_list()
+        .line_height(px(28.0));
+    // The field keeps this much of its box on each side to itself.
+    div().mx(px(-4.0)).child(field)
 }
 
 impl Inspector {
     fn new_memo(&self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> Memo {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, CARD_LINES));
         let item = id.clone();
         let placeholder = widgets::placeholder(&input, "inspector.memo_hint", window, cx);
         let change = cx.subscribe(&input, move |this, input, ev: &InputEvent, cx| match ev {
@@ -87,7 +105,14 @@ impl Inspector {
             InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),
             _ => {}
         });
-        Memo { input, images: Vec::new(), visible: true, importing: 0, _subs: [placeholder, change] }
+        Memo {
+            input,
+            images: Vec::new(),
+            visible: true,
+            importing: 0,
+            lines: CARD_LINES,
+            _subs: [placeholder, change],
+        }
     }
 
     pub(super) fn sync_memos(&mut self, id: &ItemId, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,16 +121,16 @@ impl Inspector {
         }
         let mut old = self.memos.books.remove(id).unwrap_or_default().into_iter();
         let mut rows = Vec::new();
-        for part in text.split(SEPARATOR) {
+        for (i, part) in text.split(SEPARATOR).enumerate() {
             let mut memo = old.next().unwrap_or_else(|| self.new_memo(id, window, cx));
             let parsed = parse(part);
             if memo.input.read(cx).value().as_ref() != parsed.text {
                 memo.input.update(cx, |s, cx| s.set_value(parsed.text.to_owned(), window, cx));
             }
-            memo.visible = !text.is_empty() || self.memos.floating(memo.id());
+            memo.visible = !text.is_empty() || self.memos.out.contains_key(&MemoRef::new(id.clone(), i));
             memo.images = parsed.images;
             for image in &memo.images {
-                self.load_thumbnail(image.clone(), cx);
+                self.load_picture(image.clone(), cx);
             }
             rows.push(memo);
         }
@@ -114,25 +139,23 @@ impl Inspector {
         self.memos_changed(cx);
     }
 
+    /// Lets go of the memos that nothing shows.
     pub(super) fn prune_memos(&mut self, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let current = self.one().cloned();
-        let Memos { books, floating, .. } = &mut self.memos;
+        let Memos { books, out, kept, .. } = &mut self.memos;
         books.retain(|id, book| {
             p.item(id).is_some()
                 && (Some(id) == current.as_ref()
-                    || book.iter().any(|m| m.importing > 0 || floating.iter().any(|(key, _)| *key == m.id())))
+                    || Some(id) == kept.as_ref()
+                    || out.keys().any(|at| at.item == *id)
+                    || book.iter().any(|m| m.importing > 0))
         });
-        let before = floating.len();
-        floating.retain(|(key, _)| books.values().flatten().any(|m| m.id() == *key));
-        if before != floating.len() {
-            cx.emit(InspectorEvent::FloatingChanged);
-        }
     }
 
     fn memos_changed(&self, cx: &mut Context<Self>) {
-        if !self.memos.floating.is_empty() {
-            cx.emit(InspectorEvent::FloatingChanged);
+        if !self.memos.out.is_empty() {
+            cx.emit(InspectorEvent::MemosChanged);
         }
         cx.notify();
     }
@@ -149,101 +172,260 @@ impl Inspector {
         self.memos_changed(cx);
     }
 
-    fn memo_row(&self, index: usize, cx: &App) -> usize {
-        // The synopsis and memo heading always precede the rows; roots omit the pickers.
-        index + 2 + usize::from(self.metadata_items(cx).next().is_some())
-    }
-
-    fn add_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
-        let id = self.texts_of.clone()?;
-        let book = self.memos.books.get(&id)?;
-        if book
-            .last()
-            .is_none_or(|m| !m.input.read(cx).value().is_empty() || !m.images.is_empty() || self.memos.floating(m.id()))
-        {
-            let memo = self.new_memo(&id, window, cx);
-            self.memos.books.get_mut(&id)?.push(memo);
+    /// Runs `then` once the memos of `id` are read, which may be at once.
+    fn with_memos(
+        &mut self,
+        id: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.memos.books.contains_key(id) {
+            return then(self, window, cx);
         }
-        let book = self.memos.books.get_mut(&id)?;
-        let i = book.len() - 1;
-        book[i].visible = true;
-        let input = book[i].input.clone();
-        self.scroll.scroll_to_item(self.memo_row(i, cx));
-        input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-        Some(input.entity_id())
-    }
-
-    fn delete_memo(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let confirm = widgets::confirm(&cx.t("inspector.delete_memo"), None, "inspector.delete", window, cx);
+        let project = self.project.read(cx).project();
+        if project.item(id).is_none() {
+            return;
+        }
+        let (id, file) = (id.clone(), project.plain_file(id, TextKind::Notes));
+        let read = cx.background_spawn(async move { file.read() });
         cx.spawn_in(window, async move |this, cx| {
-            if !confirm.await {
-                return;
-            }
+            let notes = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some((id, index)) = this.memos.find(key) else { return };
-                let id = id.clone();
-                this.memos.books.get_mut(&id).unwrap().remove(index);
-                if this.memos.books[&id].is_empty() {
-                    let mut blank = this.new_memo(&id, window, cx);
-                    blank.visible = false;
-                    this.memos.books.insert(id.clone(), vec![blank]);
+                this.memos.reading.remove(&id);
+                if this.project.read(cx).project().item(&id).is_none() {
+                    return;
                 }
-                if this.one() == Some(&id) {
-                    this.notes = this.memos.books[&id][0].input.clone();
+                if !this.memos.books.contains_key(&id) {
+                    match notes {
+                        Ok(text) => this.sync_memos(&id, &text, window, cx),
+                        Err(e) => return this.read_failed(&e, cx),
+                    }
                 }
-                this.save_memos(&id, cx);
-                this.prune_memos(cx);
+                if this.memos.books.contains_key(&id) {
+                    then(this, window, cx);
+                }
             });
         })
         .detach();
     }
 
-    pub(super) fn reveal_memo(&self, mut line: usize, cx: &App) -> Option<(Entity<TextareaState>, usize)> {
-        for (i, memo) in self.memos.books.get(self.one()?)?.iter().enumerate() {
+    /// Which memos are out, each with whether it is tucked into the band.
+    pub(crate) fn set_memos_out(&mut self, out: Vec<(MemoRef, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let out: HashMap<MemoRef, bool> = out.into_iter().collect();
+        if self.memos.out == out {
+            return;
+        }
+        self.memos.out = out;
+        let items: HashSet<ItemId> = self.memos.out.keys().map(|at| at.item.clone()).collect();
+        for id in items {
+            if !self.memos.books.contains_key(&id) && self.memos.reading.insert(id.clone()) {
+                self.with_memos(&id, window, cx, |_, _, _| {});
+            }
+        }
+        // One that came home shows as many lines as a card does.
+        let home: Vec<MemoRef> = self
+            .memos
+            .books
+            .iter()
+            .flat_map(|(id, book)| (0..book.len()).map(move |i| MemoRef::new(id.clone(), i)))
+            .filter(|at| !self.memos.out.contains_key(at))
+            .collect();
+        for at in home {
+            self.fit_memo(&at, CARD_LINES, cx);
+        }
+        self.prune_memos(cx);
+        cx.notify();
+    }
+
+    /// Whether the memos of an item are read.
+    pub(crate) fn has_memos_of(&self, id: &ItemId) -> bool {
+        self.memos.books.contains_key(id)
+    }
+
+    pub(crate) fn written(&self, at: &MemoRef) -> Option<Written> {
+        let memo = self.memos.at(at)?;
+        let pictures = memo.images.iter().map(|name| self.memos.picture(name)).collect();
+        Some(Written { input: memo.input.clone(), pictures })
+    }
+
+    /// The file of one of a memo's pictures, for showing it large.
+    pub(crate) fn memo_image(&self, at: &MemoRef, i: usize) -> Option<AssetName> {
+        self.memos.at(at)?.images.get(i).cloned()
+    }
+
+    /// Lets a memo's field grow to so many lines before it scrolls.
+    pub(crate) fn fit_memo(&mut self, at: &MemoRef, lines: usize, cx: &mut Context<Self>) {
+        let Some(memo) = self.memos.at_mut(at).filter(|m| m.lines != lines) else { return };
+        memo.lines = lines;
+        memo.input.update(cx, |s, cx| s.set_auto_grow(1, lines.max(1), cx));
+    }
+
+    /// Lights the panel up while a memo is held over it.
+    pub(crate) fn set_taking(&mut self, taking: bool, cx: &mut Context<Self>) {
+        if self.taking != taking {
+            self.taking = taking;
+            cx.notify();
+        }
+    }
+
+    fn memo_row(index: usize) -> usize {
+        // The synopsis and the heading of the memos always precede the rows.
+        index + 2
+    }
+
+    fn add_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<MemoRef> {
+        let id = self.texts_of.clone()?;
+        let last = self.memos.books.get(&id)?.len().checked_sub(1);
+        let last = last.map(|i| MemoRef::new(id.clone(), i));
+        let blank = |at: &MemoRef| {
+            !self.memos.out.contains_key(at) && self.memos.at(at).is_some_and(|m| m.is_blank(cx))
+        };
+        if !last.as_ref().is_some_and(blank) {
+            let memo = self.new_memo(&id, window, cx);
+            self.memos.books.get_mut(&id)?.push(memo);
+        }
+        let index = self.memos.books.get(&id)?.len() - 1;
+        let at = MemoRef::new(id, index);
+        let memo = self.memos.at_mut(&at)?;
+        memo.visible = true;
+        let input = memo.input.clone();
+        self.scroll.scroll_to_item(Self::memo_row(index));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+        Some(at)
+    }
+
+    /// The notes field of the item shown is its first memo.
+    fn follow_first(&mut self, id: &ItemId) {
+        if self.texts_of.as_ref() == Some(id)
+            && let Some(first) = self.memos.books.get(id).and_then(|book| book.first())
+        {
+            self.notes = first.input.clone();
+        }
+    }
+
+    /// Takes a memo out of its notes. Returns what was on it.
+    pub(crate) fn remove_memo(&mut self, at: &MemoRef, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let gone = encode(&self.memos.at(at)?.input.read(cx).value(), &self.memos.at(at)?.images);
+        self.memos.books.get_mut(&at.item)?.remove(at.index);
+        if self.memos.books.get(&at.item).is_some_and(Vec::is_empty) {
+            let mut blank = self.new_memo(&at.item, window, cx);
+            blank.visible = false;
+            self.memos.books.insert(at.item.clone(), vec![blank]);
+        }
+        self.memos.kept = Some(at.item.clone());
+        self.follow_first(&at.item);
+        self.save_memos(&at.item, cx);
+        Some(gone)
+    }
+
+    /// Puts a memo that was deleted back where it was.
+    pub(crate) fn insert_memo(&mut self, at: MemoRef, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.memos.kept = Some(at.item.clone());
+        let item = at.item.clone();
+        self.with_memos(&item, window, cx, move |this, window, cx| {
+            let mut memo = this.new_memo(&at.item, window, cx);
+            let parsed = parse(&text);
+            memo.input.update(cx, |s, cx| s.set_value(parsed.text.to_owned(), window, cx));
+            memo.images = parsed.images;
+            for image in &memo.images {
+                this.load_picture(image.clone(), cx);
+            }
+            let Some(book) = this.memos.books.get_mut(&at.item) else { return };
+            // The field an item without memos keeps gives way to it.
+            book.retain(|m| m.visible);
+            book.insert(at.index.min(book.len()), memo);
+            this.follow_first(&at.item);
+            this.save_memos(&at.item, cx);
+        });
+    }
+
+    /// Finds the memo a line of an item's notes is on, and the line on it.
+    fn memo_of_line(&self, id: &ItemId, mut line: usize, cx: &App) -> Option<(usize, usize)> {
+        for (i, memo) in self.memos.books.get(id)?.iter().enumerate() {
             let lines = memo.input.read(cx).value().split('\n').count();
             if line < lines {
-                self.scroll.scroll_to_item(self.memo_row(i, cx));
-                return Some((memo.input.clone(), line));
+                return Some((i, line));
             }
             line -= lines;
         }
         None
     }
 
-    fn choose_images(&mut self, key: EntityId, cx: &mut Context<Self>) {
+    pub(super) fn reveal_memo(&self, line: usize, cx: &App) -> Option<(Entity<TextareaState>, usize)> {
+        let id = self.one()?;
+        let (index, line) = self.memo_of_line(id, line, cx)?;
+        self.scroll.scroll_to_item(Self::memo_row(index));
+        Some((self.memos.books.get(id)?.get(index)?.input.clone(), line))
+    }
+
+    /// Selects what a search found in the notes of `id`, a `line` of them and
+    /// a range on it, and asks for the memo it is on to be put on the page.
+    pub(crate) fn show_match(
+        &mut self,
+        id: &ItemId,
+        line: usize,
+        range: Range<usize>,
+        shown_while: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.memos.kept = Some(id.clone());
+        let item = id.clone();
+        self.with_memos(id, window, cx, move |this, _, cx| {
+            this.unreveal(cx);
+            let Some((index, line)) = this.memo_of_line(&item, line, cx) else { return };
+            let at = MemoRef::new(item, index);
+            let Some(memo) = this.memos.at(&at) else { return };
+            memo.input.clone().update(cx, |s, cx| select(s, line, range, shown_while, cx));
+            cx.emit(InspectorEvent::Memo(at, MemoAct::Out));
+        });
+    }
+
+    pub(crate) fn choose_images(&mut self, at: &MemoRef, cx: &mut Context<Self>) {
+        let Some(key) = self.memos.at(at).map(Memo::id) else { return };
         let prompt = Some(cx.t("inspector.attach").into());
         let files = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = files.await {
-                let _ = this.update(cx, |this, cx| this.attach(key, paths, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(at) = this.memos.find(key) {
+                        this.attach(&at, paths, cx);
+                    }
+                });
             }
         })
         .detach();
     }
 
-    fn attach(&mut self, key: EntityId, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some((id, index)) = self.memos.find(key) else { return };
-        let id = id.clone();
-        self.memos.books.get_mut(&id).unwrap()[index].importing += 1;
+    pub(crate) fn attach(&mut self, at: &MemoRef, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(memo) = self.memos.at_mut(at) else { return };
+        memo.importing += 1;
+        // Its number may change while the pictures are read; its field doesn't.
+        let key = memo.id();
         cx.spawn(async move |this, cx| {
             for path in paths {
                 let result = cx.background_spawn(async move { NewImage::from_file(&path, false) }).await;
                 let _ = this.update(cx, |this, cx| {
-                    let Some((_, index)) = this.memos.find(key) else { return };
+                    let Some(at) = this.memos.find(key) else { return };
                     match result.and_then(|image| this.project.read(cx).project().store_memo_image(image)) {
                         Ok(name) => {
-                            this.memos.books.get_mut(&id).unwrap()[index].images.push(name.clone());
-                            this.load_thumbnail(name, cx);
-                            this.save_memos(&id, cx);
+                            if let Some(memo) = this.memos.at_mut(&at) {
+                                memo.images.push(name.clone());
+                            }
+                            this.load_picture(name, cx);
+                            this.save_memos(&at.item, cx);
                         }
                         Err(e) => this.notices.update(cx, |n, cx| n.error(e.message(cx.lang()), cx)),
                     }
                 });
             }
             let _ = this.update(cx, |this, cx| {
-                if let Some((_, index)) = this.memos.find(key) {
-                    this.memos.books.get_mut(&id).unwrap()[index].importing -= 1;
+                if let Some(at) = this.memos.find(key)
+                    && let Some(memo) = this.memos.at_mut(&at)
+                {
+                    memo.importing -= 1;
                     this.prune_memos(cx);
                 }
             });
@@ -251,246 +433,187 @@ impl Inspector {
         .detach();
     }
 
-    fn load_thumbnail(&mut self, name: AssetName, cx: &mut Context<Self>) {
-        if self.memos.thumbnails.contains_key(&name) {
+    pub(crate) fn detach_image(&mut self, at: &MemoRef, i: usize, cx: &mut Context<Self>) {
+        let Some(memo) = self.memos.at_mut(at).filter(|m| i < m.images.len()) else { return };
+        memo.images.remove(i);
+        self.save_memos(&at.item, cx);
+    }
+
+    fn load_picture(&mut self, name: AssetName, cx: &mut Context<Self>) {
+        if self.memos.pictures.contains_key(&name) {
             return;
         }
-        self.memos.thumbnails.insert(name.clone(), Thumb::Pending);
+        self.memos.pictures.insert(name.clone(), Picture::without_image(Thumb::Pending));
         let source = self.project.read(cx).project().memo_image(&name);
-        let task = cx.background_spawn(async move { source.thumbnail(640) });
+        let task = cx.background_spawn(async move {
+            let path = source.thumbnail(640)?;
+            let tall = image::image_dimensions(&path).ok().map(|(w, h)| h.max(1) as f32 / w.max(1) as f32);
+            Ok::<_, ImageError>((path, tall))
+        });
         cx.spawn(async move |this, cx| {
-            let thumb = task.await.map(Thumb::Ready).unwrap_or_else(Thumb::Failed);
+            let picture = match task.await {
+                Ok((path, tall)) => Picture { thumb: Thumb::Ready(path), tall: tall.unwrap_or(1.0) },
+                Err(e) => Picture::without_image(Thumb::Failed(e)),
+            };
             let _ = this.update(cx, |this, cx| {
-                this.memos.thumbnails.insert(name, thumb);
+                this.memos.pictures.insert(name, picture);
                 this.memos_changed(cx);
             });
         })
         .detach();
     }
 
-    fn place_memo(&mut self, key: EntityId, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        self.memos.floating.retain(|(k, _)| *k != key);
-        if let Some(at) = at {
-            self.memos.floating.push((key, at));
-        }
-        self.prune_memos(cx);
-        cx.emit(InspectorEvent::FloatingChanged);
-        cx.notify();
-    }
-
-    fn drop_memo(&mut self, drag: &DragMemo, window: &mut Window, cx: &mut Context<Self>) {
-        let position = window.mouse_position() - self.memos.bounds.get().origin - drag.offset.get();
-        self.place_memo(drag.key, Some(position), cx);
-    }
-
-    fn move_sheet(&mut self, key: EntityId, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        let sheets = &mut self.memos.floating;
-        let Some(i) = sheets.iter().rposition(|(id, _)| *id == key) else { return };
-        sheets[i].1 = pointer - self.memos.bounds.get().origin - self.memos.grab;
-        // Bring the sheet to the front without changing the order of the others.
-        sheets[i..].rotate_left(1);
-        cx.emit(InspectorEvent::FloatingChanged);
-    }
-
-    fn grip(&self, memo: &Memo, origin: Option<Point<Pixels>>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let key = memo.id();
+    /// The part of a card a memo is taken by, onto the page or into the band.
+    fn grip(&self, at: &MemoRef, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = chrome(cx);
-        let grip = div()
+        let tip = cx.t("memo.drag_out");
+        let act = ask(cx.weak_entity(), at.clone());
+        div()
             .id("memo-grip")
-            .cursor_grab()
+            .debug_selector(|| "memo-grip".into())
+            .role(Role::Button)
+            .aria_label(cx.t("memo.out"))
+            .tab_index(0)
+            .flex_none()
+            .w(px(24.0))
+            .h(px(30.0))
             .flex()
             .items_center()
             .justify_center()
-            .h(px(30.0))
-            .text_color(c.accent_text)
-            .hover(|d| d.bg(c.selected).rounded_md());
-        if let Some(origin) = origin {
-            let inspector = cx.weak_entity();
-            return grip
-                .debug_selector(|| "floating-grip".into())
-                .flex_1()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                        // Measure at press, not after the pointer crosses the drag threshold.
-                        this.memos.grab = ev.position - this.memos.bounds.get().origin - origin;
-                    }),
-                )
-                .on_drag(MoveMemo(key), move |_, _, window, cx| {
-                    let _ = inspector.update(cx, |this, cx| this.move_sheet(key, window.mouse_position(), cx));
-                    cx.new(|_| Empty)
-                })
-                .child(div().w(px(38.0)).h(px(3.0)).rounded_full().bg(c.muted.opacity(0.5)));
-        }
-        let text = memo.input.read(cx).value().to_string();
-        let label = if text.is_empty() { cx.t("inspector.memos") } else { text };
-        let tip = cx.t("inspector.float_memo");
-        grip.debug_selector(|| "memo-grip".into())
-            .w(px(24.0))
-            .flex_none()
+            .rounded(px(2.0))
+            .cursor_grab()
+            .text_color(c.faint)
+            .hover(|d| d.text_color(c.fg))
+            .focus_visible(|d| d.bg(c.hover).text_color(c.fg))
             .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
-            .on_drag(DragMemo { key, offset: Cell::default() }, move |drag, offset, _, cx| {
-                drag.offset.set(offset);
-                cx.new(|_| Preview(label.clone()))
-            })
-            .child(Icon::new(IconName::FileText).small())
+            .on_click(move |_, window, cx| act(MemoAct::Out, window, cx))
+            .on_drag(CarriedMemo(at.clone()), |_, _, _, cx| cx.new(|_| Empty))
+            .child(Icon::new(gpui_kit::assets::IconName::GripVertical).size(px(16.0)))
     }
 
-    fn menu(&self, key: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = cx.lang();
-        let weak = cx.weak_entity();
-        let tip = lang.t("inspector.memo_menu");
+    fn card_menu(&self, at: &MemoRef, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let act = ask(cx.weak_entity(), at.clone());
+        let tip = cx.t("inspector.memo_menu");
+        let several = self.memos.out.values().filter(|tucked| !**tucked).count() > 1;
         widgets::tip(
             "memo-menu",
-            widgets::button("memo-menu")
-                .ghost()
-                .icon(gpui_kit::assets::IconName::EllipsisVertical)
+            widgets::mini_icon("memo-menu")
+                .debug_selector(|| "memo-menu".into())
+                .icon(gpui_kit::assets::IconName::Ellipsis)
                 .accessibility_label(tip.clone())
-                .dropdown_menu(move |menu, _, _| {
-                    let (attach, float, delete) = (weak.clone(), weak.clone(), weak.clone());
-                    menu.item(PopupMenuItem::new(lang.t("inspector.attach")).on_click(move |_, _, cx| {
-                        let _ = attach.update(cx, |this, cx| this.choose_images(key, cx));
-                    }))
-                    .item(PopupMenuItem::new(lang.t("inspector.float_memo")).on_click(move |_, _, cx| {
-                        let _ = float.update(cx, |this, cx| {
-                            let shift = px(20.0 + (this.memos.floating.len() % 8) as f32 * 24.0);
-                            this.place_memo(key, Some(point(shift, shift)), cx);
-                        });
-                    }))
-                    .separator()
-                    .item(PopupMenuItem::new(lang.t("inspector.delete")).on_click(move |_, w, cx| {
-                        let _ = delete.update(cx, |this, cx| this.delete_memo(key, w, cx));
-                    }))
-                }),
+                .dropdown_menu(move |menu, _, cx| paper::memo_menu(menu, None, several, cx.lang(), act.clone())),
             tip,
         )
     }
 
-    fn memo_content(&self, memo: &Memo, cx: &mut Context<Self>) -> Div {
-        let key = memo.id();
+    fn card_pictures(&self, at: &MemoRef, memo: &Memo, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = chrome(cx);
-        let mut contents = div().flex().flex_col().flex_1().min_w_0().child(
-            Textarea::new(&memo.input)
-                .small()
-                .aria_label(cx.t("inspector.memos"))
-                .bg(gpui_kit::transparent_black())
-                .border_0()
-                .px_1()
-                .py_1(),
-        );
-        for (i, image) in memo.images.iter().enumerate() {
-            let frame = div()
-                .relative()
-                .mx_1()
-                .my_1()
-                .h(px(132.0))
-                .flex_none()
-                .rounded_md()
-                .bg(c.surround)
-                .flex()
-                .items_center()
-                .justify_center();
-            let frame = match self.memos.thumbnails.get(image) {
-                Some(Thumb::Ready(path)) => frame.child(
-                    img(path.clone())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .debug_selector(|| "memo-image".into())
-                        .object_fit(ObjectFit::Contain),
-                ),
-                Some(Thumb::Failed(_)) => {
-                    frame.child(Icon::new(gpui_kit::assets::IconName::ImageOff).text_color(c.muted))
-                }
-                _ => frame,
-            };
-            contents = contents.child(
-                frame.child(
-                    div().absolute().top_1().right_1().rounded_md().bg(c.card).child(
-                        widgets::button(("detach", i))
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let Some((id, index)) = this.memos.find(key) else { return };
-                                let id = id.clone();
-                                this.memos.books.get_mut(&id).unwrap()[index].images.remove(i);
-                                this.save_memos(&id, cx);
-                            }))
-                            .icon_tip(IconName::Close, cx.t("inspector.detach")),
-                    ),
-                ),
-            );
-        }
-        contents
+        let act = ask(cx.weak_entity(), at.clone());
+        let pictures = memo.images.iter().map(|name| self.memos.picture(name)).enumerate();
+        pictures
+            .map(|(i, picture)| {
+                paper::pinned(&picture, i, &c, act.clone(), cx.lang())
+                    .mt_2()
+                    .w_full()
+                    .aspect_ratio(1.0 / picture.tall)
+                    .into_any_element()
+            })
+            .collect()
     }
 
-    fn memo_frame(&self, memo: &Memo, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let key = memo.id();
+    /// A memo at home, to be written on and to be taken by its grip or by any
+    /// other part of the paper.
+    fn card(&self, at: &MemoRef, memo: &Memo, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = chrome(cx);
         let focused = memo.input.read(cx).focus_handle(cx).is_focused(window);
-        div()
-            .id(("memo", key))
-            .flex_none()
-            .rounded(px(7.0))
-            .bg(c.card)
-            .border_1()
-            .border_color(if focused { c.accent_text } else { c.card_edge })
-            .hover(|d| d.border_color(c.accent_text.opacity(0.6)))
-            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selected).border_color(c.accent_text))
+        let onto = at.clone();
+        paper::sheet(div(), Lift::Card, focused, &c)
+            .id(("memo", memo.id()))
+            .flex()
+            .items_start()
+            .pt(px(5.0))
+            .pr(px(4.0))
+            .pb(px(6.0))
+            .cursor_grab()
+            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selected))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
-                this.attach(key, files.paths().to_vec(), cx);
+                this.attach(&onto, files.paths().to_vec(), cx);
             }))
+            .on_drag(CarriedMemo(at.clone()), |_, _, _, cx| cx.new(|_| Empty))
+            .child(self.grip(at, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .pt(px(2.0))
+                    .pr(px(2.0))
+                    .child(
+                        div()
+                            .cursor_text()
+                            // Dragging along the words selects them.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(writing(&memo.input, cx.t("inspector.memos"), cx)),
+                    )
+                    .children(self.card_pictures(at, memo, cx)),
+            )
+            .child(self.card_menu(at, cx))
     }
 
-    fn dock_button(&self, key: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
-        widgets::button("dock-memo")
-            .ghost()
-            .debug_selector(|| "dock-memo".into())
-            .on_click(cx.listener(move |this, _, _, cx| this.place_memo(key, None, cx)))
-            .icon_tip(Icon::empty().path(crate::app::PANEL_RIGHT), cx.t("inspector.dock_memo"))
+    /// What a memo that is out leaves at home: how it begins, where it is,
+    /// and the way back.
+    fn away(&self, at: &MemoRef, memo: &Memo, tucked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = chrome(cx);
+        let lang = cx.lang();
+        let gist = paper::gist(&memo.input.read(cx).value(), !memo.images.is_empty(), 40, lang);
+        let act = ask(cx.weak_entity(), at.clone());
+        div()
+            .id(("memo", memo.id()))
+            .flex()
+            .items_center()
+            .pt(px(5.0))
+            .pr(px(8.0))
+            .pb(px(6.0))
+            .rounded(px(2.0))
+            .border_1()
+            .border_color(if c.eink { c.fg } else { c.memo_line })
+            .cursor_grab()
+            .on_drag(CarriedMemo(at.clone()), |_, _, _, cx| cx.new(|_| Empty))
+            .child(self.grip(at, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.muted)
+                    .child(div().truncate().ui_body().line_height(px(28.0)).face(Typeface::Pencil, cx).child(gist))
+                    .child(div().ui_small().line_height(px(18.0)).child(lang.t(if tucked {
+                        "memo.is_tucked"
+                    } else {
+                        "memo.is_out"
+                    }))),
+            )
+            .child(
+                word_button("memo-home", lang.t("memo.bring_home"), &c)
+                    .debug_selector(|| "memo-home".into())
+                    .aria_description(lang.t("memo.home"))
+                    .on_click(move |_, window, cx| act(MemoAct::Home, window, cx)),
+            )
     }
 
     pub(super) fn memo_rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(book) = self.texts_of.as_ref().and_then(|id| self.memos.books.get(id)) else { return Vec::new() };
+        let Some(id) = self.texts_of.clone() else { return Vec::new() };
+        let Some(book) = self.memos.books.get(&id) else { return Vec::new() };
         let c = chrome(cx);
-        let count = book.iter().filter(|m| m.visible).count();
-        let mut rows = vec![
-            div().pt_2().px_1().flex_none().flex().items_center().gap_2().ui_body()
-                .child(Icon::empty().path(crate::app::MEMOS).small().text_color(c.accent_text))
-                .child(cx.t("inspector.memos"))
-                .child(div().ui_small().text_color(c.muted).child(format!("({count})")))
-                .into_any_element(),
-        ];
-        for (i, memo) in book.iter().filter(|m| m.visible).enumerate() {
-            let key = memo.id();
-            let floating = self.memos.floating(key);
-            let row = self
-                .memo_frame(memo, window, cx)
-                .debug_selector(move || format!("memo-{i}"))
-                .flex()
-                .map(|d| if floating { d.items_center() } else { d.items_start() })
-                .px_1()
-                .py_1()
-                .shadow_sm()
-                .child(self.grip(memo, None, cx));
-            let row = if floating {
-                let text = memo.input.read(cx).value().to_string();
-                row.child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .px_1()
-                        .truncate()
-                        .ui_body()
-                        .line_height(px(18.0))
-                        .text_color(c.muted)
-                        .child(if text.is_empty() { cx.t("inspector.dock_memo") } else { text }),
-                )
-                .child(self.dock_button(key, cx))
-            } else {
-                row.child(self.memo_content(memo, cx)).child(self.menu(key, cx))
+        let mut rows = vec![section_head(cx.t("inspector.memos"), &c).into_any_element()];
+        for (i, memo) in book.iter().enumerate().filter(|(_, m)| m.visible) {
+            let at = MemoRef::new(id.clone(), i);
+            let card = match self.memos.out.get(&at) {
+                Some(tucked) => self.away(&at, memo, *tucked, cx),
+                None => self.card(&at, memo, window, cx),
             };
-            rows.push(row.into_any_element());
+            rows.push(card.flex_none().mb(px(10.0)).debug_selector(move || format!("memo-{i}")).into_any_element());
         }
         let add = cx.t("inspector.add_memo");
         rows.push(
@@ -499,167 +622,43 @@ impl Inspector {
                 .debug_selector(|| "add-memo".into())
                 .role(Role::Button)
                 .aria_label(add.clone())
-                .relative()
-                .h(px(40.0))
+                .tab_index(0)
                 .flex_none()
+                .min_h(px(38.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(7.0))
-                .gap_1p5()
+                .gap_2()
+                .rounded(px(2.0))
+                .border_1()
+                .border_dashed()
+                .border_color(if c.eink { c.fg } else { c.border })
                 .cursor_pointer()
-                .ui_small()
-                .text_color(c.accent_text)
-                .hover(|s| s.bg(c.selected))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.selected))
+                .ui_body()
+                .text_color(c.muted)
+                .hover(|d| d.bg(c.hover).text_color(c.fg))
+                .focus_visible(|d| d.border_color(c.accent).text_color(c.fg))
+                .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selected))
                 .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
                     cx.stop_propagation();
-                    if let Some(key) = this.add_memo(w, cx) {
-                        this.attach(key, files.paths().to_vec(), cx);
+                    if let Some(at) = this.add_memo(w, cx) {
+                        this.attach(&at, files.paths().to_vec(), cx);
                     }
                 }))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.add_memo(window, cx);
                 }))
-                .child(dotted_border(c.accent_text.opacity(0.65)))
-                .child(Icon::new(IconName::Plus).small())
+                .child(Icon::new(IconName::Plus).size(px(16.0)))
                 .child(add)
                 .into_any_element(),
         );
         rows
     }
+}
 
-    // This surface is mounted by the workspace, even when the inspector
-    // itself isn't in the element tree.
-    pub(crate) fn memo_surface(
-        &self,
-        panes: AnyElement,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let bounds = self.memos.bounds.clone();
-        let area = bounds.get();
-        let floating = !self.memos.floating.is_empty();
-        let probe = canvas(
-            move |rect, window, _| {
-                if bounds.replace(rect) != rect && floating {
-                    window.refresh();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-        let mut surface = div()
-            .id("memo-surface")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .overflow_hidden()
-            .child(panes)
-            .child(probe)
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<MoveMemo>, _, cx| {
-                this.move_sheet(ev.drag(cx).0, ev.event.position, cx);
-            }))
-            .on_drop(cx.listener(Self::drop_memo));
-        let c = chrome(cx);
-        for &(key, position) in &self.memos.floating {
-            let Some((id, index)) = self.memos.find(key) else { continue };
-            let memo = &self.memos.books[id][index];
-            let width = px(294.0).min(area.size.width);
-            let height = px(382.0).min(area.size.height);
-            let left = position.x.clamp(px(0.0), (area.size.width - width).max(px(0.0)));
-            let top = position.y.clamp(px(0.0), (area.size.height - px(155.0)).max(px(0.0)));
-            let note = self
-                .memo_frame(memo, window, cx)
-                .debug_selector(|| "floating-memo".into())
-                .absolute()
-                .left(left)
-                .top(top)
-                .w(width)
-                .max_h(height.min(area.size.height - top))
-                .shadow_lg()
-                .occlude()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                // A memo dragged out of the inspector can land on another sheet.
-                .on_drop(cx.listener(Self::drop_memo))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .pr_1()
-                        .child(self.grip(memo, Some(point(left, top)), cx))
-                        .child(
-                            widgets::button("float-attach")
-                                .ghost()
-                                .on_click(cx.listener(move |this, _, _, cx| this.choose_images(key, cx)))
-                                .icon_tip(gpui_kit::assets::IconName::Image, cx.t("inspector.attach")),
-                        )
-                        .child(self.dock_button(key, cx)),
-                )
-                .child(
-                    div().id("memo-paper").relative().min_h_0().overflow_y_scroll().child(
-                        div()
-                            .min_h(px(122.0))
-                            .relative()
-                            .pl_6()
-                            .pr_2()
-                            .pb_3()
-                            .child(ruling(c.muted.opacity(0.14), c.accent_text.opacity(0.33)))
-                            .child(self.memo_content(memo, cx)),
-                    ),
-                );
-            surface = surface.child(note);
-        }
-        surface
+/// Asks the workspace to do something with a memo.
+fn ask(inspector: WeakEntity<Inspector>, at: MemoRef) -> impl Fn(MemoAct, &mut Window, &mut App) + Clone + 'static {
+    move |act, _, cx| {
+        let _ = inspector.update(cx, |_, cx| cx.emit(InspectorEvent::Memo(at.clone(), act)));
     }
-}
-
-fn ruling(line: Hsla, margin: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let mut y = bounds.top() + px(25.0);
-            while y < bounds.bottom() {
-                window.paint_quad(fill(Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.0))), line));
-                y += px(20.0);
-            }
-            let at = bounds.origin + point(px(19.0), px(0.0));
-            window.paint_quad(fill(Bounds::new(at, size(px(1.0), bounds.size.height)), margin));
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
-fn dotted_border(color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            let mut dot = |x, y| {
-                let rect = Bounds::new(point(x, y), size(px(2.0), px(2.0)));
-                window.paint_quad(fill(rect, color).corner_radii(px(1.0)));
-            };
-            let w = b.size.width - px(2.0);
-            let h = b.size.height - px(2.0);
-            let n = (w.as_f32() / 5.0).round().max(1.0) as usize;
-            for i in 1..n {
-                let x = b.left() + w * (i as f32 / n as f32);
-                dot(x, b.top());
-                dot(x, b.top() + h);
-            }
-            for i in 1..8 {
-                let y = b.top() + h * (i as f32 / 8.0);
-                dot(b.left(), y);
-                dot(b.left() + w, y);
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
 }

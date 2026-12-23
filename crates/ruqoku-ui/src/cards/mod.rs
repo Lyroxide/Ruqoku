@@ -1,46 +1,49 @@
 mod apply_order;
 mod arrows;
+mod face;
 mod freeform;
+mod grid;
 mod lanes;
+mod sheet;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, Role, ScrollHandle, Styled, Subscription, WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, CardArrangement, CardFace, CardField, CardsBoardState, CardsLayout, GridMove};
+use ruqoku_core::cards::{self, CardArrangement, CardFace, CardForm, CardsBoardState, CardsLayout, GridMove};
 use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
-use ruqoku_core::i18n;
-use ruqoku_core::project::{CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, display_title};
+use ruqoku_core::i18n::Lang;
+use ruqoku_core::project::{
+    CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, WritingMode,
+};
 use ruqoku_core::search::BoardFilter;
-use ruqoku_core::settings::{CardLabel, GridDirection};
-use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::keymap::context::CARDS;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 use crate::notices::{NoticeAction, Notices};
-use crate::project::{ProjectEvent, ProjectModel, Thumb};
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::theme::{Chrome, chrome, parse_hex};
-use crate::tree::DraggedItems;
+use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, act};
+
+pub(crate) use self::face::label_tone;
 
 use self::apply_order::OrderPreview;
 use self::arrows::Arrow;
 
+/// The room around the freeform board, and what is kept in sight around a
+/// card the board scrolls to.
 const BOARD_PAD: f32 = 20.0;
 const STANDIN_MAX_CHARS: usize = 240;
-const MAX_KEYWORDS: usize = 5;
 const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
 const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
 
@@ -76,7 +79,9 @@ enum CardEdit {
 enum CardDrop {
     GridCard(ItemId, DropAt),
     GridEnd,
-    Lane { lane: usize, slot: Option<usize> },
+    /// A place among the cards of a lane, and in the manuscript where the drop
+    /// moves the card there.
+    Lane { lane: usize, place: usize, slot: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -85,14 +90,6 @@ struct RubberBand {
     current: Point<Pixels>,
     base: Vec<ItemId>,
     additive: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct CardDraw {
-    pub rect: (f32, f32, f32, f32),
-    pub scale: f32,
-    pub drop_at: Option<DropAt>,
-    pub rtl: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,19 +170,22 @@ pub struct CardsView {
     runs: Vec<(Option<ItemId>, usize)>,
     cards_at: Option<u64>,
     layout: CardsLayout,
+    /// Whether rows of cards start at the right.
+    rtl: bool,
     face: CardFace,
     board: CardsBoardState,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     editing: Option<CardEdit>,
+    /// The card just written on, whose sheet is on its way back to it.
+    folding: Option<ItemId>,
     texts: HashMap<ItemId, CardText>,
     loading_texts: HashSet<ItemId>,
     drop: Option<CardDrop>,
     rubber_band: Option<RubberBand>,
     freeform: FreeformState,
     scroll: ScrollHandle,
-    lanes_scroll_x: ScrollHandle,
     pending_scroll: Option<f32>,
     viewport_width: Rc<Cell<f32>>,
     viewport_height: Rc<Cell<f32>>,
@@ -224,13 +224,17 @@ impl CardsView {
                 }
             }),
             cx.observe(&project, |this: &mut Self, _, cx| {
+                this.follow_binding(cx);
                 this.refresh_cards(cx);
                 cx.notify();
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| {
                 this.on_project_event(ev, cx);
             }),
-            cx.observe_global::<EditorConfig>(|_, cx| cx.notify()),
+            cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
+                this.follow_binding(cx);
+                cx.notify();
+            }),
         ];
         let mut view = CardsView {
             project,
@@ -244,19 +248,20 @@ impl CardsView {
             runs: Vec::new(),
             cards_at: None,
             layout: layout.clamped(),
+            rtl: false,
             face,
             board,
             selection: Vec::new(),
             cursor: None,
             anchor: None,
             editing: None,
+            folding: None,
             texts: HashMap::new(),
             loading_texts: HashSet::new(),
             drop: None,
             rubber_band: None,
             freeform: FreeformState::default(),
             scroll: ScrollHandle::new(),
-            lanes_scroll_x: ScrollHandle::new(),
             pending_scroll: None,
             viewport_width: Rc::new(Cell::new(0.0)),
             viewport_height: Rc::new(Cell::new(0.0)),
@@ -265,6 +270,7 @@ impl CardsView {
             freeform_bounds: Rc::new(Cell::new(Bounds::default())),
             _subs: subs,
         };
+        view.follow_binding(cx);
         view.refresh_cards(cx);
         if let Some(id) = initial_selection
             && view.cards.contains(&id)
@@ -274,6 +280,20 @@ impl CardsView {
             view.anchor = Some(id);
         }
         view
+    }
+
+    /// Takes up which way the book is bound: together with the setting for
+    /// cards it decides whether they are slips and where their rows start.
+    fn follow_binding(&mut self, cx: &App) {
+        let binding = self.project.read(cx).binding();
+        self.rtl = cx.global::<EditorConfig>().settings().cards_direction.rtl(binding);
+        let form = CardForm::of(self.board.arrangement, binding == WritingMode::Vertical);
+        if self.layout.form != form {
+            self.layout.form = form;
+            if self.freeform.fit == FreeformFit::Fitted {
+                self.freeform.fit = FreeformFit::Pending;
+            }
+        }
     }
 
     pub fn subject(&self) -> &Subject {
@@ -314,6 +334,8 @@ impl CardsView {
                 }
                 self.freeform.external_drop_pos = None;
                 self.freeform.order_preview = None;
+                self.folding = None;
+                self.follow_binding(cx);
             }
             cx.emit(CardsEvent::BoardStateChanged(self.board.clone()));
             cx.notify();
@@ -387,9 +409,10 @@ impl CardsView {
     }
 
     pub fn set_layout(&mut self, layout: CardsLayout, cx: &mut Context<Self>) {
-        let clamped = layout.clamped();
-        if self.layout != clamped {
-            self.layout = clamped;
+        // The pane keeps what the writer chose. The form is the board's own.
+        let next = CardsLayout { form: self.layout.form, ..layout.clamped() };
+        if self.layout != next {
+            self.layout = next;
             cx.notify();
         }
     }
@@ -442,10 +465,6 @@ impl CardsView {
         (self.all_cards.len(), total, self.selection().len())
     }
 
-    fn is_rtl(cx: &App) -> bool {
-        cx.global::<EditorConfig>().settings().cards_direction == GridDirection::RightToLeft
-    }
-
     /// The board's width and height: each as the viewport measured it, else
     /// as the scroll area or the freeform canvas last had it, else a stand-in.
     fn effective_viewport(&self) -> (f32, f32) {
@@ -462,18 +481,6 @@ impl CardsView {
     /// The number of cards in each of the grid's runs.
     fn run_sizes(&self) -> Vec<usize> {
         self.runs.iter().map(|(_, n)| *n).collect()
-    }
-
-    fn current_cols(&self) -> usize {
-        let (card_w, _) = self.layout.card_size();
-        let gap = self.layout.spacing.px();
-        cards::columns(self.effective_viewport().0, card_w, gap, BOARD_PAD)
-    }
-
-    /// The grid's layout at the board's width: the cards widened to share
-    /// the room the columns leave.
-    fn grid_layout(&self) -> CardsLayout {
-        self.layout.filling(self.effective_viewport().0, BOARD_PAD)
     }
 
     fn refresh_cards(&mut self, cx: &mut Context<Self>) {
@@ -873,15 +880,14 @@ impl CardsView {
         }
         match self.board.arrangement {
             CardArrangement::Grid => {
-                let cols = self.current_cols();
-                let rtl = Self::is_rtl(cx);
+                let cols = self.card_grid().cols;
                 let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
                 let next_idx = match cur {
-                    Some(i) => cards::step_index(&self.run_sizes(), i, self.cards.len(), cols, dir, rtl),
+                    Some(i) => cards::step_index(&self.run_sizes(), i, self.cards.len(), cols, dir, self.rtl),
                     None => 0,
                 };
                 let id = self.cards[next_idx].clone();
-                self.scroll_card_into_view(next_idx, cols, rtl);
+                self.scroll_card_into_view(next_idx);
                 if extend {
                     self.select_range(&id, cx);
                 } else {
@@ -893,28 +899,24 @@ impl CardsView {
         }
     }
 
-    fn scroll_card_into_view(&self, index: usize, cols: usize, rtl: bool) {
-        let viewport_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
-        if viewport_h <= 0.0 {
-            return;
-        }
-        let (card_w, card_h) = self.grid_layout().card_size();
-        let gap = self.layout.spacing.px();
-        let sizes = self.run_sizes();
-        let (_, y, _, h) = cards::grid_rect(&sizes, index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
-        // A run's first row brings its heading into view with it.
-        let mut start = 0;
-        let first_row = sizes.len() > 1
-            && sizes.iter().any(|&n| {
-                let hit = (start..start + n.min(cols)).contains(&index);
-                start += n;
-                hit
-            });
-        let (y, h) = if first_row { (y - cards::RUN_HEADING, h + cards::RUN_HEADING) } else { (y, h) };
-        self.scroll_vertical_range_into_view(y, h, viewport_h);
+    /// How much of the board can be seen, in height.
+    fn viewport_h(&self) -> f32 {
+        self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32())
     }
 
-    fn scroll_vertical_range_into_view(&self, y: f32, h: f32, viewport_h: f32) {
+    /// The height to draw cards for, which a board's first frame has yet to
+    /// measure.
+    fn sight_h(&self) -> f32 {
+        Some(self.viewport_h()).filter(|h| *h > 0.0).unwrap_or(FALLBACK_VIEWPORT_HEIGHT)
+    }
+
+    /// How far a board `height` high is scrolled down.
+    fn scrolled(&self, height: f32) -> f32 {
+        (-self.scroll.offset().y.as_f32()).clamp(0.0, (height - self.viewport_h()).max(0.0))
+    }
+
+    fn scroll_vertical_range_into_view(&self, y: f32, h: f32) {
+        let viewport_h = self.viewport_h();
         if viewport_h <= 0.0 {
             return;
         }
@@ -946,33 +948,33 @@ impl CardsView {
             .or_else(|| self.selection().into_iter().next())
     }
 
+    /// Adds a card after the chosen one, or at the end where none is, and
+    /// goes on to its title.
     pub fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_card(self.active_card(), window, cx);
+    }
+
+    fn add_card(&mut self, after: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(container) = self.container.clone() else { return };
         self.commit_edit(false, window, cx);
         self.set_filter(None, cx);
         cx.emit(CardsEvent::ClearFilter);
         let freeform_anchor = (self.board.arrangement == CardArrangement::Freeform).then(|| {
             let existing = self.resolve_freeform_positions(cx);
-            let anchor = self
-                .active_card()
-                .and_then(|sel| self.cards.iter().position(|c| c == &sel))
+            let anchor = after
+                .as_ref()
+                .and_then(|sel| self.cards.iter().position(|c| c == sel))
                 .and_then(|i| existing.get(i).copied());
             (existing, anchor)
         });
-        let place = match self.active_card() {
+        let place = match after {
             Some(sel) => Place::After(sel),
             None => Place::LastIn(container),
         };
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "", place))) {
             Ok(id) => {
                 if let Some((existing, anchor)) = freeform_anchor {
-                    let spot = cards::freeform_next_free_spot(
-                        &existing,
-                        anchor,
-                        self.layout,
-                        BOARD_PAD,
-                        Self::is_rtl(cx),
-                    );
+                    let spot = cards::freeform_next_free_spot(&existing, anchor, self.layout, BOARD_PAD, self.rtl);
                     self.move_freeform_cards(&[(id.clone(), spot)], cx);
                     self.refresh_cards(cx);
                     self.select_only(&id, cx);
@@ -982,12 +984,8 @@ impl CardsView {
                     self.select_only(&id, cx);
                     if let Some(idx) = self.cards.iter().position(|c| c == &id) {
                         match self.board.arrangement {
-                            CardArrangement::Grid => {
-                                self.scroll_card_into_view(idx, self.current_cols(), Self::is_rtl(cx));
-                            }
-                            CardArrangement::Lanes => {
-                                self.scroll_lane_card_into_view(idx, cx);
-                            }
+                            CardArrangement::Grid => self.scroll_card_into_view(idx),
+                            CardArrangement::Lanes => self.scroll_lane_card_into_view(idx, cx),
                             CardArrangement::Freeform => {}
                         }
                     }
@@ -1064,7 +1062,9 @@ impl CardsView {
     }
 
     pub fn commit_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let edited = self.edited_card().cloned();
         let Some(edit) = self.editing.take() else { return };
+        self.folding = edited;
         match edit {
             CardEdit::Arrow { arrow, input, .. } => {
                 self.commit_arrow_label(arrow, input.read(cx).value().trim(), cx);
@@ -1094,7 +1094,9 @@ impl CardsView {
     }
 
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let edited = self.edited_card().cloned();
         if let Some(edit) = self.editing.take() {
+            self.folding = edited;
             if self.filter.is_some() && matches!(edit, CardEdit::Synopsis { .. }) {
                 self.apply_filter(cx);
             }
@@ -1243,78 +1245,6 @@ impl CardsView {
         cx.notify();
     }
 
-    fn drag_over_grid(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let manual = self.manual_collection_id(cx).is_some();
-        if self.container.is_none() && !manual {
-            return;
-        }
-        let next = if !bounds.contains(&pos) {
-            None
-        } else {
-            let local = self.board_local(pos);
-            let rtl = Self::is_rtl(cx);
-            let (count, cols) = (self.cards.len(), self.current_cols());
-            match cards::drag_target(count, cols, self.grid_layout(), BOARD_PAD, rtl, (local.x.as_f32(), local.y.as_f32())) {
-                Some((i, fraction)) => {
-                    let id = self.cards[i].clone();
-                    let can_hold = !manual
-                        && self.project.read(cx).project().item(&id).is_some_and(|it| it.kind.can_have_children());
-                    Some(CardDrop::GridCard(id, cards::drop_zone(fraction, can_hold, rtl)))
-                }
-                None => Some(CardDrop::GridEnd),
-            }
-        };
-        if self.drop != next {
-            self.drop = next;
-            cx.notify();
-        }
-    }
-
-    fn board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
-        let origin = self.board_bounds.get().origin;
-        point(window_pos.x - origin.x, window_pos.y - origin.y)
-    }
-
-    fn board_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(false, window, cx);
-        self.focus.focus(window, cx);
-        let local = self.board_local(ev.position);
-        let cols = self.current_cols();
-        let rtl = Self::is_rtl(cx);
-        if cards::card_at_point(
-            &self.run_sizes(),
-            self.cards.len(),
-            cols,
-            self.grid_layout(),
-            BOARD_PAD,
-            rtl,
-            (local.x.as_f32(), local.y.as_f32()),
-        )
-        .is_some()
-        {
-            return;
-        }
-        self.start_rubber_band(ev, local, cx);
-    }
-
-    fn board_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start, current)) = self.drag_rubber_band(ev, self.board_local(ev.position), cx) else { return };
-        let cols = self.current_cols();
-        let rtl = Self::is_rtl(cx);
-        let indices = cards::cards_in_rect(
-            &self.run_sizes(),
-            self.cards.len(),
-            cols,
-            self.grid_layout(),
-            BOARD_PAD,
-            rtl,
-            (start.x.as_f32(), start.y.as_f32()),
-            (current.x.as_f32(), current.y.as_f32()),
-        );
-        self.apply_rubber_band_indices(indices, cx);
-        cx.notify();
-    }
-
     fn board_mouse_up(&mut self, cx: &mut Context<Self>) {
         let mut changed = self.rubber_band.take().is_some();
         if self.freeform.grab.take().is_some() {
@@ -1345,60 +1275,6 @@ impl CardsView {
         }
     }
 
-    fn card_footer_info(
-        &self,
-        id: &ItemId,
-        c: &Chrome,
-        cx: &mut Context<Self>,
-    ) -> (String, gpui_kit::Hsla, Option<(String, usize, usize)>, Option<TargetStatus>) {
-        let p = self.project.read(cx).project();
-        let Some(it) = p.item(id) else {
-            return (String::new(), c.muted, None, None);
-        };
-        let status_name = it.status.as_deref().filter(|_| self.face.shows(&CardField::Status)).and_then(|s| {
-            let all = &p.manifest().statuses;
-            let i = all.iter().position(|st| st.id == s)?;
-            Some((all[i].name.clone(), i, all.len()))
-        });
-        if !self.face.shows(&CardField::Count) || it.kind.is_reference() {
-            return (String::new(), c.muted, status_name, None);
-        }
-        let is_text = it.kind == ItemKind::Text;
-        let is_collection = matches!(self.subject, Subject::Collection(_));
-        let target = it.target;
-        let basis = p.manifest().primary_count;
-        let count = if !p.is_document(id) && is_collection {
-            Some(0)
-        } else if is_text || is_collection {
-            self.project.update(cx, |m, cx| m.counts(id, cx)).map(|cnt| cnt.primary(basis))
-        } else {
-            let docs: Vec<ItemId> =
-                p.subtree(id).into_iter().filter(|d| p.is_document(d)).collect();
-            if docs.is_empty() {
-                Some(0)
-            } else {
-                self.project.update(cx, |m, cx| {
-                    let mut sum = 0;
-                    for d in &docs {
-                        sum += m.counts(d, cx)?.primary(basis);
-                    }
-                    Some(sum)
-                })
-            }
-        };
-        let Some(n) = count else {
-            return ("…".into(), c.muted, status_name, None);
-        };
-        if is_text
-            && let Some(t) = target
-        {
-            let status = TargetStatus::progress(n, t.chars(), t.max_chars());
-            let label = format!("{} / {}", i18n::format_int(n), i18n::format_int(t.chars()));
-            return (label, widgets::target_tone(status, c), status_name, Some(status));
-        }
-        (i18n::format_int(n), c.muted, status_name, None)
-    }
-
     fn render_rubber_band(&self, c: &Chrome) -> Option<Div> {
         self.rubber_band.as_ref().and_then(|rb| {
             let w = (rb.start.x - rb.current.x).abs();
@@ -1412,70 +1288,14 @@ impl CardsView {
                     .top(y0)
                     .w(w)
                     .h(h)
-                    .bg(c.accent.opacity(0.14))
+                    .when(!c.eink, |d| d.bg(c.accent.opacity(0.12)))
                     .border_1()
-                    .border_color(c.accent.opacity(0.75))
-                    .rounded(px(2.0))
+                    .border_color(c.accent)
             })
         })
     }
 
-    /// Each run's heading in a grid whose cards come from several folders:
-    /// the folder's title, with the number of its cards shown and
-    /// their characters, over a hairline that spans the run's columns.
-    fn render_run_headings(
-        &self,
-        cols: usize,
-        card_w: f32,
-        card_h: f32,
-        gap: f32,
-        c: &Chrome,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        if self.runs.len() < 2 {
-            return Vec::new();
-        }
-        let lang = cx.lang();
-        let width = cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
-        let tops = cards::run_tops(&self.run_sizes(), cols, card_h, gap, BOARD_PAD);
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let mut start = 0;
-        let mut out = Vec::with_capacity(self.runs.len());
-        for ((parent, n), top) in self.runs.clone().into_iter().zip(tops) {
-            let chars: usize = self.cards[start..start + n]
-                .iter()
-                .map(|id| self.project.update(cx, |m, cx| m.counts(id, cx)).unwrap_or_default().primary(basis))
-                .sum();
-            start += n;
-            let p = self.project.read(cx).project();
-            let title = parent.as_ref().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
-            out.push(
-                div()
-                    .absolute()
-                    .left(px(BOARD_PAD))
-                    .top(px(top))
-                    .w(px(width))
-                    .h(px(cards::RUN_HEADING - 8.0))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(div().ui_body().text_color(c.fg).child(title))
-                    .child(
-                        div()
-                            .ui_small()
-                            .text_color(c.muted)
-                            .child(lang.t_args("cards.n_cards", &[("n", &i18n::format_int(n))])),
-                    )
-                    .child(div().ui_small().text_color(c.muted).child(lang.format_chars(chars)))
-                    .into_any_element(),
-            );
-        }
-        out
-    }
-
-    fn render_empty_hint(&self, lang: i18n::Lang, c: &Chrome) -> Div {
+    fn render_empty_hint(&self, lang: Lang, c: &Chrome) -> Div {
         div()
             .absolute()
             .inset_0()
@@ -1485,633 +1305,6 @@ impl CardsView {
             .ui_body()
             .text_color(c.muted)
             .child(lang.t(if self.filter.is_some() { "board.filter_none" } else { "cards.empty" }))
-    }
-
-    fn render_card_box(
-        &mut self,
-        id: &ItemId,
-        draw: CardDraw,
-        c: &Chrome,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let CardDraw { rect: (x, y, w, h), scale, drop_at, rtl } = draw;
-        let lang = cx.lang();
-        let settings = cx.global::<EditorConfig>().settings();
-        let label_mode = settings.cards_label;
-        let freeform_mode = self.board.arrangement == CardArrangement::Freeform;
-
-        let (title_text, title_empty, kind, icon, label_color, label_name, keywords, custom) = {
-            let p = self.project.read(cx).project();
-            let it = p.item(id)?;
-            let label = it.label.as_deref().filter(|_| self.face.shows(&CardField::Label))
-                .and_then(|l| p.manifest().label(l));
-            let label_color = label.and_then(|l| parse_hex(&l.color));
-            let label_name = label.map(|l| SharedString::from(l.name.clone())).filter(|n| !n.trim().is_empty());
-            let keywords: Vec<String> = it
-                .keywords
-                .iter()
-                .filter_map(|k| Some(p.manifest().keyword(k)?.name.clone()))
-                .take(if self.face.shows(&CardField::Keywords) { MAX_KEYWORDS } else { 0 })
-                .collect();
-            let custom = self.face.custom_line(it, p.manifest(), lang);
-            let icon = Icon::new(widgets::item_icon(p, it, false));
-            (
-                display_title(it, lang),
-                it.title.trim().is_empty(),
-                it.kind,
-                icon,
-                label_color,
-                label_name,
-                keywords,
-                custom,
-            )
-        };
-
-        let (count_label, count_tone, status_name, progress) = self.card_footer_info(id, c, cx);
-        let selected = self.selection.contains(id);
-        let editing_title = match &self.editing {
-            Some(CardEdit::Title { item, input, .. }) if item == id => Some(input.clone()),
-            _ => None,
-        };
-        let editing_synopsis = match &self.editing {
-            Some(CardEdit::Synopsis { item, input, .. }) if item == id => Some(input.clone()),
-            _ => None,
-        };
-        let card_text = self.texts.get(id).cloned().unwrap_or_default();
-        // An image item's card shows its picture where others show the synopsis.
-        let thumb = if kind == ItemKind::Image { self.project.update(cx, |m, cx| m.thumb(id, cx)) } else { None };
-
-        let pad_x = px((12.0 * scale).max(3.0));
-        let pad_y = px((6.0 * scale).max(2.0));
-        let title_size = px((16.0 * scale).max(7.0));
-        // Whole pixels, so the icon centred on the first line lands on one.
-        let title_lh = px((22.0 * scale).max(10.0).round());
-        let body_size = px((13.0 * scale).max(6.0));
-        let body_lh_f = (20.0 * scale).max(9.0);
-        let body_lh = px(body_lh_f);
-        // The label's name and the keywords get a row of their own above the
-        // footer, taking the synopsis's bottom padding and a few pixels more.
-        let keyword_h = (15.0 * scale).max(7.0);
-        let has_tags = label_name.is_some() || !keywords.is_empty();
-        let has_meta = has_tags || custom.is_some();
-        let has_footer = !count_label.is_empty() || status_name.is_some();
-        let meta_height = if has_tags && custom.is_some() { 2.0 * keyword_h } else { keyword_h };
-        let meta_extra = if has_meta { meta_height - pad_y.as_f32() } else { 0.0 };
-        // As many whole lines of synopsis as the card holds under a one-line
-        // title and above the footer, so none is cut through.
-        let reserved = if has_footer { 92.0 } else { 66.0 };
-        let body_lines = (((h - reserved * scale - meta_extra) / body_lh_f).floor() as usize).max(1);
-        let radius = px((8.0 * scale).max(3.0));
-        let stripe_w = px((4.0 * scale).max(2.0));
-        let stripe_room = stripe_w;
-
-        let id_icon = id.clone();
-        let icon_pad = px((2.0 * scale).max(1.0));
-        let icon_el = div()
-            .id(SharedString::from(format!("card-icon-{id}")))
-            .flex_none()
-            .p(icon_pad)
-            // Its hover's inset drawn back, so the icon starts on the text's
-            // edge under it.
-            .ml(-icon_pad)
-            .rounded(px((4.0 * scale).max(2.0)))
-            .cursor_pointer()
-            .hover(|d| d.bg(c.hover))
-            .child(icon.size(px((14.0 * scale).max(7.0))).text_color(c.muted))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                if ev.click_count() >= 2 && !ev.modifiers().modified() {
-                    cx.stop_propagation();
-                    cx.emit(CardsEvent::OpenItem(id_icon.clone()));
-                } else {
-                    cx.stop_propagation();
-                    this.card_click(&id_icon, ev, window, cx);
-                }
-            }));
-
-        let id_title = id.clone();
-        let title_el: AnyElement = match editing_title {
-            Some(input) => div()
-                .flex_1()
-                .min_w_0()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .capture_action(cx.listener(move |this, _: &text_input::IndentInline, window, cx| {
-                    cx.stop_propagation();
-                    this.start_synopsis_edit(&id_title, window, cx);
-                }))
-                .on_action(|_: &text_input::Enter, _, _| {})
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                .child(crate::widgets::input(&input).aria_label(lang.t("cmd.cards_rename")))
-                .into_any_element(),
-            // In the bold that shows (widgets::strong), so a title leads its
-            // card over the synopsis set in the same size.
-            None => div()
-                .id(SharedString::from(format!("card-title-{id}")))
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .line_clamp(2)
-                .text_size(title_size)
-                .line_height(title_lh)
-                .text_color(if title_empty { c.muted } else { c.fg })
-                .child(title_text.clone())
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    if ev.click_count() >= 2 && !ev.modifiers().modified() {
-                        cx.stop_propagation();
-                        this.select_only(&id_title, cx);
-                        this.start_rename(&id_title, window, cx);
-                    }
-                }))
-                .into_any_element(),
-        };
-
-        // The interface's gap between an icon and its word, the hover's
-        // inset counted in.
-        let header = div()
-            .flex()
-            .items_start()
-            .gap(px((4.0 * scale).max(2.0)) - icon_pad)
-            .px(pad_x)
-            .pt(pad_y * 1.5)
-            .pb(pad_y * 0.5)
-            // Level with the title's first line, however many it takes.
-            .child(div().flex_none().h(title_lh).flex().items_center().child(icon_el))
-            .child(title_el);
-        let id_body = id.clone();
-        let body: AnyElement = match (editing_synopsis, thumb) {
-            (None, Some(thumb)) => {
-                let picture: AnyElement = match thumb {
-                    Thumb::Ready(path) => img(path)
-                        .debug_selector(|| "card-picture".into())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    Thumb::Pending => div()
-                        .debug_selector(|| "card-picture-pending".into())
-                        .size_full()
-                        .rounded(radius)
-                        .bg(c.hover.opacity(0.5))
-                        .into_any_element(),
-                    Thumb::Failed(_) => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(gpui_kit::assets::IconName::Image).large().text_color(c.muted))
-                        .into_any_element(),
-                };
-                div()
-                    .id(SharedString::from(format!("card-body-{id}")))
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(div().absolute().top(pad_y).bottom(pad_y).left(pad_x).right(pad_x).child(picture))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.click_count() >= 2 && !ev.modifiers().modified() {
-                            cx.stop_propagation();
-                            this.select_only(&id_body, cx);
-                            cx.emit(CardsEvent::OpenItem(id_body.clone()));
-                        }
-                    }))
-                    .into_any_element()
-            }
-            (Some(input), _) => div()
-                .flex_1()
-                .min_h_0()
-                .p_1p5()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .capture_action(cx.listener(|this, action: &text_input::Enter, window, cx| {
-                    if action.secondary {
-                        cx.stop_propagation();
-                        this.commit_edit(true, window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                .child(
-                    Textarea::new(&input)
-                        .small()
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .aria_label(lang.t("inspector.synopsis")),
-                )
-                .into_any_element(),
-            (None, None) => {
-                let (text, muted) = if !card_text.synopsis.trim().is_empty() {
-                    (card_text.synopsis, false)
-                } else if let Some(standin) = card_text.standin {
-                    (standin, true)
-                } else {
-                    (String::new(), true)
-                };
-                div()
-                    .id(SharedString::from(format!("card-body-{id}")))
-                    .flex_1()
-                    .min_h_0()
-                    .px(pad_x)
-                    .pt(pad_y)
-                    .when(!has_meta, |d| d.pb(pad_y))
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .overflow_hidden()
-                            .text_size(body_size)
-                            .line_height(body_lh)
-                            // A shade under the title, which leads, and a
-                            // step over the figures and names below it,
-                            // which are about the text and not the text.
-                            .text_color(if muted { c.muted } else { c.fg.opacity(0.88) })
-                            .child(div().line_clamp(body_lines).text_ellipsis().child(text))
-                            // A line the card cuts off fades out rather than
-                            // ending in half a row of glyphs.
-                            .child(div().absolute().left_0().right_0().bottom_0().h(body_lh * 0.5).bg(
-                                gpui_kit::linear_gradient(
-                                    180.0,
-                                    gpui_kit::linear_color_stop(c.raised.opacity(0.0), 0.0),
-                                    gpui_kit::linear_color_stop(c.raised, 1.0),
-                                ),
-                            )),
-                    )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        if ev.click_count() >= 2 && !ev.modifiers().modified() {
-                            cx.stop_propagation();
-                            this.select_only(&id_body, cx);
-                            this.start_synopsis_edit(&id_body, window, cx);
-                        }
-                    }))
-                    .into_any_element()
-            }
-        };
-
-        let stripe = (label_mode == CardLabel::Stripe).then_some(label_color).flatten();
-        let tint = (label_mode == CardLabel::Tint).then_some(label_color).flatten();
-
-        // The label's name and the keywords on a row of their own
-        // above the count, aligned with the text so the card reads down one
-        // edge, muted. The label leads, after a dot of its colour as in the
-        // inspector and the outline, so the stripe can be read without a
-        // legend; then a tag and the keywords' names, cut short with an
-        // ellipsis when the card is too narrow. The keywords' colours belong
-        // to the inspector and the lanes.
-        // The interface's small size at the default zoom, as the synopsis
-        // is: the floor below which kanji lose strokes.
-        let chip_size = body_size;
-        let gap = px((4.0 * scale).max(2.0));
-        let label_el = label_name.map(|name| {
-            div()
-                .flex_none()
-                .max_w(gpui_kit::relative(0.5))
-                .flex()
-                .items_center()
-                .gap(gap)
-                .when_some(label_color, |d, col| {
-                    d.child(div().flex_none().size(chip_size * (7.0 / 12.0)).rounded_full().bg(col))
-                })
-                .child(div().min_w_0().truncate().child(name))
-        });
-        let keyword_el = (!keywords.is_empty()).then(|| {
-            let names: SharedString = keywords.join(&lang.t("common.list_sep")).into();
-            div()
-                .id(SharedString::from(format!("card-kw-{id}")))
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(gap)
-                .child(Icon::from(gpui_kit::assets::IconName::Tag).size(chip_size).flex_none().text_color(c.muted.opacity(0.8)))
-                .child(div().min_w_0().truncate().child(names.clone()))
-                .tooltip(move |window, cx| widgets::tooltip(names.clone(), cx).build(window, cx))
-        });
-        let keyword_row = has_tags.then(|| {
-            div()
-                .flex_none()
-                .h(px(keyword_h))
-                .px(pad_x)
-                .flex()
-                .items_center()
-                .gap(px((10.0 * scale).max(3.0)))
-                .text_size(chip_size)
-                .text_color(c.muted)
-                .children(label_el)
-                .children(keyword_el)
-        });
-        let custom_row = custom.map(|text| {
-            div()
-                .id(SharedString::from(format!("card-fields-{id}")))
-                .debug_selector(|| "card-custom-fields".into())
-                .flex_none()
-                .h(px(keyword_h))
-                .line_height(px(keyword_h))
-                .px(pad_x)
-                .text_size(chip_size)
-                .text_color(c.muted)
-                .truncate()
-                .child(text.clone())
-                .tooltip(move |window, cx| widgets::tooltip(text.clone(), cx).build(window, cx))
-        });
-
-        // The target's progress as a bar between the count and the
-        // status, where it reads as the count's measure.
-        let progress_bar = progress.map(|status| {
-            div().flex_1().min_w(px(12.0)).child(widgets::target_bar(status, None, (4.0 * scale).max(2.0), c))
-        });
-
-        let footer = div()
-            .flex()
-            .items_center()
-            .map(|d| if count_label.is_empty() { d.justify_end() } else { d.justify_between() })
-            // The bar stands clear of the count and the status it sits between.
-            .gap(px((10.0 * scale).max(3.0)))
-            .px(pad_x)
-            .pt(px((4.0 * scale).max(2.0)))
-            // The figures' ink as far above the card's edge as the title's
-            // is under the top and the text is in from the side: their line
-            // leaves room of its own under figures, which have no descenders.
-            .pb(px((6.0 * scale).max(2.0)))
-            // The interface's small size, as counts are everywhere else.
-            .text_size(chip_size)
-            // The count and the status keep a common width, so the bars
-            // between them start and end together down a run of cards and
-            // their lengths compare.
-            // The count leads; the target after it steps back, as it's the
-            // same on every card of a run, and no further than it can still
-            // be read at a glance.
-            .children((!count_label.is_empty()).then(|| {
-                let count = div()
-                    .debug_selector(|| "card-count".into())
-                    .flex_none()
-                    .min_w(body_size * 5.8)
-                    .flex()
-                    .gap_1()
-                    .text_color(count_tone);
-                match count_label.split_once(" / ") {
-                    Some((n, target)) => count
-                        .child(n.to_string())
-                        .child(div().text_color(count_tone.opacity(0.82)).child(format!("/ {target}"))),
-                    None => count.child(count_label),
-                }
-            }))
-            .children(progress_bar)
-            .when_some(status_name, |d, (st, rank, count)| {
-                d.child(
-                    // Room for a figure and a three-character name, so the
-                    // bars of a row end together whatever each card's stage.
-                    // The name in the footer's muted ink like the rest of it:
-                    // the figure carries the stage, and the synopsis above
-                    // stays the card's darkest text after its title.
-                    widgets::status_pill(c, st, rank, count, chip_size * 1.05)
-                        .flex_none()
-                        .min_w(chip_size * 5.0)
-                        .justify_end()
-                        .text_size(chip_size)
-                        .text_color(c.muted),
-                )
-            });
-        let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
-        let weak = cx.entity().downgrade();
-
-        let is_editing_this = self.editing.as_ref().is_some_and(|e| match e {
-            CardEdit::Title { item, .. } | CardEdit::Synopsis { item, .. } => item == id,
-            CardEdit::Arrow { .. } => false,
-        });
-
-        let mut card = div()
-            .id(SharedString::from(format!("card-{id}")))
-            .role(Role::ListItem)
-            .aria_label(title_text.clone())
-            .aria_selected(selected)
-            .size_full()
-            .rounded(radius)
-            .bg(c.raised)
-            .border_1()
-            // Chosen, the ring around it is its one edge: no border or
-            // shadow of its own inside it.
-            .border_color(if selected { c.raised } else { c.border })
-            .when(!selected, |d| d.shadow_sm())
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .relative()
-            .when_some(tint, |d, col| d.child(div().absolute().inset_0().bg(col.opacity(0.12))))
-            // The label's stripe runs down the card's leading edge, rounded
-            // with it, so it reads as the card's own edge in its colour. It is
-            // the leading border of a frame the card's shape: a bar of its own
-            // narrower than the radius would have its corners cut down to half
-            // its width, and overflow_hidden clips to a rectangle, so the bar's
-            // square ends would show past the card's rounded corners.
-            .when_some(stripe, |d, col| {
-                let frame = div().absolute().inset_0().rounded(radius - px(1.0)).border_color(col);
-                d.child(if rtl { frame.border_r(stripe_w) } else { frame.border_l(stripe_w) })
-            })
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .when(stripe.is_some() && !rtl, |d| d.pl(stripe_room))
-                    .when(stripe.is_some() && rtl, |d| d.pr(stripe_room))
-                    .child(header)
-                    .child(body)
-                    .children(keyword_row)
-                    .children(custom_row)
-                    .when(has_meta && !has_footer, |d| d.pb(pad_y))
-                    .when(has_footer, |d| d.child(footer)),
-            )
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                this.card_click(&id_click, ev, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window, cx);
-                    if !this.selection.contains(&id_right) {
-                        this.select_only(&id_right, cx);
-                    }
-                }),
-            );
-
-        if freeform_mode && !is_editing_this && self.filter.is_none() {
-            card = card.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                    this.freeform.grab = Some((id_grab.clone(), ev.position));
-                }),
-            );
-        }
-
-        if !is_editing_this && self.filter.is_none() {
-            let items = self.targets(id);
-            let label = if items.len() == 1 {
-                title_text
-            } else {
-                lang.t_args("tree.n_items", &[("n", &i18n::format_int(items.len()))])
-            };
-            let drag = DraggedItems::new(items, label);
-            // Freeform already moves the cards themselves with the pointer.
-            card = if freeform_mode {
-                card.on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
-            } else {
-                card.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
-            };
-        }
-
-        // Selection is a ring standing off the card, clear of the label's
-        // stripe on its edge by a gap wider than the ring, as a focus ring
-        // stands off a control, so the two never read as one thick edge.
-        let off = px(6.0);
-        let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
-            div()
-                .absolute()
-                .top(-off)
-                .bottom(-off)
-                .left(-off)
-                .right(-off)
-                .rounded(radius + off)
-                .border_2()
-                .border_color(c.accent)
-        });
-        Some(
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .child(card.context_menu(move |menu, window, cx| card_context_menu(&weak, &id_menu, menu, window, cx)))
-                .children(ring)
-                .into_any_element(),
-        )
-    }
-
-    fn render_grid_card(
-        &mut self,
-        index: usize,
-        id: &ItemId,
-        cols: usize,
-        rtl: bool,
-        c: &Chrome,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Option<AnyElement>)> {
-        let (card_w, card_h) = self.grid_layout().card_size();
-        let gap = self.layout.spacing.px();
-        let (x, y, w, h) = cards::grid_rect(&self.run_sizes(), index, cols, card_w, card_h, gap, BOARD_PAD, rtl);
-        let dragging = cx.has_active_drag();
-        let drop_at = match &self.drop {
-            Some(CardDrop::GridCard(target, at)) if dragging && target == id => Some(*at),
-            _ => None,
-        };
-        let card_el = self.render_card_box(id, CardDraw { rect: (x, y, w, h), scale: 1.0, drop_at, rtl }, c, cx)?;
-        let bx = match drop_at {
-            Some(DropAt::Before) => Some(if rtl { x + w + gap * 0.5 - 1.5 } else { x - gap * 0.5 - 1.5 }),
-            Some(DropAt::After) => Some(if rtl { x - gap * 0.5 - 1.5 } else { x + w + gap * 0.5 - 1.5 }),
-            _ => None,
-        };
-        Some((card_el, bx.map(|bx| drop_bar(bx, y, h, c).into_any_element())))
-    }
-
-    fn render_grid(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let rtl = Self::is_rtl(cx);
-        let (card_w, card_h) = self.grid_layout().card_size();
-        let gap = self.layout.spacing.px();
-        let cols = self.current_cols();
-        let count = self.cards.len();
-        let runs = self.run_sizes();
-        let rows_h = cards::grid_height(&runs, count, cols, card_h, gap, BOARD_PAD);
-        let min_h = self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32());
-        let content_h = rows_h.max(min_h);
-
-        let card_ids = self.cards.clone();
-        let mut rendered_cards = Vec::with_capacity(card_ids.len() + 1);
-        for (i, id) in card_ids.iter().enumerate() {
-            if let Some((el, bar)) = self.render_grid_card(i, id, cols, rtl, c, cx) {
-                rendered_cards.push(el);
-                if let Some(bar) = bar {
-                    rendered_cards.push(bar);
-                }
-            }
-        }
-
-        let dragging = cx.has_active_drag();
-        let can_reorder = self.can_reorder(cx);
-        let board_end_indicator = if dragging && self.drop == Some(CardDrop::GridEnd) && can_reorder {
-            if count > 0 {
-                let (lx, ly, lw, lh) = cards::grid_rect(&runs, count - 1, cols, card_w, card_h, gap, BOARD_PAD, rtl);
-                let bx = if rtl { lx - gap * 0.5 - 1.5 } else { lx + lw + gap * 0.5 - 1.5 };
-                Some(drop_bar(bx, ly, lh, c))
-            } else {
-                Some(div().absolute().inset(px(BOARD_PAD)).rounded(px(8.0)).border_2().border_color(c.accent))
-            }
-        } else {
-            None
-        };
-
-        let bb_measure = self.board_bounds.clone();
-        let board_probe = canvas(
-            move |bounds, _, _| {
-                bb_measure.set(bounds);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-
-        let empty_hint = (count == 0).then(|| self.render_empty_hint(lang, c));
-        let rubber_band_overlay = self.render_rubber_band(c);
-        let headings = self.render_run_headings(cols, card_w, card_h, gap, c, cx);
-
-        // The columns are centred in the pane, so the space they leave is
-        // shared by both sides rather than pooled on one. Cards, and the
-        // pointer through `board_local`, are placed within this board.
-        let grid_w = BOARD_PAD * 2.0 + cols as f32 * card_w + cols.saturating_sub(1) as f32 * gap;
-        let inset = ((self.effective_viewport().0 - grid_w) / 2.0).max(0.0).floor();
-        let board = div()
-            .absolute()
-            .top_0()
-            .left(px(inset))
-            .w(px(grid_w))
-            .h(px(content_h))
-            .child(board_probe)
-            .children(headings)
-            .children(rendered_cards)
-            .children(board_end_indicator)
-            .children(rubber_band_overlay);
-        let mut content = div()
-            .id("cards-board-content")
-            .relative()
-            .w_full()
-            .h(px(content_h))
-            .children(empty_hint)
-            .child(board)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)));
-
-        if can_reorder {
-            content = content
-                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                    this.drag_over_grid(ev.event.position, ev.bounds, cx);
-                }))
-                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
-                    match this.drop.clone() {
-                        Some(CardDrop::GridCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
-                        Some(CardDrop::GridEnd) => this.drop_items(None, &d.items, cx),
-                        _ => cx.notify(),
-                    }
-                }));
-        }
-
-        div()
-            .id("cards-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(content)
-            .into_any_element()
     }
 }
 
@@ -2222,13 +1415,9 @@ fn visible_viewport_size(bounds: Bounds<Pixels>, window: &Window) -> (f32, f32) 
     (visible.size.width.as_f32(), visible.size.height.as_f32())
 }
 
-/// The bar where dropped cards would land, its left edge at `x`.
-fn drop_bar(x: f32, y: f32, h: f32, c: &Chrome) -> Div {
-    div().absolute().left(px(x)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent)
-}
-
 impl Render for CardsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_binding(cx);
         self.refresh_cards(cx);
         if !cx.has_active_drag() {
             self.drop = None;
@@ -2283,10 +1472,13 @@ impl Render for CardsView {
         .absolute()
         .inset_0();
 
+        let moves = self.sheet_moves(window, cx);
+        // Whoever reads the window out is told of every card, in sight or not.
+        let all = window.is_a11y_active();
         let body = match self.board.arrangement {
-            CardArrangement::Grid => self.render_grid(&c, cx),
-            CardArrangement::Lanes => self.render_lanes(&c, cx),
-            CardArrangement::Freeform => self.render_freeform(&c, cx),
+            CardArrangement::Grid => self.render_grid(moves, all, &c, cx),
+            CardArrangement::Lanes => self.render_lanes(moves, all, &c, cx),
+            CardArrangement::Freeform => self.render_freeform(moves, all, &c, cx),
         };
         let modal = self.render_apply_order_modal(&c, cx);
 

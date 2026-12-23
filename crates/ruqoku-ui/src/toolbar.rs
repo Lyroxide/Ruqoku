@@ -2,16 +2,30 @@
 //! application's menu, what the window puts beside it, and the window's own
 //! buttons. It has no hairline, since the page goes on under it.
 
+pub(crate) mod dropdown;
+pub(crate) mod fit;
+
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    App, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    App, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Role, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
-use ruqoku_editor::{Translate, Typeface, Typeset};
+use ruqoku_editor::Translate;
 
-use crate::scale::TypeScale;
+use crate::scale;
 use crate::theme::Chrome;
 use crate::widgets;
+
+/// The room between the seal and what stands after it.
+const AFTER_SEAL: f32 = 9.0;
+
+/// How wide a bar's parts can be together in `window`.
+pub(crate) fn room(window: &Window) -> f32 {
+    let edges = gpui_kit::component::window_paddings(window);
+    let controls = if cfg!(target_os = "macos") { 0.0 } else { 3.0 * WINDOW_CONTROL_W };
+    let taken = start_pad(window) + scale::CONTROL.as_f32() + AFTER_SEAL + controls;
+    (window.viewport_size().width - edges.left - edges.right).as_f32() - taken
+}
 
 /// The room before the seal, clear of the system's own buttons and edges.
 fn start_pad(window: &Window) -> f32 {
@@ -33,12 +47,24 @@ fn start_pad(window: &Window) -> f32 {
 /// by pointer. GPUI Kit's own buttons stay on Windows, where the system
 /// hit-tests them, and macOS keeps its traffic lights.
 pub fn bar(menu: bool, parts: impl IntoElement, window: &mut Window, cx: &mut App) -> gpui_kit::component::TitleBar {
+    bar_in_ink(menu, 1.0, parts, window, cx)
+}
+
+/// [`bar`] with the seal and the window's buttons in `ink`, one being all of
+/// it. The parts see to their own.
+pub(crate) fn bar_in_ink(
+    menu: bool,
+    ink: f32,
+    parts: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::component::TitleBar {
     let seal = if menu {
         crate::menus::seal_menu(cx)
     } else {
         div()
             .debug_selector(|| "app-seal".into())
-            .size(crate::scale::CONTROL)
+            .size(scale::CONTROL)
             .flex_none()
             .flex()
             .items_center()
@@ -56,25 +82,41 @@ pub fn bar(menu: bool, parts: impl IntoElement, window: &mut Window, cx: &mut Ap
         .flex()
         .items_center()
         .pl(px(start_pad(window)))
-        .child(seal)
-        .child(div().flex_1().min_w_0().h_full().flex().items_center().gap(px(5.0)).ml(px(9.0)).child(parts))
-        .when(cfg!(target_os = "linux"), |d| d.child(WindowControls));
+        .child(div().flex_none().opacity(ink).child(seal))
+        .child(
+            div().flex_1().min_w_0().h_full().flex().items_center().gap(px(fit::GAP)).ml(px(AFTER_SEAL)).child(parts),
+        )
+        .when(cfg!(target_os = "linux"), |d| {
+            d.child(div().flex_none().h_full().opacity(ink).child(WindowControls(crate::theme::chrome(cx))))
+        });
     let bar = gpui_kit::component::TitleBar::new().h(px(widgets::TOOLBAR)).pl_0().border_b_0();
     if cfg!(target_os = "linux") { bar.window_controls(false).child(row) } else { bar.child(row) }
 }
 
-/// The bar of a window or a page that has only a name to show, in its middle.
-pub fn titled(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> gpui_kit::component::TitleBar {
-    let name = div()
-        .debug_selector(|| "title-bar-title".into())
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_center()
-        .ui_title()
-        .face(Typeface::Serif, cx)
-        .child(title.into());
-    bar(false, name, window, cx)
+/// The bar over the start screen's jacket: only the window's buttons, in the
+/// jacket's ink, with a little of its ground about them to keep the pattern
+/// off.
+pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::component::TitleBar {
+    let mut c = crate::theme::chrome(cx);
+    (c.fg, c.hover, c.selected) = (j.ink, j.ink.opacity(0.16), j.ink.opacity(0.28));
+    let bar = gpui_kit::component::TitleBar::new()
+        .h(px(widgets::TOOLBAR))
+        .pl_0()
+        .border_b_0()
+        .bg(gpui_kit::transparent_black())
+        .text_color(j.ink);
+    if !cfg!(target_os = "linux") {
+        return bar;
+    }
+    let clear = j.ground.opacity(0.72);
+    let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), clear).blur_radius(px(8.0)).spread_radius(px(4.0));
+    let behind = if c.eink {
+        div().absolute().inset_0().bg(j.ground).border_l_1().border_b_1().border_color(j.ink)
+    } else {
+        div().absolute().inset(px(12.0)).rounded(px(11.0)).bg(clear).shadow(vec![halo])
+    };
+    let controls = div().relative().flex_none().h_full().child(behind).child(WindowControls(c));
+    bar.window_controls(false).child(div().flex_1().w_0().h_full().flex().justify_end().child(controls))
 }
 
 /// The width of each of the window's buttons at the bar's end.
@@ -83,11 +125,11 @@ const WINDOW_CONTROL_W: f32 = 46.0;
 /// The window's minimize, maximize or restore, and close buttons, the
 /// bar's full height, the last flush with the window's edge.
 #[derive(IntoElement)]
-struct WindowControls;
+struct WindowControls(Chrome);
 
 impl RenderOnce for WindowControls {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = crate::theme::chrome(cx);
+        let c = self.0;
         let lang = cx.lang();
         let maximized = window.is_maximized();
         let (zoom_icon, zoom_tip) = if maximized {
@@ -152,3 +194,38 @@ fn window_control(
         .child(Icon::new(icon).with_size(gpui_kit::component::Size::Medium))
 }
 
+#[cfg(test)]
+pub(crate) mod testing {
+    use gpui_kit::{TestAppContext, WindowHandle, px, size};
+    use ruqoku_core::i18n::Lang;
+    use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
+    use ruqoku_core::settings::AppSettings;
+    use ruqoku_editor::{EditorConfig, keymap};
+
+    use crate::workspace::Workspace;
+
+    /// A window on a new project whose one document is open and has the
+    /// keyboard. The folder holds the project while the test runs.
+    pub(crate) fn opened(cx: &mut TestAppContext) -> (tempfile::TempDir, WindowHandle<Workspace>, ItemId) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
+        let mut project = Project::open_unlocked(&root, Lang::En).unwrap();
+        let manuscript = project.manifest().manuscript.clone();
+        let id = project.create_item(ItemKind::Text, "A", Place::LastIn(manuscript)).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let fonts = ruqoku_text::FontRegistry::bundled().unwrap();
+            cx.set_global(EditorConfig::new(AppSettings::default(), fonts.into()));
+            keymap::install_defaults(cx);
+        });
+        let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| Workspace::new(project, window, cx));
+        window
+            .update(cx, |ws, window, cx| {
+                window.activate_window();
+                ws.open_in(0, &id, true, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        (dir, window, id)
+    }
+}

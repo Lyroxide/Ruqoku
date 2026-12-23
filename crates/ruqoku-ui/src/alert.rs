@@ -25,7 +25,7 @@ pub fn install(cx: &mut App) {
 }
 
 fn build(
-    _level: PromptLevel,
+    level: PromptLevel,
     message: &str,
     detail: Option<&str>,
     answers: &[PromptButton],
@@ -33,7 +33,12 @@ fn build(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
+    // Critical is also what a plain error is told with. It asks to destroy
+    // something only where the choice is to do it or not.
+    let destroys = level == PromptLevel::Critical
+        && matches!(answers, [act, cancel] if !act.is_cancel() && cancel.is_cancel());
     let view = cx.new(|cx| Alert {
+        destroys,
         message: message.into(),
         detail: detail.map(SharedString::from),
         buttons: answers.iter().map(|_| cx.focus_handle()).collect(),
@@ -44,6 +49,8 @@ fn build(
 }
 
 pub struct Alert {
+    /// Whether the answer Enter gives destroys something.
+    destroys: bool,
     message: SharedString,
     detail: Option<SharedString>,
     answers: Vec<PromptButton>,
@@ -104,32 +111,45 @@ impl Render for Alert {
         // footers, so the answer Enter gives sits where the eye ends.
         let buttons = self.answers.iter().enumerate().rev().map(|(ix, answer)| {
             widgets::button(SharedString::from(format!("alert-answer-{ix}")))
+                .debug_selector(move || format!("alert-answer-{ix}"))
                 .track_focus(&self.buttons[ix])
                 .named(answer.label().clone())
-                .when(ix == default && self.answers.len() > 1, |b| b.primary())
+                .when(ix == default && self.answers.len() > 1, |b| if self.destroys { b.danger() } else { b.primary() })
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
-        let body = div()
-            .px_4()
-            .pt_4()
-            .pb_3()
+        // The question is the heading, and unlike a dialog's name it is read
+        // to its end.
+        let question = div()
+            .flex_none()
+            .pl(px(20.0))
+            .pr(px(12.0))
+            .py(px(12.0))
             .flex()
-            .flex_col()
+            .items_start()
             .gap_2()
-            .child(div().ui_body().text_color(c.fg).child(self.message.clone()))
-            .children(self.detail.clone().map(|detail| {
-                // A list of files can run long; it scrolls rather than push
-                // the answers off the window.
-                div()
-                    .id("alert-detail")
-                    .max_h(px(240.0))
-                    .overflow_y_scroll()
-                    .ui_body()
-                    .text_color(c.muted)
-                    .child(detail)
-            }));
+            .child(widgets::heading(self.message.clone(), cx).flex_1().min_w_0().py(px(2.0)))
+            .child(widgets::close_button(
+                "alert-close",
+                cx,
+                cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
+            ));
+        let detail = self.detail.clone().map(|detail| {
+            // A list of files can run long; it scrolls rather than push
+            // the answers off the window.
+            div()
+                .id("alert-detail")
+                .max_h(px(240.0))
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(20.0))
+                .pb(px(16.0))
+                .line_height(px(24.0))
+                .text_color(c.muted)
+                .child(detail)
+        });
         let panel = div()
             .id("alert")
+            .debug_selector(|| "alert".into())
             .role(Role::AlertDialog)
             .aria_label(self.message.clone())
             .key_context(CHOOSER)
@@ -145,25 +165,23 @@ impl Render for Alert {
                 }
             }))
             .occlude()
-            .w(px(400.0))
-            .max_w(relative(0.9))
+            .w(px(widgets::DIALOG_SMALL))
+            .max_w(relative(0.94))
+            .max_h_full()
             .flex()
             .flex_col()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
+            .ui_body()
             .cursor_default()
-            .child(body)
-            .child(div().px_4().pb_4().flex().justify_end().gap_2().children(buttons));
+            .child(question)
+            .children(detail)
+            .child(widgets::footer_bar(&c).flex_wrap().justify_end().children(buttons));
         // GPUI stretches the prompt over the window, outside the app's view,
         // so it takes the interface's font here; the veil and the panel are
         // laid over that.
         div().size_full().font(crate::app::interface_font(cx)).child(widgets::centred_modal(
             "alert-backdrop",
             cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
-            panel,
+            widgets::lifted(panel, &c),
         ))
     }
 }

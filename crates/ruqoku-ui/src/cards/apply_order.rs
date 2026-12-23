@@ -1,16 +1,19 @@
+//! What applying the freeform board's order would do to the manuscript, shown
+//! before it is done.
+
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, prelude::*, px,
 };
 
 use ruqoku_core::cards;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, display_title};
-use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::context::CHOOSER;
+use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::actions::{ChooserCancel, ChooserConfirm};
 use crate::scale::TypeScale;
@@ -39,7 +42,7 @@ impl CardsView {
         self.commit_edit(false, window, cx);
         let positions = self.resolve_freeform_positions(cx);
         let (_, card_h) = self.layout.card_size();
-        let rtl = Self::is_rtl(cx);
+        let rtl = self.rtl;
         let proposed = cards::freeform_reading_order(&self.cards, &positions, card_h, rtl);
         let changed = proposed != self.cards;
         let focus = cx.focus_handle();
@@ -87,7 +90,7 @@ impl CardsView {
     pub(super) fn render_apply_order_modal(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let preview = self.freeform.order_preview.as_ref()?;
         let lang = cx.lang();
-        let subtitle = if preview.rtl {
+        let reading = if preview.rtl {
             lang.t("cards.apply_order_rtl")
         } else {
             lang.t("cards.apply_order_ltr")
@@ -102,37 +105,40 @@ impl CardsView {
                 let old_idx = self.cards.iter().position(|c| c == id);
                 let moved = old_idx != Some(new_idx);
                 let title = p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
-                let badge = moved.then(|| {
-                    let from = old_idx.map(|i| i + 1).unwrap_or(new_idx + 1);
-                    format!("#{} → #{}", i18n::format_int(from), i18n::format_int(new_idx + 1))
+                let was = old_idx.filter(|_| moved).map(|i| {
+                    let from = i18n::format_int(i + 1);
+                    lang.t_args("cards.apply_order_was", &[("n", &from)])
                 });
                 div()
                     .id(SharedString::from(format!("apply-order-row-{new_idx}")))
-                    .px_3()
-                    .py_1p5()
+                    .px(px(20.0))
+                    .min_h(px(36.0))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .ui_body()
-                    .when(moved, |d| d.bg(c.accent.opacity(0.06)))
+                    .gap(px(12.0))
+                    .border_b_1()
+                    .border_color(c.border_faint)
                     .child(
                         div()
                             .w(px(28.0))
                             .flex_none()
-                            .ui_small()
+                            .text_right()
                             .text_color(c.muted)
-                            .child(format!("{}.", i18n::format_int(new_idx + 1))),
+                            .child(i18n::format_int(new_idx + 1)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_color(c.fg).child(title))
-                    .when_some(badge, |d, b| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .ui_small()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c.accent_text)
-                                .child(b),
-                        )
+                    // What stays where it is steps back, so the moves stand out.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .ui_list()
+                            .face(Typeface::Serif, cx)
+                            .text_color(if moved || !preview.changed { c.fg } else { c.muted })
+                            .child(title),
+                    )
+                    .when_some(was, |d, was| {
+                        d.child(div().flex_none().ui_small().text_color(c.accent_text).child(was))
                     })
                     .into_any_element()
             })
@@ -153,51 +159,37 @@ impl CardsView {
             .disabled(!preview.changed)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_apply_order(window, cx)));
 
-        let panel = div()
-            .id("cards-apply-order-panel")
+        let title = lang.t("cards.apply_order_title");
+        let close = widgets::close_button(
+            "cards-apply-order-close",
+            cx,
+            cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)),
+        );
+        let panel = widgets::dialog("cards-apply-order-panel", title.clone(), widgets::DIALOG_SMALL, c)
             .key_context(CHOOSER)
             .track_focus(&preview.focus)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| this.confirm_apply_order(window, cx)))
+            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
+                // A button that has the keyboard answers Enter itself.
+                if this.freeform.order_preview.as_ref().is_some_and(|p| p.focus.is_focused(window)) {
+                    this.confirm_apply_order(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ChooserCancel, window, cx| this.cancel_apply_order(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_apply_order(window, cx)))
-            .w(px(460.0))
-            .max_w(relative(0.9))
-            .flex()
-            .flex_col()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
+            .child(widgets::header(c, title, close, cx))
             .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(div().ui_body().font_weight(FontWeight::MEDIUM).child(lang.t("cards.apply_order_title")))
-                    .child(div().ui_small().text_color(c.muted).child(subtitle)),
-            )
-            .child(
-                div()
-                    .id("cards-apply-order-list")
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .py_1()
+                widgets::dialog_body("cards-apply-order-list")
+                    .px_0()
+                    .child(div().px(px(20.0)).pb(px(8.0)).ui_small().text_color(c.muted).child(reading))
                     .children(rows),
             )
             .child(widgets::footer(c, summary, false, cancel_btn, confirm_btn));
 
         Some(
-            widgets::modal(
+            widgets::centred_modal(
                 "cards-apply-order-backdrop",
-                64.0,
-                true,
-                true,
                 cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)),
                 panel,
             )

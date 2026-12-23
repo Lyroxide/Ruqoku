@@ -1,6 +1,6 @@
-use gpui_kit::assets::IconName as Glyph;
+use gpui_kit::assets::{IconName as Glyph, IconNamed};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
@@ -182,9 +182,6 @@ pub const TOOLBAR: f32 = 46.0;
 /// The height of a side panel's heading above its ink line.
 pub const PANEL_HEAD: f32 = 50.0;
 
-/// The height of a pane's toolbar under its header, odd as [`BAND`] is.
-pub const SLIM_BAND: f32 = 33.0;
-
 /// The height of the status bar above its hairline, odd as [`BAND`] is.
 pub const FOOTER_BAND: f32 = 27.0;
 
@@ -208,6 +205,27 @@ pub(crate) fn panel<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement 
 pub fn text_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     div().id(id).role(Role::Button).aria_label(text.clone()).cursor_pointer().child(text)
+}
+
+/// Words that lead on from a card, in the accent's ink. A click leaves the
+/// keys where they are.
+pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
+    let ground = c.hover;
+    text_button(id, text)
+        .flex_none()
+        .px(px(6.0))
+        .py(px(3.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(CONTROL_RADIUS))
+        .ui_body()
+        .whitespace_nowrap()
+        .text_color(c.accent_text)
+        .tab_index(0)
+        .hover(move |d| d.bg(ground))
+        .focus_visible(move |d| d.bg(ground))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// A web page's icon: a globe for a saved copy, a bookmark without one.
@@ -251,14 +269,37 @@ pub(crate) const ITEM_ICONS: &[(&str, Glyph, &str)] = &[
     ("done", Glyph::CircleCheck, "tree.icon.done"),
 ];
 
-pub(crate) fn item_icon(p: &Project, item: &Item, expanded: bool) -> Glyph {
-    if let Some(name) = item.icon.as_deref()
-        && let Some((_, icon, _)) = ITEM_ICONS.iter().find(|(key, _, _)| *key == name)
-    {
-        return *icon;
+/// What stands for an item: a drawn icon, or a stamp of one character. Both
+/// take a colour and a size as any [`Icon`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemIcon {
+    Drawn(Glyph),
+    Stamp(char),
+}
+
+impl IconNamed for ItemIcon {
+    fn path(self) -> SharedString {
+        match self {
+            ItemIcon::Drawn(glyph) => glyph.path(),
+            ItemIcon::Stamp(c) => crate::stamp::path(c),
+        }
+    }
+}
+
+/// The icon the writer chose for `item`, drawn or a stamp. A choice this app
+/// doesn't know counts as none.
+pub(crate) fn chosen_icon(item: &Item) -> Option<ItemIcon> {
+    let name = item.icon.as_deref()?;
+    let drawn = ITEM_ICONS.iter().find(|(key, _, _)| *key == name).map(|(_, glyph, _)| ItemIcon::Drawn(*glyph));
+    drawn.or_else(|| item.stamp().map(ItemIcon::Stamp))
+}
+
+pub(crate) fn item_icon(p: &Project, item: &Item, expanded: bool) -> ItemIcon {
+    if let Some(icon) = chosen_icon(item) {
+        return icon;
     }
     let m = p.manifest();
-    match item.kind {
+    ItemIcon::Drawn(match item.kind {
         ItemKind::Text => Glyph::FileText,
         ItemKind::Image => Glyph::Image,
         ItemKind::Pdf => Glyph::FileStack,
@@ -274,7 +315,7 @@ pub(crate) fn item_icon(p: &Project, item: &Item, expanded: bool) -> Glyph {
         },
         ItemKind::Folder if expanded => Glyph::FolderOpen,
         ItemKind::Folder => Glyph::Folder,
-    }
+    })
 }
 
 pub(crate) fn item_label_color(p: &Project, item: &Item) -> Option<Hsla> {
@@ -325,30 +366,32 @@ pub fn key_caps_sized(keys: &Keys, platform: Platform, c: &Chrome, height: f32) 
         if i > 0 {
             row = row.child(div().flex_none().w(px(4.0)));
         }
-        for cap in stroke.caps(platform) {
-            let selector = format!("key-cap-{cap}");
-            row = row.child(
-                div()
-                    .debug_selector(move || selector)
-                    .flex_none()
-                    .h(px(height))
-                    .min_w(px(height))
-                    .px(px(5.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_b_2()
-                    .border_color(c.field_edge)
-                    .bg(c.raised)
-                    .text_size(scale::KEY)
-                    .text_color(c.muted)
-                    .child(CapName { name: cap.into(), inner: height - 3.0 }),
-            );
-        }
+        row = row.children(stroke.caps(platform).into_iter().map(|cap| key_cap(cap, c, height)));
     }
     row
+}
+
+/// One cap, for a key that is held and not a shortcut by itself.
+pub fn key_cap(name: impl Into<SharedString>, c: &Chrome, height: f32) -> Div {
+    let name = name.into();
+    let selector = format!("key-cap-{name}");
+    div()
+        .debug_selector(move || selector)
+        .flex_none()
+        .h(px(height))
+        .min_w(px(height))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_b_2()
+        .border_color(c.field_edge)
+        .bg(c.raised)
+        .text_size(scale::KEY)
+        .text_color(c.muted)
+        .child(CapName { name, inner: height - 3.0 })
 }
 
 /// A cap's name, its capitals centred in the cap. GPUI centres a line's
@@ -438,6 +481,15 @@ pub struct KeyTip {
     keys: Option<Keys>,
     platform: Platform,
     style: StyleRefinement,
+}
+
+impl KeyTip {
+    /// The live shortcut of `cmd_id` after what the tooltip says.
+    pub fn with_keys(mut self, cmd_id: &str, cx: &App) -> Self {
+        self.keys = shortcut(cx, cmd_id);
+        self.platform = key_platform(cx);
+        self
+    }
 }
 
 impl Styled for KeyTip {
@@ -557,10 +609,6 @@ impl RenderOnce for KeyTip {
     }
 }
 
-/// How far below the window's top a dialog hangs from: just under the title
-/// bar, as the palette drops from the title bar's search field.
-pub const MODAL_TOP: f32 = 40.0;
-
 pub fn modal(
     id: &'static str,
     top: f32,
@@ -600,18 +648,12 @@ fn overlay(
     dim: bool,
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    // A veil that takes the page behind out of play, warm like the paper it
-    // lies on. A dark wash leaves dark text on a light page legible, so on
-    // the light theme it is a near-opaque mid grey that brings text and page
-    // together; on the dark theme, a deep shade.
+    // A veil that takes the page behind out of play: the ink thinned over
+    // paper, a deep shade in the dark, and pale on e-paper.
     let veil = gpui_kit::canvas(
         |_, _, _| {},
         |bounds, _, window, cx| {
-            let tone = if crate::theme::chrome(cx).dark {
-                gpui_kit::hsla(30.0 / 360.0, 0.2, 0.05, 0.66)
-            } else {
-                gpui_kit::hsla(30.0 / 360.0, 0.06, 0.46, 0.97)
-            };
+            let tone = gpui_kit::component::ActiveTheme::theme(cx).overlay;
             window.paint_quad(gpui_kit::fill(bounds, tone));
         },
     );
@@ -627,6 +669,112 @@ fn overlay(
         })
         .on_mouse_down(MouseButton::Left, on_cancel);
     div().absolute().inset_0().child(backdrop)
+}
+
+/// The widths a dialog comes in: a question or one field, a form, and a form
+/// beside what comes of it.
+pub const DIALOG_SMALL: f32 = 440.0;
+pub const DIALOG: f32 = 560.0;
+pub const DIALOG_WIDE: f32 = 900.0;
+
+/// The ground, edge, corners and shadow of what stands over the page. On
+/// e-paper the edge is ink and nothing casts a shadow.
+pub fn lifted<E: Styled>(e: E, c: &Chrome) -> E {
+    let e = e.bg(c.raised).text_color(c.fg).rounded(px(CONTROL_RADIUS));
+    if c.eink {
+        return e.border(px(1.5)).border_color(c.fg);
+    }
+    let shade = gpui_kit::black().opacity(if c.dark { 0.48 } else { 0.2 });
+    let shadow = gpui_kit::BoxShadow::new(px(0.0), px(6.0), shade).blur_radius(px(22.0));
+    e.border_1().border_color(c.border).shadow(vec![shadow])
+}
+
+/// A dialog's panel for a [`centred_modal`], as wide as it is given where the
+/// window has the room and never taller than the window: a [`header`], a body
+/// that scrolls ([`dialog_body`]) and a [`footer`].
+pub fn dialog(id: &'static str, title: impl Into<SharedString>, width: f32, c: &Chrome) -> Stateful<Div> {
+    let panel = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .role(Role::Dialog)
+        .aria_label(title)
+        .occlude()
+        .w(px(width))
+        .max_w(relative(0.94))
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .ui_body()
+        .cursor_default();
+    lifted(panel, c)
+}
+
+/// What a dialog holds between its header and its footer. It scrolls rather
+/// than push the footer's buttons off a short window.
+pub fn dialog_body(id: &'static str) -> Stateful<Div> {
+    div().id(id).flex_1().min_h_0().overflow_y_scroll().pt(px(14.0)).pb(px(18.0)).px(px(20.0)).flex().flex_col()
+}
+
+/// How wide a dialog's column of field names is.
+pub const FIELD_NAME: f32 = 128.0;
+
+/// A field of a dialog: its name, then its control along the rest of the
+/// line. A name too long for its column goes on to a second line.
+pub fn field_row(name: impl Into<SharedString>, control: impl IntoElement, c: &Chrome) -> Div {
+    let line = || div().min_h(scale::CONTROL).flex().items_center();
+    let name = line().flex_none().w(px(FIELD_NAME)).line_height(px(20.0)).text_color(label_ink(c)).child(name.into());
+    div().flex().items_start().gap(px(12.0)).ui_body().child(name).child(line().flex_1().min_w_0().child(control))
+}
+
+/// A [`field_row`] around a control that doesn't say its own name.
+pub fn named_row(id: &'static str, name: String, control: impl IntoElement, c: &Chrome) -> Stateful<Div> {
+    field_row(name.clone(), control, c)
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .role(Role::Group)
+        .aria_label(name)
+}
+
+/// A passage as it will be written out, to read before it is: in the serif,
+/// on the ground of a field.
+pub fn sample(c: &Chrome, cx: &App) -> Div {
+    div()
+        .px(px(14.0))
+        .py(px(12.0))
+        .rounded(px(CONTROL_RADIUS - 1.0))
+        .border_1()
+        .border_color(c.border_faint)
+        .bg(c.well)
+        .ui_body()
+        .line_height(px(28.0))
+        .face(Typeface::Serif, cx)
+}
+
+/// What stands in the middle of a view that cannot show its document: what is
+/// the matter in a heading, why, and the buttons that lead on from there.
+pub fn standstill(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    why: impl IntoElement,
+    ways: impl IntoIterator<Item = AnyElement>,
+    c: &Chrome,
+    cx: &App,
+) -> Stateful<Div> {
+    let title = title.into();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .role(Role::Group)
+        .aria_label(title.clone())
+        .w(px(440.0))
+        .max_w(relative(0.88))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .ui_body()
+        .child(heading(title, cx))
+        .child(div().line_height(relative(1.7)).text_color(c.muted).child(why))
+        .child(div().pt(px(6.0)).flex().flex_wrap().gap_2().children(ways))
 }
 
 pub fn readout(id: impl Into<ElementId>, text: impl Into<SharedString>, alert: bool) -> Stateful<Div> {
@@ -651,54 +799,21 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     bold(div().ui_heading().line_height(px(28.0)), cx).child(text.into())
 }
 
-pub fn synopsis_card(input: Textarea, focused: bool, c: &Chrome, cx: &App) -> Div {
-    let name = cx.t("inspector.synopsis");
-    div()
-        .relative()
-        .rounded(px(8.0))
-        .shadow_sm()
-        .border_1()
-        .bg(c.card)
-        .border_color(if focused { c.accent_text } else { c.card_edge })
-        .hover(|s| s.border_color(c.accent_text.opacity(0.6)))
-        .px_1()
-        .py_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .ui_list()
-                .child(Icon::new(IconName::BookOpen).small().text_color(c.accent_text))
-                .child(name.clone()),
-        )
-        .child(input.small().aria_label(name).bg(gpui_kit::transparent_black()).bordered(false).py_1())
-        .child(
-            Icon::empty()
-                .path(crate::app::FOLD)
-                .absolute()
-                .bottom_0()
-                .right_0()
-                .size(px(16.0))
-                .text_color(c.accent_text.opacity(0.3)),
-        )
-}
-
 /// A dialog's title bar, with `close` (a [`close_button`]) at its end. The
 /// command that opened it may end in an ellipsis; the title doesn't.
 pub fn header(c: &Chrome, title: String, close: impl IntoElement, cx: &App) -> Div {
     let title = title.trim_end_matches(['…', '.']).to_string();
     div()
-        .pl_4()
-        .pr_2()
-        .py_2()
+        .flex_none()
+        .pl(px(20.0))
+        .pr(px(12.0))
+        .py(px(12.0))
         .flex()
         .items_center()
         .justify_between()
         .gap_2()
         .border_b_1()
-        .border_color(c.border)
+        .border_color(c.border_faint)
         .child(heading(title, cx).min_w_0().truncate())
         .child(close)
 }
@@ -714,18 +829,25 @@ pub fn close_button(
 
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
     let tone = if error { c.danger } else { c.muted };
+    let said = (!summary.is_empty())
+        .then(|| readout("summary", summary, error).line_height(px(20.0)).text_color(tone));
+    footer_bar(c).child(div().flex_1().min_w_0().children(said)).child(cancel).child(confirm)
+}
+
+/// The strip a dialog ends in. Its answers stand at its end, the one Enter
+/// gives last.
+pub fn footer_bar(c: &Chrome) -> Div {
     div()
-        .px_4()
-        .py_3()
+        .flex_none()
+        .pl(px(20.0))
+        .pr(px(16.0))
+        .py(px(11.0))
         .border_t_1()
-        .border_color(c.border)
+        .border_color(c.border_faint)
         .flex()
         .items_center()
-        .justify_between()
         .gap_2()
-        .child(readout("summary", summary, error).min_w_0().truncate().ui_small().text_color(tone))
-        // The controls' height, as every other button and field is.
-        .child(div().flex().gap_2().child(cancel).child(confirm))
+        .ui_body()
 }
 
 /// [`choices`] in body-size type, for a form or dialog whose labels and
@@ -838,7 +960,8 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         prev_sel = Some(sel);
         let segment_id = format!("{id}-{i}");
         let b = button(SharedString::from(segment_id.clone())).debug_selector(move || segment_id);
-        let b = b.when(wide, |b| b.flex_auto()).px(px(12.0)).min_w(px(34.0));
+        // Where they share out a width, that is what sets them apart.
+        let b = b.when(wide, |b| b.flex_auto()).px(px(if wide { 8.0 } else { 12.0 })).min_w(px(34.0));
         let b = segment(b.when(cells, |b| b.px_0().w(px(36.0))), sel, cx);
         let btn = b
             .named(label)
@@ -1074,7 +1197,11 @@ pub fn confirm(
 ) -> impl Future<Output = bool> + use<> {
     let lang = cx.lang();
     let answers = [PromptButton::ok(lang.t(confirm_label_key)), PromptButton::cancel(lang.t("common.cancel"))];
-    let rx = window.prompt(PromptLevel::Warning, msg, detail, &answers, cx);
+    // The answer that destroys something is drawn as one.
+    let destroys = confirm_label_key.ends_with(".delete")
+        || matches!(confirm_label_key, "tree.delete_permanently" | "tree.empty_trash");
+    let level = if destroys { PromptLevel::Critical } else { PromptLevel::Warning };
+    let rx = window.prompt(level, msg, detail, &answers, cx);
     async move { rx.await == Ok(0) }
 }
 
@@ -1161,7 +1288,7 @@ pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl 
     let tone = status_tone(c, rank, count);
     let last = count.saturating_sub(1).max(1);
     let share = rank.min(last) as f32 / last as f32;
-    let knock = if c.dark { c.bg } else { gpui_kit::white() };
+    let knock = if c.dark || c.eink { c.bg } else { gpui_kit::white() };
     gpui_kit::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -1464,7 +1591,7 @@ pub fn panel_name(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// Panels share a fixed strip; only the content below it moves.
 pub fn panel_tabs() -> Div {
-    div().flex().h_full().min_w_0().overflow_hidden()
+    div().flex().h_full().min_w_0()
 }
 
 /// One tab of a side panel: a word over the panel's ink line, and a bar of the
@@ -1586,7 +1713,8 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
 ) -> gpui_kit::AnyElement {
     let text = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
     let weak = cx.entity().downgrade();
-    field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |mut menu, _, _| {
+    let field = field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |menu, _, _| {
+        let mut menu = menu.check_side(gpui_kit::component::Side::Right);
         for (v, label) in &options {
             let (w, on, v) = (weak.clone(), on.clone(), *v);
             menu = menu.item(PopupMenuItem::new(label.clone()).checked(v == current).on_click(move |_, window, cx| {
@@ -1594,8 +1722,9 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
             }));
         }
         menu
-    })
-    .into_any_element()
+    });
+    // The kit puts the button into a box only as wide as its words.
+    div().w_full().min_w_0().child(field).into_any_element()
 }
 
 /// A form field's name.

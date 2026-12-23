@@ -4,6 +4,8 @@
 
 pub mod appearances;
 pub mod assists;
+pub mod band;
+pub mod blurb;
 pub mod book;
 pub mod buffer;
 pub mod cards;
@@ -42,6 +44,7 @@ pub mod pdf;
 pub mod project;
 pub mod recent;
 pub mod recovery;
+pub mod rqbn;
 pub mod save_queue;
 pub mod search;
 pub mod settings;

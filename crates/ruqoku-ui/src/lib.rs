@@ -33,6 +33,7 @@ pub mod search;
 pub mod settings_page;
 pub mod shortcuts;
 pub mod snapshot_prompt;
+mod stamp;
 pub mod start;
 pub mod stats_popover;
 mod templates;

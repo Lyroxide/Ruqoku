@@ -4,19 +4,22 @@ use std::time::{Duration, Instant};
 use gpui_kit::accesskit::Live;
 use gpui_kit::base::TooltipDefaults;
 use gpui_kit::{
-    Anchor, AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, AnyWindowHandle, App, AppContext, Context, Empty, Entity, EventEmitter, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, anchored, deferred, div, point, prelude::*, px, relative,
 };
 
 use ruqoku_core::cards::text_standin;
 use ruqoku_core::comments::{Comment, Kind, Target};
-use ruqoku_core::i18n::Lang;
+use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::keymap::Platform;
 use ruqoku_core::links::Reach;
+use ruqoku_core::memos::{self, MemoRef};
 use ruqoku_core::project::{CustomValue, Item, ItemId, Manifest, TextKind, WritingMode, display_title};
 use ruqoku_core::timestamp;
-use ruqoku_editor::{Meant, NameAt, Translate};
+use ruqoku_editor::{Meant, NameAt, Translate, Typeface, Typeset};
 
+use crate::inspector::paper::{CarriedMemo, Lift, gist, sheet};
 use crate::inspector::quoted;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
@@ -24,6 +27,8 @@ use crate::theme::{chrome, parse_hex};
 use crate::widgets;
 
 const OPENING_CHARS: usize = 160;
+/// How much of a memo the card shows.
+const MEMO_CHARS: usize = 40;
 
 const LINGER: Duration = Duration::from_millis(300);
 
@@ -52,6 +57,9 @@ pub struct PageSummary {
     /// project's order.
     pub fields: Vec<(String, String)>,
     pub text: PageText,
+    /// The start of each memo on the page that has something on it, and its
+    /// place among them.
+    pub memos: Vec<(usize, String)>,
 }
 
 /// What stands for a page's text on its card.
@@ -99,8 +107,19 @@ impl PageSummary {
             status,
             fields,
             text: PageText::Loading,
+            memos: Vec::new(),
         }
     }
+}
+
+fn memos_in(notes: &str, lang: Lang) -> Vec<(usize, String)> {
+    let parts = notes.split(memos::SEPARATOR).enumerate();
+    let found = parts.filter_map(|(i, part)| {
+        let memo = memos::parse(part);
+        let pictures = !memo.images.is_empty();
+        (pictures || !memo.text.trim().is_empty()).then(|| (i, gist(memo.text, pictures, MEMO_CHARS, lang)))
+    });
+    found.collect()
 }
 
 /// What brought a card up.
@@ -131,6 +150,10 @@ pub enum NameCardEvent {
     /// The writer chose the note a link points at, to go to it in the
     /// other pane.
     Follow(Target),
+    /// The writer wants to see on the band where the page's names are.
+    Trace(ItemId),
+    /// The writer chose one of the page's memos, to lay it on the text.
+    TakeMemo(MemoRef),
     /// A key closed the card.
     Dismissed,
 }
@@ -141,6 +164,9 @@ pub struct NameCard {
     state: State,
     closed_at: Option<Instant>,
     keys: Option<Subscription>,
+    /// The band and the memos on the text are there, which they aren't in
+    /// focus mode.
+    band: bool,
 }
 
 enum State {
@@ -175,7 +201,12 @@ impl EventEmitter<NameCardEvent> for NameCard {}
 
 impl NameCard {
     pub fn new(project: Entity<ProjectModel>, window: &Window) -> Self {
-        NameCard { project, window: window.window_handle(), state: State::Hidden, closed_at: None, keys: None }
+        let window = window.window_handle();
+        NameCard { project, window, state: State::Hidden, closed_at: None, keys: None, band: true }
+    }
+
+    pub fn has_band(&mut self, band: bool) {
+        self.band = band;
     }
 
     /// Whether the card is currently shown on screen.
@@ -322,23 +353,18 @@ impl NameCard {
         }
         let note = end.note.as_ref()?;
         let target = end.target.clone();
-        let quote = quoted(&note.quote, lang);
+        let quote = say("quote", quoted(&note.quote, lang)).ui_body().line_height(relative(1.7));
+        let quote = if by == ShownBy::Caret { widgets::announce(quote, Live::Polite) } else { quote };
         let open = lang.t("cards.open_other_pane");
-        let head = div()
-            .id("follow")
+        let follow = widgets::text_link("follow", lang.t("inspector.follow_link"), &c)
             .debug_selector(|| "name-card-follow".into())
             .role(Role::Link)
-            .aria_label(quote.clone())
-            .min_w_0()
-            .cursor_pointer()
-            .text_color(c.accent_text)
-            .child(div().ui_title().child(quote))
+            .ml(px(-6.0))
             .tooltip(move |window, cx| widgets::tooltip(open.clone(), cx).build(window, cx))
             .on_click(cx.listener(move |card, _, _, cx| {
                 cx.emit(NameCardEvent::Follow(target.clone()));
                 card.close(cx);
             }));
-        let head = if by == ShownBy::Caret { widgets::announce(head, Live::Polite) } else { head };
         let state = match note.kind {
             Kind::Foreshadowing { paid_off: true } => Some(lang.t("inspector.paid_off_badge")),
             Kind::Foreshadowing { paid_off: false } => Some(lang.t("inspector.foreshadowing_open")),
@@ -356,10 +382,12 @@ impl NameCard {
             div()
                 .flex()
                 .flex_col()
-                .gap_1p5()
-                .child(head)
+                .items_start()
+                .gap(px(5.0))
+                .child(say("place", place).ui_count().text_color(c.muted))
+                .child(quote)
                 .children(body)
-                .child(say("place", place).ui_small().text_color(c.muted))
+                .child(follow)
                 .into_any_element(),
         )
     }
@@ -373,30 +401,32 @@ impl NameCard {
     fn read_texts(&self, pages: &[PageSummary], cx: &mut Context<Self>) -> Task<()> {
         let m = self.project.read(cx);
         let p = m.project();
+        let lang = cx.lang();
         let jobs: Vec<_> = pages
             .iter()
             .map(|s| {
                 let id = &s.page;
-                let synopsis = p.plain_file(id, TextKind::Synopsis);
+                let (synopsis, notes) = (p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes));
                 let (open, body) = match (p.is_document(id), m.open_doc(id)) {
                     (false, _) => (None, None),
                     (true, Some(doc)) => (Some(text_standin(doc.read(cx).doc(), OPENING_CHARS)), None),
                     (true, None) => (None, Some(p.body_file(id))),
                 };
-                (id.clone(), synopsis, open, body)
+                (id.clone(), synopsis, notes, open, body)
             })
             .collect();
         let read = cx.background_spawn(async move {
             jobs.into_iter()
-                .map(|(id, synopsis, open, body)| {
+                .map(|(id, synopsis, notes, open, body)| {
+                    let memos = memos_in(&notes.read().unwrap_or_default(), lang);
                     let synopsis = synopsis.read().unwrap_or_default();
                     if !synopsis.trim().is_empty() {
-                        return (id, PageText::Synopsis(synopsis.trim().to_string()));
+                        return (id, PageText::Synopsis(synopsis.trim().to_string()), memos);
                     }
                     let opening =
                         open.or_else(|| body.and_then(|f| f.read().ok()).map(|b| text_standin(&b.doc, OPENING_CHARS)));
                     let text = opening.filter(|s| !s.trim().is_empty()).map_or(PageText::None, PageText::Opening);
-                    (id, text)
+                    (id, text, memos)
                 })
                 .collect::<Vec<_>>()
         });
@@ -404,9 +434,9 @@ impl NameCard {
             let texts = read.await;
             let _ = this.update(cx, |card, cx| {
                 let State::Shown(s) = &mut card.state else { return };
-                for (id, text) in texts {
+                for (id, text, memos) in texts {
                     if let Some(page) = s.pages.iter_mut().find(|p| p.page == id) {
-                        page.text = text;
+                        (page.text, page.memos) = (text, memos);
                     }
                 }
                 cx.notify();
@@ -435,44 +465,118 @@ impl NameCard {
         }
     }
 
-    fn page(&self, i: usize, p: &PageSummary, by: ShownBy, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// How often the Manuscript names a page, and whether it is still being
+    /// looked for.
+    fn uses(&self, page: &ItemId, cx: &mut App) -> (usize, bool) {
+        let casts = self.project.update(cx, |m, cx| m.appearances_of(page, cx));
+        let m = self.project.read(cx);
+        let written = casts.iter().filter(|(doc, _)| m.project().in_manuscript(doc));
+        (written.map(|(_, cast)| cast.places(page).len()).sum(), m.finding_names())
+    }
+
+    /// What can be done from the card: open the page, and see on the band
+    /// where it is named.
+    fn ways(&self, i: usize, p: &PageSummary, named: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = chrome(cx);
         let lang = cx.lang();
-        let page = p.page.clone();
-        let open = lang.t("cards.open_other_pane");
-        let title = div()
-            .id("open")
+        let (page, traced) = (p.page.clone(), p.page.clone());
+        let beside = lang.t("cards.open_other_pane");
+        let open = widgets::text_link("open", lang.t("name_page.open"), &c)
             .debug_selector(move || format!("name-card-open-{i}"))
             .role(Role::Link)
-            .aria_label(p.title.clone())
-            .min_w_0()
-            .cursor_pointer()
-            .text_color(c.accent_text)
-            .child(div().ui_title().child(p.title.clone()))
-            .tooltip(move |window, cx| widgets::tooltip(open.clone(), cx).build(window, cx))
+            .aria_description(p.title.clone())
+            .tooltip(move |window, cx| widgets::tooltip(beside.clone(), cx).build(window, cx))
             .on_click(cx.listener(move |card, _, _, cx| {
                 cx.emit(NameCardEvent::Open(page.clone()));
                 card.close(cx);
             }));
-        let title = if by == ShownBy::Caret && i == 0 { widgets::announce(title, Live::Polite) } else { title };
+        let (n, looking) = if named && self.band { self.uses(&p.page, cx) } else { (0, false) };
+        let trace = (n > 0 || looking).then(|| {
+            let held = if widgets::key_platform(cx) == Platform::Mac { "⌘" } else { "Ctrl" };
+            let hint = lang.t_args("name_card.hold", &[("key", held)]);
+            let count = (n > 0).then(|| {
+                let count = lang.t_args("name_card.uses", &[("n", &i18n::format_int(n))]);
+                div().ui_small().text_color(c.muted).child(count)
+            });
+            widgets::text_link("trace", lang.t("name_card.on_band"), &c)
+                .debug_selector(move || format!("name-card-trace-{i}"))
+                .aria_description(hint.clone())
+                .children(count)
+                .child(widgets::key_cap(held, &c, 18.0))
+                .tooltip(move |window, cx| widgets::tooltip(hint.clone(), cx).build(window, cx))
+                .on_click(cx.listener(move |card, _, _, cx| {
+                    cx.emit(NameCardEvent::Trace(traced.clone()));
+                    card.close(cx);
+                }))
+        });
+        div().flex().flex_wrap().ml(px(-6.0)).child(open).children(trace)
+    }
+
+    /// The page's memos. A click lays one on the text, and a drag does so at
+    /// a place.
+    fn memos(&self, i: usize, p: &PageSummary, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if p.memos.is_empty() || !self.band {
+            return None;
+        }
+        let c = chrome(cx);
+        let out = cx.t("tree.memo_out");
+        let slips = p.memos.iter().enumerate().map(|(k, (index, start))| {
+            let memo = MemoRef::new(p.page.clone(), *index);
+            let (carried, tip, ground) = (memo.clone(), out.clone(), c.memo_top);
+            let slip = div()
+                .id(("memo", k))
+                .debug_selector(move || format!("name-card-memo-{i}-{k}"))
+                .role(Role::Button)
+                .aria_label(start.clone())
+                .aria_description(out.clone())
+                .cursor_grab()
+                .px(px(10.0))
+                .py(px(7.0))
+                .ui_body()
+                .line_height(px(24.0))
+                .face(Typeface::Pencil, cx)
+                .child(start.clone());
+            sheet(slip, Lift::Card, false, &c)
+                .hover(move |d| d.bg(ground))
+                .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
+                .on_drag(CarriedMemo(carried), |_, _, _, cx| cx.new(|_| Empty))
+                .on_click(cx.listener(move |card, _, _, cx| {
+                    cx.emit(NameCardEvent::TakeMemo(memo.clone()));
+                    card.close(cx);
+                }))
+        });
+        let slips: Vec<_> = slips.collect();
+        Some(div().flex().flex_col().gap(px(6.0)).mt(px(2.0)).mb(px(4.0)).children(slips).into_any_element())
+    }
+
+    fn page(
+        &self,
+        i: usize,
+        p: &PageSummary,
+        named: bool,
+        by: ShownBy,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let c = chrome(cx);
+        let lang = cx.lang();
         let line = |id: &'static str, text: String| div().id(id).role(Role::Label).aria_value(text.clone()).child(text);
+        let title = line("title", p.title.clone()).min_w_0().ui_title().face(Typeface::Serif, cx);
+        let title = if by == ShownBy::Caret && i == 0 { widgets::announce(title, Live::Polite) } else { title };
         let head = div()
             .flex()
             .items_baseline()
-            .gap_2()
+            .gap(px(8.0))
             .child(title)
-            .children(p.reading.clone().map(|r| line("reading", r).flex_none().ui_small().text_color(c.muted)));
+            .children(p.reading.clone().map(|r| line("reading", r).flex_none().ui_count().text_color(c.muted)));
         let aliases = (!p.aliases.is_empty()).then(|| {
             let (name, list) = (lang.t("inspector.aliases"), p.aliases.join(&lang.t("common.list_sep")));
             div()
                 .id("aliases")
                 .role(Role::Label)
                 .aria_value(format!("{name}: {list}"))
-                .flex()
-                .gap_2()
                 .ui_small()
-                .child(div().flex_none().text_color(c.muted).child(name))
-                .child(div().min_w_0().child(list))
+                .text_color(c.muted)
+                .child(list)
         });
         let label = p.label.clone().map(|(name, color)| {
             let dot = parse_hex(&color).unwrap_or(c.muted);
@@ -503,7 +607,9 @@ impl NameCard {
             PageText::Opening(s) => Some((s.clone(), c.muted, 4)),
             PageText::Loading | PageText::None => None,
         }
-        .map(|(s, ink, lines)| line("text", s).ui_body().text_color(ink).line_clamp(lines));
+        .map(|(s, ink, lines)| {
+            line("text", s).ui_body().line_height(relative(1.7)).text_color(ink).line_clamp(lines)
+        });
         let fields = (!p.fields.is_empty()).then(|| {
             div().flex().flex_col().gap_0p5().ui_small().children(p.fields.iter().enumerate().map(
                 |(k, (name, value))| {
@@ -524,13 +630,15 @@ impl NameCard {
             .aria_label(p.title.clone())
             .flex()
             .flex_col()
-            .gap_1p5()
-            .when(i > 0, |d| d.pt_3().border_t_1().border_color(c.border))
+            .gap(px(5.0))
+            .when(i > 0, |d| d.pt(px(10.0)).border_t_1().border_color(c.border))
             .child(head)
             .children(aliases)
-            .children(marks)
             .children(text)
+            .children(marks)
             .children(fields)
+            .children(self.memos(i, p, cx))
+            .child(self.ways(i, p, named, cx))
     }
 }
 
@@ -572,7 +680,11 @@ impl Render for NameCard {
                 (Anchor::TopLeft, Anchor::TopRight, point(px(-GAP), px(0.0)), width, height)
             }
         };
-        let pages: Vec<_> = pages.iter().enumerate().map(|(i, p)| self.page(i, p, by, cx).into_any_element()).collect();
+        let named = matches!(at, Meant::Name(_));
+        let mut shown = Vec::new();
+        for (i, p) in pages.iter().enumerate() {
+            shown.push(self.page(i, p, named, by, cx).into_any_element());
+        }
         let link = link.and_then(|end| self.link_part(&end, by, cx));
         let panel = div()
             .id("name-card")
@@ -583,21 +695,17 @@ impl Render for NameCard {
             .w(width)
             .max_h(height)
             .overflow_y_scroll()
-            .p_3()
+            .px(px(15.0))
+            .py(px(13.0))
             .flex()
             .flex_col()
-            .gap_3()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
-            .text_color(c.fg)
+            .gap(px(10.0))
             .on_hover(cx.listener(|card, hovered: &bool, _, cx| card.hover_card(*hovered, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|card, _, _, cx| card.close(cx)))
             .children(link)
-            .children(pages);
+            .children(shown);
+        let panel = widgets::lifted(panel, &c);
         holder.child(
             deferred(
                 anchored()

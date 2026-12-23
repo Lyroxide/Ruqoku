@@ -661,7 +661,7 @@ fn bake_instance(
     Ok(b.build())
 }
 
-fn private_name_table(name: &str) -> write_fonts::tables::name::Name {
+pub(super) fn private_name_table(name: &str) -> write_fonts::tables::name::Name {
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::types::NameId;
     let mut records = Vec::new();

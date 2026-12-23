@@ -1,11 +1,12 @@
 use std::num::NonZeroUsize;
 
-use gpui_kit::component::IconName;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*, px,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Role, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
+    px,
 };
 
+use ruqoku_core::count::CountBasis;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::display_title;
 use ruqoku_core::targets::{SessionTarget, Stats, TargetStatus};
@@ -17,9 +18,14 @@ use crate::actions::ChooserCancel;
 use crate::pane::Pane;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
-use crate::theme::chrome;
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::theme::{Chrome, chrome};
+use crate::widgets;
+
+const WIDTH: f32 = 348.0;
+/// A column of figures.
+const COLUMN: f32 = 84.0;
+/// What the card keeps from the band and from the window's edges.
+const AWAY: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsEvent {
@@ -40,6 +46,10 @@ pub struct StatsPopover {
     project: Entity<ProjectModel>,
     pane: Entity<Pane>,
     focus: FocusHandle,
+    /// The figures it was opened from are at the left end of the band, and
+    /// this is how tall the band is.
+    left: bool,
+    foot: f32,
     _subs: Vec<Subscription>,
 }
 
@@ -65,7 +75,13 @@ impl StatsPopover {
             cx.observe_global::<EditorConfig>(|_, cx| cx.notify()),
         ];
         focus.focus(window, cx);
-        StatsPopover { project, pane, focus, _subs: subs }
+        StatsPopover { project, pane, focus, left: true, foot: 0.0, _subs: subs }
+    }
+
+    /// Where the card stands: over what takes `foot` of the window's lower
+    /// edge, at the end where the band has its figures.
+    pub(crate) fn stand(&mut self, left: bool, foot: f32) {
+        (self.left, self.foot) = (left, foot);
     }
 
     pub fn snapshot(&self, cx: &mut App) -> StatsSnapshot {
@@ -103,384 +119,230 @@ pub(crate) fn deadline_note(
     }
 }
 
-impl Render for StatsPopover {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let reading_speed = cx.global::<EditorConfig>().settings().reading_speed;
+/// Counts side by side: the open document's, those of what is selected in it,
+/// and the Manuscript's.
+fn table(snap: &StatsSnapshot, basis: CountBasis, reading_speed: u32, lang: Lang, c: &Chrome) -> Div {
+    type Figure<'a> = &'a dyn Fn(Stats) -> String;
+    let document = snap.document.map(|s| (lang.t("stats.current_doc"), Some(s)));
+    let selection = snap.selection.map(|s| (lang.t("stats.selection"), Some(s)));
+    // The Manuscript has its column while it is still counted.
+    let manuscript = Some((lang.t("root.manuscript"), snap.manuscript));
+    let columns: Vec<_> = [document, selection, manuscript].into_iter().flatten().collect();
+    let last = columns.len() - 1;
 
-        let snap = self.snapshot(cx);
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let targets = self.project.read(cx).project().manifest().targets.clone();
-        let session_net = self.project.read(cx).session_count();
-        let (other_net, added, deleted, active_secs) = {
-            let s = self.project.read(cx).session();
-            (
-                s.other_net().primary(basis),
-                s.added().primary(basis),
-                s.deleted().primary(basis),
-                s.active_secs(),
-            )
-        };
-        let remaining_days = self.project.read(cx).remaining_writing_days(cx);
-        let daily_needed = self.project.update(cx, |p, cx| p.daily_needed(cx));
-        let effective_session = self.project.update(cx, |p, cx| p.effective_session_target(cx)).filter(|&t| t > 0);
-
-        let doc_target_info = {
-            let item = self.pane.read(cx).item().cloned();
-            item.and_then(|id| {
-                let target = self.project.read(cx).project().item(&id)?.target?;
-                let title = self
-                    .project
-                    .read(cx)
-                    .project()
-                    .item(&id)
-                    .map(|it| display_title(it, lang))
-                    .unwrap_or_default();
-                let current = self.project.update(cx, |p, cx| p.counts(&id, cx)).map(|c| c.primary(basis))?;
-                Some((title, current, target))
+    let pages = |s: Stats| lang.t_args("unit.pages", &[("n", &i18n::format_int(s.counts.paper_pages()))]);
+    let minutes =
+        |s: Stats| lang.t_args("unit.minutes", &[("n", &i18n::format_int(s.reading_minutes(reading_speed)))]);
+    // The last two say nothing of a single document or a part of one.
+    let rows: [(&'static str, bool, Figure<'_>); 6] = [
+        ("count.chars", true, &|s: Stats| i18n::format_int(s.counts.primary(basis))),
+        ("count.paragraphs", true, &|s: Stats| i18n::format_int(s.counts.paragraphs)),
+        ("count.paper", true, &pages),
+        ("count.reading", true, &minutes),
+        ("stats.documents", false, &|s: Stats| i18n::format_int(s.documents)),
+        ("stats.avg_doc_length", false, &|s: Stats| i18n::format_int(s.avg_doc_length(basis))),
+    ];
+    let cell = |text: String| div().flex_none().w(px(COLUMN)).text_right().truncate().child(text);
+    let head = div()
+        .flex()
+        .justify_end()
+        .ui_small()
+        .text_color(c.muted)
+        .children(columns.iter().map(|(name, _)| cell(name.clone())));
+    let rows = rows.into_iter().map(|(key, always, figure)| {
+        let figures: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (_, stats))| match stats {
+                Some(s) if always || i == last || s.documents > 1 => figure(*s),
+                Some(_) => String::new(),
+                None => "—".into(),
             })
-        };
-
-        let has_doc = snap.document.is_some();
-        let has_sel = snap.selection.is_some();
-        let card_width = if has_sel { 500.0 } else { 420.0 };
-
-        let col_cell = |text: String, muted: bool| {
-            div()
-                .w(px(92.0))
-                .flex_none()
-                .text_right()
-                .truncate()
-                .when(muted, |d| d.text_color(c.muted))
-                .child(text)
-        };
-
-        let table_header = div()
+            .collect();
+        let named = columns.iter().zip(&figures).filter(|(_, figure)| !figure.is_empty());
+        let said: Vec<String> = named.map(|((name, _), figure)| format!("{name} {figure}")).collect();
+        let label = lang.t(key);
+        div()
+            .id(key)
+            .role(Role::Label)
+            .aria_value(format!("{label}: {}", said.join(&lang.t("common.list_sep"))))
             .flex()
             .items_center()
-            .gap_2()
-            .pb_1()
-            .border_b_1()
-            .border_color(c.border)
-            .ui_small()
-            .text_color(c.muted)
-            .child(div().flex_1().min_w_0())
-            .child(col_cell(lang.t("root.manuscript"), true))
-            .when(has_doc, |d| d.child(col_cell(lang.t("stats.current_doc"), true)))
-            .when(has_sel, |d| d.child(col_cell(lang.t("stats.selection"), true)));
+            .py(px(3.0))
+            .child(div().flex_1().min_w_0().truncate().text_color(c.muted).child(label))
+            .children(figures.into_iter().map(cell))
+    });
+    div().flex().flex_col().child(head).children(rows)
+}
 
-        let dash = "—".to_string();
-        let metric_row = |label: String, ms: String, doc: Option<String>, sel: Option<String>| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .py_0p5()
-                .ui_body()
-                .child(div().flex_1().min_w_0().text_color(c.muted).child(label))
-                .child(col_cell(ms, false))
-                .when(has_doc, |d| d.child(col_cell(doc.unwrap_or_else(|| dash.clone()), false)))
-                .when(has_sel, |d| d.child(col_cell(sel.unwrap_or_else(|| dash.clone()), false)))
-        };
+/// What is written against a target: the figure across from its name, and
+/// under them how far it has come.
+fn against(name: String, figure: Div, status: Option<TargetStatus>, c: &Chrome) -> Div {
+    let percent = status.map(|s| div().flex_none().ui_small().text_color(c.muted).child(format!("{}%", s.percent())));
+    let line = div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.0))
+        .py(px(3.0))
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(figure.flex_none())
+        .children(percent);
+    div().flex().flex_col().gap(px(4.0)).child(line).children(status.map(|s| widgets::target_bar(s, None, 4.0, c)))
+}
 
-        let fmt_opt = |s: Option<Stats>, f: fn(Stats) -> String| s.map(f).unwrap_or_else(|| "—".into());
-        let pages_str = |s: Stats| lang.t_args("unit.pages", &[("n", &i18n::format_int(s.counts.paper_pages()))]);
-        let reading_str =
-            |s: Stats| lang.t_args("unit.minutes", &[("n", &i18n::format_int(s.reading_minutes(reading_speed)))]);
+/// A figure on its way to a target, coloured once it is there or past it.
+fn of(current: String, goal: usize, status: TargetStatus, lang: Lang, c: &Chrome) -> Div {
+    let ink = match status {
+        TargetStatus::Progress { .. } => c.fg,
+        TargetStatus::Met { .. } | TargetStatus::Over { .. } => widgets::target_tone(status, c),
+    };
+    div().text_color(ink).child(format!("{current} / {}", lang.format_chars(goal)))
+}
 
-        let table = div()
-            .flex()
-            .flex_col()
-            .child(table_header)
-            .child(metric_row(
-                lang.t("count.chars"),
-                snap.manuscript.map(|s| i18n::format_int(s.counts.primary(basis))).unwrap_or_else(|| "—".into()),
-                snap.document.map(|s| i18n::format_int(s.counts.primary(basis))),
-                snap.selection.map(|s| i18n::format_int(s.counts.primary(basis))),
-            ))
-            .child(metric_row(
-                lang.t("count.paragraphs"),
-                fmt_opt(snap.manuscript, |s| i18n::format_int(s.counts.paragraphs)),
-                snap.document.map(|s| i18n::format_int(s.counts.paragraphs)),
-                snap.selection.map(|s| i18n::format_int(s.counts.paragraphs)),
-            ))
-            .child(metric_row(
-                lang.t("count.paper"),
-                snap.manuscript.map(pages_str).unwrap_or_else(|| "—".into()),
-                snap.document.map(pages_str),
-                snap.selection.map(pages_str),
-            ))
-            .child(metric_row(
-                lang.t("stats.documents"),
-                fmt_opt(snap.manuscript, |s| i18n::format_int(s.documents)),
-                snap.document.map(|s| i18n::format_int(s.documents)),
-                None,
-            ))
-            .child(metric_row(
-                lang.t("stats.avg_doc_length"),
-                snap.manuscript.map(|s| i18n::format_int(s.avg_doc_length(basis))).unwrap_or_else(|| "—".into()),
-                snap.document.filter(|s| s.documents > 1).map(|s| i18n::format_int(s.avg_doc_length(basis))),
-                None,
-            ))
-            .child(metric_row(
-                lang.t("count.reading"),
-                snap.manuscript.map(reading_str).unwrap_or_else(|| "—".into()),
-                snap.document.map(reading_str),
-                snap.selection.map(reading_str),
-            ));
+fn rule(c: &Chrome) -> Div {
+    div().flex_none().h(px(1.0)).my(px(4.0)).bg(c.border)
+}
 
-        let mut target_blocks: Vec<AnyElement> = Vec::new();
-
-        if let Some(goal) = targets.manuscript.map(NonZeroUsize::get) {
-            let cur = snap.manuscript.map_or(0, |s| s.counts.primary(basis));
-            let status = TargetStatus::progress(cur, goal, None);
-            let percent = status.percent();
-            let tone = widgets::target_tone(status, &c);
-            let dl_note = targets.deadline.map(|dl| deadline_note(lang, dl, remaining_days, cur >= goal, daily_needed));
-            target_blocks.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .ui_body()
-                            .child(div().text_color(c.fg).child(lang.t("target.manuscript")))
-                            .child(
-                                div().text_color(tone).child(format!(
-                                    "{} / {} ({percent}%)",
-                                    i18n::format_int(cur),
-                                    lang.format_chars(goal)
-                                )),
-                            ),
-                    )
-                    .child(widgets::target_bar(status, None, 6.0, &c))
-                    .when_some(dl_note, |d, (note, warn)| {
-                        d.child(div().ui_small().text_color(if warn { c.warning } else { c.muted }).child(note))
-                    })
-                    .into_any_element(),
-            );
-        }
-
-        let session_is_daily = targets.session == Some(SessionTarget::Daily);
-        let session_title = if session_is_daily {
+impl StatsPopover {
+    fn session(&self, basis: CountBasis, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let (goal, daily) = self.project.update(cx, |p, cx| {
+            let daily = p.project().manifest().targets.session == Some(SessionTarget::Daily);
+            (p.effective_session_target(cx).filter(|&t| t > 0), daily)
+        });
+        let p = self.project.read(cx);
+        let (net, s) = (p.session_count(), p.session());
+        let name = if daily {
             format!("{} {}", lang.t("target.session"), lang.t("target.daily_badge"))
         } else {
             lang.t("target.session")
         };
-        let (session_readout, session_bar): (AnyElement, Option<AnyElement>) = match effective_session {
+        let (figure, status) = match goal {
             Some(goal) => {
-                let status = TargetStatus::progress(session_net.max(0) as usize, goal, None);
-                let percent = status.percent();
-                let tone = widgets::target_tone(status, &c);
-                let text = format!(
-                    "{} / {} ({percent}%)",
-                    widgets::format_signed_int(session_net),
-                    lang.format_chars(goal)
-                );
-                (
-                    div().ui_body().text_color(tone).child(text).into_any_element(),
-                    Some(widgets::target_bar(status, None, 6.0, &c).into_any_element()),
-                )
+                let status = TargetStatus::progress(net.max(0) as usize, goal, None);
+                (of(widgets::format_signed_int(net), goal, status, lang, c), Some(status))
             }
-            None => (
-                div()
-                    .ui_body()
-                    .text_color(c.fg)
-                    .child(widgets::format_signed_chars(lang, session_net))
-                    .into_any_element(),
-                None,
-            ),
+            None => (div().child(widgets::format_signed_chars(lang, net)), None),
         };
-        let added_deleted = lang.t_args(
-            "stats.added_deleted",
-            &[("added", &i18n::format_int(added)), ("deleted", &i18n::format_int(deleted))],
-        );
-        let active_label =
-            lang.t_args("stats.active_time", &[("time", &widgets::format_active_time(active_secs, lang))]);
-        let other_label = (other_net != 0).then(|| {
-            lang.t_args("stats.outside_manuscript", &[("n", &widgets::format_signed_chars(lang, other_net))])
+        let time = widgets::format_active_time(s.active_secs(), lang);
+        let added = i18n::format_int(s.added().primary(basis));
+        let deleted = i18n::format_int(s.deleted().primary(basis));
+        let outside = Some(s.other_net().primary(basis))
+            .filter(|n| *n != 0)
+            .map(|n| lang.t_args("stats.outside_manuscript", &[("n", &widgets::format_signed_chars(lang, n))]));
+        let remarks = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(14.0))
+            .ui_small()
+            .text_color(c.muted)
+            .child(lang.t_args("stats.active_time", &[("time", &time)]))
+            .child(lang.t_args("stats.added_deleted", &[("added", &added), ("deleted", &deleted)]))
+            .children(outside);
+        against(name, figure, status, c).child(remarks)
+    }
+
+    fn manuscript(&self, stats: Option<Stats>, basis: CountBasis, c: &Chrome, cx: &mut Context<Self>) -> Div {
+        let lang = cx.lang();
+        let name = lang.t("target.manuscript");
+        let (goal, deadline) = {
+            let targets = &self.project.read(cx).project().manifest().targets;
+            (targets.manuscript.map(NonZeroUsize::get), targets.deadline)
+        };
+        let Some(goal) = goal else {
+            return against(name, div().text_color(c.muted).child(lang.t("target.no_max")), None, c);
+        };
+        let current = stats.map_or(0, |s| s.counts.primary(basis));
+        let status = TargetStatus::progress(current, goal, None);
+        let days = self.project.read(cx).remaining_writing_days(cx);
+        let daily = self.project.update(cx, |p, cx| p.daily_needed(cx));
+        let note = deadline.map(|day| deadline_note(lang, day, days, current >= goal, daily));
+        let note = note.map(|(note, warns)| {
+            div().ui_small().text_color(if warns { c.warning } else { c.muted }).child(note)
         });
-        target_blocks.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .py_0p5()
-                        .child(div().ui_body().text_color(c.fg).child(session_title))
-                        // On the figures' edge, as every count above it.
-                        .child(session_readout),
-                )
-                .children(session_bar)
-                // What the session holds, and beside it the button that
-                // starts it again, under the figure rather than pushing it in.
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_3()
-                                .ui_small()
-                                .text_color(c.muted)
-                                .child(added_deleted)
-                                .child(active_label)
-                                .children(other_label),
-                        )
-                        .child(
-                            widgets::button("stats-reset-session")
-                                .named(lang.t("cmd.reset_session"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ResetSession))),
-                        ),
-                )
-                .into_any_element(),
-        );
+        against(name, of(i18n::format_int(current), goal, status, lang, c), Some(status), c).children(note)
+    }
 
-        if let Some((title, cur, dt)) = doc_target_info {
-            let status = TargetStatus::progress(cur, dt.chars(), dt.max_chars());
-            let percent = status.percent();
-            let tone = widgets::target_tone(status, &c);
-            let over_note = match status {
-                TargetStatus::Over { max, .. } => {
-                    Some(lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]))
-                }
-                _ => None,
-            };
-            target_blocks.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .py_0p5()
-                            .ui_body()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(c.fg)
-                                    .child(format!("{} — {title}", lang.t("target.document"))),
-                            )
-                            .child(
-                                div().flex_none().text_color(tone).child(format!(
-                                    "{} / {} ({percent}%)",
-                                    i18n::format_int(cur),
-                                    lang.format_chars(dt.chars())
-                                )),
-                            ),
-                    )
-                    .child(widgets::target_bar(status, None, 6.0, &c))
-                    .when_some(over_note, |d, note| d.child(div().ui_small().text_color(c.warning).child(note)))
-                    .into_any_element(),
-            );
-        }
+    /// The open document's own target, if it has one.
+    fn document(&self, basis: CountBasis, c: &Chrome, cx: &mut Context<Self>) -> Option<Div> {
+        let lang = cx.lang();
+        let id = self.pane.read(cx).item().cloned()?;
+        let item = self.project.read(cx).project().item(&id)?;
+        let (target, title) = (item.target?, display_title(item, lang));
+        let current = self.project.update(cx, |p, cx| p.counts(&id, cx))?.primary(basis);
+        let status = TargetStatus::progress(current, target.chars(), target.max_chars());
+        let over = match status {
+            TargetStatus::Over { max, .. } => {
+                let note = lang.t_args("target.over_limit", &[("max", &lang.format_chars(max))]);
+                Some(div().ui_small().text_color(c.warning).child(note))
+            }
+            _ => None,
+        };
+        let name = format!("{} — {title}", lang.t("target.document"));
+        let figure = of(i18n::format_int(current), target.chars(), status, lang, c);
+        Some(against(name, figure, Some(status), c).children(over))
+    }
 
+    fn way(id: &'static str, text: String, ev: StatsEvent, c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+        widgets::text_link(id, text, c)
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ev)))
+    }
+}
+
+impl Render for StatsPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.lang();
+        let c = &chrome(cx);
+        let reading_speed = cx.global::<EditorConfig>().settings().reading_speed;
+        let snap = self.snapshot(cx);
+        let basis = self.project.read(cx).project().manifest().primary_count;
+        let width = if snap.selection.is_some() { WIDTH + COLUMN } else { WIDTH };
+        let room = window.viewport_size().height - px(self.foot + 2.0 * AWAY);
+        let (history, targets) = (lang.t("cmd.open_writing_history"), lang.t("stats.configure_targets"));
+        let ways = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .ml(px(-6.0))
+            .child(Self::way("stats-writing-history", history, StatsEvent::OpenHistory, c, cx))
+            .child(Self::way("stats-configure-targets", targets, StatsEvent::ConfigureTargets, c, cx))
+            .child(Self::way("stats-reset-session", lang.t("cmd.reset_session"), StatsEvent::ResetSession, c, cx));
         let card = div()
             .id("stats-popover")
+            .debug_selector(|| "stats-popover".into())
             .role(Role::Dialog)
             .aria_label(lang.t("cmd.open_statistics"))
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(StatsEvent::Close)))
             .occlude()
+            .overflow_y_scroll();
+        let card = widgets::lifted(card, c)
             .absolute()
-            .bottom(px(34.0))
-            .left(px(12.0))
-            .w(px(card_width))
-            .max_h(px(620.0))
-            .p_3()
+            .bottom(px(self.foot + AWAY))
+            .when_else(self.left, |d| d.left(px(AWAY)), |d| d.right(px(AWAY)))
+            .w(px(width))
+            .max_h(room.max(px(0.0)))
+            .px(px(16.0))
+            .py(px(14.0))
             .flex()
             .flex_col()
-            .gap_3()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
-            .text_color(c.fg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    // A dialog's heading, as the history and export dialogs
-                    // it opens have.
-                    .child(widgets::bold(div().ui_heading(), cx).child(lang.t("cmd.open_statistics")))
-                    .child(
-                        crate::widgets::bar_icon("stats-close")
-                            // Its inset drawn back, as a dialog's × stands
-                            // over the edge its content keeps.
-                            .mr(px(-8.0))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close)))
-                            .icon_tip(IconName::Close, lang.t("find.close")),
-                    ),
-            )
-            .child(table)
-            // As far below its rule as the figures' last row stands above it:
-            // the card's gap, and the half-step each row of figures keeps.
-            .child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(target_blocks),
-            )
-            // Buttons as a dialog's footer has them, ending on the figures'
-            // edge.
-            .child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        widgets::button("stats-writing-history")
-                            .named(lang.t("cmd.open_writing_history"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
-                    )
-                    .child(
-                        widgets::button("stats-configure-targets")
-                            .named(lang.t("stats.configure_targets"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::ConfigureTargets))),
-                    ),
-            );
-
-        div()
+            .gap(px(8.0))
+            .ui_body()
+            .child(widgets::section_label(lang.t("cmd.open_statistics"), c))
+            .child(table(&snap, basis, reading_speed, lang, c))
+            .child(rule(c))
+            .child(self.session(basis, c, cx))
+            .child(self.manuscript(snap.manuscript, basis, c, cx))
+            .children(self.document(basis, c, cx))
+            .child(rule(c))
+            .child(ways);
+        let backdrop = div()
+            .id("stats-backdrop")
             .absolute()
             .inset_0()
-            .child(
-                div()
-                    .id("stats-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close))),
-            )
-            .child(card)
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close)));
+        div().absolute().inset_0().child(backdrop).child(card)
     }
 }

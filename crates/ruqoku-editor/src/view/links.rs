@@ -120,10 +120,15 @@ impl EditorView {
         let meant = at.filter(|_| free).and_then(|p| self.meant_under(p));
         if let Some(told) = self.pointed.moved_to(at, meant) {
             cx.emit(told);
+            // A name that isn't marked at rest is while it is pointed at.
+            cx.notify();
         }
     }
 
     pub(super) fn meant_under(&self, p: Point<Pixels>) -> Option<Meant> {
+        if !self.geom.as_ref()?.shows(p) {
+            return None;
+        }
         let Some(m) = self.painted_links.iter().find(|m| m.hit_area.contains(&p)) else {
             return self.name_under(p).map(Meant::Name);
         };

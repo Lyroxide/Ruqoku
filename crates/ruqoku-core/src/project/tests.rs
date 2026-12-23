@@ -2372,17 +2372,15 @@ fn roots_reorder_as_siblings_without_changing_their_jobs() {
     let (ms, rs, trash) = (p.manifest.manuscript.clone(), p.manifest.research.clone(), p.manifest.trash.clone());
     let doc = text(&mut p, ItemKind::Text, "First", Place::LastIn(ms.clone()));
     let before = p.roots();
-    let one = std::slice::from_ref(&trash);
-    assert_eq!(p.nudge_place(&trash, Nudge::Indent), None);
+    let one = std::slice::from_ref(&rs);
+    assert_eq!(p.nudge_place(&rs, Nudge::Indent), None);
     assert_eq!(p.nudge_place(&rs, Nudge::Outdent), None);
-    let up = p.nudge_place(&trash, Nudge::Up).unwrap();
+    let up = p.nudge_place(&rs, Nudge::Up).unwrap();
     p.move_items(one, up).unwrap();
-    assert_eq!(p.roots(), [ms.clone(), trash.clone(), rs.clone()]);
+    assert_eq!(p.roots(), [rs.clone(), ms.clone(), trash.clone()]);
     let undo = p.next_undo();
-    p.move_items(one, Place::Before(rs.clone())).unwrap();
+    p.move_items(one, Place::Before(ms.clone())).unwrap();
     assert_eq!(p.next_undo(), undo);
-    p.move_items(&[rs.clone(), trash.clone()], Place::Before(ms.clone())).unwrap();
-    assert_eq!(p.roots(), [trash.clone(), rs.clone(), ms.clone()]);
     assert_eq!(p.in_tree_order(&[doc.clone(), rs.clone(), ms.clone()]), [rs.clone(), ms.clone(), doc.clone()]);
     let reopened = reopen(&p);
     assert_eq!(reopened.roots(), p.roots());
@@ -2390,18 +2388,75 @@ fn roots_reorder_as_siblings_without_changing_their_jobs() {
     assert!(reopened.in_trash(&trash) && !reopened.in_trash(&doc));
     assert!(reopened.roots().iter().all(|id| reopened.item(id).unwrap().parent.is_none()));
     assert!(p.move_items(one, Place::After(doc.clone())).is_err());
-    assert!(p.move_items(one, Place::LastIn(rs.clone())).is_err());
-    assert!(p.move_items(&[doc.clone(), ms.clone()], Place::After(trash.clone())).is_err());
+    assert!(p.move_items(one, Place::LastIn(ms.clone())).is_err());
+    assert!(p.move_items(&[doc.clone(), ms.clone()], Place::Before(rs.clone())).is_err());
     assert!(p.move_items(&[doc], Place::Before(ms.clone())).is_err());
-    assert_eq!(p.move_to_trash(one), Err(StoreError::Root));
+    assert_eq!(p.move_to_trash(std::slice::from_ref(&trash)), Err(StoreError::Root));
     assert_eq!(p.roots(), reopened.roots());
-    p.undo().unwrap().unwrap();
     p.undo().unwrap().unwrap();
     assert_eq!(p.roots(), before);
     p.redo().unwrap().unwrap();
-    assert_eq!(p.roots(), [ms, trash.clone(), rs]);
-    p.move_items(one, p.nudge_place(&trash, Nudge::Down).unwrap()).unwrap();
+    assert_eq!(p.roots(), [rs.clone(), ms, trash]);
+    p.move_items(one, p.nudge_place(&rs, Nudge::Down).unwrap()).unwrap();
     assert_eq!(p.roots(), before);
+}
+
+#[test]
+fn the_trash_is_always_the_last_root() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let trash = p.manifest.trash.clone();
+    let roots = p.roots();
+    let (first, last) = (roots[0].clone(), roots[roots.len() - 2].clone());
+    assert_eq!(roots.last(), Some(&trash));
+    assert_eq!(p.nudge_place(&trash, Nudge::Up), None);
+    assert_eq!(p.nudge_place(&last, Nudge::Down), None);
+    let trash_only = std::slice::from_ref(&trash);
+    assert_eq!(p.move_items(trash_only, Place::Before(first.clone())), Err(StoreError::BadPlace));
+    assert_eq!(p.move_items(&[first.clone(), trash.clone()], Place::After(last)), Err(StoreError::BadPlace));
+    p.move_items(std::slice::from_ref(&first), Place::After(trash.clone())).unwrap();
+    let moved = p.roots();
+    assert_eq!(moved[moved.len() - 2..], [first, trash.clone()]);
+    // An older app could put the Trash anywhere.
+    p.items.get_mut(&trash).unwrap().root_position = Some(0);
+    assert_eq!(p.roots(), moved);
+}
+
+#[test]
+fn a_folder_goes_to_the_gap_it_is_dropped_in() {
+    let (_dir, mut p) = new_project(Template::WebNovel);
+    let trash = p.manifest.trash.clone();
+    let start: Vec<_> = p.roots().into_iter().filter(|r| *r != trash).collect();
+    let n = start.len();
+    assert!(n > 2);
+    for from in 0..n {
+        for gap in 0..=n {
+            let id = &start[from];
+            let Some(place) = p.root_place(id, gap) else {
+                assert!(gap == from || gap == from + 1);
+                continue;
+            };
+            p.move_items(std::slice::from_ref(id), place).unwrap();
+            let mut wanted = start.clone();
+            let id = wanted.remove(from);
+            wanted.insert(gap - usize::from(gap > from), id);
+            wanted.push(trash.clone());
+            assert_eq!(p.roots(), wanted, "{from} to the gap {gap}");
+            p.undo().unwrap().unwrap();
+        }
+    }
+    assert_eq!(p.root_place(&trash, 0), None);
+}
+
+#[test]
+fn a_stamp_is_kept_like_any_icon() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest.manuscript.clone();
+    let doc = text(&mut p, ItemKind::Text, "First", Place::LastIn(ms));
+    let stamp = MetaChange::Icon(Some("春".into()));
+    p.set_meta(std::slice::from_ref(&doc), stamp).unwrap();
+    assert_eq!(reopen(&p).item(&doc).unwrap().stamp(), Some('春'));
+    p.undo().unwrap().unwrap();
+    assert_eq!(p.item(&doc).unwrap().stamp(), None);
 }
 
 #[test]
@@ -2420,7 +2475,7 @@ fn character_folder_keeps_its_role_after_renaming_reordering_and_retemplating() 
     let copy = Project::open_unlocked(&path, Lang::Ja).unwrap();
     for project in [&p, &copy] {
         let roots = project.roots();
-        let it = project.item(roots.last().unwrap()).unwrap();
+        let it = project.item(&roots[roots.len() - 2]).unwrap();
         assert_eq!(it.title, "Cast");
         assert_eq!(it.root_role, Some(RootRole::Characters));
         assert!(!it.portraits);

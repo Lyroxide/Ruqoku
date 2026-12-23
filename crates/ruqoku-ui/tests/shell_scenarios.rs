@@ -55,6 +55,10 @@ mod cover;
 mod details;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
+#[path = "shell/heads.rs"]
+mod heads;
+#[path = "shell/history.rs"]
+mod history;
 #[path = "shell/settings.rs"]
 mod settings;
 #[path = "shell/spine.rs"]
@@ -63,6 +67,8 @@ mod spine;
 mod thread;
 #[path = "shell/toolbar.rs"]
 mod toolbar;
+#[path = "shell/viewers.rs"]
+mod viewers;
 
 /// The spine's width, which the side panel stands beside.
 const SPINE: f32 = 62.0;
@@ -1200,8 +1206,10 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// Quick open goes to titles. Words that only stand in the text go on to the
+/// search of the project from its last row.
 #[gpui::test]
-fn quick_open_jumps_to_dialogue_and_reveals_its_document(cx: &mut TestAppContext) {
+fn quick_open_sends_words_no_title_has_to_the_search(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     set_texts(&f, "序章", "雨。\n「待って」");
@@ -1211,80 +1219,32 @@ fn quick_open_jumps_to_dialogue_and_reveals_its_document(cx: &mut TestAppContext
     win.type_text(cx, "待って");
     win.settle(cx);
     let finder = win.ws.read_with(cx, |ws, _| ws.finder().unwrap().clone());
-    finder.read_with(cx, |f, _| assert_eq!(f.rows(), [["「待って」", "", "B"]]));
-    win.press(cx, "alt-enter");
-    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.b.clone())]);
-    let pane = win.pane(cx, 1);
-    assert_eq!(selected(cx, &pane), ((1, 3), (1, 12)));
+    let onward = cx.update(|cx| cx.t_args("finder.search_text", &[("words", "待って")]));
+    finder.read_with(cx, |f, _| {
+        assert_eq!(f.rows().iter().map(|r| r[0]).collect::<Vec<_>>(), [onward.as_str()], "no title has it");
+    });
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "quick open closes");
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    search.read_with(cx, |s, cx| {
+        assert_eq!(s.query_input().read(cx).value(), "待って");
+        assert_eq!(s.results().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [f.b.clone()]);
+    });
+
+    win.open_item(cx, &f.b);
+    win.focus_pane(cx, 0);
     win.press(cx, "ctrl-shift-p");
     win.type_text(cx, "Reveal in Tree");
     win.press(cx, "enter");
+    win.settle(cx);
     let tree = win.tree(cx);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
     win.close(cx);
 }
 
-#[gpui::test]
-fn quick_open_caps_lines_and_reaches_the_next_batch_after_refiltering(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &"待つ、待つ。\n".repeat(205), "待つ。");
-    let last = {
-        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-        let root = p.manifest().manuscript.clone();
-        for _ in 0..ruqoku_core::search::BATCH {
-            p.create_item(ItemKind::Text, "Extra", Place::LastIn(root.clone())).unwrap();
-        }
-        let last = p.create_item(ItemKind::Text, "Last", Place::LastIn(root)).unwrap();
-        p.save_text(&last, notation::read_document("東｜京《きょう》へ。"), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
-        last
-    };
-    let win = open(cx, &f.root);
-    win.press(cx, "ctrl-p");
-    win.type_text(cx, "待");
-    win.settle(cx);
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().unwrap().clone());
-    finder.read_with(cx, |finder, _| {
-        let rows = finder.rows();
-        assert_eq!(rows.len(), 200);
-        assert!(rows.iter().all(|row| row == &["待つ、待つ。", "", "A"]));
-    });
-    win.with(cx, |w, cx| {
-        finder.update(cx, |f, cx| {
-            f.set_query("待つ", w, cx);
-            f.set_query("東京", w, cx);
-        })
-    });
-    win.settle(cx);
-    finder.read_with(cx, |f, _| assert_eq!(f.rows(), [["東京へ。", "", "Last"]]));
-    win.press(cx, "enter");
-    win.settle(cx);
-    assert_eq!(win.items(cx), [Some(last)]);
-    let pane = win.pane(cx, 0);
-    assert_eq!(selected(cx, &pane), ((0, 0), (0, 6)));
-    win.close(cx);
-}
 
-#[gpui::test]
-fn quick_open_snippets_bypass_a_remembered_board(cx: &mut TestAppContext) {
-    let (f, win) = start(cx);
-    win.project(cx).update(cx, |m, cx| {
-        m.command(cx, |p| p.move_items(&[f.b.clone()], Place::LastIn(f.a.clone()))).unwrap();
-    });
-    win.open_item(cx, &f.a);
-    win.press(cx, "ctrl-2");
-    win.settle(cx);
-    let pane = win.pane(cx, 0);
-    assert!(pane.read_with(cx, |p, _| p.cards().is_some()));
-    win.press(cx, "ctrl-p");
-    win.type_text(cx, " 一二 ");
-    win.settle(cx);
-    win.press(cx, "enter");
-    win.settle(cx);
-    assert_eq!(selected(cx, &pane), ((0, 0), (0, 6)));
-    win.close(cx);
-}
 
 #[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
@@ -1821,105 +1781,6 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn inspector_memos_float_across_navigation_and_accept_file_drops(cx: &mut TestAppContext) {
-    use gpui_kit::{ExternalPaths, FileDropEvent};
-    let (f, win) = start(cx);
-    let root = win.manuscript(cx);
-    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
-    win.open_item(cx, &f.b);
-    win.settle(cx);
-    assert!(win.shown(cx, "inspector-pickers"));
-    assert!(win.shown(cx, "inspector-metadata"));
-    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![root.clone()], w, cx)));
-    win.settle(cx);
-    assert_eq!(win.inspected(cx), [root.clone()]);
-    assert!(!win.shown(cx, "inspector-pickers"));
-    assert!(!win.shown(cx, "inspector-metadata"));
-    win.click_on(cx, "add-memo");
-    win.type_text(cx, "原稿");
-    win.settle(cx);
-    let path = f.root.join("map.png");
-    let bytes = png(45, 35);
-    fs::write(&path, &bytes).unwrap();
-    let paths = ExternalPaths([path.clone()].into_iter().collect());
-    let position = win.bounds_of(cx, "memo-0").center();
-    win.point_at(cx, 1200.0, 300.0);
-    win.with(cx, |w, cx| {
-        for event in [
-            FileDropEvent::Entered { position, paths },
-            FileDropEvent::Pending { position },
-            FileDropEvent::Submit { position },
-        ] {
-            w.dispatch_event(event.to_platform_input(), cx);
-            frame(w, cx);
-        }
-    });
-    win.settle(cx);
-    let notes = win.project(cx).read_with(cx, |p, _| p.project().plain_file(&root, TextKind::Notes).read().unwrap());
-    assert!(win.shown(cx, "memo-image"), "drop at {position:?}: {notes:?} {:?} {:?}", win.inspected(cx), win.notice_texts(cx));
-    fs::remove_file(path).unwrap();
-    let drag = |cx: &mut TestAppContext, selector, to| {
-        let from = win.bounds_of(cx, selector).center();
-        let sheet = (selector == "floating-grip")
-            .then(|| (win.bounds_of(cx, "floating-memo").origin, win.bounds_of(cx, "memo-image").origin));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        win.with(cx, |w, cx| {
-            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        for position in [from + point(px(0.0), px(8.0)), to] {
-            win.with(cx, |w, cx| {
-                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-                w.dispatch_event(moved.to_platform_input(), cx);
-                frame(w, cx);
-            });
-            win.settle(cx);
-            if let Some((sheet, image)) = sheet {
-                let delta = position - from;
-                assert_eq!(win.bounds_of(cx, "floating-memo").origin, sheet + delta, "the sheet moves before mouse-up");
-                assert_eq!(win.bounds_of(cx, "memo-image").origin, image + delta);
-            }
-        }
-        win.with(cx, |w, cx| {
-            let up = MouseUpEvent { button, position: to, modifiers, click_count: 1 };
-            w.dispatch_event(up.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        win.settle(cx);
-    };
-    drag(cx, "memo-grip", point(px(480.0), px(200.0)));
-    let before = win.bounds_of(cx, "floating-memo");
-    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
-    win.click_on(cx, "add-memo");
-    win.type_text(cx, "別のメモ");
-    win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::ToggleInspector", None).unwrap(), cx));
-    win.settle(cx);
-    assert!(!win.shown(cx, "inspector"));
-    win.open_item(cx, &f.a);
-    win.settle(cx);
-    assert!(win.shown(cx, "memo-image"));
-    win.focus_input_area(cx, &input);
-    win.press(cx, "end");
-    win.type_text(cx, "。");
-    win.settle(cx);
-    let grip = win.bounds_of(cx, "floating-grip").center();
-    drag(cx, "floating-grip", grip + point(px(16.0), px(14.0)));
-    assert_ne!(before.origin, win.bounds_of(cx, "floating-memo").origin);
-    drag(cx, "floating-grip", point(px(840.0), px(400.0)));
-    assert_ne!(before.origin, win.bounds_of(cx, "floating-memo").origin);
-    win.click_on(cx, "dock-memo");
-    assert!(!win.shown(cx, "floating-memo"));
-    win.close(cx);
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    let text = p.plain_file(&root, TextKind::Notes).read().unwrap();
-    let parts: Vec<_> = text.split(ruqoku_core::memos::SEPARATOR).map(ruqoku_core::memos::parse).collect();
-    assert_eq!(parts[0].text, "原稿。");
-    assert_eq!(parts[1].text, "別のメモ");
-    assert_eq!(p.memo_image(&parts[0].images[0]).read().unwrap(), bytes);
-}
-
-#[gpui::test]
 fn snapshots_of_the_selected_documents(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.focus_tree(cx);
@@ -2359,8 +2220,7 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_none()));
     ask(cx);
-    // On the field, which hangs from widgets::MODAL_TOP.
-    win.click_at(cx, 640.0, 92.0);
+    win.click_on(cx, "snapshot-title");
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "a click in the panel keeps it");
     win.type_text(cx, "初稿");
     win.press(cx, "enter");
@@ -2377,29 +2237,45 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn copy_for_posting_uses_the_clicked_profile(cx: &mut TestAppContext) {
+fn copy_for_posting_uses_the_chosen_site(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     set_texts(&f, "｜東京《とうきょう》", "四五");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     win.focus_pane(cx, 0);
-    win.press(cx, "ctrl-shift-c");
-    win.settle(cx);
-    assert!(win.shown(cx, "profile.plain_text"));
+    let ask = |cx: &mut TestAppContext| {
+        win.press(cx, "ctrl-shift-c");
+        win.settle(cx);
+        win.ws.read_with(cx, |ws, _| ws.chooser().expect("the dialog").clone())
+    };
+    ask(cx);
     win.click_at(cx, 10.0, 10.0);
-    assert!(!win.shown(cx, "profile.plain_text"), "a click outside still cancels");
+    assert!(!win.shown(cx, "chooser"), "a click outside still cancels");
     assert!(cx.read_from_clipboard().is_none());
 
-    win.press(cx, "ctrl-shift-c");
-    win.click_popup(cx, "profile.plain_text");
-    assert!(!win.shown(cx, "profile.plain_text"));
+    let chooser = ask(cx);
+    // Plain text stands last of the sites.
+    assert_eq!(Profile::ALL.last(), Some(&Profile::PlainText));
+    win.click_on(cx, "copy-site-row");
+    win.settle(cx);
+    // The menu opens over the pointer, which would choose the row it is on.
+    win.point_at(cx, 1.0, 1.0);
+    win.press(cx, &vec!["down"; Profile::ALL.len()].join(" "));
+    win.press(cx, "enter");
+    win.settle(cx);
+    chooser.read_with(cx, |d, _| {
+        assert_eq!(d.profile(), Profile::PlainText);
+        assert_eq!(d.lines().unwrap(), ["東京"], "the text is shown as it will be copied");
+    });
+    win.click_popup(cx, "chooser-copy");
+    assert!(!win.shown(cx, "chooser"));
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-    assert_eq!(copied.trim(), "東京", "the clicked plain text profile omits the reading");
-    win.press(cx, "ctrl-shift-c");
-    win.click_popup(cx, "profile.pixiv");
+    assert_eq!(copied.trim(), "東京", "the chosen plain text omits the reading");
+    ask(cx).update(cx, |d, cx| d.choose_site(Profile::Pixiv, cx));
+    win.click_popup(cx, "chooser-copy");
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap().trim(), "[[rb:東京 > とうきょう]]");
-    win.press(cx, "ctrl-shift-c");
+    assert_eq!(ask(cx).read_with(cx, |d, _| d.profile()), Profile::Pixiv, "the site copied for last");
     win.press(cx, "down enter");
     win.settle(cx);
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap().trim(), "｜東京《とうきょう》");
@@ -2459,34 +2335,44 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
             frame(w, cx);
         });
     };
+    // Where the one with details is drawn, the second posted.
+    let problems = |cx: &mut TestAppContext| {
+        win.with(cx, frame);
+        win.bounds_of(cx, "notice-2")
+    };
+    let point_at_problems = |cx: &mut TestAppContext| {
+        let at = problems(cx).center();
+        point_at(cx, at.x.as_f32(), at.y.as_f32());
+    };
     let shown_after = |cx: &mut TestAppContext, secs: u64| {
         cx.executor().advance_clock(Duration::from_secs(secs));
         cx.run_until_parked();
         win.with(cx, frame);
         notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>())
     };
-    point_at(cx, 1100.0, 736.0);
-    assert_eq!(shown_after(cx, 6), ["first", "problems"], "the pointer is on the detail list");
+    point_at_problems(cx);
+    assert_eq!(shown_after(cx, 6), ["first", "problems"], "the pointer is on the one with details");
     notices.update(cx, |n, cx| n.text("second", cx));
     assert_eq!(shown_after(cx, 6), ["first", "problems", "second"], "a notice posted under the pointer waits too");
     point_at(cx, 400.0, 400.0);
     assert_eq!(shown_after(cx, 4), ["first", "problems", "second"]);
     assert_eq!(shown_after(cx, 2), ["problems"], "only those that go by themselves go");
 
-    point_at(cx, 1100.0, 736.0);
+    point_at_problems(cx);
     notices.update(cx, |n, cx| n.text("third", cx));
     win.press(cx, "right");
     assert_eq!(shown_after(cx, 4), ["problems", "third"]);
     assert_eq!(shown_after(cx, 2), ["problems"], "a key press lets them go");
 
-    point_at(cx, 1100.0, 650.0);
+    let above = problems(cx);
+    point_at(cx, above.center().x.as_f32(), above.top().as_f32() - 20.0);
     notices.update(cx, |n, cx| n.text("fourth", cx));
     win.with(cx, frame);
     assert_eq!(shown_after(cx, 6), ["problems"], "a pointer resting where a notice appears does not hold it");
 
     win.open_item(cx, &f.a);
     cx.run_until_parked();
-    point_at(cx, 1100.0, 736.0);
+    point_at_problems(cx);
     notices.update(cx, |n, cx| n.text("fifth", cx));
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
     win.with(cx, |w, cx| {
@@ -2497,8 +2383,9 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
     assert_eq!(shown_after(cx, 6), ["problems"], "text from an input method lets them go");
 
     notices.update(cx, |n, cx| n.text("sixth", cx));
+    let position = problems(cx).center();
     win.with(cx, |w, cx| {
-        let (position, modifiers, button) = (point(px(1100.0), px(737.0)), Modifiers::default(), MouseButton::Left);
+        let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
         let dragged = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
         w.dispatch_event(dragged.to_platform_input(), cx);
         w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
@@ -2672,7 +2559,8 @@ fn a_large_selection_does_not_fill_the_search_fields(cx: &mut TestAppContext) {
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-a ctrl-shift-f");
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
-    assert!(search.read_with(cx, |s, cx| s.query_input().read(cx).value().is_empty()));
+    let asked = search.read_with(cx, |s, cx| s.query_input().read(cx).value().to_string());
+    assert_eq!(asked, "先", "the bar's words go on, and not the selection");
     pane.update(cx, |p, cx| {
         assert!(p.select_in(&f.a, Pos::new(0, 0)..Pos::new(1, 1022 * 3), cx));
         assert_eq!(p.selected_phrase(cx), Some(format!("先\\n{}", "あ".repeat(1022))));
@@ -2832,9 +2720,9 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)), "going back, the last match of the item before");
 
-    let input = pane.read_with(cx, |p, _| p.find_input().expect("the find bar").clone());
-    win.focus_input(cx, &input);
-    win.type_text(cx, "と");
+    // Mod+F takes the search from the project to this text.
+    win.press(cx, "ctrl-f");
+    win.type_text(cx, "猫と");
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫と".to_string()));
     win.press(cx, "f3");
@@ -3229,6 +3117,11 @@ fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
     (folder, pages)
 }
 
+/// Marks each use of a name, not only the first in a document.
+fn underline_every_name(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_every_name = true));
+}
+
 impl Win {
     fn underlined(&self, cx: &mut TestAppContext, i: usize) -> Vec<String> {
         let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
@@ -3249,6 +3142,7 @@ impl Win {
 fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
     use ruqoku_core::project::{Alias, PageNames};
     setup(cx);
+    underline_every_name(cx);
     let f = fixture();
     set_texts(&f, "東京から来た彼女", "彼女は東京へ");
     let (folder, pages) = name_pages(&f, &["東京"]);
@@ -3755,6 +3649,7 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     use ruqoku_core::project::{Alias, PageNames};
     use ruqoku_core::workspace::InspectorTab;
     setup(cx);
+    underline_every_name(cx);
     let f = fixture();
     set_texts(&f, "東京から来た彼女", "四五");
     let (_, pages) = name_pages(&f, &["東京"]);
@@ -4270,7 +4165,10 @@ fn export_keeps_pixiv_headings_when_posting_changes_the_profile(cx: &mut TestApp
     });
     win.press(cx, "escape");
     win.press(cx, "ctrl-shift-c");
-    win.click_popup(cx, "profile.kakuyomu");
+    win.settle(cx);
+    let chooser = win.ws.read_with(cx, |ws, _| ws.chooser().unwrap().clone());
+    chooser.update(cx, |d, cx| d.choose_site(Profile::Kakuyomu, cx));
+    win.click_popup(cx, "chooser-copy");
     open_export(cx).read_with(cx, |d, _| {
         assert_eq!(d.choice().profile, Profile::Kakuyomu);
         assert_eq!(d.opening().unwrap(), ["一二三", "", "四五"]);
@@ -4311,10 +4209,8 @@ fn export_keeps_numbering_and_encoding_in_view_on_a_short_screen(cx: &mut TestAp
     assert!(!win.shown(cx, "export.heading"));
     dialog.update(cx, |d, cx| d.choose(cx, |c| c.files.titles = Titles::Every));
     win.settle(cx);
-    win.click_on(cx, "export-more");
-    win.settle(cx);
     let options = win.bounds_of(cx, "export-options");
-    for key in ["export.heading", "export.line_endings", "export.encoding"] {
+    for key in ["export.heading", "export.encoding"] {
         let row = win.bounds_of(cx, key);
         assert!(row.top() >= options.top() && row.bottom() <= options.bottom(), "{key}: {row:?} outside {options:?}");
     }
@@ -4359,7 +4255,7 @@ fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
     let export = open_export(cx);
     assert_eq!(export.read_with(cx, |d, _| d.names().unwrap()), ["01.txt", "02.txt"], "last valid template");
     let presets = win.bounds_of(cx, "export-line-presets-tip");
-    assert!(presets.right() <= win.bounds_of(cx, "export-reset-line-tip").left());
+    assert!(win.bounds_of(cx, "export-reset-line-tip").right() <= presets.left(), "it covers nothing");
     win.click_on(cx, "export-reset-line-tip");
     win.click_on(cx, "export-reset-blank-tip");
     assert_eq!(win.bounds_of(cx, "export-line-presets-tip"), presets, "the separator stays in place");
@@ -4734,7 +4630,13 @@ fn the_title_is_edited_in_the_place_field(cx: &mut TestAppContext) {
 
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
-    assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), None);
+    let named = win.items(cx).remove(0);
+    assert!(named.is_some());
+    assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), named, "a continuous text goes by the caret's document");
+    win.press(cx, "ctrl-2");
+    win.settle(cx);
+    assert!(pane.read_with(cx, |p, _| p.cards().is_some()));
+    assert_eq!(pane.read_with(cx, |p, cx| p.titled_item(cx)), None, "the manuscript keeps its name");
     win.close(cx);
 }
 
@@ -6184,7 +6086,8 @@ fn side_by_side_marks_removals_in_the_older_version_and_additions_in_the_newer(c
     setup(cx);
     let f = fixture();
     set_texts(&f, "甲乙丁\n同じ\n丁戊己庚", "犬");
-    let win = open(cx, &f.root);
+    // Wide enough for either half to show the whole text.
+    let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
     win.open_item(cx, &f.a);
     compare_with(cx, &win, &f.a, "甲乙丙\n同じ\n丁戊己");
     toggle_side_by_side(cx, &win);
@@ -6195,7 +6098,7 @@ fn side_by_side_marks_removals_in_the_older_version_and_additions_in_the_newer(c
         let (r, a) = (removed[0].1, added[0].1);
         let apart = match mode {
             WritingMode::Horizontal => added.iter().all(|a| r[2] <= a.1[0]),
-            WritingMode::Vertical => added.iter().all(|a| r[3] <= a.1[1]),
+            WritingMode::Vertical => added.iter().all(|a| a.1[2] <= r[0]),
         };
         assert!(apart, "{mode:?}: the older version comes first: {r:?} then {a:?}");
         let strong = |v: &[&Tint]| v.iter().filter(|t| t.2 > 0.3).count();
@@ -6268,7 +6171,7 @@ fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
     let level = |o: ScrollPos, n: ScrollPos| (o.into - n.into).abs() < 0.02;
     let halves = [
         (WritingMode::Horizontal, (430.0, 450.0), (810.0, 450.0)),
-        (WritingMode::Vertical, (620.0, 250.0), (620.0, 650.0)),
+        (WritingMode::Vertical, (810.0, 450.0), (430.0, 450.0)),
     ];
     for (mode, older, newer) in halves {
         assert_eq!(version(cx, &view, Side::Older).read_with(cx, |e, _| e.mode()), mode);
@@ -6504,15 +6407,12 @@ fn a_click_selects_a_snapshot_and_the_modifier_adds_or_takes_one_out(cx: &mut Te
 #[gpui::test]
 fn comparing_snapshots_takes_exactly_two(cx: &mut TestAppContext) {
     let (f, win, _) = three_snapshots(cx);
-    win.click_on(cx, "snap-compare");
-    assert!(shown_compare(cx, &win).is_none(), "none selected");
+    assert!(!win.shown(cx, "snap-compare"), "none selected");
     win.click_on(cx, "snap-row-0");
-    win.click_on(cx, "snap-compare");
-    assert!(shown_compare(cx, &win).is_none(), "one selected");
+    assert!(!win.shown(cx, "snap-compare"), "one selected");
     win.ctrl_click_on(cx, "snap-row-1");
     win.ctrl_click_on(cx, "snap-row-2");
-    win.click_on(cx, "snap-compare");
-    assert!(shown_compare(cx, &win).is_none(), "three selected");
+    assert!(!win.shown(cx, "snap-compare"), "three selected");
     win.ctrl_click_on(cx, "snap-row-2");
     compare_selected(cx, &win);
 
@@ -6623,7 +6523,7 @@ fn comparing_beside(cx: &mut TestAppContext, older: &str, newer: &str) -> (Fixtu
     setup(cx);
     let f = fixture();
     set_texts(&f, newer, "犬");
-    let win = open(cx, &f.root);
+    let win = open_sized(cx, &f.root, size(px(1900.0), px(1200.0)));
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-\\");
     win.focus_pane(cx, 0);
@@ -6704,7 +6604,8 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
     for (e, para) in sides.iter().zip([160, 140]) {
         e.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into: 0.25 }, cx));
     }
-    win.with(cx, frame);
+    // The page comes to rest on a whole line.
+    win.wait(cx, 600);
     let places = sides.clone().map(|e| reading(cx, &e));
 
     add_a_paragraph_and_type_at_the_end(cx, &win, 3);
@@ -6720,7 +6621,7 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
     toggle_side_by_side(cx, &win);
     let inline = view.read_with(cx, |v, cx| v.keyboard_editor(cx).expect("compared").clone());
     inline.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para: 170, into: 0.5 }, cx));
-    win.with(cx, frame);
+    win.wait(cx, 600);
     let place = reading(cx, &inline);
     add_a_paragraph_and_type_at_the_end(cx, &win, 10);
     wait(cx, &win, still());
@@ -7109,9 +7010,9 @@ fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext)
     let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
     assert_eq!(category(cx), Category::General);
     press_in(cx, page.into(), "ctrl-pagedown");
-    assert_eq!(category(cx), Category::Editor);
+    assert_eq!(category(cx), Category::Look);
     press_in(cx, page.into(), "ctrl-tab");
-    assert_eq!(category(cx), Category::Writing);
+    assert_eq!(category(cx), Category::Editor);
     press_in(cx, page.into(), "ctrl-shift-tab ctrl-pageup");
     assert_eq!(category(cx), Category::General);
     press_in(cx, page.into(), "ctrl-pageup");
@@ -7123,7 +7024,7 @@ fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext)
     let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
     page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("theme", w, cx))).unwrap();
     press_in(cx, page.into(), "ctrl-f ctrl-tab");
-    assert_eq!(category(cx), Category::Editor);
+    assert_eq!(category(cx), Category::Look);
     assert_eq!(search.read_with(cx, |s, _| s.value().to_string()), "");
 }
 
@@ -7131,7 +7032,7 @@ fn the_tab_keys_step_through_the_settings_tabs_and_wrap(cx: &mut TestAppContext)
 fn the_tab_keys_keep_working_after_leaving_a_field_on_the_old_tab(cx: &mut TestAppContext) {
     let (_dir, page) = settings_alone(cx, 900.0);
     let category = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.category()).unwrap();
-    press_in(cx, page.into(), "ctrl-tab");
+    press_in(cx, page.into(), "ctrl-tab ctrl-tab");
     assert_eq!(category(cx), Category::Editor);
     let fonts = page.read_with(cx, |p, _| p.font_search().clone()).unwrap();
     page.update(cx, |_, w, cx| fonts.update(cx, |s, cx| s.focus(w, cx))).unwrap();
@@ -7303,9 +7204,9 @@ fn the_recovery_dialog_marks_a_changed_character_on_both_sides(cx: &mut TestAppC
         let (r, a) = (removed[0].1, added[0].1);
         let older_first = match mode {
             WritingMode::Horizontal => r[2] <= a[0],
-            WritingMode::Vertical => r[3] <= a[1],
+            WritingMode::Vertical => a[2] <= r[0],
         };
-        assert!(older_first, "{mode:?}: the older side comes first, stacked in vertical writing: {r:?} then {a:?}");
+        assert!(older_first, "{mode:?}: the older side is where reading begins: {r:?} then {a:?}");
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
         cx.run_until_parked();
     }
@@ -7700,14 +7601,17 @@ fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestA
     win.focus_pane(cx, 0);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(NewFromTemplate), cx));
     win.settle(cx);
-    win.click_on(cx, "template-picker");
-    win.press(cx, "down down enter");
+    // The character sheet, the second of the app's own.
+    win.click_on(cx, "template-1");
     win.settle(cx);
+    assert!(!win.shown(cx, "sheet.rename"), "the app's own can only be copied");
     for (name, action) in [("cast", "sheet.duplicate"), ("actors", "sheet.rename")] {
-        win.click_on(cx, "sheet-name");
+        assert!(!win.shown(cx, "sheet-name"), "the name is asked for once there is one to give");
+        win.click_on(cx, action);
+        win.settle(cx);
         win.press(cx, "ctrl-a");
         win.type_text(cx, name);
-        win.click_on(cx, action);
+        win.press(cx, "enter");
         win.settle(cx);
         assert!(win.shown(cx, "template-dialog"));
         project.read_with(cx, |m, _| {
@@ -7718,13 +7622,16 @@ fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestA
         });
     }
     win.click_on(cx, "sheet.delete");
+    win.settle(cx);
     assert_eq!(project.read_with(cx, |m, _| m.project().manifest().templates.len()), 1);
+    win.press(cx, "escape");
+    assert!(win.shown(cx, "sheet.delete"), "Escape takes the question back and not the dialog");
+    win.click_on(cx, "sheet.delete");
     win.press(cx, "enter");
     win.settle(cx);
     assert!(win.shown(cx, "template-dialog"));
     assert!(project.read_with(cx, |m, _| m.project().manifest().templates.is_empty()));
-    win.click_on(cx, "template-picker");
-    win.press(cx, "down down down enter");
+    win.click_on(cx, "template-2");
     win.settle(cx);
     win.press(cx, "enter");
     win.settle(cx);
@@ -8229,7 +8136,12 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     assert_eq!(cards.read_with(cx, |c, _| c.cards().to_vec()), vec![s1.clone(), s2.clone()]);
     assert_eq!(cards.update(cx, |c, cx| c.footer_stats(cx)), (2, 6, 0));
 
-    let custom = CardsLayout { width: 280.0, aspect: CardAspect::FourThree, spacing: CardSpacing::Wide, grown: 0.0 };
+    let custom = CardsLayout {
+        width: 280.0,
+        aspect: CardAspect::FourThree,
+        spacing: CardSpacing::Wide,
+        ..CardsLayout::default()
+    };
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
             p.set_cards_layout(custom, cx);
@@ -8434,21 +8346,21 @@ fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAp
 
     setup(cx);
     let f = fixture();
-    let win = open_sized(cx, &f.root, size(px(1520.0), px(820.0)));
+    let win = open_sized(cx, &f.root, size(px(1600.0), px(820.0)));
     let pane = win.pane(cx, 0);
     let ms = win.manuscript(cx);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms.clone()], w, cx)));
     win.settle(cx);
-    let expand = win.bounds_of(cx, "outline-expand-all");
-    let collapse = win.bounds_of(cx, "outline-collapse-all");
+    let expand = win.bounds_of(cx, "outline-expand-all-tip");
+    let collapse = win.bounds_of(cx, "outline-collapse-all-tip");
     let columns = win.bounds_of(cx, "outline-columns");
     let filter = win.bounds_of(cx, "board-filter-toggle");
     let switch = win.bounds_of(cx, "pane-view");
     let gap = columns.left() - collapse.right();
     assert!(gap > px(0.0));
-    assert_eq!(collapse.left() - expand.right(), px(1.0));
+    assert!((collapse.left() - expand.right() - gap).abs() < px(0.5), "the tools stand evenly");
     assert!(switch.left() > filter.right());
-    for b in [collapse, columns, filter, switch, win.bounds_of(cx, "pane-menu")] {
+    for b in [collapse, columns, filter, switch, win.bounds_of(cx, "pane-menu-tip")] {
         assert_eq!((b.top(), b.bottom()), (expand.top(), expand.bottom()));
     }
 
@@ -8461,9 +8373,9 @@ fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAp
     win.settle(cx);
     let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     let zoom = win.bounds_of(cx, "cards-zoom");
-    let fit = win.bounds_of(cx, "cards-zoom-fit");
-    assert_eq!(fit.left() - zoom.right(), gap);
-    for id in ["cards-new", "cards-options", "cards-tidy", "cards-apply-order", "cards-zoom-fit"] {
+    let fit = win.bounds_of(cx, "cards-zoom-fit-tip");
+    assert!(fit.left() > zoom.right() && fit.left() - zoom.right() < gap, "it belongs with the steps");
+    for id in ["cards-new", "cards-options", "cards-tidy", "cards-apply-order", "cards-zoom-fit-tip"] {
         let b = win.bounds_of(cx, id);
         assert_eq!((b.top(), b.bottom()), (zoom.top(), zoom.bottom()), "{id}");
     }
@@ -8478,7 +8390,7 @@ fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAp
         ("cards-zoom-out-tip", 0.8),
         ("cards-zoom-reset-tip", 1.0),
         ("cards-zoom-in-tip", 1.25),
-        ("cards-zoom-fit", 1.0),
+        ("cards-zoom-fit-tip", 1.0),
     ] {
         win.click_on(cx, id);
         assert_eq!(cards.read_with(cx, |v, _| v.freeform_zoom()), expected, "{id}");
@@ -8506,7 +8418,8 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
             p.open_cards(vec![ms.clone()], w, cx);
-            p.set_cards_layout(CardsLayout { width: 160.0, ..CardsLayout::default() }, cx);
+            // Slips of 160.
+            p.set_cards_layout(CardsLayout { width: 250.0, ..CardsLayout::default() }, cx);
             p.focus(w, cx);
         });
         frame(w, cx);
@@ -9931,8 +9844,8 @@ fn the_card_stays_while_the_pointer_crosses_into_it(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "name-card"), "off both");
 
     show(cx);
-    let at = win.on_text(cx, 0, "東京");
-    wheel(cx, &win, (at.x.as_f32(), at.y.as_f32() + 200.0));
+    let (at, card) = (win.on_text(cx, 0, "東京"), win.bounds_of(cx, "name-card"));
+    wheel(cx, &win, (at.x.as_f32(), card.bottom().as_f32() + 20.0));
     assert!(!win.shown(cx, "name-card"), "scrolling closes it");
 
     win.point_on(cx, "から");
@@ -10437,6 +10350,41 @@ fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut T
     });
     let middle = 820.0 / 2.0;
     assert!((at.y.as_f32() - middle).abs() < 40.0, "typewriter scrolling centres it: {at:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_document_comes_back_as_it_was_left_and_opens_at_its_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let long: Vec<String> = (0..300).map(|i| format!("{i}行目")).collect();
+    set_texts(&f, &long.join("\n"), "四五");
+    let editor = |win: &Win, cx: &mut TestAppContext| {
+        win.with(cx, frame);
+        win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("a document")
+    };
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    editor(&win, cx).update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(150, 0)), cx));
+    win.with(cx, frame);
+    editor(&win, cx).update(cx, |e, cx| {
+        e.set_scroll(400.0);
+        cx.notify();
+    });
+    win.with(cx, frame);
+    win.open_item(cx, &f.b);
+    win.open_item(cx, &f.a);
+    assert_eq!(win.caret(cx, 0), (150, 0));
+    let scroll = editor(&win, cx).read_with(cx, |e, _| e.scroll());
+    assert_eq!(scroll, 400.0, "the writer was reading here a moment ago");
+    win.close(cx);
+
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    assert_eq!(win.caret(cx, 0), (150, 0));
+    let (first, last) = editor(&win, cx).read_with(cx, |e, _| e.visible_text()).expect("a painted page");
+    let middle = (first.pos.para + last.pos.para) / 2;
+    assert!(middle.abs_diff(150) <= 1, "another day, the caret's line is in the middle: {first:?} to {last:?}");
     win.close(cx);
 }
 
@@ -11779,11 +11727,15 @@ fn tree_menu_icons_and_portraits_work_in_a_blank_project(cx: &mut TestAppContext
     win.focus_tree(cx);
     win.press(cx, "shift-f10");
     win.settle(cx);
-    assert!(win.a11y(cx).contains("\"Item icon\""));
+    assert!(win.a11y(cx).contains("\"Item icon…\""));
     win.press(cx, &vec!["down"; entries.len() + 1].join(" "));
-    win.press(cx, "right");
-    // Right has already selected the first entry, Default.
-    win.choose_from_menu(cx, &["Character", "Cast"]);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "icon-picker"));
+    assert!(win.a11y(cx).contains("\"Cast\""), "each icon is named");
+    win.click_on(cx, "icon-users");
+    win.settle(cx);
+    assert!(!win.shown(cx, "icon-picker"));
     let icon = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&folder).unwrap().icon.clone());
     assert_eq!(icon(cx).as_deref(), Some("users"));
     win.focus_tree(cx);
@@ -12262,6 +12214,8 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     win.with(cx, frame);
     win.click_on(cx, "col-rule-field-0");
     assert!(win.a11y(cx).contains("\"Names in text\""), "a rule can look at the names a text holds");
+    // The menu opens over the pointer, which would choose the row it is on.
+    win.point_at(cx, 1.0, 1.0);
     win.press(cx, &["down"; 8].join(" "));
     win.press(cx, "enter");
     assert!(collections.update(cx, |c, cx| c.save_edit(cx)), "the first name page is chosen to begin with");
@@ -13169,7 +13123,8 @@ fn card_fields_follow_layout_across_arrangements_and_reopen(cx: &mut TestAppCont
 
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.click_on(cx, "cards-options");
-    win.press(cx, "down down down down right");
+    // Past the three arrangements, the proportions and the spacing.
+    win.press(cx, "down down down down down down right");
     assert!(win.a11y(cx).contains("Location"));
     win.press(cx, "down down down down enter");
     win.settle(cx);
@@ -13877,7 +13832,9 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     assert_eq!(arrow(&f.a, &f.b, cx), None);
     win.press(cx, "escape");
     let mid_y = canvas.top().as_f32() + 80.0 + cards.read_with(cx, |v, _| v.layout().card_size().1) * 0.5;
-    win.click_at(cx, canvas.left().as_f32() + 290.0, mid_y);
+    // The line shows between the first card's edge and the label over it.
+    let edge = 30.0 + cards.read_with(cx, |v, _| v.layout().card_size().0);
+    win.click_at(cx, canvas.left().as_f32() + edge + 18.0, mid_y);
     win.press(cx, "delete");
     assert_eq!(arrow(&f.b, &f.a, cx), None);
     win.press(cx, if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
@@ -14023,8 +13980,8 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
         .find(|(id, _)| *id == created)
         .map(|(_, p)| p)
         .unwrap();
-    // Right of A, a default card's width (230) and gap (16) along.
-    let expected_spot = CardPos::new(666.0, 120.0).unwrap();
+    // Right of A, a default card's width (268) and gap (16) along.
+    let expected_spot = CardPos::new(704.0, 120.0).unwrap();
     assert_eq!(created_pos, expected_spot, "new card placed at next free spot near selected card");
 
     win2.close(cx);
@@ -14376,7 +14333,7 @@ fn text_and_pictures_dropped_together_are_both_added(cx: &mut TestAppContext) {
     fs::write(&txt, "駅前の喫茶店。\n").unwrap();
     let map = dir.path().join("地図.png");
     fs::write(&map, png(3, 2)).unwrap();
-    let doc = dir.path().join("memo.docx");
+    let doc = dir.path().join("原稿.docx");
     fs::write(&doc, b"PK not a picture").unwrap();
     let research = win.research(cx);
     let tree = win.tree(cx);
@@ -14388,7 +14345,7 @@ fn text_and_pictures_dropped_together_are_both_added(cx: &mut TestAppContext) {
         [("取材".to_string(), ItemKind::Text), ("地図".to_string(), ItemKind::Image)]
     );
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)).len(), 2, "all that was added is selected");
-    let refused = win.notice_texts(cx).into_iter().find(|t| t.contains("memo.docx"));
+    let refused = win.notice_texts(cx).into_iter().find(|t| t.contains("原稿.docx"));
     let only = Lang::En.t("tree.import_files_only");
     assert!(refused.is_some_and(|t| t.contains(&only)), "{:?}", win.notice_texts(cx));
     win.close(cx);
@@ -14871,9 +14828,14 @@ fn an_illustration_can_be_placed_and_removed_without_changing_prose_or_the_image
     win.settle(cx);
     win.click_on(cx, "kind-filter-Illustrations");
     win.settle(cx);
-    assert!(!win.shown(cx, "comment-resolve-0"));
-    assert!(!win.shown(cx, "comment-switch-0"));
-    win.click_on(cx, "comment-delete-0");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    let menu = win.a11y(cx);
+    for only_notes in ["Mark as resolved", "Make it foreshadowing"] {
+        assert!(!menu.contains(only_notes), "an illustration can't be asked to {only_notes}");
+    }
+    win.choose_from_menu(cx, &["Edit alternative text", "Remove illustration from text"]);
     win.settle(cx);
     assert!(model.read_with(cx, |m, _| m.comments().is_empty()));
     assert!(win.project(cx).read_with(cx, |m, _| m.project().image_source(&id).is_some()));
@@ -15607,7 +15569,10 @@ fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppConte
     win.focus_pane(cx, 0);
     win.press(cx, "shift-f3");
     win.settle(cx);
-    assert_eq!(win.items(cx), [Some(page)]);
+    assert_eq!(win.items(cx), [Some(page.clone())]);
+    assert!(!win.shown(cx, "viewer-find"), "the bar would only repeat the panel beside it");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
+    win.settle(cx);
     win.click_on(cx, "viewer-find-next");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
@@ -15617,7 +15582,7 @@ fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppConte
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-f enter");
     win.settle(cx);
-    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(win.items(cx), [Some(page)], "Mod+F looks in this page alone, and goes round it");
     win.close(cx);
 }
 
@@ -15886,16 +15851,22 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
             win.close(cx);
         }
 
-        // Titled screens (Settings, Guide) have the seal and their name.
+        // Settings has the seal and its search on the bar, and its name on
+        // the band under it.
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let page = cx.open_window(size(px(width), px(720.0)), |w, cx| SettingsPage::new(None, w, cx));
             let win: gpui_kit::AnyWindowHandle = page.into();
             win.update(cx, |_, w, cx| frame(w, cx)).unwrap();
             let mut vcx = gpui_kit::VisualTestContext::from_window(win, cx);
-            let title = vcx.debug_bounds("title-bar-title").expect("title drawn");
+            let [back, search, title, band, last] =
+                ["settings-back", "page-search", "page-title", "page-band", "cat-8"]
+                    .map(|part| vcx.debug_bounds(part).unwrap_or_else(|| panic!("{part} is drawn")));
             let seal = vcx.debug_bounds("app-seal").expect("the seal is drawn");
             assert!(vcx.debug_bounds("app-menu").is_none(), "its commands need a project");
-            assert!(seal.right() <= title.left() && title.right() <= px(width), "at {width}px ({lang:?})");
+            assert!(seal.right() <= back.left() && back.right() <= search.left(), "at {width}px ({lang:?})");
+            assert!(search.right() < px(width) && search.bottom() <= band.top(), "at {width}px ({lang:?})");
+            assert!(title.top() >= band.top() && title.bottom() <= band.bottom(), "at {width}px ({lang:?})");
+            assert!(last.right() <= px(width), "every tab is in the window at {width}px ({lang:?})");
             win.update(cx, |_, w, _| w.remove_window()).unwrap();
         }
     }
@@ -16003,7 +15974,10 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     // Resolving the comment hides it from InlineOpen when flushed.
     win.press(cx, "escape");
     win.settle(cx);
-    win.click_on(cx, "comment-resolve-0");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note", "Mark as resolved"]);
     win.settle(cx);
     assert_eq!(model.read_with(cx, |m, _| m.comments()[0].done()), Some(true), "resolve toggle marks TODO done");
 
@@ -16215,7 +16189,9 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
     let tree = win.a11y(cx);
     assert!(tree.contains("Payoffs 1") && !tree.contains("“鍵を回す”"), "the payoff taken away goes");
 
-    win.click_on(cx, "comment-resolve-0");
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note", "Mark as paid off"]);
     win.settle(cx);
     let a = win.doc(cx, 0);
     let kinds = |cx: &mut TestAppContext| {
@@ -16224,7 +16200,9 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
     assert_eq!(kinds(cx), [Kind::REVISION, Kind::Foreshadowing { paid_off: true }]);
     assert!(win.a11y(cx).contains("Paid off (1)"), "resolving foreshadowing pays it off");
 
-    win.click_on(cx, "comment-switch-0");
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note", "Reopen", "Make it a revision note"]);
     win.settle(cx);
     assert_eq!(kinds(cx), [Kind::REVISION, Kind::Revision { resolved: true }], "a note can change its kind");
     let tree = win.a11y(cx);

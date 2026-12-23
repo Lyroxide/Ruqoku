@@ -1,16 +1,19 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{
+    Disableable, Icon, IconName, Selectable, Sizable, VirtualListScrollHandle, v_virtual_list,
+};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div, prelude::*, px, size,
 };
 
 use ruqoku_core::collections::{self, CollectionKind};
@@ -24,16 +27,19 @@ use ruqoku_core::search::{
 use ruqoku_editor::Translate;
 
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
+use crate::viewer_find::bar_field;
 use crate::web_view::rendered_page_text;
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::widgets::{self, IconButton, Named};
 
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
 
+/// The row of an item, that of a match in it, and the space between items.
 const ROW: f32 = widgets::LIST_ROW;
+const HIT: f32 = 27.0;
+const GAP: f32 = 8.0;
 
 const LEAD: usize = 8;
 
@@ -184,6 +190,8 @@ pub enum SearchEvent {
         with: String,
     },
     Searched(String),
+    /// The words are to be looked for in the text shown instead.
+    LookInText(String),
     OpenCollection(String),
     ResultsChanged(Vec<ItemId>),
     SavedCollection {
@@ -204,6 +212,8 @@ enum Row {
 struct Rows {
     headers: Vec<usize>,
     len: usize,
+    /// How tall each row is, with the space over it.
+    heights: Rc<Vec<Size<Pixels>>>,
 }
 
 impl Rows {
@@ -212,10 +222,20 @@ impl Rows {
         let overflow = hits.len() > remaining;
         hits.truncate(remaining);
         if !hits.is_empty() {
+            let tall = |height: f32| size(px(0.0), px(height));
+            let item = tall(ROW + Self::gap_over(self.len));
+            let heights = Rc::make_mut(&mut self.heights);
+            heights.push(item);
+            heights.extend(std::iter::repeat_n(tall(HIT), hits.len()));
             self.headers.push(self.len);
             self.len += 1 + hits.len();
         }
         overflow
+    }
+
+    /// The space over an item's row.
+    fn gap_over(row: usize) -> f32 {
+        if row == 0 { 0.0 } else { GAP }
     }
 
     fn hits(&self) -> usize {
@@ -279,7 +299,7 @@ pub struct SearchPanel {
     truncated: bool,
     error: Option<&'static str>,
     task: Option<Task<()>>,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -356,7 +376,7 @@ impl SearchPanel {
             truncated: false,
             error: None,
             task: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             _subs: subs,
         }
     }
@@ -660,8 +680,7 @@ impl SearchPanel {
             let i = self.results.partition_point(|r| self.order[&r.id] < at);
             self.results.insert(i, item);
         }
-        self.rows.headers.clear();
-        self.rows.len = 0;
+        self.rows = Rows::default();
         self.results.retain_mut(|r| {
             self.truncated |= self.rows.append(&mut r.hits);
             !r.hits.is_empty()
@@ -802,31 +821,37 @@ impl SearchPanel {
                 Row::Item(i) => format!("search-item-{}", self.results[i].id),
                 Row::Hit(i, k) => format!("search-hit-{}-{k}", self.results[i].id),
             };
+            let selector = id.clone();
             let el = div()
                 .id(SharedString::from(id))
-                .h(px(ROW))
+                .debug_selector(move || selector)
                 .w_full()
-                .rounded_md()
+                .rounded(px(widgets::CONTROL_RADIUS))
                 .flex()
                 .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .ui_body()
-                .hover(|d| d.bg(c.hover));
+                .cursor_pointer();
+            let gap = if matches!(row, Row::Item(_)) { Rows::gap_over(j) } else { 0.0 };
             let el = match row {
                 Row::Item(i) => {
                     let r = &self.results[i];
-                    let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
-                    let hits = i18n::format_int(r.hits.len());
+                    let item = p.item(&r.id);
+                    let title = item.map(|it| display_title(it, lang)).unwrap_or_default();
+                    let icon = match item {
+                        Some(it) => Icon::new(widgets::item_icon(p, it, false)),
+                        None => Icon::from(AssetIcon::FileText),
+                    };
+                    let hits = lang.t_args("search.hits", &[("n", &i18n::format_int(r.hits.len()))]);
                     el.role(Role::ListBoxOption)
                         .aria_label(title.clone())
-                        .aria_description(lang.t_args("search.hits", &[("n", &hits)]))
-                        .px_2()
-                        .gap_2()
-                        .bg(c.bg)
-                        .child(Icon::new(IconName::FileText).small().text_color(c.accent_text))
+                        .aria_description(hits.clone())
+                        .h(px(ROW))
+                        .px_1()
+                        .gap_1p5()
+                        .ui_list()
+                        .hover(|d| d.bg(c.hover))
+                        .child(icon.with_size(px(16.0)).text_color(c.muted))
                         .child(div().flex_1().min_w_0().truncate().child(title))
-                        .child(widgets::count_badge(r.hits.len(), &c))
+                        .child(div().flex_none().ui_small().text_color(c.muted).child(hits))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, 0, cx)))
                 }
                 Row::Hit(i, k) => {
@@ -839,17 +864,20 @@ impl SearchPanel {
                         None => text.to_string(),
                     };
                     let title = p.item(&r.id).map(|it| display_title(it, lang)).unwrap_or_default();
+                    let current = self.current == Some((i, k));
+                    let on = if current { c.chosen() } else { c.clone() };
                     el.role(Role::ListBoxOption)
                         .aria_label(name)
                         .aria_description(title)
-                        .aria_selected(self.current == Some((i, k)))
+                        .aria_selected(current)
+                        .h(px(HIT))
+                        .pl(px(25.0))
+                        .pr_1p5()
+                        .gap_1p5()
                         .ui_small()
-                        .pl(px(16.0))
-                        .pr_2()
-                        .when(self.current == Some((i, k)), |d| d.bg(c.selected))
-                        .when_some(field, |d, field| {
-                            d.child(div().flex_none().ui_small().text_color(c.muted).child(field))
-                        })
+                        .text_color(on.muted)
+                        .map(|d| if current { d.bg(c.selected) } else { d.hover(|d| d.bg(c.hover)) })
+                        .children(field.map(|field| div().flex_none().text_color(on.fg).child(field)))
                         .child(div().min_w_0().truncate().child(marked(text, hl, &c)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_result(i, k, cx)))
                 }
@@ -857,15 +885,13 @@ impl SearchPanel {
             let (Row::Item(i) | Row::Hit(i, _)) = row;
             let target = self.results[i].id.clone();
             let weak = cx.weak_entity();
-            out.push(
-                el.context_menu(move |menu, _, cx| {
-                    let (weak, target) = (weak.clone(), target.clone());
-                    menu.item(PopupMenuItem::new(cx.t("cmd.reveal_in_tree")).on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.emit(SearchEvent::Reveal(target.clone())));
-                    }))
-                })
-                .into_any_element(),
-            );
+            let el = el.context_menu(move |menu, _, cx| {
+                let (weak, target) = (weak.clone(), target.clone());
+                menu.item(PopupMenuItem::new(cx.t("cmd.reveal_in_tree")).on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.emit(SearchEvent::Reveal(target.clone())));
+                }))
+            });
+            out.push(div().w_full().pt(px(gap)).child(el).into_any_element());
         }
         out
     }
@@ -894,9 +920,8 @@ pub(crate) fn single_row(text: String, mark: Range<usize>) -> (String, Range<usi
 
 pub(crate) fn marked(text: String, hl: Range<usize>, c: &Chrome) -> StyledText {
     let mark = HighlightStyle {
-        background_color: Some(crate::theme::over(c.selected, c.sidebar)),
-        color: Some(c.selected_ink),
-        font_weight: Some(gpui_kit::FontWeight::BOLD),
+        background_color: Some(c.found_other.fill),
+        color: Some(c.found_other.ink),
         ..Default::default()
     };
     StyledText::new(text).with_highlights([(hl, mark)])
@@ -915,255 +940,290 @@ fn trim_lead(excerpt: &str, hl: Range<usize>, keep: usize) -> (String, Range<usi
     (text, at(hl.start)..at(hl.end))
 }
 
+/// A way to compare, on or off, in a row of such.
+fn option(id: &'static str, label: &'static str, tip: String, on: bool, c: &Chrome) -> Button {
+    // One width for all, the widest's (あア), so they stand at an even pitch.
+    widgets::button(id)
+        .ghost()
+        .h(px(26.0))
+        .w(px(36.0))
+        .px_0()
+        .named(label)
+        .selected(on)
+        .toggled(on)
+        // Inked when on and a step back when off, as segments are.
+        .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
+        .accessibility_label(tip)
+}
+
+/// One of the places the search looks in: filled while it does, an outline
+/// while it doesn't.
+fn chip(
+    id: String,
+    title: String,
+    on: bool,
+    cx: &App,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let c = chrome(cx);
+    // On e-paper black is for the one thing chosen of several, and here any
+    // number are.
+    let (fill, hover, ink) = match (on, c.eink) {
+        (true, false) => (c.selected, c.selected_hover, c.selected_ink),
+        (true, true) => (c.hover, c.hover, c.fg),
+        (false, _) => (c.selected.opacity(0.0), c.hover, c.muted),
+    };
+    let edge = match (on, c.eink) {
+        (true, true) => Some(c.fg),
+        (true, false) => None,
+        (false, _) => Some(c.border),
+    };
+    let look = ButtonCustomVariant::new(cx)
+        .color(fill)
+        .foreground(ink)
+        .hover(hover)
+        .hover_foreground(if on { ink } else { c.fg })
+        .active(if on { fill } else { c.hover });
+    let selector = id.clone();
+    let button = widgets::button(SharedString::from(id))
+        .debug_selector(move || selector)
+        .custom(look)
+        .h(px(if edge.is_some() { 23.0 } else { 25.0 }))
+        .px_2()
+        .max_w_full()
+        .accessibility_label(title.clone())
+        .child(div().min_w_0().truncate().ui_small().child(title))
+        .selected(on)
+        .toggled(on)
+        .on_click(press);
+    // A button takes its edge away under the pointer, so it has none itself.
+    div()
+        .max_w_full()
+        .rounded(px(widgets::CONTROL_RADIUS))
+        .when_some(edge, |d, edge| d.border_1().border_color(edge))
+        .child(button)
+}
+
+fn chips() -> Div {
+    div().flex().flex_wrap().items_center().gap(px(5.0))
+}
+
+impl SearchPanel {
+    fn options(&self, cx: &mut Context<Self>) -> Div {
+        type Flip = fn(&mut QueryOptions);
+        let (lang, c, o) = (cx.lang(), chrome(cx), self.opts);
+        let all: [(&'static str, &'static str, &str, bool, Flip); 5] = [
+            ("search-case", "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case),
+            ("search-width", "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width),
+            ("search-kana", "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana),
+            ("search-regex", ".*", "find.regex", o.regex, |q| q.regex = !q.regex),
+            ("search-ruby", "《》", "find.include_ruby", o.include_ruby, |q| q.include_ruby = !q.include_ruby),
+        ];
+        div().flex().flex_wrap().items_center().gap(px(2.0)).children(all.map(|(id, label, tip, on, flip)| {
+            option(id, label, lang.t(tip), on, &c)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(flip, cx)))
+                .tip(lang.t(tip))
+        }))
+    }
+
+    /// The query, and under it what to put in its place.
+    fn boxes(&self, cx: &mut Context<Self>) -> Div {
+        let (lang, c, replacing) = (cx.lang(), chrome(cx), self.replacing);
+        let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
+        let query = history_input(
+            &self.project,
+            &self.query,
+            HistoryField::Query { regex: self.opts.regex },
+            bar_field(&self.query, AssetIcon::Search, &c).cleanable(true),
+            cx,
+        );
+        let with = replacing.then(|| {
+            history_input(
+                &self.project,
+                &self.with,
+                HistoryField::Replacement,
+                bar_field(&self.with, AssetIcon::Replace, &c),
+                cx,
+            )
+        });
+        let twist = if replacing { IconName::ChevronDown } else { IconName::ChevronRight };
+        div()
+            .flex()
+            .items_start()
+            .gap(px(2.0))
+            .child(
+                // Level with the first field.
+                div().flex_none().h(scale::CONTROL).flex().items_center().child(
+                    widgets::mini_icon("search-toggle-replace")
+                        .toggled(replacing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.replacing = !this.replacing;
+                            cx.notify();
+                        }))
+                        .icon_tip(twist, lang.t("find.show_replace")),
+                ),
+            )
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(6.0)).child(query).children(with).when(
+                    replacing,
+                    |d| {
+                        d.child(
+                            widgets::button("search-replace-all")
+                                .outline()
+                                .w_full()
+                                .named(lang.t("search.replace_all"))
+                                .disabled(!can_replace)
+                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                        )
+                    },
+                ),
+            )
+    }
+
+    /// How much was found, and what can be done with it.
+    fn summary(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (text, bad) = self.status(cx)?;
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let can_save = self.searched.is_some() && self.error.is_none() && !self.searching;
+        let has_results = !self.results.is_empty();
+        let save = can_save.then(|| {
+            let weak = cx.entity().downgrade();
+            let tip = lang.t("search.save_as_collection");
+            let (as_items, as_rules) = (lang.t("search.save_manual"), lang.t("search.save_rules"));
+            let button = widgets::mini_icon("search-save-collection")
+                .icon(AssetIcon::BookmarkPlus)
+                .accessibility_label(tip.clone())
+                .dropdown_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new(as_items.clone()).disabled(!has_results).on_click(widgets::act(
+                        &weak,
+                        |this: &mut Self, _, cx| {
+                            this.save_as_manual_collection(cx);
+                        },
+                    )))
+                    .item(PopupMenuItem::new(as_rules.clone()).on_click(widgets::act(
+                        &weak,
+                        |this: &mut Self, _, cx| {
+                            this.save_as_rule_collection(cx);
+                        },
+                    )))
+                });
+            widgets::tip("search-save-collection", button, tip)
+        });
+        let ink = if bad { c.danger } else { c.fg };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .pt_1p5()
+                .child(widgets::readout("search-status", text, bad).min_w_0().truncate().ui_list().text_color(ink))
+                .children(save),
+        )
+    }
+
+    /// Before anything is asked: the searches kept as collections.
+    fn kept_searches(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = chrome(cx);
+        let p = self.project.read(cx).project();
+        let rules = p.collections().iter().filter(|col| matches!(col.kind, CollectionKind::Rules { .. }));
+        let mut out: Vec<AnyElement> = rules
+            .map(|col| {
+                let id = col.id.clone();
+                let ink = col.color.as_deref().and_then(crate::theme::parse_hex).unwrap_or(c.muted);
+                div()
+                    .id(SharedString::from(format!("search-rule-{id}")))
+                    .debug_selector(|| format!("search-rule-{id}"))
+                    .role(Role::Button)
+                    .aria_label(col.name.clone())
+                    .tab_index(0)
+                    .h(px(ROW))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .ui_list()
+                    .rounded(px(widgets::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .focus_visible(|d| d.bg(c.hover))
+                    .child(Icon::from(AssetIcon::ListFilter).with_size(scale::ICON).text_color(ink))
+                    .child(div().flex_1().min_w_0().truncate().child(col.name.clone()))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchEvent::OpenCollection(id.clone()))))
+                    .into_any_element()
+            })
+            .collect();
+        if !out.is_empty() {
+            let heading = widgets::section_label(cx.t("search.saved"), &c).pt_1p5().pb_1().px_2();
+            out.insert(0, heading.into_any_element());
+        }
+        out
+    }
+}
+
 impl Render for SearchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let replacing = self.replacing;
-        let o = &self.opts;
-        let toggle = |id: &'static str,
-                      label: &'static str,
-                      tip: &str,
-                      on: bool,
-                      f: fn(&mut QueryOptions),
-                      cx: &mut Context<Self>| {
-            widgets::button(id)
-                .ghost()
-                // One width for all, the widest's (あア), so they stand
-                // at an even pitch.
-                .px_0()
-                .w(px(36.0))
-                .named(label)
-                .selected(on)
-                .toggled(on)
-                // Inked when on and a step back when off, as segments are.
-                .text_color(if on { c.selected_ink } else { c.muted })
-                .accessibility_label(lang.t(tip))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
-                .tip(lang.t(tip))
-        };
-        let options = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .child(toggle("search-case", "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case, cx))
-            .child(toggle("search-width", "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width, cx))
-            .child(toggle("search-kana", "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana, cx))
-            .child(toggle("search-regex", ".*", "find.regex", o.regex, |q| q.regex = !q.regex, cx))
-            .child(toggle(
-                "search-ruby",
-                "《》",
-                "find.include_ruby",
-                o.include_ruby,
-                |q| q.include_ruby = !q.include_ruby,
-                cx,
-            ));
-        let chip = |id: String, title: String, on: bool, cx: &App| {
-            let fill = if on { c.accent.opacity(if c.dark { 0.16 } else { 0.1 }) } else { c.fg.opacity(0.04) };
-            let ink = if on { c.selected_ink } else { c.muted };
-            widgets::button(SharedString::from(id))
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(fill)
-                        .foreground(ink)
-                        .hover(c.hover)
-                        .hover_foreground(c.fg)
-                        .active(c.selected),
-                )
-                .border_1()
-                .border_color(if on { c.accent.opacity(0.35) } else { c.border })
-                .px_2()
-                .max_w_full()
-                .ui_small()
-                .named(title)
-                .selected(on)
-                .toggled(on)
-        };
-        let mut fields = div().flex().flex_wrap().items_center().gap_1p5();
-        for f in Field::ALL {
-            fields = fields.child(
-                chip(format!("search-field-{}", f.key()), lang.t(f.key()), self.fields.contains(&f), cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_field(f, cx))),
-            );
-        }
-        let mut roots = div().flex().flex_wrap().items_center().gap_1p5().pt_2().border_t_1().border_color(c.border);
+        let asked = self.requested().is_some();
+        let weak = cx.entity().downgrade();
+        let scope = widgets::search_scope("search-scope", true, cx, move |project, _, cx| {
+            if !project {
+                let _ = weak.update(cx, |this, cx| {
+                    let words = this.query.read(cx).value().to_string();
+                    cx.emit(SearchEvent::LookInText(words));
+                });
+            }
+        });
+        let fields = Field::ALL.map(|f| {
+            let press = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.toggle_field(f, cx));
+            chip(format!("search-field-{}", f.key()), lang.t(f.key()), self.fields.contains(&f), cx, press)
+        });
         let p = self.project.read(cx).project();
-        for (k, r) in p.roots().into_iter().enumerate() {
-            let Some(item) = p.item(&r) else { continue };
-            roots = roots.child(
-                chip(format!("search-root-{k}"), display_title(item, lang), !self.skip.contains(&r), cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_root(r.clone(), cx))),
-            );
-        }
-        let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
-        // Rows a field's focus ring and more apart, so the ring stands clear
-        // of the row under it.
+        let roots: Vec<Div> = p
+            .roots()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, root)| {
+                let name = display_title(p.item(&root)?, lang);
+                let on = !self.skip.contains(&root);
+                let press = cx
+                    .listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.toggle_root(root.clone(), cx));
+                Some(chip(format!("search-root-{k}"), name, on, cx, press))
+            })
+            .collect();
         let form = div()
-            .flex_none()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .border_b_1()
-            .border_color(c.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        crate::widgets::bar_icon("search-toggle-replace")
-                            .toggled(replacing)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.replacing = !this.replacing;
-                                cx.notify();
-                            }))
-                            .icon_tip(
-                                if replacing { IconName::ChevronDown } else { IconName::ChevronRight },
-                                lang.t("find.show_replace"),
-                            ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(history_input(
-                            &self.project,
-                            &self.query,
-                            HistoryField::Query { regex: o.regex },
-                            Input::new(&self.query)
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small().text_color(c.muted)),
-                            cx,
-                        )),
-                    ),
-            )
-            .when(replacing, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .pl(px(26.0))
-                        .child(div().flex_1().min_w_0().child(history_input(
-                            &self.project,
-                            &self.with,
-                            HistoryField::Replacement,
-                            Input::new(&self.with),
-                            cx,
-                        )))
-                        .child(
-                            crate::widgets::bar_icon("search-replace-all")
-                                .disabled(!can_replace)
-                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx)))
-                                .icon_tip(IconName::Replace, lang.t("search.replace_all")),
-                        ),
-                )
+            .px_2()
+            .pt(px(10.0))
+            .pb_2()
+            .child(scope)
+            .child(self.boxes(cx))
+            .child(self.options(cx))
+            .child(chips().children(fields))
+            .child(chips().children(roots))
+            .children(self.summary(cx));
+        let below = if asked {
+            let list = v_virtual_list(cx.entity(), "search-rows", self.rows.heights.clone(), |this, range, _, cx| {
+                this.render_rows(range, cx)
             })
-            .child(options)
-            .child(fields)
-            .child(roots)
-            .when_some(self.status(cx), |d, (s, bad)| {
-                let tone = if bad { c.danger } else { c.muted };
-                let can_save = self.searched.is_some() && self.error.is_none() && !self.searching;
-                let has_results = !self.results.is_empty();
-                let weak = cx.entity().downgrade();
-                let save_manual = lang.t("search.save_manual");
-                let save_rules = lang.t("search.save_rules");
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            widgets::readout("search-status", s, bad).min_w_0().truncate().ui_small().text_color(tone),
-                        )
-                        .when(can_save, |row| {
-                            let tip = lang.t("search.save_as_collection");
-                            row.child(widgets::tip(
-                                "search-save-collection",
-                                widgets::button("search-save-collection")
-                                    .ghost()
-                                    .icon(gpui_kit::assets::IconName::Bookmark)
-                                    .accessibility_label(tip.clone())
-                                    .dropdown_menu(move |menu, _, _| {
-                                        let w1 = weak.clone();
-                                        let w2 = weak.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(save_manual.clone()).disabled(!has_results).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = w1.update(cx, |this, cx| {
-                                                        this.save_as_manual_collection(cx);
-                                                    });
-                                                },
-                                            ),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new(save_rules.clone()).on_click(move |_, _, cx| {
-                                                let _ = w2.update(cx, |this, cx| {
-                                                    this.save_as_rule_collection(cx);
-                                                });
-                                            }),
-                                        )
-                                    }),
-                                tip,
-                            ))
-                        }),
-                )
-            });
-        let mut saved = div().id("search-rules").flex_1().min_h_0().overflow_y_scroll().p_2();
-        if self.requested().is_none() {
-            let rules: Vec<_> = self
-                .project
-                .read(cx)
-                .project()
-                .collections()
-                .iter()
-                .filter(|col| matches!(col.kind, CollectionKind::Rules { .. }))
-                .collect();
-            if !rules.is_empty() {
-                saved = saved.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_2()
-                        .child(Icon::new(gpui_kit::assets::IconName::Bookmark).small().text_color(c.accent_text))
-                        .child(
-                            div().flex_1().min_w_0().truncate().ui_body()
-                                .child(lang.t("search.saved")),
-                        )
-                        .child(widgets::count_badge(rules.len(), &c)),
-                );
-            }
-            for col in rules {
-                let id = col.id.clone();
-                saved = saved.child(
-                    div()
-                        .id(SharedString::from(format!("search-rule-{id}")))
-                        .debug_selector(|| format!("search-rule-{id}"))
-                        .role(Role::Button)
-                        .aria_label(col.name.clone())
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(c.hover))
-                        .child(Icon::new(IconName::Search).small().text_color(c.muted))
-                        .child(div().flex_1().min_w_0().ui_body().truncate().child(col.name.clone()))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchEvent::OpenCollection(id.clone())))),
-                );
-            }
-        }
-        let list = uniform_list(
-            "search-rows",
-            self.rows.len,
-            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
-        )
-        .track_scroll(&self.scroll)
-        .size_full()
-        .p_2();
+            .track_scroll(&self.scroll)
+            .size_full()
+            .px_2()
+            .pb_6();
+            div()
+                .id("search-results")
+                .role(Role::ListBox)
+                .aria_label(lang.t("search.title"))
+                .flex_1()
+                .min_h_0()
+                .child(list)
+        } else {
+            let kept = self.kept_searches(cx);
+            div().id("search-rules").flex_1().min_h_0().overflow_y_scroll().px_2().pb_6().children(kept)
+        };
         div()
             .track_focus(&self.focus)
             // The fields report Enter and pass it on; taken here, so that it
@@ -1173,19 +1233,16 @@ impl Render for SearchPanel {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(div().id("search-controls").flex_none().max_h(gpui_kit::relative(0.8)).overflow_y_scroll().child(form))
-            .when(self.requested().is_none(), |d| d.child(saved))
-            .when(self.requested().is_some(), |d| {
-                d.child(
-                    div()
-                        .id("search-results")
-                        .role(Role::ListBox)
-                        .aria_label(lang.t("search.title"))
-                        .flex_1()
-                        .min_h_0()
-                        .child(list),
-                )
-            })
+            .text_color(c.fg)
+            .child(
+                div()
+                    .id("search-controls")
+                    .flex_none()
+                    .max_h(gpui_kit::relative(0.8))
+                    .overflow_y_scroll()
+                    .child(form),
+            )
+            .child(below)
     }
 }
 
@@ -1202,7 +1259,22 @@ pub fn text_range(hit: &Hit) -> Option<Range<Pos>> {
 
 #[cfg(test)]
 mod tests {
-    use super::trim_lead;
+    use ruqoku_core::search::{Field, Hit};
+
+    use super::{GAP, HIT, ROW, Row, Rows, trim_lead};
+
+    #[test]
+    fn every_row_of_the_results_has_its_height() {
+        let hit = Hit { field: Field::Text, para: 0, range: 0..3, excerpt: "猫".into(), highlight: 0..3, ruby: false };
+        let mut rows = Rows::default();
+        for n in [2, 0, 1] {
+            assert!(!rows.append(&mut vec![hit.clone(); n]));
+        }
+        let tall: Vec<f32> = rows.heights.iter().map(|size| size.height.as_f32()).collect();
+        assert_eq!(tall, [ROW, HIT, HIT, ROW + GAP, HIT]);
+        assert_eq!(rows.len, tall.len());
+        assert_eq!((rows.at(3), rows.at(4)), (Some(Row::Item(1)), Some(Row::Hit(1, 0))));
+    }
 
     #[test]
     fn a_long_lead_is_cut_before_the_match() {

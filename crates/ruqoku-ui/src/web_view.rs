@@ -1,7 +1,7 @@
 //! The web snapshot viewer: a web page's saved copy, read natively
-//! in the interface font with its own text zoom and in-page find,
-//! under a header with the page's title, address, capture date and actions;
-//! or, with no copy, the bookmark and its notes.
+//! in the interface font on a sheet of the theme's own paper, with its own
+//! text zoom and in-page find, under a bar with the page's title, address,
+//! capture date and actions; or, with no copy, the bookmark and its notes.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -10,24 +10,23 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::base::{RenderedText, TextView, TextViewState};
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, Role, SharedUri, Styled,
-    Subscription, Task, Window, canvas, div, prelude::*, px, relative, rems,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, Role, SharedUri,
+    StyleRefinement, Styled, Subscription, Task, Window, canvas, div, prelude::*, px, relative, rems,
 };
 
 use ruqoku_core::i18n;
 use ruqoku_core::images;
 use ruqoku_core::project::{ItemId, TextKind, WebPageRef, WebPageSource, display_title};
 use ruqoku_core::web::{self, PageError, PageMarkdown, WebUrl};
-use ruqoku_editor::Translate;
 use ruqoku_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
 use ruqoku_editor::keymap::context::EDITOR;
+use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::actions::CloseFind;
 use crate::image_view::render_image;
@@ -36,8 +35,7 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
-use crate::widgets::{self, IconButton};
-use crate::widgets::Named;
+use crate::widgets::{self, IconButton, Named};
 
 /// The reading size at 100 %, in logical pixels.
 const READ_SIZE: f32 = 16.0;
@@ -50,6 +48,10 @@ const ZOOM_STEP: f32 = 1.1;
 const MEASURE: f32 = 40.0;
 /// The least space either side of the text.
 const MARGIN: f32 = 24.0;
+/// The space either side of the text on its sheet, where there is room.
+const SHEET_MARGIN: f32 = 64.0;
+/// The narrowest viewer whose bar names the way to the original in words.
+const ROOMY: f32 = 720.0;
 /// The most pixels a page's picture is decoded with. A reading column never
 /// shows more, so a larger picture is reduced.
 const PICTURE_PIXELS: u64 = 4_000_000;
@@ -200,7 +202,7 @@ pub struct WebView {
     notes: Entity<TextareaState>,
     /// The notes as last read or saved; none until read.
     notes_text: Option<String>,
-    /// The reading area's width when last drawn.
+    /// The viewer's width when last drawn.
     width: Rc<Cell<Pixels>>,
     _subs: Vec<Subscription>,
 }
@@ -511,8 +513,7 @@ impl WebView {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let (lang, c) = (cx.lang(), chrome(cx));
         let page = self.page(cx).cloned();
         let url = page.as_ref().and_then(|w| w.url.clone());
         let capturing = self.project.read(cx).is_capturing(&self.item);
@@ -522,75 +523,77 @@ impl WebView {
             .as_ref()
             .and_then(|w| w.captured)
             .map(|t| lang.t_args("webpage.captured_at", &[("time", &lang.format_timestamp(t))]));
-        let action = |id: &'static str, disabled: bool| widgets::bar_icon(id).disabled(disabled);
+        let named = lang.t("webpage.open_original");
+        let original = |b: gpui_kit::component::button::Button| {
+            b.disabled(url.is_none()).on_click(cx.listener(|this, _, _, cx| this.open_original(cx)))
+        };
+        let original = if self.roomy() {
+            original(widgets::button("web-open-original")).named(named).into_any_element()
+        } else {
+            let icon = gpui_kit::assets::IconName::ExternalLink;
+            original(widgets::bar_icon("web-open-original")).icon_tip(icon, named).into_any_element()
+        };
+        let names = div().flex_1().min_w_0().flex();
+        let names = if self.roomy() { names.items_center().gap_3() } else { names.flex_col() };
         div()
             .id("web-header")
             .flex_none()
-            .px_3()
-            .py_2()
+            .min_h(px(43.0))
+            .px(px(12.0))
+            .py(px(5.0))
             .flex()
-            .items_start()
+            .items_center()
             .gap_2()
             .border_b_1()
             .border_color(c.border)
             .bg(c.bg)
-            .child(div().pt(px(2.0)).child(Icon::new(icon).small().text_color(c.muted)))
+            .ui_small()
+            .text_color(c.muted)
+            .child(Icon::new(icon).small().flex_none())
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                names
                     .child(
                         div()
                             .debug_selector(|| "web-title".into())
-                            .ui_body()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .min_w_0()
                             .truncate()
+                            .ui_title()
+                            .face(Typeface::Serif, cx)
+                            .text_color(c.fg)
                             .child(self.title(cx)),
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .gap_3()
-                            .ui_small()
-                            .text_color(c.muted)
-                            .child(div().min_w_0().truncate().debug_selector(|| "web-url".into()).child(address))
-                            .children(captured.map(|t| div().flex_none().child(t))),
+                            .child(div().debug_selector(|| "web-url".into()).min_w_0().truncate().child(address))
+                            .children(captured.map(|t| div().min_w_0().truncate().child(t))),
                     ),
             )
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div().debug_selector(|| "web-open-original".into()).child(
-                            action("web-open-original", url.is_none())
-                                .on_click(cx.listener(|this, _, _, cx| this.open_original(cx)))
-                                .icon_tip(
-                                    gpui_kit::assets::IconName::ExternalLink,
-                                    lang.t("webpage.open_original"),
-                                ),
-                        ),
-                    )
-                    .child(
-                        div().debug_selector(|| "web-capture-again".into()).child(
-                            action("web-capture-again", url.is_none() || capturing)
-                                .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx)))
-                                .icon_tip(gpui_kit::assets::IconName::RefreshCw, lang.t("webpage.capture_again")),
-                        ),
-                    )
-                    .child(
-                        div().debug_selector(|| "web-copy-url".into()).child(
-                            action("web-copy-url", url.is_none())
-                                .on_click(cx.listener(|this, _, _, cx| this.copy_url(cx)))
-                                .icon_tip(gpui_kit::assets::IconName::Copy, lang.t("webpage.copy_url")),
-                        ),
-                    ),
+                div().flex_none().debug_selector(|| "web-capture-again".into()).child(
+                    widgets::bar_icon("web-capture-again")
+                        .disabled(url.is_none() || capturing)
+                        .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx)))
+                        .icon_tip(gpui_kit::assets::IconName::RefreshCw, lang.t("webpage.capture_again")),
+                ),
             )
+            .child(
+                div().flex_none().debug_selector(|| "web-copy-url".into()).child(
+                    widgets::bar_icon("web-copy-url")
+                        .disabled(url.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_url(cx)))
+                        .icon_tip(gpui_kit::assets::IconName::Copy, lang.t("webpage.copy_url")),
+                ),
+            )
+            .child(div().flex_none().debug_selector(|| "web-open-original".into()).child(original))
+    }
+
+    /// Whether the bar has room for words. Not measured yet counts as room.
+    fn roomy(&self) -> bool {
+        let width = self.width.get();
+        width <= px(0.0) || width >= px(ROOMY)
     }
 
     /// The capture under way, over a copy that stays until it is replaced.
@@ -603,8 +606,8 @@ impl WebView {
             .role(Role::Status)
             .aria_label(lang.t("webpage.capturing_again"))
             .flex_none()
-            .px_3()
-            .py_1()
+            .px(px(12.0))
+            .py(px(5.0))
             .flex()
             .items_center()
             .gap_2()
@@ -616,8 +619,7 @@ impl WebView {
             .child(Spinner::new().small().color(c.muted))
             .child(div().flex_1().min_w_0().truncate().child(lang.t("webpage.capturing_again")))
             .child(
-                widgets::button("web-cancel-capture")
-                    .ghost()
+                widgets::tool("web-cancel-capture")
                     .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_capture(cx))),
             )
@@ -640,78 +642,78 @@ impl WebView {
 
     /// The address kept, with the notes in place.
     fn render_bookmark(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let (lang, c) = (cx.lang(), chrome(cx));
         let has_url = self.url(cx).is_some();
         let ready = self.notes_text.is_some();
+        let sheet = div()
+            .w_full()
+            .max_w(px(READ_SIZE * MEASURE + 2.0 * SHEET_MARGIN))
+            .min_h_full()
+            .px(px(48.0))
+            .py(px(40.0))
+            .bg(c.bg)
+            .when(c.eink, |d| d.border_x_1().border_color(c.border))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .ui_body()
+            .child(widgets::heading(lang.t("webpage.bookmark_title"), cx))
+            .child(div().line_height(relative(1.7)).text_color(c.muted).child(lang.t("webpage.bookmark")))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        widgets::button("web-bookmark-open")
+                            .named(lang.t("webpage.open_original"))
+                            .disabled(!has_url)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_original(cx))),
+                    )
+                    .child(
+                        widgets::button("web-bookmark-capture")
+                            .named(lang.t("webpage.capture_again"))
+                            .disabled(!has_url)
+                            .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
+                    ),
+            )
+            .child(widgets::section_label(lang.t("inspector.notes"), &c).pt_3())
+            .child(
+                div().debug_selector(|| "web-notes".into()).h(px(220.0)).child(
+                    Textarea::new(&self.notes)
+                        .aria_label(lang.t("inspector.notes"))
+                        .h_full()
+                        .face(Typeface::Pencil, cx)
+                        .readonly(!ready),
+                ),
+            );
         div()
             .id("web-bookmark")
             .debug_selector(|| "web-bookmark".into())
             .size_full()
             .overflow_y_scroll()
             .flex()
+            .items_start()
             .justify_center()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(560.0))
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .ui_body()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .text_color(c.muted)
-                            .child(Icon::new(gpui_kit::assets::IconName::Bookmark).small())
-                            .child(div().flex_1().min_w_0().child(lang.t("webpage.bookmark"))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                widgets::button("web-bookmark-open")
-                                    .icon(gpui_kit::assets::IconName::ExternalLink)
-                                    .named(lang.t("webpage.open_original"))
-                                    .disabled(!has_url)
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_original(cx))),
-                            )
-                            .child(
-                                widgets::button("web-bookmark-capture")
-                                    .icon(gpui_kit::assets::IconName::RefreshCw)
-                                    .named(lang.t("webpage.capture_again"))
-                                    .disabled(!has_url)
-                                    .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
-                            ),
-                    )
-                    .child(div().pt_2().ui_small().text_color(c.muted).child(lang.t("inspector.notes")))
-                    .child(div().debug_selector(|| "web-notes".into()).h(px(220.0)).child(
-                        Textarea::new(&self.notes).aria_label(lang.t("inspector.notes")).h_full().readonly(!ready),
-                    )),
-            )
+            .child(sheet)
     }
 
     fn render_failed(&self, error: PageError, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lang = cx.lang();
-        let c = chrome(cx);
+        let (lang, c) = (cx.lang(), chrome(cx));
         let has_url = self.url(cx).is_some();
-        let icon = Icon::new(gpui_kit::assets::IconName::TriangleAlert).large().text_color(c.muted);
-        placard("web-failed", icon.into_any_element(), cx)
-            .role(Role::Group)
-            .aria_label(error.message(lang))
-            .child(div().text_center().child(error.message(lang)))
-            .child(
-                div().debug_selector(|| "web-failed-capture".into()).child(
-                    widgets::button("web-failed-capture")
-                        .named(lang.t("webpage.capture_again"))
-                        .disabled(!has_url)
-                        .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx))),
-                ),
-            )
+        let again = widgets::button("web-failed-capture")
+            .debug_selector(|| "web-failed-capture".into())
+            .named(lang.t("webpage.capture_again"))
+            .disabled(!has_url)
+            .on_click(cx.listener(|this, _, window, cx| this.capture_again(window, cx)));
+        let original = widgets::button("web-failed-open")
+            .debug_selector(|| "web-failed-open".into())
+            .named(lang.t("webpage.open_original"))
+            .disabled(!has_url)
+            .on_click(cx.listener(|this, _, _, cx| this.open_original(cx)));
+        let why = widgets::readout("web-error", error.message(lang), true);
+        let ways = [again, original].map(IntoElement::into_any_element);
+        widgets::standstill("web-failed", lang.t("webpage.not_shown"), why, ways, &c, cx)
     }
 
     fn render_page(
@@ -722,48 +724,54 @@ impl WebView {
     ) -> impl IntoElement + use<> {
         let c = chrome(cx);
         let size = READ_SIZE * self.zoom;
-        let gutter = ((self.width.get().as_f32() - size * MEASURE) / 2.0).max(MARGIN);
-        let style = c.reading_style().with_paragraph_gap(rems(1.0));
+        let (sheet, gutter) = sheet(self.width.get().as_f32(), size * MEASURE);
+        // Bold closes up small kanji, so a heading stands out from the gothic
+        // text by the serif, in its bold only where it is large.
+        let small = Typeface::Serif.font(cx);
+        let large = if self.zoom >= 1.0 { Typeface::SerifBold.font(cx) } else { small.clone() };
+        let style = c.reading_style().with_paragraph_gap(rems(1.0)).with_heading(move |level| {
+            StyleRefinement::default().font(if level <= 3 { large.clone() } else { small.clone() })
+        });
         let pictures = pictures.clone();
-        let measure = self.width.clone();
-        let weak = cx.entity().downgrade();
-        let probe = canvas(
-            move |bounds, window, _| {
-                if measure.get() != bounds.size.width {
-                    measure.set(bounds.size.width);
-                    let weak = weak.clone();
-                    window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
         div()
             .id("web-page")
             .debug_selector(|| "web-page".into())
             .relative()
             .size_full()
+            .flex()
+            .justify_center()
             .text_size(px(size))
             .line_height(relative(1.8))
-            .child(probe)
             .child(
-                TextView::new(text)
-                    .scrollable(true)
-                    .selectable(true)
-                    .style(style)
-                    .image_source(move |uri| pictures.resolve(uri))
-                    .on_link_click(|url, ev, _, cx| {
-                        if opens_link(ev) {
-                            follow_link(url, cx);
-                        }
-                    })
-                    .px(px(gutter))
-                    .pt_4(),
+                div()
+                    .h_full()
+                    .w(px(sheet))
+                    .bg(c.bg)
+                    .when(c.eink, |d| d.border_x_1().border_color(c.border)),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    TextView::new(text)
+                        .scrollable(true)
+                        .selectable(true)
+                        .style(style)
+                        .image_source(move |uri| pictures.resolve(uri))
+                        .on_link_click(|url, ev, _, cx| {
+                            if opens_link(ev) {
+                                follow_link(url, cx);
+                            }
+                        })
+                        .px(px(gutter))
+                        .pt_4(),
+                ),
             )
     }
+}
+
+/// How wide the sheet under a page's text is in a viewer `width` wide, and how
+/// far in from the viewer's edges the text begins, for a line `measure` long.
+fn sheet(width: f32, measure: f32) -> (f32, f32) {
+    ((measure + 2.0 * SHEET_MARGIN).min(width), ((width - measure) / 2.0).max(MARGIN))
 }
 
 /// A message in the middle of the viewer, under `icon`.
@@ -824,6 +832,21 @@ impl Render for WebView {
         let c = chrome(cx);
         let capturing = self.project.read(cx).is_capturing(&self.item);
         let header = self.render_header(cx);
+        let measure = self.width.clone();
+        let weak = cx.entity().downgrade();
+        let probe = canvas(
+            move |bounds, window, _| {
+                if measure.get() != bounds.size.width {
+                    measure.set(bounds.size.width);
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let find = self.find.as_ref().map(|bar| bar.render(&self.project, None, cx));
         let (banner, body) = match &self.body {
             Body::Page { text, pictures, .. } => {
@@ -834,7 +857,8 @@ impl Render for WebView {
             }
             _ if capturing => (None, self.render_capturing(cx).into_any_element()),
             Body::Loading => {
-                (None, div().ui_body().text_color(c.muted).child(lang.t("pane.loading")).into_any_element())
+                let loading = widgets::readout("web-loading", lang.t("pane.loading"), false);
+                (None, loading.ui_body().text_color(c.muted).into_any_element())
             }
             Body::Bookmark => (None, self.render_bookmark(cx).into_any_element()),
             Body::Failed(e) => (None, self.render_failed(*e, cx).into_any_element()),
@@ -858,13 +882,27 @@ impl Render for WebView {
                     cx.propagate();
                 }
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.bg)
+            .bg(c.surround)
+            .child(probe)
             .child(header)
             .children(banner)
             .children(find)
             .child(div().flex_1().min_h_0().flex().items_center().justify_center().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_lies_on_a_sheet_with_the_desk_at_its_sides_where_there_is_room() {
+        assert_eq!(sheet(1000.0, 640.0), (768.0, 180.0), "the text is in the middle of its sheet");
+        assert_eq!(sheet(700.0, 640.0), (700.0, 30.0), "the sheet fills a viewer too narrow for its margins");
+        assert_eq!(sheet(300.0, 640.0), (300.0, MARGIN));
     }
 }

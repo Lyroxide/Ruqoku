@@ -59,6 +59,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         t.radius_lg = gpui_kit::px(if colors.eink { 2.0 } else { 4.0 });
         t.shadow = !colors.eink;
     });
+    crate::motion::rest_on_paper(colors.eink, cx);
     cx.refresh_windows();
 }
 
@@ -120,6 +121,11 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.button_primary_hover = k.primary_hover;
     k.button_primary_active = k.primary_active;
     k.button_primary_foreground = k.primary_foreground;
+    k.button_danger = hsla(c.danger_fill);
+    k.button_danger_hover = hsla(towards.mixed(0.12, c.danger_fill));
+    k.button_danger_active = hsla(towards.mixed(0.2, c.danger_fill));
+    k.button_danger_foreground =
+        if c.eink { hsla(c.on_primary) } else { hsla(ruqoku_core::theme::Color::WHITE) };
     // A plain button has an edge and a ground of its own, and the hover lies
     // on that.
     k.button = raised;
@@ -267,6 +273,8 @@ pub struct Chrome {
     pub accent_text: Hsla,
     /// The writing history's.
     pub chart: Hsla,
+    /// Its squares, by how deep a day is coloured.
+    pub depths: [Hsla; ruqoku_core::writing_history::DEPTHS],
     pub success: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
@@ -335,6 +343,7 @@ impl Chrome {
             accent: hsla(c.accent),
             accent_text: read(c.accent),
             chart: hsla(c.chart),
+            depths: c.depths().map(hsla),
             success: read(c.success),
             danger: read(c.danger),
             warning: read(c.warning),
@@ -366,7 +375,11 @@ impl Chrome {
         c.muted = self.selected_ink2;
         if self.eink {
             c.faint = self.selected_ink2;
+            c.accent = self.selected_ink;
             c.accent_text = self.selected_ink;
+            c.success = self.selected_ink;
+            c.warning = self.selected_ink;
+            c.danger = self.selected_ink;
             c.bg = self.selected;
         }
         c
@@ -399,6 +412,50 @@ impl Chrome {
 
 pub fn chrome(cx: &App) -> Chrome {
     Chrome::new(cx.global::<EditorConfig>().colors())
+}
+
+/// The colours of the start screen, which are on nothing else: see
+/// [`ruqoku_core::theme::Jacket`].
+#[derive(Clone, Copy)]
+pub struct Jacket {
+    pub ground: Hsla,
+    pub lighter: Hsla,
+    pub darker: Hsla,
+    pub pale: Hsla,
+    pub ink: Hsla,
+    pub label: Hsla,
+    pub label_ink: Hsla,
+    pub strip: Hsla,
+    pub strip_ink: Hsla,
+    pub burst: Hsla,
+    pub burst_ink: Hsla,
+    pub button: Hsla,
+    pub button_ink: Hsla,
+    pub button_hover: Hsla,
+}
+
+/// The jacket of the theme worn now, and that theme's id.
+pub fn jacket(cx: &App) -> (Jacket, String) {
+    let config = cx.global::<EditorConfig>();
+    let worn = config.settings().theme_of(config.colors().dark);
+    let j = ruqoku_core::theme::Jacket::new(&worn, config.colors());
+    let jacket = Jacket {
+        ground: hsla(j.ground),
+        lighter: hsla(j.lighter),
+        darker: hsla(j.darker),
+        pale: hsla(j.pale),
+        ink: hsla(j.ink),
+        label: hsla(j.label),
+        label_ink: hsla(j.label_ink),
+        strip: hsla(j.strip),
+        strip_ink: hsla(j.strip_ink),
+        burst: hsla(j.burst),
+        burst_ink: hsla(j.burst_ink),
+        button: hsla(j.button),
+        button_ink: hsla(j.button_ink),
+        button_hover: hsla(j.button_hover),
+    };
+    (jacket, worn.id().to_owned())
 }
 
 pub fn parse_hex(s: &str) -> Option<Hsla> {

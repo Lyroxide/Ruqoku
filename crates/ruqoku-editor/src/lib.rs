@@ -23,6 +23,6 @@ pub use tategaki::{Tategaki, tategaki};
 pub use typeface::{Typeface, Typeset};
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};
 pub use view::{
-    DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, LinkAt, Meant, NameAt,
-    NameMark, PageBox, ScrollPos, ViewSelection,
+    DocPos, EditorEvent, EditorView, FindMatch, FindQuery, Head, HeadMode, HeadNote, InvisibleKind, InvisibleMark,
+    LinkAt, Meant, NameAt, NameLine, NameMark, PageBox, ScrollPos, ViewSelection,
 };

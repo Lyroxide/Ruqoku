@@ -17,7 +17,7 @@ use crate::theme::{Color, Colors, OwnTheme, Theme};
 use crate::warnings::Checks;
 
 pub mod paths {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn home() -> PathBuf {
         dirs::home_dir().unwrap_or_else(std::env::temp_dir)
@@ -65,6 +65,16 @@ pub mod paths {
             return PathBuf::from(p);
         }
         dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// A path for where there is little room: outside Windows, `~` stands for
+    /// the home folder.
+    pub fn shown(path: &Path) -> String {
+        let home = dirs::home_dir().filter(|_| !cfg!(windows));
+        match home.and_then(|home| path.strip_prefix(home).ok()) {
+            Some(rest) => PathBuf::from("~").join(rest).display().to_string(),
+            None => path.display().to_string(),
+        }
     }
 }
 
@@ -251,13 +261,29 @@ pub enum CardLabel {
     Tint,
 }
 
-/// Reading direction of rows in the Cards grid.
+/// Which side a row of cards starts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GridDirection {
+    /// The side the book is bound on. Files from before there was this choice
+    /// name the default of that time, chosen or not.
     #[default]
+    #[serde(alias = "left_to_right")]
+    Binding,
+    #[serde(rename = "from_left")]
     LeftToRight,
     RightToLeft,
+}
+
+impl GridDirection {
+    /// Whether a row starts at the right in a book bound for `mode`.
+    pub fn rtl(self, mode: WritingMode) -> bool {
+        match self {
+            GridDirection::Binding => mode == WritingMode::Vertical,
+            GridDirection::LeftToRight => false,
+            GridDirection::RightToLeft => true,
+        }
+    }
 }
 
 /// Half the space between two lines holds the ruby and some air, so a ruled
@@ -478,7 +504,7 @@ pub struct AppSettings {
     pub tree_click_scrolls: bool,
     /// How a card shows its item's label colour.
     pub cards_label: CardLabel,
-    /// Reading direction of rows in the Cards grid.
+    /// Which side a row of cards starts on.
     pub cards_direction: GridDirection,
     /// An automatic snapshot before the first edit of each day.
     pub snapshot_daily: bool,
@@ -534,12 +560,12 @@ impl Default for AppSettings {
             standard_mark_horizontal: ExplicitMark::DotFilled,
             assists: AssistSettings::default(),
             tree_label: TreeLabel::Icon,
-            tree_badge: TreeBadge::None,
+            tree_badge: TreeBadge::Status,
             continuous_titles: true,
             continuous_boundary: BoundaryStyle::Line,
             tree_click_scrolls: true,
             cards_label: CardLabel::Stripe,
-            cards_direction: GridDirection::LeftToRight,
+            cards_direction: GridDirection::Binding,
             snapshot_daily: false,
             snapshot_limit: 20,
             backups: BTreeMap::new(),
@@ -724,6 +750,21 @@ mod tests {
     }
 
     #[test]
+    fn rows_of_cards_start_on_the_side_the_book_is_bound_on_unless_told_otherwise() {
+        let (tate, yoko) = (WritingMode::Vertical, WritingMode::Horizontal);
+        let starts_right = |d: GridDirection| (d.rtl(tate), d.rtl(yoko));
+        assert_eq!(starts_right(GridDirection::Binding), (true, false));
+        assert_eq!(starts_right(GridDirection::LeftToRight), (false, false));
+        assert_eq!(starts_right(GridDirection::RightToLeft), (true, true));
+        let read = |s: &str| toml::from_str::<AppSettings>(s).unwrap().cards_direction;
+        assert_eq!(read("cards_direction = \"left_to_right\""), GridDirection::Binding, "the default of old files");
+        for chosen in [GridDirection::Binding, GridDirection::LeftToRight, GridDirection::RightToLeft] {
+            let s = AppSettings { cards_direction: chosen, ..AppSettings::default() };
+            assert_eq!(read(&s.to_toml().unwrap()), chosen);
+        }
+    }
+
+    #[test]
     fn settings_from_before_themes_take_the_new_defaults_they_never_chose() {
         let d = tempfile::TempDir::new().unwrap();
         let p = d.path().join("settings.toml");
@@ -824,7 +865,7 @@ mod tests {
         assert!(s4.continuous_titles && s4.tree_click_scrolls);
         assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
         assert_eq!(s4.cards_label, CardLabel::Stripe);
-        assert_eq!(s4.cards_direction, GridDirection::LeftToRight);
+        assert_eq!(s4.cards_direction, GridDirection::Binding);
         assert!(!s4.show_invisibles && !s4.show_fullwidth_spaces);
         assert!(s4.underline_names, "names are underlined unless the writer said otherwise");
         std::fs::write(&p, "this = = no").unwrap();

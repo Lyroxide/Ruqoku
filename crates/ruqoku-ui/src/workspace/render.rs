@@ -1,14 +1,17 @@
 
+use std::rc::Rc;
+
 use gpui_kit::component::input as text_input;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::{Icon, InteractiveElementExt};
+use gpui_kit::component::{InteractiveElementExt, Selectable};
 use gpui_kit::{
-    AnyElement, AppContext, Axis, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
-use ruqoku_core::project::{ItemKind, WritingMode};
+use ruqoku_core::project::{ItemId, ItemKind, WritingMode};
 use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::Platform;
 use ruqoku_core::workspace::{ViewKind, WorkspaceState};
@@ -19,39 +22,80 @@ use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, Workspace, Workspace
 use crate::actions::*;
 use crate::finder::FinderKind;
 use crate::motion;
+use crate::notices::{self, Notices};
+use crate::pane::{Around, ItemMenu};
+use crate::scale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
+use crate::toolbar::fit::{Part, Ruler, Turn};
+use crate::tree::{self, OnSpine};
 use crate::widgets::{self, IconButton, Named, panel};
-
-const INSPECTOR_NAMES_TABS: f32 = 400.0;
 
 impl Workspace {
     /// The bar along the top: the way back, where the active pane is and its
     /// tools. The button for the details stands at the end over its panel.
     fn render_toolbar(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.state.inspector_visible;
-        let details = widgets::tool("tb-inspector")
-            .debug_selector(|| "tb-inspector".into())
-            .icon(Icon::from(gpui_kit::assets::IconName::ScrollText))
-            .named(cx.t("inspector.details"))
-            .toggled(open)
-            .when(open, |b| b.bg(chrome(cx).selected))
-            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)))
-            .key_tip(cx.t("inspector.toggle"), "ruqoku::ToggleInspector", cx);
-        let bar = self.active_pane().clone().update(cx, |p, cx| p.bar(window, cx));
-        let (first, last) = if right { (Some(details), None) } else { (None, Some(details)) };
-        let parts = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .children(first)
-            .child(bar.nav)
-            .child(bar.place)
-            .child(div().flex_1())
-            .child(bar.tools)
-            .children(last);
-        crate::toolbar::bar(true, parts, window, cx).into_any_element()
+        let ink = self.writing_fade();
+        let details = self.details_part(window, cx);
+        let (first, last) = if right { (vec![details], Vec::new()) } else { (Vec::new(), vec![details]) };
+        let around = Around { first, readout: Vec::new(), last, ink, item_menu: Some(self.item_menu(cx)) };
+        let bar = self.active_pane().clone().update(cx, |p, cx| p.bar(around, window, cx));
+        crate::toolbar::bar_in_ink(true, ink, bar, window, cx).into_any_element()
+    }
+
+    /// The button for the panel of details, its word going before anything
+    /// of the pane's does.
+    fn details_part(&self, window: &Window, cx: &mut Context<Self>) -> Part {
+        let (c, open) = (chrome(cx), self.state.inspector_visible);
+        let word = cx.t("inspector.details");
+        let button = |alone: bool, cx: &mut Context<Self>| {
+            let button = if alone { widgets::bar_icon("tb-inspector") } else { widgets::tool("tb-inspector") };
+            button
+                .debug_selector(|| "tb-inspector".into())
+                .icon(gpui_kit::assets::IconName::ScrollText)
+                .selected(open)
+                .toggled(open)
+                .when(open, |b| b.bg(c.selected).text_color(widgets::chosen_ink(&c)))
+                .map(|b| if alone { b.accessibility_label(word.clone()) } else { b.named(word.clone()) })
+                .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)))
+                .key_tip(cx.t("inspector.toggle"), "ruqoku::ToggleInspector", cx)
+        };
+        let width = Ruler::new(window, cx).button(&word, true);
+        Part::new(width, button(false, cx)).or(Turn::Word, scale::CONTROL.as_f32(), button(true, cx))
+    }
+
+    /// The menu on a name in the place field: the tree's own, for a panel
+    /// that may be closed or show another folder. The name is changed where
+    /// it stands.
+    fn item_menu(&self, cx: &Context<Self>) -> ItemMenu {
+        let (ws, tree, focus) = (cx.weak_entity(), self.tree.downgrade(), self.focus.clone());
+        Rc::new(move |id: &ItemId, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+            let on_workspace = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
+                let (ws, id) = (ws.clone(), id.clone());
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let _ = ws.update(cx, |ws, cx| f(ws, &id, window, cx));
+                })
+            };
+            let on_bar = OnSpine {
+                open: on_workspace(|ws, id, window, cx| ws.reveal_in_tree(id, window, cx)),
+                rename: on_workspace(|ws, _, window, cx| {
+                    ws.active_pane().clone().update(cx, |p, cx| p.edit_title(window, cx));
+                }),
+                focus: focus.clone(),
+            };
+            tree::context_menu(&tree, id, Some(&on_bar), menu, window, cx)
+        })
+    }
+
+    /// The notices, for the box on whose foot they stand, unless a pane's own
+    /// window is in front and shows them itself.
+    fn render_notices(&self, cx: &mut Context<Self>) -> Option<Entity<Notices>> {
+        if cx.active_window().is_some_and(|h| self.owns_pane_window(h)) {
+            return None;
+        }
+        let line = notices::Line::in_pane(self.active_pane(), cx);
+        self.notices.update(cx, |n, _| n.keep_clear(line));
+        Some(self.notices.clone())
     }
 
     fn render_panes(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -119,7 +163,9 @@ impl Workspace {
     /// The toolbar, then the book: the spine on the side it is bound on, its
     /// panel beside it, the page, and the details at the far side; and the band.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let right = self.binding(cx) == WritingMode::Vertical;
+        let binding = self.binding(cx);
+        self.project.update(cx, |p, cx| p.bind(binding, cx));
+        let right = binding == WritingMode::Vertical;
         let toolbar = self.render_toolbar(right, window, cx);
         let sidebar = self.state.tree_visible.then_some(self.sidebar);
         let opening = motion::change("sidebar", sidebar.map(|_| ()), motion::PANEL, window, cx);
@@ -129,8 +175,13 @@ impl Workspace {
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
         };
-        let narrow = self.inspector_width() < INSPECTOR_NAMES_TABS;
-        self.inspector.update(cx, |i, cx| i.set_narrow(narrow, cx));
+        let head = self.panel_head(cx);
+        self.inspector.update(cx, |i, cx| i.set_place(head, right, cx));
+        let memos = self.state.memos.iter().map(|out| out.memo.clone()).collect();
+        self.tree.update(cx, |t, cx| {
+            t.set_head(head, cx);
+            t.set_memos_out(memos, cx);
+        });
         let inner = |right: bool| if right { HandleEdge::Leading } else { HandleEdge::Trailing };
         let inspector = self.state.inspector_visible.then(|| {
             div()
@@ -169,7 +220,9 @@ impl Workspace {
                 .bg(c.sidebar)
                 .border_color(c.border)
                 .map(|d| if right { d.border_l_1() } else { d.border_r_1() })
-                .children(name.map(|key| widgets::panel_head(c).child(widgets::panel_name(cx.t(key), cx))))
+                .children(name.map(|key| {
+                    widgets::panel_head(c).h(px(head)).child(widgets::panel_name(cx.t(key), cx))
+                }))
                 .child(motion::rise(div().flex_1().min_h_0().child(content), remaining));
             div()
                 .debug_selector(|| "tree".into())
@@ -186,10 +239,11 @@ impl Workspace {
                         .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
                 )
         });
-        let panes = self.render_panes(c, cx);
-        let panes = self.inspector.update(cx, |i, cx| i.memo_surface(panes, window, cx));
-        let spine = self.render_spine(right, c, cx);
-        let band = self.render_band(right, c, cx);
+        let panes = self.render_thread(cx).unwrap_or_else(|| self.render_panes(c, cx));
+        let panes = self.render_slips(panes, c, window, cx);
+        let ends = self.render_ends(right, c, window, cx);
+        let spine = self.render_spine(right, c, window, cx);
+        let band = self.render_band(c, window, cx);
         // Laid out from the spine outwards, turned round when it is on the right.
         let main = div()
             .flex_1()
@@ -198,10 +252,15 @@ impl Workspace {
             .when(right, |d| d.flex_row_reverse())
             .relative()
             .on_drag_move(cx.listener(Self::drag_inspector_edge))
+            .on_drag_move(cx.listener(Self::carry_memo))
+            .on_drag_move(cx.listener(Self::pull_memo))
             .child(spine)
             .children(side)
             .child(panes)
-            .children(inspector);
+            .children(inspector)
+            .child(self.head_probe(head, cx))
+            .children(ends)
+            .children(self.render_notices(cx));
         vec![toolbar, main.into_any_element(), band]
     }
 }
@@ -210,6 +269,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.tile_preview = None;
+        }
+        self.check_thread(window, cx);
+        self.step_writing(window, cx);
+        let searching = self.state.tree_visible && self.sidebar == SidebarTab::Search;
+        for pane in self.panes() {
+            pane.update(cx, |p, cx| p.set_search_beside(searching, cx));
         }
         let c = chrome(cx);
         let focused = self.focus_mode.is_some();
@@ -229,19 +294,35 @@ impl Render for Workspace {
         let export = self.export.as_ref().map(|(d, _)| d.clone());
         let history = self.history.as_ref().map(|(h, _)| h.clone());
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
+        if let Some(stats) = &stats {
+            let left = self.binding(cx) == WritingMode::Vertical;
+            let foot = if focused { super::focus_mode::BAR_ZONE } else { super::band::height(window, cx) };
+            stats.update(cx, |s, _| s.stand(left, foot));
+        }
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
         let ruby_review = self.ruby_review().cloned();
         div()
             .key_context(WORKSPACE)
             .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" && ws.tile_preview.is_some() {
+                if e.keystroke.key == "escape" && (ws.tile_preview.is_some() || ws.holds_memo()) {
                     cx.stop_active_drag(window);
                     ws.tile_preview = None;
+                    ws.put_memo_back(window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
             }))
+            // Esc ends the search for a name on the band, or lets go of the
+            // foreshadowing followed, when nothing inside used it.
+            .on_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
+                let escape = e.keystroke.key == "escape" && !e.keystroke.modifiers.modified();
+                if escape && (ws.end_trace(cx) || ws.leave_thread(window, cx)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .map(|d| self.leaving_thread(d, cx))
+            .on_mouse_move(cx.listener(|ws, e: &MouseMoveEvent, _, cx| ws.pointer_at(e.position, cx)))
             .track_focus(&self.focus)
             .on_action(cx.listener(|ws, _: &ToggleFocusMode, w, cx| ws.toggle_focus_mode(w, cx)))
             .on_action(cx.listener(|ws, _: &ShowFocusBar, w, cx| ws.show_focus_bar(w, cx)))
@@ -298,6 +379,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_snapshots))
             .on_action(cx.listener(Self::open_related))
             .on_action(cx.listener(Self::show_foreshadowing))
+            .on_action(cx.listener(|ws, _: &FollowForeshadowing, w, cx| ws.follow_at_caret(w, cx)))
             .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
             .on_action(cx.listener(|ws, _: &OpenWritingHistory, window, cx| ws.open_writing_history(window, cx)))
@@ -405,10 +487,15 @@ impl Render for Workspace {
             .text_color(c.fg)
             .children(body)
             .when(remaining > 0.0, |d| {
-                let from = if focused { c.bg } else { gpui_kit::rgb(crate::focus::preset(cx).paper).into() };
+                let worn = crate::focus::worn(crate::focus::preset(cx), cx);
+                let from = if focused { c.bg } else { gpui_kit::rgb(worn.paper).into() };
                 d.child(div().absolute().inset_0().bg(from.opacity(remaining)))
             })
-            .when(!cx.active_window().is_some_and(|h| self.owns_pane_window(h)), |d| d.child(self.notices.clone()))
+            .when(focused, |d| {
+                // Over the strip the bar comes out in.
+                let above_bar = div().absolute().top_0().left_0().right_0().bottom(px(super::focus_mode::BAR_ZONE));
+                d.child(above_bar.children(self.render_notices(cx)))
+            })
             .when_some(stats, |d, s| d.child(s))
             .when_some(chooser, |d, ch| d.child(ch))
             .when_some(replace, |d, r| d.child(r))
@@ -416,6 +503,7 @@ impl Render for Workspace {
             .when_some(finder, |d, f| d.child(f))
             .when_some(snapshot_prompt, |d, p| d.child(p))
             .when_some(web_prompt, |d, p| d.child(p))
+            .child(self.collection_form.clone())
             .when_some(templates, |d, p| d.child(p))
             .when_some(import, |d, p| d.child(p))
             .when_some(export, |d, p| d.child(p))

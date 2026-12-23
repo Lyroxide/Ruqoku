@@ -10,7 +10,7 @@ use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
 use super::{InspectSource, PendingReplace, Workspace};
-use crate::pane::Pane;
+use crate::pane::{Pane, Viewer};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 use crate::viewer_find::FindTarget;
@@ -21,21 +21,145 @@ struct ReplacementPreview {
     failed: usize,
 }
 
+/// The words in the bar over the text of `pane`, while one is drawn there.
+fn bar_words(pane: &Entity<Pane>, cx: &mut App) -> Option<String> {
+    let viewer = pane.read(cx).viewer().cloned();
+    match viewer {
+        Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.bar_words(cx)),
+        Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.bar_words(cx)),
+        Some(Viewer::Image(_)) => None,
+        None => pane.read(cx).bar_words(cx),
+    }
+}
+
+fn close_bar(pane: &Entity<Pane>, window: &mut Window, cx: &mut App) {
+    let viewer = pane.read(cx).viewer().cloned();
+    match viewer {
+        Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.close_find(window, cx)),
+        Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.close_find(window, cx)),
+        Some(Viewer::Image(_)) => {}
+        None => pane.update(cx, |p, cx| p.close_find(window, cx)),
+    }
+}
+
 impl Workspace {
     pub(super) fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        Self::find_in_pane(self.active_pane(), replace, window, cx);
+        self.find_in_text(replace, None, window, cx);
     }
 
-    pub(super) fn find_in_pane(pane: &Entity<Pane>, replace: bool, window: &mut Window, cx: &mut App) {
-        if pane.read(cx).editor().is_some() {
-            pane.update(cx, |p, cx| p.open_find(replace, window, cx));
-        } else if let Some(page) = pane.read(cx).web_view().cloned() {
-            page.update(cx, |v, cx| v.open_find(window, cx));
-        } else if let Some(pdf) = pane.read(cx).pdf_view().cloned() {
-            pdf.update(cx, |v, cx| v.open_find(window, cx));
-        } else if !replace && (pane.read(cx).is_cards() || pane.read(cx).is_outline()) {
-            pane.update(cx, |p, cx| p.open_board_filter(window, cx));
+    /// The one search, in the text shown (a bar over it) or in the project
+    /// (the side panel). The words go along from one to the other, and only
+    /// one of the two is open: `words`, or else what is selected in the text
+    /// or was searched for last.
+    pub(crate) fn search_in(
+        &mut self,
+        project: bool,
+        words: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let words = words.filter(|w| !w.is_empty());
+        let pane = self.active_pane().clone();
+        if !project {
+            let board = pane.read(cx).is_cards() || pane.read(cx).is_outline();
+            if !self.find_in_text(false, words, window, cx) && !board {
+                self.notices.update(cx, |n, cx| n.text(cx.t("find.no_text"), cx));
+            }
+            return;
         }
+        let own = Self::leave_bar(&pane, window, cx);
+        let words = words.or(own);
+        self.show_sidebar(SidebarTab::Search, window, cx);
+        self.search.update(cx, |s, cx| s.open(words, false, window, cx));
+    }
+
+    /// Puts away the bar over the text of `pane` and gives the words the
+    /// project's search goes on with: those being typed in the bar, or else
+    /// what is selected in the text, or else the bar's.
+    pub(super) fn leave_bar(pane: &Entity<Pane>, window: &mut Window, cx: &mut App) -> Option<String> {
+        let typing = pane.read(cx).find_input().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window));
+        let bar = bar_words(pane, cx);
+        let open = bar.is_some();
+        let own = bar.filter(|w| !w.is_empty());
+        let selected = pane.read(cx).selected_phrase(cx);
+        if open {
+            close_bar(pane, window, cx);
+        }
+        if typing { own.or(selected) } else { selected.or(own) }
+    }
+
+    fn searching_project(&self) -> bool {
+        self.state.tree_visible && self.sidebar == SidebarTab::Search
+    }
+
+    /// Opens the bar over the text of the active pane and puts the project
+    /// search away. Its words go into the bar when nothing else is given and
+    /// nothing is selected in the text. False when there is no text to look in.
+    fn find_in_text(
+        &mut self,
+        replace: bool,
+        words: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.leave_thread(window, cx);
+        let pane = self.active_pane().clone();
+        let words = words.or_else(|| {
+            if !self.searching_project() {
+                return None;
+            }
+            let selected = pane.read(cx).selection(cx).is_some_and(|s| !s.is_empty());
+            let query = self.search.read(cx).query_input().read(cx);
+            let typing = query.focus_handle(cx).is_focused(window);
+            let asked = query.value().to_string();
+            (!asked.is_empty() && (typing || !selected)).then_some(asked)
+        });
+        if !Self::find_in_pane(&pane, replace, words, window, cx) {
+            return false;
+        }
+        if !self.searching_project() {
+            return true;
+        }
+        match self.before_search.take() {
+            Some(tab) => self.sidebar = tab,
+            None => self.state.tree_visible = false,
+        }
+        self.save_state(cx);
+        cx.notify();
+        true
+    }
+
+    /// Opens the bar over the text `pane` shows, or a board's filter. False
+    /// when there is no text to look in.
+    pub(super) fn find_in_pane(
+        pane: &Entity<Pane>,
+        replace: bool,
+        words: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let viewer = pane.read(cx).viewer().cloned();
+        match viewer {
+            Some(Viewer::Page(page)) => page.update(cx, |v, cx| match words {
+                Some(w) => v.open_find_with(Some(w), window, cx),
+                None => v.open_find(window, cx),
+            }),
+            Some(Viewer::Pdf(pdf)) => pdf.update(cx, |v, cx| match words {
+                Some(w) => v.open_find_with(Some(w), window, cx),
+                None => v.open_find(window, cx),
+            }),
+            Some(Viewer::Image(_)) => return false,
+            None if pane.read(cx).editor().is_some() => {
+                pane.update(cx, |p, cx| p.open_find_for(words, replace, window, cx))
+            }
+            None => {
+                if !replace && (pane.read(cx).is_cards() || pane.read(cx).is_outline()) {
+                    pane.update(cx, |p, cx| p.open_board_filter(window, cx));
+                }
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -53,13 +177,15 @@ impl Workspace {
     }
 
     pub(super) fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.active_pane().read(cx).selected_phrase(cx);
-        self.show_sidebar(SidebarTab::Search, window, cx);
-        self.search.update(cx, |s, cx| s.open(text, false, window, cx));
+        self.search_in(true, None, window, cx);
     }
 
     pub fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
+        let standing = self.state.tree_visible.then_some(self.sidebar);
+        if tab == SidebarTab::Search && standing != Some(tab) {
+            self.before_search = standing;
+        }
         if !self.state.tree_visible {
             self.state.tree_visible = true;
             self.save_state(cx);
@@ -78,6 +204,9 @@ impl Workspace {
     pub(super) fn on_search_event(&mut self, _: &Entity<SearchPanel>, ev: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             SearchEvent::Reveal(item) => self.reveal_in_tree(item, window, cx),
+            SearchEvent::Open { item, hit, .. } if hit.field == Field::Notes => {
+                self.show_memo_match(item, hit.para, hit.range.clone(), window, cx);
+            }
             SearchEvent::Open { item, hit, query } => {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 self.open_result(i, item, hit, query, window, cx);
@@ -86,6 +215,7 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
+            SearchEvent::LookInText(words) => self.search_in(false, Some(words.clone()), window, cx),
             SearchEvent::Searched(_) => {}
             SearchEvent::ResultsChanged(items) => {
                 self.project.update(cx, |p, cx| p.set_search_results(items.clone(), cx));
@@ -156,7 +286,12 @@ impl Workspace {
         let Some(query) = self.search.read(cx).searched().cloned() else { return };
         let next = self.search.update(cx, |s, cx| s.next_item(from.as_ref(), forward, cx));
         if let Some((item, hit)) = next {
+            let keys = pane.read(cx).focus_handle(cx).contains_focused(window, cx);
             self.open_result(i, &item, &hit, &query, window, cx);
+            // What had the keyboard is gone with the document it belonged to.
+            if keys && !matches!(hit.field, Field::Synopsis | Field::Notes) {
+                pane.update(cx, |p, cx| p.focus(window, cx));
+            }
         }
     }
 

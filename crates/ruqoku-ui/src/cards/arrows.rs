@@ -1,3 +1,5 @@
+//! The arrows between cards on the freeform board.
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -10,7 +12,7 @@ use gpui_kit::{
     SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{BoardKey, CardArrangement, CardArrow, contains_point, freeform_connected_group};
+use ruqoku_core::cards::{BoardKey, CardArrangement, CardArrow, Rect, contains_point, freeform_connected_group};
 use ruqoku_core::project::{CardLinkChange, ItemId};
 use ruqoku_editor::Translate;
 
@@ -19,10 +21,10 @@ use crate::scale;
 use crate::theme::Chrome;
 use crate::widgets::{self, act};
 
-type Rect = (f32, f32, f32, f32);
-
-const ARROW_HEAD: f32 = 10.0;
-const LABEL_HEIGHT: f32 = 26.0;
+/// How long an arrow's head is, and how far the arrow keeps from its cards.
+const ARROW_HEAD: f32 = 8.0;
+const ARROW_GAP: f32 = 9.0;
+const LABEL_HEIGHT: f32 = 22.0;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Arrow {
@@ -178,7 +180,6 @@ impl CardsView {
     pub(super) fn arrow_handle(
         &self,
         rects: &[Rect],
-        rtl: bool,
         c: &Chrome,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -203,7 +204,7 @@ impl CardsView {
                 .role(Role::Button)
                 .aria_label(hint.clone())
                 .absolute()
-                .left(px(x + if rtl { -12.0 } else { w - 10.0 }))
+                .left(px(x + if self.rtl { -12.0 } else { w - 10.0 }))
                 .top(px(y + handle_y - 11.0))
                 .size(px(22.0))
                 .occlude()
@@ -235,8 +236,8 @@ impl CardsView {
         )
     }
 
-    // Match card titles when zooming in. Below 100%, shrink half as
-    // quickly so a label still reads at 10 px in the 25% overview.
+    // Grow with the cards when zooming in. Below 100%, shrink half as
+    // quickly, so a label can still be made out in the 25% overview.
     fn arrow_scale(&self) -> f32 {
         let zoom = self.freeform.zoom;
         if zoom < 1.0 { (1.0 + zoom) * 0.5 } else { zoom }
@@ -245,7 +246,7 @@ impl CardsView {
     fn arrow_line(&self, from: Rect, to: Rect, reciprocal: bool) -> Option<CardArrow> {
         // Half a label and a little breathing room on each side.
         let offset = if reciprocal { (LABEL_HEIGHT * 0.5 + 3.0) * self.arrow_scale() } else { 0.0 };
-        CardArrow::between(from, to, offset)
+        Some(CardArrow::between(from, to, offset)?.apart(ARROW_GAP * self.arrow_scale()))
     }
 
     pub(super) fn drawn_arrows(&self, rects: &[Rect], cx: &App) -> Vec<DrawnArrow> {
@@ -302,7 +303,7 @@ impl CardsView {
             let width = if dy > 2.0 * ARROW_HEAD + LABEL_HEIGHT * scale {
                 max_width
             } else {
-                (dx - 2.0 * ARROW_HEAD).min(max_width)
+                dx.min(max_width)
             };
             if width >= 32.0 * scale {
                 labels.push(self.arrow_label(i, arrow, width, false, c, cx));
@@ -356,7 +357,7 @@ impl CardsView {
         let zoom = self.arrow_scale();
         // Centre the text on an even line starting at a whole pixel.
         let height = (LABEL_HEIGHT * zoom * 0.5).round() * 2.0;
-        let font_size = (scale::TITLE * zoom).round();
+        let font_size = (scale::COUNT * zoom).round();
         let active = self.freeform.arrow.as_ref() == Some(&draw.arrow);
         let dx = draw.line.end.0 - draw.line.start.0;
         let dy = draw.line.end.1 - draw.line.start.1;
@@ -369,8 +370,11 @@ impl CardsView {
         } else {
             x - width * 0.5
         };
-        let top = if !raised {
+        // Over the line where that runs across, and on it where it climbs.
+        let top = if side || (!raised && dy.abs() > dx.abs()) {
             y - height * 0.5
+        } else if !raised {
+            y - height - 2.0
         } else if y > height + 14.0 {
             y - height - 12.0
         } else {
@@ -385,11 +389,13 @@ impl CardsView {
             .debug_selector(|| "arrow-label".into())
             .max_w(px(width))
             .h(px(height))
-            .px(px((7.0 * zoom).round()))
-            .rounded(px(4.0 * zoom))
+            .px(px((5.0 * zoom).round()))
+            .rounded(px(3.0 * zoom))
+            // The board's own ground, so a line never runs through a word.
+            // One in front of the cards is raised with an edge of its own.
             .border_1()
-            .border_color(if active { c.accent } else { c.field_edge })
-            .bg(c.raised)
+            .border_color(if active { c.accent } else { c.surround })
+            .bg(if raised { c.raised } else { c.surround })
             .text_color(if active { c.accent_text } else { c.fg })
             .flex()
             .items_center()
@@ -473,20 +479,19 @@ fn paint_arrow(window: &mut Window, origin: Point<Pixels>, line: CardArrow, ink:
     }
     let (ux, uy) = (dx / len, dy / len);
     let at = |x, y| origin + point(px(x), px(y));
-    let head = (len * 0.65).min(ARROW_HEAD);
-    let (bx, by) = (end_x - head * ux, end_y - head * uy);
-    let mut shaft = PathBuilder::stroke(px(if active { 2.5 } else { 1.75 }));
+    let mut shaft = PathBuilder::stroke(px(if active { 2.2 } else { 1.4 }));
     shaft.move_to(at(x, y));
-    shaft.line_to(at(bx + ux, by + uy));
-    if let Ok(path) = shaft.build() {
-        window.paint_path(path, ink);
-    }
-    let mut tip = PathBuilder::fill();
-    tip.move_to(at(end_x, end_y));
-    tip.line_to(at(bx + uy * head * 0.5, by - ux * head * 0.5));
+    shaft.line_to(at(end_x, end_y));
+    // Two strokes that meet at the tip, open towards where it comes from.
+    let head = (len * 0.5).min(ARROW_HEAD);
+    let (bx, by) = (end_x - head * ux, end_y - head * uy);
+    let mut tip = PathBuilder::stroke(px(if active { 2.2 } else { 1.6 }));
+    tip.move_to(at(bx + uy * head * 0.5, by - ux * head * 0.5));
+    tip.line_to(at(end_x, end_y));
     tip.line_to(at(bx - uy * head * 0.5, by + ux * head * 0.5));
-    tip.close();
-    if let Ok(path) = tip.build() {
-        window.paint_path(path, ink);
+    for stroke in [shaft, tip] {
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, ink);
+        }
     }
 }

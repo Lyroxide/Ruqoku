@@ -55,6 +55,18 @@ impl CardArrow {
         Some(Self { start, end: pointer })
     }
 
+    /// The line with `gap` between it and what it joins, or less where that
+    /// would take more than two thirds of it.
+    pub fn apart(self, gap: f32) -> Self {
+        let Some((dx, dy)) = direction(self.start, self.end) else { return self };
+        let length = (self.end.0 - self.start.0).hypot(self.end.1 - self.start.1);
+        let gap = gap.max(0.0).min(length / 3.0);
+        Self {
+            start: (self.start.0 + dx * gap, self.start.1 + dy * gap),
+            end: (self.end.0 - dx * gap, self.end.1 - dy * gap),
+        }
+    }
+
     pub fn midpoint(self) -> Point {
         ((self.start.0 + self.end.0) * 0.5, (self.start.1 + self.end.1) * 0.5)
     }
@@ -88,6 +100,18 @@ mod tests {
         let diagonal = CardArrow::between(A, (110.0, 120.0, 100.0, 50.0), 0.0).unwrap();
         assert_eq!((diagonal.start, diagonal.end), ((85.0, 70.0), (135.0, 120.0)));
         assert_eq!(CardArrow::toward(A, diagonal.end), Some(diagonal));
+    }
+
+    #[test]
+    fn an_arrow_keeps_off_the_cards_it_joins() {
+        let arrow = CardArrow::between(A, B, 0.0).unwrap();
+        let apart = arrow.apart(9.0);
+        assert_eq!((apart.start, apart.end), ((119.0, 45.0), (201.0, 45.0)));
+        assert_eq!(apart.midpoint(), arrow.midpoint());
+        let close = CardArrow { start: (0.0, 0.0), end: (0.0, 12.0) }.apart(9.0);
+        assert_eq!((close.start, close.end), ((0.0, 4.0), (0.0, 8.0)));
+        let nowhere = CardArrow { start: (3.0, 3.0), end: (3.0, 3.0) };
+        assert_eq!(nowhere.apart(9.0), nowhere);
     }
 
     #[test]

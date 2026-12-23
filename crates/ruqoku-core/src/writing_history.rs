@@ -19,6 +19,12 @@ use crate::save_queue::WriteError;
 use crate::targets::{DualCount, DualUnsigned, Weekday, WeekdaySet};
 use crate::timestamp::{self, Day, Timestamp};
 
+mod chart;
+mod year;
+
+pub use chart::{Scale, target_line, ticks};
+pub use year::{DEPTHS, MET, Measure, Span, Squares, depth};
+
 /// The project folder holding one history file per month.
 pub const DIR: &str = ".ruqoku/data/history";
 
@@ -258,36 +264,26 @@ impl Period {
     }
 }
 
-/// How many weeks the calendar heat map shows: this one and a year before it.
-pub const CALENDAR_WEEKS: usize = 53;
-
-/// The calendar heat map's weeks, oldest first, each Monday to Sunday,
-/// ending with the week of `today`. Days after `today` are `None`.
-pub fn calendar(today: Day) -> Vec<[Option<Day>; 7]> {
-    let back = time::Duration::weeks(CALENDAR_WEEKS as i64 - 1);
-    let mut day = Some(Period::Week.start_of(today).checked_sub(back).unwrap_or(today));
-    (0..CALENDAR_WEEKS)
-        .map(|_| {
-            std::array::from_fn(|_| {
-                let d = day.filter(|d| *d <= today);
-                day = day.and_then(|d| d.next_day());
-                d
-            })
-        })
-        .collect()
-}
-
-/// One bar of the chart: a period's days added up.
+/// One bar of the chart, or a square of the year: its days added up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bucket {
     pub start: Day,
     pub manuscript_net: i64,
-    /// How many of its days had a target, and how many of those met it.
+    pub active_secs: u64,
+    /// How many of its days the history has.
+    pub days: usize,
+    /// How many of those had a target, and how many of them met it.
     pub targeted: usize,
     pub met: usize,
+    /// The target its latest day with one had.
+    pub target: Option<usize>,
 }
 
 impl Bucket {
+    pub(crate) fn empty(start: Day) -> Bucket {
+        Bucket { start, manuscript_net: 0, active_secs: 0, days: 0, targeted: 0, met: 0, target: None }
+    }
+
     /// Every day in it that had a target met it.
     pub fn met_all(&self) -> bool {
         self.targeted > 0 && self.met == self.targeted
@@ -375,21 +371,23 @@ impl WritingHistory {
         }
         starts.reverse();
         let ends = starts.iter().skip(1).map(|s| s.previous_day().unwrap_or(*s)).chain([end]);
-        starts
-            .iter()
-            .zip(ends)
-            .map(|(&start, last)| {
-                let mut b = Bucket { start, manuscript_net: 0, targeted: 0, met: 0 };
-                for t in self.days.range(start..=last).map(|(_, t)| t) {
-                    b.manuscript_net += t.manuscript_net.primary(basis);
-                    if let Some(met) = t.target_met(basis) {
-                        b.targeted += 1;
-                        b.met += usize::from(met);
-                    }
-                }
-                b
-            })
-            .collect()
+        starts.iter().zip(ends).map(|(&start, last)| self.bucket(start, last, basis)).collect()
+    }
+
+    /// The days from `start` to `last` added up.
+    pub fn bucket(&self, start: Day, last: Day, basis: CountBasis) -> Bucket {
+        let mut b = Bucket::empty(start);
+        for t in self.days.range(start..=last).map(|(_, t)| t) {
+            b.days += 1;
+            b.manuscript_net += t.manuscript_net.primary(basis);
+            b.active_secs += t.active_secs;
+            b.target = t.target.filter(|&n| n > 0).or(b.target);
+            if let Some(met) = t.target_met(basis) {
+                b.targeted += 1;
+                b.met += usize::from(met);
+            }
+        }
+        b
     }
 
     /// One row per day, oldest first, in `basis`.
@@ -655,12 +653,15 @@ mod tests {
         assert_eq!((nov2.manuscript_net, nov2.targeted, nov2.met, nov2.met_all()), (80, 1, 1, true));
         let nov4 = days.iter().find(|b| b.start == day("2026-11-04")).unwrap();
         assert_eq!((nov4.manuscript_net, nov4.met_all()), (-15, false));
+        assert_eq!((nov4.days, nov4.active_secs, nov4.target), (1, 600, Some(100)));
+        assert_eq!(days[29], Bucket::empty(end), "nothing is recorded yet");
 
         let weeks = h.buckets(Period::Week, end, basis);
         assert_eq!(weeks.len(), 26);
         let [.., prev, last] = weeks.as_slice() else { unreachable!() };
         assert_eq!((last.start, last.manuscript_net, last.targeted, last.met), (day("2026-11-02"), 134, 3, 1));
         assert_eq!((prev.start, prev.manuscript_net, prev.met_all()), (day("2026-10-26"), 50, true));
+        assert_eq!((last.days, last.active_secs, last.target), (4, 2400, Some(100)), "its latest target");
         assert_eq!(weeks[0].start, day("2026-05-11"));
 
         let months = h.buckets(Period::Month, end, basis);
@@ -672,17 +673,6 @@ mod tests {
 
         let all = h.buckets(Period::Week, end, CountBasis::All);
         assert_eq!(all[25].manuscript_net, 134 + 4, "each day reads its figures in the basis asked for");
-    }
-
-    #[test]
-    fn the_calendar_ends_with_the_week_of_today() {
-        let weeks = calendar(day("2026-11-11"));
-        assert_eq!(weeks.len(), CALENDAR_WEEKS);
-        assert_eq!(weeks[0][0], Some(day("2025-11-10")), "the Monday 52 weeks before this week's");
-        assert_eq!(weeks[52][0], Some(day("2026-11-09")));
-        assert_eq!(weeks[52][2], Some(day("2026-11-11")));
-        assert_eq!(weeks[52][3], None, "tomorrow is not shown");
-        assert!(weeks.windows(2).all(|w| w[1][0] == w[0][6].and_then(|d| d.next_day())));
     }
 
     #[test]

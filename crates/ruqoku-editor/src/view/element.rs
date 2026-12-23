@@ -1,12 +1,16 @@
+use std::f32::consts::SQRT_2;
+
 use gpui_kit::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, PathBuilder, Pixels, Point, Style as GStyle, Window, fill, outline, point, px,
-    relative,
+    App, Background, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, LayoutId, PathBuilder, Pixels, Point, Style as GStyle, Window, fill, outline,
+    pattern_slash, point, px, relative, size,
 };
 
 use super::EditorView;
-use super::names::NameMark;
+use super::heads::{Margin, Passage};
+use super::names::{NameLine, NameMark};
 use crate::glyphs::{self, Draw};
+use crate::note_ink::Texture;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvisibleKind {
@@ -39,24 +43,65 @@ pub(super) struct Stroke {
 pub(super) struct Frame {
     /// The editor's background, or with a look the paper.
     pub bg: Option<(Bounds<Pixels>, Hsla)>,
+    /// Whether paper laid on a backdrop casts a shadow on it.
+    pub casts_shadow: bool,
+    /// The part of the view that shows lines, and whole ones at rest.
+    pub clip: Bounds<Pixels>,
+    /// The ruled lines and the two that frame the page, under everything
+    /// else on it.
+    pub rules: Vec<(Bounds<Pixels>, Hsla)>,
     pub ink: Hsla,
     pub selection: Hsla,
     pub warning: Hsla,
     pub inserted: Hsla,
     pub deleted: Hsla,
     pub draws: Vec<Draw>,
-    pub quads: Vec<(Bounds<Pixels>, Hsla)>,
+    pub quads: Vec<(Bounds<Pixels>, Background)>,
     pub invisibles: Vec<InvisibleDraw>,
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
     pub links: Vec<super::links::LinkMark>,
     pub lines: Vec<Stroke>,
+    /// The words the notes in the margin are about.
+    pub passages: Vec<Passage>,
+    pub margin: Option<Margin>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
-    /// How deep text scrolled past an edge fades into the background, at
-    /// the two edges the text scrolls through; 0 for none.
-    pub edge_fade: f32,
+    /// The screen's pixels to one of the view's.
+    pub scale: f32,
     pub pending_layout: bool,
+}
+
+impl Frame {
+    /// Lays a colour under the text.
+    pub fn fill(&mut self, b: Bounds<Pixels>, color: impl Into<Background>) {
+        self.quads.push((b, color.into()));
+    }
+
+    /// Lays a note's colour under the words it is about.
+    pub fn wash(&mut self, b: Bounds<Pixels>, color: Hsla, texture: Texture) {
+        match texture {
+            Texture::Flat => self.fill(b, color),
+            // Lines a pixel thick, four apart. The pattern is measured down
+            // the page, and in pixels of the screen.
+            Texture::Hatched => {
+                let down = SQRT_2 * self.scale;
+                self.fill(b, pattern_slash(color, down, down * 3.0));
+            }
+            Texture::Dotted => {
+                const APART: f32 = 4.0;
+                let seen = b.intersect(&self.clip);
+                let (w, h) = (seen.size.width.as_f32(), seen.size.height.as_f32());
+                for row in 0..(h / APART).ceil().max(0.0) as usize {
+                    for col in 0..(w / APART).ceil().max(0.0) as usize {
+                        let at = point(px(col as f32 * APART + 1.0), px(row as f32 * APART + 1.0));
+                        let dot = Bounds::new(seen.origin + at, size(px(2.0), px(2.0)));
+                        self.fill(dot.intersect(&seen), color);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) struct EditorElement {
@@ -102,6 +147,7 @@ impl Element for EditorElement {
             let mut f = v.prepare_frame(visible, window, cx);
             v.painted_names = std::mem::take(&mut f.names);
             v.painted_links = std::mem::take(&mut f.links);
+            v.heads.passages = std::mem::take(&mut f.passages);
             f
         });
         if frame.pending_layout {
@@ -142,14 +188,18 @@ impl Element for EditorElement {
         {
             // A look's paper is a sheet on its backdrop: it casts a soft
             // shadow along the edges it has inside the editor.
-            if b != bounds && c.a > 0.9 {
+            if f.casts_shadow && b != bounds && c.a > 0.9 {
                 let shadow = gpui_kit::BoxShadow::new(px(0.0), px(2.0), gpui_kit::hsla(30.0 / 360.0, 0.25, 0.1, 0.08))
                     .blur_radius(px(18.0));
                 window.paint_drop_shadows(b, gpui_kit::Corners::default(), &[shadow]);
             }
             window.paint_quad(fill(b, c));
         }
-        window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+        let shown = f.clip.intersect(&bounds);
+        window.with_content_mask(Some(gpui_kit::ContentMask { bounds: shown }), |window| {
+            for (b, c) in &f.rules {
+                window.paint_quad(fill(*b, *c));
+            }
             for (b, c) in &f.quads {
                 window.paint_quad(fill(*b, *c));
             }
@@ -158,53 +208,23 @@ impl Element for EditorElement {
             }
             glyphs::paint(&f.draws, window, cx);
             for m in &self.view.read(cx).painted_names {
-                paint_name(window, m.bounds, f.name_ink, f.vertical);
+                match m.line {
+                    NameLine::Unseen => {}
+                    NameLine::Dotted => paint_name(window, m.bounds, f.name_ink, f.vertical),
+                    NameLine::Solid => window.paint_quad(fill(m.bounds, f.ink)),
+                }
             }
             for s in &f.lines {
                 paint_line(window, s, f.vertical);
             }
-            if let Some((b, c)) = f.bg
-                && f.edge_fade > 0.0
-                && b == bounds
-            {
-                paint_edge_fades(window, bounds, c, f.edge_fade, f.vertical);
+            if let Some(margin) = &f.margin {
+                margin.paint(window, cx);
             }
             if let Some((r, c)) = f.caret {
                 window.paint_quad(fill(r, c));
             }
         });
     }
-}
-
-/// Text scrolled to an edge of the editor fades into the background there,
-/// rather than ending in a line sliced by the pane's header or the status
-/// bar: at the top and bottom of horizontal lines, at the two sides of
-/// vertical columns. The outer part of the fade is solid, a strip of paper
-/// that keeps scrolled text off the pane's edge as the margins keep text at
-/// rest. The caret is painted over it.
-fn paint_edge_fades(window: &mut Window, bounds: Bounds<Pixels>, c: Hsla, depth: f32, vertical: bool) {
-    /// The share of the fade, from the edge, that is solid paper.
-    const SOLID: f32 = 0.4;
-    let d = px(depth);
-    let (start, end, angle) = if vertical {
-        (
-            Bounds::new(bounds.origin, gpui_kit::size(d, bounds.size.height)),
-            Bounds::new(point(bounds.right() - d, bounds.top()), gpui_kit::size(d, bounds.size.height)),
-            90.0,
-        )
-    } else {
-        (
-            Bounds::new(bounds.origin, gpui_kit::size(bounds.size.width, d)),
-            Bounds::new(point(bounds.left(), bounds.bottom() - d), gpui_kit::size(bounds.size.width, d)),
-            180.0,
-        )
-    };
-    let fade = |(from, at): (Hsla, f32), (to, until): (Hsla, f32)| {
-        gpui_kit::linear_gradient(angle, gpui_kit::linear_color_stop(from, at), gpui_kit::linear_color_stop(to, until))
-    };
-    let clear = c.opacity(0.0);
-    window.paint_quad(fill(start, fade((c, SOLID), (clear, 1.0))));
-    window.paint_quad(fill(end, fade((clear, 0.0), (c, 1.0 - SOLID))));
 }
 
 fn paint_invisible(window: &mut Window, inv: &InvisibleDraw) {
@@ -237,6 +257,7 @@ fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, co
     }
 }
 
+/// Square dots three pixels apart, each on whole pixels of the screen.
 fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: bool) {
     let scale = window.scale_factor();
     let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
@@ -253,7 +274,7 @@ fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: boo
             Bounds::new(point(b.left() + at, b.top()), gpui_kit::size(dot.min(along - at), dot))
         };
         window.paint_quad(fill(r, color));
-        at += dot * 3.0;
+        at += px((3.0 * scale).round() / scale);
     }
 }
 

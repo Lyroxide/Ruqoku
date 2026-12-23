@@ -19,7 +19,7 @@ use ruqoku_core::settings::{AppSettings, BoundaryStyle};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{
     DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, Meant, NameAt,
-    NameMark, ScrollPos, ViewSelection,
+    NameMark, PageBox, ScrollPos, ViewSelection,
 };
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
@@ -223,20 +223,34 @@ impl Ed {
         }
     }
 
+    /// The page as last painted.
+    fn page(&self, cx: &mut TestAppContext) -> PageBox {
+        self.view.read_with(cx, |v, _| v.page_box()).expect("a painted page")
+    }
+
+    /// The middle of the page between its first line in view and its last.
+    fn middle(&self, cx: &mut TestAppContext, mode: WritingMode) -> f32 {
+        let c = self.page(cx).text.center();
+        match mode {
+            WritingMode::Horizontal => c.y.as_f32(),
+            WritingMode::Vertical => c.x.as_f32(),
+        }
+    }
+
+    /// Hairlines along horizontal lines of text.
     fn hairlines(&self, cx: &mut TestAppContext) -> usize {
         self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
             w.painted_quads()
                 .iter()
-                .map(|q| (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k))
-                .filter(|&(w, h)| w.min(h) <= 1.5 && w.max(h) > 100.0)
+                .filter(|q| q.bounds.size.height.0 / k <= 1.5 && q.bounds.size.width.0 / k > 100.0)
                 .count()
         })
     }
 
     /// Solid strips across the editor, short of the whole of it: the
-    /// current line's band, not the edges' fades.
+    /// current line's band, not the lines the page is ruled and framed with.
     fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -248,7 +262,8 @@ impl Ed {
                     let b = q.bounds;
                     (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
                 })
-                .filter(|&(_, _, w, h)| w.max(h) > 100.0 && (w < SIZE.0 - 1.0 || h < SIZE.1 - 1.0))
+                .filter(|&(_, _, w, h)| w.min(h) > 3.0 && w.max(h) > 100.0)
+                .filter(|&(_, _, w, h)| w < SIZE.0 - 1.0 || h < SIZE.1 - 1.0)
                 .collect()
         })
     }
@@ -606,7 +621,14 @@ fn composition_stays_in_its_window_across_scale_and_focus_changes(cx: &mut TestA
         assert_eq!(a.with(cx, |w, _| w.scale_factor()), 1.0);
         b.ime(cx, |i, cx| {
             assert_eq!(i.marked_text_range(cx), Some(1..4));
-            assert_eq!(i.panel_bounds(cx), panel, "the IME anchor uses logical pixels");
+            // The page stands on whole pixels of the screen, so it may move
+            // by less than one when they change size.
+            let now = i.panel_bounds(cx);
+            let moved = [now.origin - panel.origin, now.bottom_right() - panel.bottom_right()];
+            assert!(
+                moved.iter().all(|by| by.x.abs() < px(1.0) && by.y.abs() < px(1.0)),
+                "the IME anchor uses logical pixels: {panel:?} -> {now:?} at {scale}"
+            );
         });
         assert_eq!(a.ime(cx, |i, cx| i.marked_text_range(cx)), None);
         assert_eq!(a.caret_rect(cx), caret);
@@ -1101,13 +1123,13 @@ fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
     settings(cx, |s| s.typewriter_scrolling = true);
     let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
     let m = model(cx, &body.join("\n"), plain_assists());
-    for (mode, centre, next_line) in
-        [(WritingMode::Horizontal, SIZE.1 / 2.0, "down"), (WritingMode::Vertical, SIZE.0 / 2.0, "left")]
-    {
+    for (mode, next_line) in [(WritingMode::Horizontal, "down"), (WritingMode::Vertical, "left")] {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         ed.press(cx, "ctrl-home");
+        // As near to the middle as whole lines come.
+        let (centre, near) = (ed.middle(cx, mode), ed.page(cx).pitch / 2.0 + 0.5);
         let at = ed.caret_line_at(cx, mode);
-        assert!((at - centre).abs() < 1.0, "{mode:?}: the first line is at {at}, not {centre}");
+        assert!((at - centre).abs() <= near, "{mode:?}: the first line is at {at}, not {centre}");
         assert!(ed.scroll(cx) < 0.0, "{mode:?}: the view starts before the text");
         for keys in [next_line, "pagedown", "ctrl-end", "enter", "x", "pageup"] {
             if keys == "x" {
@@ -1115,8 +1137,8 @@ fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
             } else {
                 ed.press(cx, keys);
             }
-            let at = ed.caret_line_at(cx, mode);
-            assert!((at - centre).abs() < 1.0, "{mode:?}: after {keys}, the caret's line is at {at}, not {centre}");
+            let now = ed.caret_line_at(cx, mode);
+            assert!((now - at).abs() < 0.5, "{mode:?}: after {keys}, the caret's line is at {now}, not {at}");
         }
     }
     settings(cx, |s| s.typewriter_scrolling = false);
@@ -1139,48 +1161,7 @@ fn typewriter_scrolling_waits_for_typing_after_a_click(cx: &mut TestAppContext) 
     assert!((at - 450.0).abs() < 32.0, "the clicked line stayed under the pointer: {at}");
     ed.type_text(cx, "x");
     let at = ed.caret_line_at(cx, WritingMode::Horizontal);
-    assert!((at - SIZE.1 / 2.0).abs() < 1.0, "typing brings the line to the centre: {at}");
-}
-
-#[gpui::test]
-fn text_fades_at_the_edges_it_scrolls_through(cx: &mut TestAppContext) {
-    setup(cx);
-    let body: Vec<String> = (0..200).map(|i| format!("{i}行目")).collect();
-    let m = model(cx, &body.join("\n"), plain_assists());
-    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
-        let ed = open(cx, std::slice::from_ref(&m), mode);
-        ed.press(cx, "ctrl-home");
-        let fades: Vec<(f32, f32, f32, f32)> = ed.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter(|q| q.background.as_solid().is_none())
-                .map(|q| {
-                    let b = q.bounds;
-                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
-                })
-                .collect()
-        });
-        // Each as (start across, width across, start along, depth along),
-        // "along" being the way the text scrolls.
-        let (edges, across, along): (Vec<_>, _, _) = match mode {
-            WritingMode::Horizontal => (fades.iter().map(|&(x, y, w, h)| (x, w, y, h)).collect(), SIZE.0, SIZE.1),
-            WritingMode::Vertical => (fades.iter().map(|&(x, y, w, h)| (y, h, x, w)).collect(), SIZE.1, SIZE.0),
-        };
-        assert_eq!(edges.len(), 2, "{mode:?}: a fade at each edge the text scrolls through: {fades:?}");
-        let c = ed.caret_rect(cx);
-        // The first line's distance from the edge it starts at.
-        let clear = match mode {
-            WritingMode::Horizontal => c.top().as_f32(),
-            WritingMode::Vertical => SIZE.0 - c.right().as_f32(),
-        };
-        for &(start, width, from, depth) in &edges {
-            assert!(start.abs() < 0.5 && (width - across).abs() < 0.5, "{mode:?}: the fade spans the editor: {fades:?}");
-            assert!(from.abs() < 0.5 || (from + depth - along).abs() < 0.5, "{mode:?}: the fade lies on an edge: {fades:?}");
-            assert!(depth > 0.0 && depth <= clear, "{mode:?}: text at rest is clear of the fade ({clear}): {fades:?}");
-        }
-    }
+    assert!((at - SIZE.1 / 2.0).abs() <= 20.5, "typing brings the line to the centre: {at}");
 }
 
 #[gpui::test]
@@ -1462,6 +1443,8 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
 #[gpui::test]
 fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
     setup(cx);
+    // Ruled lines are hairlines too.
+    settings(cx, |s| s.ruled_lines = false);
     let (a, b) = (titled(cx, "A", "一"), titled(cx, "B", "二"));
     let ed = open(cx, &[a, b], WritingMode::Horizontal);
     let set = |cx: &mut TestAppContext, f: fn(&mut AppSettings)| {
@@ -1566,7 +1549,7 @@ fn a_bracket_typed_over_documents_replaces_rather_than_wraps(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn reflow_keeps_the_text_at_the_top_of_the_view(cx: &mut TestAppContext) {
+fn reflow_keeps_the_words_in_view_where_they_were(cx: &mut TestAppContext) {
     setup(cx);
     let body: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "あ".repeat(60))).collect();
     let m = model(cx, &body.join("\n"), plain_assists());
@@ -1879,7 +1862,7 @@ enum Hue {
     Red,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct LineBox {
     i0: f32,
     i1: f32,
@@ -1925,12 +1908,14 @@ impl Ed {
         let quads: Vec<(gpui_kit::Hsla, (f32, f32, f32, f32))> = self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
-            // The caret is in the accent, which may be a red of its own.
-            let caret = ruqoku_editor::colors::hsla(cx.global::<EditorConfig>().colors().accent);
+            // The caret is in the accent, which may be a red of its own, and
+            // the lines of the page are in a shade of it.
+            let c = cx.global::<EditorConfig>().colors();
+            let others = [c.accent, c.rule, c.edge].map(ruqoku_editor::colors::hsla);
             w.painted_quads()
                 .iter()
                 .filter_map(|q| {
-                    let (b, color) = (q.bounds, q.background.as_solid().filter(|c| *c != caret)?);
+                    let (b, color) = (q.bounds, q.background.as_solid().filter(|c| !others.contains(c))?);
                     let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
                     Some((color, (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k)))
                 })
@@ -1986,8 +1971,17 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.5
 }
 
+/// A tint on words, as wide as they are and a hair more.
+fn assert_on(mode: WritingMode, tint: LineBox, i0: f32, i1: f32, text: LineBox) {
+    let across = near(tint.b0, text.b0 - 1.0) && near(tint.b1, text.b1 + 1.0);
+    let ok = near(tint.i0, i0) && near(tint.i1, i1) && across;
+    assert!(ok, "{mode:?}: {tint:?} should run from {i0} to {i1} on the characters of {text:?}");
+}
+
+/// A band the whole line stands in, its characters in the middle.
 fn assert_band(mode: WritingMode, band: LineBox, i0: f32, i1: f32, text: LineBox) {
-    let ok = near(band.i0, i0) && near(band.i1, i1) && near(band.b1, text.b1) && band.b0 < text.b0 - 1.0;
+    let across = near(band.mid(), text.mid()) && band.b0 < text.b0 - 5.0;
+    let ok = near(band.i0, i0) && near(band.i1, i1) && across;
     assert!(ok, "{mode:?}: {band:?} should run from {i0} to {i1} across the whole line of {text:?}");
 }
 
@@ -2011,7 +2005,7 @@ fn an_insertion_is_tinted_green_and_underlined(cx: &mut TestAppContext) {
         let (start, end) = (ed.caret_box(cx, mode, 0, 3), ed.caret_box(cx, mode, 0, 9));
         let p = ed.change_paint(cx, mode);
         let [(Hue::Green, tint, _)] = p.tints[..] else { panic!("{mode:?}: one green tint, not {:?}", p.tints) };
-        assert_band(mode, tint, start.i0, end.i0, start);
+        assert_on(mode, tint, start.i0, end.i0, start);
         let [(Hue::Green, line, _)] = p.lines[..] else { panic!("{mode:?}: one green line, not {:?}", p.lines) };
         assert_under(mode, line, tint, start);
     }
@@ -2027,7 +2021,7 @@ fn a_deletion_is_tinted_red_and_struck_through(cx: &mut TestAppContext) {
         let (start, end) = (ed.caret_box(cx, mode, 0, 3), ed.caret_box(cx, mode, 0, 9));
         let p = ed.change_paint(cx, mode);
         let [(Hue::Red, tint, _)] = p.tints[..] else { panic!("{mode:?}: one red tint, not {:?}", p.tints) };
-        assert_band(mode, tint, start.i0, end.i0, start);
+        assert_on(mode, tint, start.i0, end.i0, start);
         let [(Hue::Red, line, _)] = p.lines[..] else { panic!("{mode:?}: one red line, not {:?}", p.lines) };
         assert_through(mode, line, tint, start);
     }
@@ -2049,7 +2043,8 @@ fn an_added_paragraph_is_tinted_across_every_line_and_underlined_along_its_text(
         };
         assert_band(mode, a, first.i0, end, first);
         assert_band(mode, b, first.i0, end, second);
-        assert!(near(b.b0, a.b1), "{mode:?}: the bands of the two lines meet: {a:?} {b:?}");
+        let between = b.b0 - a.b1;
+        assert!(between > 0.0 && between < 1.5, "{mode:?}: a ruled line is all there is between them: {a:?} {b:?}");
         let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
             panic!("{mode:?}: a green line under each line, not {:?}", p.lines)
         };
@@ -2094,13 +2089,19 @@ fn a_changed_ruby_is_marked_with_its_reading(cx: &mut TestAppContext) {
         );
         let em = front.i1 - front.i0;
         let p = ed.change_paint(cx, mode);
-        let [(Hue::Red, red, _), (Hue::Green, green, _)] = p.tints[..] else {
-            panic!("{mode:?}: a red tint then a green one, not {:?}", p.tints)
+        let [(Hue::Red, over_old, _), (Hue::Green, over_new, _), (Hue::Red, red, _), (Hue::Green, green, _)] =
+            p.tints[..]
+        else {
+            panic!("{mode:?}: a red tint then a green one, on the readings and then on the words, not {:?}", p.tints)
         };
         let between = (front.i0 + em + back.i0) / 2.0;
-        assert_band(mode, red, front.i0 + em, between, old);
-        assert_band(mode, green, between, back.i0, new);
+        assert_on(mode, red, front.i0 + em, between, old);
+        assert_on(mode, green, between, back.i0, new);
         assert!(red.i1 - red.i0 > 1.5 * em, "{mode:?}: {red:?} is as wide as the reading, not the base");
+        for (over, on) in [(over_old, red), (over_new, green)] {
+            let along = near(over.i0, on.i0) && near(over.i1, on.i1);
+            assert!(along && over.b1 <= on.b0 + 0.5, "{mode:?}: {over:?} is on the reading, clear of {on:?}");
+        }
         let along = |pt: Point<Pixels>| match mode {
             WritingMode::Horizontal => pt.x.as_f32(),
             WritingMode::Vertical => pt.y.as_f32(),
@@ -2114,9 +2115,7 @@ fn a_changed_ruby_is_marked_with_its_reading(cx: &mut TestAppContext) {
             panic!("{mode:?}: two red lines and a green one, not {:?}", p.lines)
         };
         assert_through(mode, base, red, old);
-        let along_reading = near(reading.i0, red.i0) && near(reading.i1, red.i1);
-        let above_base = reading.mid() > red.b0 && reading.mid() < old.b0;
-        assert!(along_reading && above_base, "{mode:?}: {reading:?} strikes the reading through");
+        assert_through(mode, reading, over_old, over_old);
         assert_under(mode, under, green, new);
     }
 }
@@ -2136,9 +2135,9 @@ fn a_change_across_a_line_break_is_marked_on_both_lines(cx: &mut TestAppContext)
         let [(Hue::Green, a, _), (Hue::Green, b, _)] = p.tints[..] else {
             panic!("{mode:?}: a green tint on each line, not {:?}", p.tints)
         };
-        assert_band(mode, a, start.i0, line_end, start);
-        assert_band(mode, b, wrap.i0, end.i0, end);
-        assert!(near(b.b0, a.b1), "{mode:?}: the second line's tint follows the first's: {a:?} {b:?}");
+        assert_on(mode, a, start.i0, line_end, start);
+        assert_on(mode, b, wrap.i0, end.i0, end);
+        assert!(b.b0 > a.b1 + 5.0, "{mode:?}: the gap between the lines stays bare: {a:?} {b:?}");
         let [(Hue::Green, la, _), (Hue::Green, lb, _)] = p.lines[..] else {
             panic!("{mode:?}: a green line on each line, not {:?}", p.lines)
         };
@@ -2393,6 +2392,7 @@ const EPISODE: &str = "｜東京《とうきょう》から来た《《転校生
 #[gpui::test]
 fn names_are_underlined_beside_their_lines_in_both_writing_modes(cx: &mut TestAppContext) {
     setup(cx);
+    settings(cx, |s| s.underline_every_name = true);
     let mut c = Cast::new();
     c.page("転校生", &["彼女"]);
     c.page("僕", &[]);
@@ -2479,6 +2479,7 @@ fn a_name_is_underlined_once_typed_and_follows_the_names(cx: &mut TestAppContext
 #[gpui::test]
 fn text_being_composed_shows_no_underlines_in_its_paragraph(cx: &mut TestAppContext) {
     setup(cx);
+    settings(cx, |s| s.underline_every_name = true);
     let mut c = Cast::new();
     c.page("東京", &[]);
     c.page("僕", &[]);
@@ -2544,37 +2545,31 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     }
 }
 
+struct Wash {
+    at: LineBox,
+    color: gpui_kit::Hsla,
+}
+
 impl Ed {
-    fn underlines(&self, cx: &mut TestAppContext, mode: WritingMode) -> Vec<(f32, f32, gpui_kit::Hsla, bool)> {
-        self.with(cx, |w, cx| {
+    /// What lies along a few characters of a line, in the order of the text:
+    /// the colours under them, and the lines beside them.
+    fn on_words(&self, cx: &mut TestAppContext, mode: WritingMode) -> (Vec<Wash>, Vec<Wash>) {
+        let mut found: Vec<Wash> = self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
-            let quads: Vec<(f32, f32, f32, gpui_kit::Hsla)> = w
-                .painted_quads()
+            w.painted_quads()
                 .iter()
                 .filter_map(|q| {
-                    let b = q.bounds;
-                    let (x, y, wd, h) = (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k);
-                    let (from, along, across) = match mode {
-                        WritingMode::Horizontal => (x, wd, h),
-                        WritingMode::Vertical => (y, h, wd),
-                    };
-                    Some((from, along, across, q.background.as_solid()?))
+                    let (b, color) = (q.bounds, q.background.as_solid()?);
+                    let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
+                    let edges = (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k);
+                    Some(Wash { at: LineBox::new(mode, edges), color })
                 })
-                .collect();
-            let mut lines: Vec<_> = quads
-                .iter()
-                .filter(|&&(_, along, across, _)| across <= 3.0 && (6.0..300.0).contains(&along))
-                .map(|&(from, along, _, color)| {
-                    let washed = quads.iter().any(|&(f, a, across, _)| {
-                        across > 10.0 && (f - from).abs() < 1.0 && (f + a - from - along).abs() < 1.0
-                    });
-                    (from, from + along, color, washed)
-                })
-                .collect();
-            lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            lines
-        })
+                .filter(|w| (6.0..300.0).contains(&(w.at.i1 - w.at.i0)) && w.at.b1 - w.at.b0 < 40.0)
+                .collect()
+        });
+        found.sort_by(|a, b| a.at.i0.partial_cmp(&b.at.i0).unwrap());
+        found.into_iter().partition(|w| w.at.b1 - w.at.b0 > 3.0)
     }
 }
 
@@ -2583,6 +2578,11 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
     use ruqoku_core::comments::{Kind, Target};
     use ruqoku_core::doc::Pos;
     setup(cx);
+    // The margin has colours of its own.
+    settings(cx, |s| {
+        let notes = &mut s.head_notes;
+        (notes.revisions, notes.foreshadowing, notes.links) = (false, false, false);
+    });
     let mut c = Cast::new();
     c.page("東京", &[]);
     c.page("鍵", &[]);
@@ -2608,23 +2608,25 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
         assert_eq!(ed.underlined(cx), found(&[(0, "東京")]), "{mode:?}: the name the link covers is not dotted");
         for dark in [false, true] {
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-            let paper = srgb(ed.paper(cx));
-            let lines = ed.underlines(cx, mode);
-            let [revision, link, foreshadowing] = &lines[..] else {
-                panic!("{mode:?} dark {dark}: one underline per note, not {lines:?}")
+            let (paper, ink) = (srgb(ed.paper(cx)), srgb(glyph_ink(cx, &ed)[0].1));
+            let (washes, lines) = ed.on_words(cx, mode);
+            assert!(lines.is_empty(), "{mode:?} dark {dark}: no line runs beside a note's phrase");
+            let [revision, link, foreshadowing] = &washes[..] else {
+                panic!("{mode:?} dark {dark}: one wash per note, not {}", washes.len())
             };
-            assert!(revision.3 && foreshadowing.3 && link.3, "{mode:?} dark {dark}: notes wash their phrases");
-            let marks = [("revision", revision.2), ("link", link.2), ("foreshadowing", foreshadowing.2)];
+            let marks = [("revision", revision), ("link", link), ("foreshadowing", foreshadowing)];
             for (i, (a, x)) in marks.iter().enumerate() {
                 for (b, y) in &marks[i + 1..] {
-                    let apart = hue_apart(*x, *y);
+                    let apart = hue_apart(x.color, y.color);
                     assert!(apart >= 30.0, "{mode:?} dark {dark}: {a} and {b} are only {apart}° apart");
                 }
             }
-            for (what, line) in [("link", link.2), ("foreshadowing", foreshadowing.2)] {
-                let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - line.a) + srgb(line)[k] * line.a);
-                let c = contrast(on, paper);
-                assert!(c >= 3.0, "{mode:?} dark {dark}: the {what} underline has a contrast of only {c}");
+            for (what, wash) in marks {
+                let color = srgb(wash.color);
+                let seen = contrast(color, paper);
+                assert!(seen >= 1.08, "{mode:?} dark {dark}: the {what} is only {seen:.2}:1 from the paper");
+                let read = contrast(ink, color);
+                assert!(read >= 4.5, "{mode:?} dark {dark}: text on the {what} reads at {read:.1}:1");
             }
         }
     }

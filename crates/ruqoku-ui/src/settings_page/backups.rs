@@ -62,13 +62,13 @@ impl SettingsPage {
             .named(lang.t("backup.choose"))
             .on_click(cx.listener(move |page, _, w, cx| page.choose_backup_folder(schedule, w, cx)));
         let hint = folder.map(|path| {
-            let label = div().truncate().ui_body().text_color(c.muted).child(path.clone());
+            let label = div().truncate().ui_small().text_color(c.muted).child(path.clone());
             widgets::tip("backup-path", label, path).into_any_element()
         });
         let mut entries = vec![
             Entry {
                 terms: terms_of(&["backup.schedule", "backup.on_close", "backup.daily"]),
-                element: Self::row("backup-schedule", lang.t("backup.schedule"), choices),
+                element: Self::named_row("backup-schedule", lang.t("backup.schedule"), choices),
             },
             Entry {
                 terms: terms_of(&["backup.folder", "backup.choose"]),

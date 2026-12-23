@@ -391,6 +391,21 @@ fn rename_gives_private_name_and_keeps_glyphs() {
 }
 
 #[test]
+fn a_latin_face_leaves_japanese_to_the_next_one() {
+    let dir = assets_dir().unwrap().join("fonts/noto-sans-jp");
+    let latin = latin_face(&std::fs::read(dir.join("NotoSansJP-Regular.otf")).unwrap()).unwrap();
+    assert_eq!(family_name_in(&latin), LATIN_FAMILY);
+    let font = FontRef::new(&latin).unwrap();
+    let map = font.cmap().unwrap();
+    for c in ['A', '7', ' ', 'é', '’', '…'] {
+        assert!(map.map_codepoint(c).is_some(), "{c:?}");
+    }
+    for c in ['あ', '漢', '。', '「', '→', '\u{3000}'] {
+        assert!(map.map_codepoint(c).is_none(), "{c:?}");
+    }
+}
+
+#[test]
 fn bundled_fonts_pass_vertical_checks() {
     let r = registry();
     let fonts_root = assets_dir().unwrap().join("fonts");

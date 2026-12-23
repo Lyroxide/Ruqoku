@@ -1,3 +1,6 @@
+//! The freeform board: cards wherever the writer put them, with arrows between
+//! them.
+
 use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt;
@@ -15,13 +18,13 @@ use crate::theme::Chrome;
 use crate::tree::DraggedItems;
 
 use super::arrows::{Arrow, DrawnArrow, arrow_menu};
-use super::{BOARD_PAD, CardDraw, CardsView, FreeformFit, FreeformInteraction};
+use super::face::CardDraw;
+use super::{BOARD_PAD, CardsView, FreeformFit, FreeformInteraction};
 
 impl CardsView {
     fn all_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
         let p = self.project.read(cx).project();
         let board_key = BoardKey::for_subject(&self.subject);
-        let rtl = Self::is_rtl(cx);
         cards::freeform_resolve_positions(
             p,
             &self.all_cards,
@@ -31,7 +34,7 @@ impl CardsView {
                 layout: self.layout,
                 pad: BOARD_PAD,
                 viewport_w: self.effective_viewport().0,
-                rtl,
+                rtl: self.rtl,
             },
         )
     }
@@ -170,7 +173,7 @@ impl CardsView {
             return;
         }
         let positions = self.resolve_freeform_positions(cx);
-        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD, Self::is_rtl(cx));
+        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD, self.rtl);
         let moves: Vec<(ItemId, CardPos)> = self.cards.iter().cloned().zip(tidied).collect();
         self.move_freeform_cards(&moves, cx);
     }
@@ -468,15 +471,14 @@ impl CardsView {
         }
 
         let (card_w, card_h) = self.layout.card_size();
-        let gap = self.layout.spacing.px();
-        let rtl = Self::is_rtl(cx);
+        let gap = self.layout.gaps().0;
         let (bx, by) = ext_pos.unwrap_or_else(|| {
             let (vw, vh) = self.effective_viewport();
             self.screen_to_board(point(px(vw * 0.5), px(vh * 0.5)))
         });
         let base_x = (bx - card_w * 0.5).round();
         let base_y = (by - card_h * 0.5).round();
-        let step_x = if rtl { -(card_w + gap) } else { card_w + gap };
+        let step_x = if self.rtl { -(card_w + gap) } else { card_w + gap };
 
         let mut moved_ok = false;
         if let Some(col_id) = self.manual_collection_id(cx) {
@@ -508,9 +510,7 @@ impl CardsView {
         cx.notify();
     }
 
-    pub(super) fn render_freeform(&mut self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
-        let lang = cx.lang();
-        let rtl = Self::is_rtl(cx);
+    pub(super) fn render_freeform(&mut self, moves: f32, all: bool, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let (card_w, card_h) = self.layout.card_size();
         let zoom = self.freeform.zoom;
         let (pan_x, pan_y) = self.freeform.pan;
@@ -546,15 +546,27 @@ impl CardsView {
         }
         let (lines, label) = self.render_arrows(arrows.clone(), &rects, c, cx);
         let editor = self.arrow_editor(&arrows, cx);
-        let handle = self.arrow_handle(&rects, rtl, c, cx);
+        let handle = self.arrow_handle(&rects, c, cx);
         let right_arrows = arrows.clone();
         let weak = cx.entity().downgrade();
-        let mut rendered_cards = Vec::with_capacity(card_ids.len());
-        for (id, rect) in card_ids.iter().zip(rects) {
-            if let Some(el) = self.render_card_box(id, CardDraw { rect, scale: zoom, drop_at: None, rtl }, c, cx) {
-                rendered_cards.push(el);
-            }
+        let (view_w, view_h) = self.effective_viewport();
+        // Those a little way out are drawn too, so none is cut in two as it
+        // comes in, and one being written on keeps its field.
+        let mut near = cards::cards_within(&rects, (-64.0, -64.0), (view_w + 64.0, view_h + 64.0));
+        if all {
+            near = (0..rects.len()).collect();
+        } else if let Some(edited) = self.edited_card()
+            && let Some(i) = card_ids.iter().position(|id| id == edited)
+            && !near.contains(&i)
+        {
+            near.push(i);
         }
+        let mut rendered_cards = Vec::with_capacity(near.len());
+        for i in near {
+            let draw = CardDraw { rect: rects[i], scale: zoom, drop_at: None };
+            rendered_cards.extend(self.render_card(&card_ids[i], draw, c, cx));
+        }
+        let sheet = self.sheet_over(&rects, zoom, (0.0, 0.0, view_w, view_h), moves, c, cx);
 
         let fb_measure = self.freeform_bounds.clone();
         let freeform_probe = canvas(
@@ -566,7 +578,7 @@ impl CardsView {
         .absolute()
         .inset_0();
 
-        let empty_hint = card_ids.is_empty().then(|| self.render_empty_hint(lang, c));
+        let empty_hint = card_ids.is_empty().then(|| self.render_empty_hint(cx.lang(), c));
         let rubber_band_overlay = self.render_rubber_band(c);
         let panning = matches!(self.freeform.interaction, FreeformInteraction::Panning { .. });
         let hand = (panning || self.freeform.space_held).then(|| {
@@ -587,6 +599,7 @@ impl CardsView {
             .children(handle)
             .children(rubber_band_overlay)
             .children(editor)
+            .children(sheet)
             .children(hand)
             .on_scroll(cx.listener(Self::freeform_scroll))
             .capture_any_mouse_down(cx.listener(Self::start_pan))

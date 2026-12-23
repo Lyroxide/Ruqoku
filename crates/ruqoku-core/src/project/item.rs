@@ -450,7 +450,8 @@ pub struct Item {
     /// Explicit display order for reordered roots and personal templates.
     pub(super) root_position: Option<usize>,
     pub root_role: Option<RootRole>,
-    /// An optional icon name. A newer app's unknown choice is kept intact.
+    /// The name of a drawn icon, or the one character of a stamp. A newer
+    /// app's unknown choice is kept intact.
     pub icon: Option<String>,
     pub portraits: bool,
     /// None when the file names no moment; what it holds is kept.

@@ -1,8 +1,10 @@
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*,
+    App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, Role, Stateful, Styled, Subscription, Window, canvas, div, prelude::*, px,
 };
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ruqoku_core::compare::{Comparison, Marked, Row};
@@ -16,7 +18,15 @@ use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorPaper, Edito
 
 use crate::actions::{NextChange, OtherVersion, PreviousChange};
 use crate::scale::TypeScale;
-use crate::theme::chrome;
+use crate::theme::{Chrome, chrome};
+
+pub(crate) mod numbers;
+
+use numbers::Numbered;
+
+/// The narrowest a version stands beside the other. With less room than two
+/// of these, the older stands over the newer.
+const VERSION: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -56,8 +66,13 @@ pub struct DiffView {
     inline: Entity<EditorView>,
     older: Entity<EditorView>,
     newer: Entity<EditorView>,
+    /// The changes of the inline, the older and the newer text, for their
+    /// numbers.
+    numbered: [Arc<Numbered>; 3],
     side: Side,
     current: Option<usize>,
+    /// How wide the comparison was when last drawn.
+    width: Rc<Cell<Option<Pixels>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -95,6 +110,7 @@ impl DiffView {
             subs.push(cx.on_focus(&focus, window, move |this: &mut Self, _, _| this.side = side));
         }
         let mut view = DiffView {
+            numbered: numbered(&comparison),
             comparison,
             labels: Box::new(labels),
             presentation,
@@ -103,6 +119,7 @@ impl DiffView {
             newer,
             side: Side::Newer,
             current: None,
+            width: Rc::default(),
             _subs: subs,
         };
         view.go_to(0, cx);
@@ -157,6 +174,14 @@ impl DiffView {
                 lang.t_args("compare.change_of", &[("n", &i18n::format_int(k + 1)), ("total", &i18n::format_int(n))])
             }
             _ => lang.t("compare.no_changes"),
+        }
+    }
+
+    /// How many changes there are in all.
+    fn total(&self, lang: Lang) -> String {
+        match self.changes() {
+            0 => lang.t("compare.no_changes"),
+            n => lang.t_args("compare.total", &[("n", &i18n::format_int(n))]),
         }
     }
 
@@ -218,6 +243,7 @@ impl DiffView {
             Some(k) => nearest_change(&comparison.old().anchors, self.comparison.old().anchors[k]),
             None => (comparison.changes() > 0).then_some(0),
         };
+        self.numbered = numbered(&comparison);
         (self.comparison, self.current) = (comparison, current);
         for (editor, text) in self.texts() {
             replace_text_keeping_scroll(editor, text, cx);
@@ -328,59 +354,139 @@ fn across(rows: &[Row], from: Side, at: ScrollPos) -> ScrollPos {
     ScrollPos { para: next, into: 0.0, ..at }
 }
 
+/// Whether the versions stand one over the other, for want of room beside
+/// each other.
+fn stacked(width: Option<Pixels>) -> bool {
+    width.is_some_and(|w| w < px(2.0 * VERSION))
+}
+
+fn numbered(comparison: &Comparison) -> [Arc<Numbered>; 3] {
+    [comparison.inline(), comparison.old(), comparison.new()].map(Numbered::new)
+}
+
+/// A text under the name of its version, and a line that says how to read it.
+struct Version<'a> {
+    id: &'static str,
+    editor: &'a Entity<EditorView>,
+    text: &'a Arc<Numbered>,
+    name: String,
+    detail: String,
+}
+
+impl Version<'_> {
+    fn render(self, current: Option<usize>, c: &Chrome, cx: &App) -> Stateful<Div> {
+        let heading = div()
+            .flex_none()
+            .pt(px(12.0))
+            .px(px(20.0))
+            .child(div().truncate().ui_body().text_color(c.fg).child(self.name.clone()))
+            .child(div().truncate().ui_small().text_color(c.muted).child(self.detail.clone()));
+        let page = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(self.editor.clone())
+            .child(numbers::laid_over(self.editor, self.text, current, c, cx));
+        div()
+            .id(self.id)
+            .debug_selector(|| self.id.into())
+            .role(Role::Group)
+            .aria_label(self.name)
+            .aria_description(self.detail)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(c.bg)
+            .child(heading)
+            .child(page)
+    }
+}
+
+impl DiffView {
+    fn render_texts(&self, cx: &App) -> Div {
+        let (lang, c) = (cx.lang(), chrome(cx));
+        let Labels { older, newer } = (self.labels)(lang);
+        let [inline_text, older_text, newer_text] = &self.numbered;
+        let body = div().flex_1().min_h_0().flex();
+        if self.presentation == ComparePresentation::Inline {
+            let both = Version {
+                id: "compare-inline-text",
+                editor: &self.inline,
+                text: inline_text,
+                name: lang.t_args("compare.between", &[("older", &older), ("newer", &newer)]),
+                detail: self.total(lang),
+            };
+            return body.child(both.render(self.current, &c, cx));
+        }
+        let older = Version {
+            id: "compare-older",
+            editor: &self.older,
+            text: older_text,
+            name: older,
+            detail: lang.t("compare.older_detail"),
+        };
+        let newer = Version {
+            id: "compare-newer",
+            editor: &self.newer,
+            text: newer_text,
+            name: newer,
+            detail: lang.t("compare.newer_detail"),
+        };
+        // The older version is where reading begins: at the right in
+        // vertical writing, at the left in horizontal.
+        let vertical = self.newer.read(cx).mode() == WritingMode::Vertical;
+        body.map(|d| match (stacked(self.width.get()), vertical) {
+            (true, _) => d.flex_col(),
+            (false, true) => d.flex_row_reverse(),
+            (false, false) => d,
+        })
+        .gap_px()
+        .bg(c.border)
+        .child(older.render(self.current, &c, cx))
+        .child(newer.render(self.current, &c, cx))
+    }
+}
+
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div()
+        let (width, weak) = (self.width.clone(), cx.weak_entity());
+        let probe = canvas(
+            move |bounds, window, _| {
+                let was = stacked(width.replace(Some(bounds.size.width)));
+                if was != stacked(width.get()) {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        div()
             .key_context(COMPARE)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &OtherVersion, window, cx| this.focus_other_version(window, cx)))
+            .relative()
             .size_full()
             .flex()
-            .flex_col();
-        if self.presentation == ComparePresentation::Inline {
-            return root.child(div().flex_1().min_h_0().child(self.inline.clone()));
-        }
-        let lang = cx.lang();
-        let c = chrome(cx);
-        let Labels { older, newer } = (self.labels)(lang);
-        let stacked = self.newer.read(cx).mode() == WritingMode::Vertical;
-        let version = |id: &'static str, editor: &Entity<EditorView>, label: String, detail: String| {
-            div()
-                .id(id)
-                .role(Role::Group)
-                .aria_label(label.clone())
-                .aria_description(detail)
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_0p5()
-                        .border_b_1()
-                        .border_color(c.border)
-                        .bg(c.bg)
-                        .ui_small()
-                        .text_color(c.muted)
-                        .truncate()
-                        .child(label),
-                )
-                .child(div().flex_1().min_h_0().child(editor.clone()))
-        };
-        root.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .when(stacked, |d| d.flex_col())
-                .gap_px()
-                .bg(c.border)
-                .child(version("compare-older", &self.older, older, lang.t("compare.older_detail")))
-                .child(version("compare-newer", &self.newer, newer, lang.t("compare.newer_detail"))),
-        )
+            .flex_col()
+            .child(probe)
+            .child(self.render_texts(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_stand_beside_each_other_only_with_the_room_for_it() {
+        assert!(!stacked(None), "before the first frame");
+        assert!(!stacked(Some(px(480.0))));
+        assert!(stacked(Some(px(479.0))));
     }
 }

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
-    px, uniform_list,
+    IntoElement, ParentElement, Render, Role, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::count::{self, CountBasis};
@@ -24,7 +25,9 @@ use crate::theme::chrome;
 use crate::widgets;
 use crate::widgets::Named;
 
-const ROW: f32 = 24.0;
+const ROW: f32 = 30.0;
+/// The tallest the rows grow before they scroll.
+const TALL: f32 = 300.0;
 
 type Outcome = Result<Vec<(Imported, usize)>, String>;
 
@@ -74,7 +77,13 @@ impl Focusable for ImportDialog {
 impl ImportDialog {
     /// A dialog for `paths`, set to `choice`. Files that are not `.txt` are
     /// listed as left out.
-    pub fn new(paths: Vec<PathBuf>, choice: Choice, basis: CountBasis, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        paths: Vec<PathBuf>,
+        choice: Choice,
+        basis: CountBasis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (txt, other): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
         let skipped = other.iter().map(|p| import::file_name(p)).collect();
         let pattern = cx.new(|cx| InputState::new(window, cx).default_value(choice.pattern.clone()));
@@ -209,34 +218,28 @@ impl ImportDialog {
                     };
                     div()
                         .h(px(ROW))
-                        .px_2()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .justify_between()
+                        .gap(px(12.0))
                         .ui_body()
+                        .text_color(if p.files[i].is_err() { c.danger } else { c.muted })
                         .child(div().min_w_0().truncate().child(f.name.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .ui_small()
-                                .text_color(if p.files[i].is_err() { c.danger } else { c.muted })
-                                .child(about),
-                        )
+                        .child(div().flex_shrink_0().max_w(gpui_kit::relative(0.7)).truncate().child(about))
                 }
                 Row::Doc(i, k) => {
                     let Ok(docs) = &p.files[i] else { break };
                     let (d, chars) = &docs[k];
                     div()
                         .h(px(ROW))
-                        .pl(px(24.0))
-                        .pr_2()
+                        .pl(px(16.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(px(12.0))
                         .ui_body()
                         .child(div().min_w_0().truncate().child(d.title.clone()))
-                        .child(div().flex_none().ui_small().text_color(c.muted).child(lang.format_chars(*chars)))
+                        .child(div().flex_none().text_color(c.muted).child(lang.format_chars(*chars)))
                 }
             };
             out.push(el.into_any_element());
@@ -301,98 +304,113 @@ impl Render for ImportDialog {
             ),
             (None, None) => lang.t("import.reading"),
         };
-        let rows = self.preview.as_ref().map_or(0, |p| p.rows.len());
-        let list = uniform_list("import-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
-            .track_scroll(&self.scroll)
-            .h(px(280.0))
-            .py_1();
-        let label = |key: &str| div().w(px(150.0)).flex_none().ui_body().text_color(c.muted).child(lang.t(key));
-        let source = widgets::form_choices(
-            "import-source",
-            Source::ALL.map(|s| (s, lang.t(s.key()), true)),
-            self.choice.source,
-            cx,
-            |this, v, _, cx| this.set_source(v, cx),
-        )
-        .aria_label(lang.t("import.source"));
-        let split = widgets::form_choices(
-            "import-split",
-            Split::ALL.map(|s| (s, lang.t(s.key()), true)),
-            self.choice.split,
-            cx,
-            |this, v, window, cx| this.set_split(v, window, cx),
-        )
-        .aria_label(lang.t("import.split"));
-        let options = div()
-            .px_3()
-            .py_2()
+        let sources = Source::ALL.map(|s| (s, lang.t(s.key()))).to_vec();
+        let source = widgets::menu_choice("import-source", sources, self.choice.source, cx, |this, v, _, cx| {
+            this.set_source(v, cx)
+        });
+        let splits = Split::ALL.map(|s| (s, lang.t(s.key()))).to_vec();
+        let split = widgets::menu_choice("import-split", splits, self.choice.split, cx, |this, v, window, cx| {
+            this.set_split(v, window, cx)
+        });
+        let pattern = (self.choice.split == Split::Pattern).then(|| {
+            widgets::field_row("", widgets::input(&self.pattern).aria_label(lang.t("import.split.pattern")), &c)
+        });
+        let middle_dots = Checkbox::new("import-middle-dots")
+            .debug_selector(|| "import-middle-dots".into())
+            .checked(self.choice.middle_dot_emphasis)
+            .label(lang.t("import.middle_dots"))
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_middle_dots(*on, cx)));
+        let fields = div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(div().flex().items_center().gap_2().child(label("import.source")).child(source))
+            .gap(px(9.0))
+            .child(widgets::named_row("import-source-row", lang.t("import.source"), source, &c))
+            .child(widgets::named_row("import-split-row", lang.t("import.split"), split, &c))
+            .children(pattern)
+            // Enter imports from a tick that has the keyboard, too.
             .child(
-                div().flex().items_center().gap_2().child(div().w(px(150.0)).flex_none()).child(
-                    Checkbox::new("import-middle-dots")
-                        .checked(self.choice.middle_dot_emphasis)
-                        .label(lang.t("import.middle_dots"))
-                        .on_click(cx.listener(|this, on: &bool, _, cx| this.set_middle_dots(*on, cx))),
-                ),
-            )
-            .child(div().flex().items_start().gap_2().child(label("import.split")).child(split))
-            .when(self.choice.split == Split::Pattern, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(150.0)).flex_none())
-                        .child(div().flex_1().child(crate::widgets::input(&self.pattern))),
-                )
-            });
+                widgets::field_row("", middle_dots, &c)
+                    .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx))),
+            );
         let skipped = (!self.skipped.is_empty()).then(|| {
             let names = self.skipped.join(&lang.t("common.list_sep"));
             div()
-                .px_3()
-                .pb_1()
-                .ui_small()
+                .debug_selector(|| "import-skipped".into())
+                .flex_none()
+                .pt(px(9.0))
+                .line_height(px(20.0))
+                .line_clamp(3)
                 .text_color(c.muted)
                 .child(lang.t_args("import.skipped", &[("files", &names)]))
         });
-        let panel = div()
+        let documents = self.preview.as_ref().map(|p| {
+            let count = lang.t_args("import.documents", &[("n", &i18n::format_int(p.docs))]);
+            let rows = uniform_list(
+                "import-rows",
+                p.rows.len(),
+                cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .size_full();
+            div()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(widgets::section_label(count.clone(), &c).flex_none().pt(px(12.0)).pb(px(4.0)))
+                .child(
+                    div()
+                        .id("import-documents")
+                        .debug_selector(|| "import-documents".into())
+                        .role(Role::Group)
+                        .aria_label(count)
+                        .relative()
+                        .h(px((p.rows.len() as f32 * ROW).min(TALL)))
+                        .min_h_0()
+                        .child(rows)
+                        .vertical_scrollbar(&self.scroll),
+                )
+        });
+        let title = lang.t("cmd.import_text_files");
+        let panel = widgets::dialog("import-dialog", title.clone(), widgets::DIALOG, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
+                // A button that has the keyboard answers Enter itself.
+                if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
+            }))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ImportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ImportEvent::Cancel)))
             // The field passes Enter on once it has taken it; nothing below may act on it.
             .on_action(|_: &Enter, _, _| {})
-            .occlude()
-            .w(px(640.0))
-            .max_w(gpui_kit::relative(0.9))
-            .flex()
-            .flex_col()
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.border)
-            .rounded(px(8.0))
-            .shadow_lg()
             .child(widgets::header(
                 &c,
-                lang.t("cmd.import_text_files"),
+                title,
                 widgets::close_button("import-close", cx, cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
                 cx,
             ))
-            .child(options)
-            .children(skipped)
-            .child(div().border_t_1().border_color(c.border).child(list))
+            .child(
+                div()
+                    .min_h_0()
+                    .pt(px(14.0))
+                    .pb(px(18.0))
+                    .px(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .child(fields)
+                    .children(skipped)
+                    .children(documents),
+            )
             .child(widgets::footer(
                 &c,
                 summary,
                 error.is_some(),
                 widgets::button("import-cancel")
+                    .debug_selector(|| "import-cancel".into())
                     .named(lang.t("common.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
                 widgets::button("import-confirm")
+                    .debug_selector(|| "import-confirm".into())
                     .primary()
                     .disabled(!ready)
                     .named(lang.t("import.confirm"))

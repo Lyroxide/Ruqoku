@@ -135,7 +135,7 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
         r#"<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="ja">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-<dc:identifier id="book-id">ruqoku:{}</dc:identifier>
+<dc:identifier id="book-id">{}</dc:identifier>
 <dc:title>{title}</dc:title>{creator}
 <dc:language>ja</dc:language>
 <meta property="dcterms:modified">{}</meta>
@@ -147,7 +147,7 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
 </manifest>
 <spine page-progression-direction="rtl">{spine}</spine>
 </package>"#,
-        crate::timestamp::file_stamp(),
+        xml(&book.identifier),
         Timestamp::now(),
     )?;
     Ok(zip.finish()?.into_inner())
@@ -216,6 +216,7 @@ mod tests {
         let art = || Block::Illustration { alt: "海と\"空\"".into(), png: png.clone() };
         let text = |s| Block::Text(Arc::new(read_paragraph(s)));
         let mut book = Book {
+            identifier: "urn:rqbn:2-261220-76868-4".into(),
             title: "灯<&>".into(),
             author: "海 & 空".into(),
             cover: None,
@@ -243,6 +244,9 @@ mod tests {
         let parse = |name: &str| Document::parse(std::str::from_utf8(&files[name]).unwrap()).unwrap();
         let container = parse("META-INF/container.xml");
         let opf = parse(container.descendants().find_map(|n| n.attribute("full-path")).unwrap());
+        let unique = opf.root_element().attribute("unique-identifier");
+        let identifier = opf.descendants().find(|n| n.has_tag_name("identifier")).unwrap();
+        assert_eq!((identifier.attribute("id"), identifier.text()), (unique, Some("urn:rqbn:2-261220-76868-4")));
         assert_eq!(opf.descendants().find(|n| n.has_tag_name("title")).unwrap().text(), Some("灯<&>"));
         assert_eq!(opf.descendants().find(|n| n.has_tag_name("creator")).unwrap().text(), Some("海 & 空"));
         let mut manifest = HashMap::new();

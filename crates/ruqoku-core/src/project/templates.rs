@@ -677,7 +677,7 @@ impl ProjectBlueprint {
         }
         m.id = naming::project_id(title);
         m.targets.deadline = None;
-        m.created = Some(Timestamp::now());
+        m.created = Some(Timestamp::here());
         m.title = title.into();
         m.default_mode = mode;
         remap_rules(&mut cf, &ids);

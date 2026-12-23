@@ -107,6 +107,14 @@ impl Tategaki {
         self
     }
 
+    /// How many columns it takes, and how long the longest is, set `length`
+    /// down or without a bound. What it is limited to with
+    /// [`columns`](Self::columns) doesn't count.
+    pub fn measure(&self, length: Option<Pixels>, cx: &mut App) -> (usize, Pixels) {
+        let l = set(&self.text, &self.layout_style(length.map(|l| l.as_f32()), cx), None, cx);
+        (l.line_count(), px(extent(&l).ceil()))
+    }
+
     fn pitch_px(&self) -> f32 {
         self.pitch.map_or_else(|| (self.size.as_f32() * 1.4).round(), |p| p.as_f32())
     }
@@ -145,7 +153,13 @@ impl Global for Set {}
 /// Rather more than one window shows at a time.
 const KEPT: usize = 3000;
 
-fn set(text: &SharedString, style: &Style, columns: Option<usize>, cx: &mut App) -> Arc<ParagraphLayout> {
+/// `text` in at most `columns` lines, as it was set before if it was.
+pub(crate) fn set(
+    text: &SharedString,
+    style: &Style,
+    columns: Option<usize>,
+    cx: &mut App,
+) -> Arc<ParagraphLayout> {
     let key = (text.clone(), style.key(), columns.unwrap_or(usize::MAX));
     if let Some(l) = cx.try_global::<Set>().and_then(|s| s.0.get(&key)) {
         return l.clone();
@@ -175,7 +189,8 @@ fn cut(text: &str, columns: Option<usize>, lay: impl Fn(&str) -> ParagraphLayout
     }
 }
 
-fn extent(l: &ParagraphLayout) -> f32 {
+/// How long the longest line is.
+pub(crate) fn extent(l: &ParagraphLayout) -> f32 {
     l.lines.iter().map(|line| line.extent).fold(0.0, f32::max)
 }
 
