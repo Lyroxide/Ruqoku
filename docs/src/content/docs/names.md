@@ -1,13 +1,13 @@
 ---
 title: Names
-description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names underlined in your text, look up or open a name's page or a link's target from where it appears, see every place a name appears, the links in a document and the project's foreshadowing, insert a name by its reading, give names their ruby, and make a name page from your text.
+description: Mark the folders that hold your characters and places, give each name its reading and aliases, see the names marked in your text, look up or open a name's page or a link's target from where it appears, see every place a name appears, the links in a document and the project's foreshadowing, insert a name by its reading, give names their ruby, and make a name page from your text.
 ---
 
-A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku underlines every name from those pages wherever it appears in your text. The text itself never changes.
+A long story has many names. Keep a page for each character, place or thing in a folder, mark the folder, and Ruqoku recognises every name from those pages wherever it appears in your text. The text itself never changes.
 
 ## Mark a folder of name pages
 
-Right-click a folder outside the **Manuscript**, or a top-level folder such as **Research**, and choose **Recognise names**. The menu item has a check mark while the folder is marked, and a small card appears at the end of its row in the tree. Choose it again to take the mark off. With the tree focused, **Ctrl+Z** undoes either change. See [The project tree](../project-tree/).
+Right-click a folder outside the **Manuscript**, or the tab of a top-level folder such as **Research** on the spine, and choose **Recognise names**. The menu item has a check mark while the folder is marked, and a small card appears at the end of the folder's row in the tree. Choose it again to take the mark off. With the tree focused, **Ctrl+Z** undoes either change. See [The project tree](../project-tree/).
 
 Every document under a marked folder is a name page, however deep it sits. Folders are not name pages, so the title of a folder that groups pages, such as **Family**, is not a name. The **Manuscript** and the **Trash** can't be marked, and a page moved to the **Trash** stops counting.
 
@@ -42,11 +42,13 @@ The title of each name page is a name, and so is each of its aliases.
 - Full-width and half-width forms match each other, so ＡＩ and AI are one name.
 - When two pages have the same name, it stands for both.
 
-A name page never underlines its own title and aliases in its own text. Names of other pages are underlined there as anywhere else.
+A name page doesn't mark its own title and aliases in its own text. Names of other pages are marked there as anywhere else.
 
 ## The underline
 
-A name is underlined with a row of faint blue dots beside its line, on the side away from ruby and emphasis dots: under the text in horizontal writing, and to its left in vertical writing. Underlines show in the editor and the Continuous view. A document's title has none, and neither has the paragraph you are converting text in with your input method until you confirm it. A note's line is drawn over the dots, and a name inside a [link](../writing/) has none.
+The first time a document names a page, the name is underlined with a row of faint dots beside its line, on the side away from ruby and emphasis dots: under the text in horizontal writing, and to its left in vertical writing. Later uses have no underline until you rest the pointer on them. To underline every use, turn on **Settings > Editor > Underline every time a name appears**.
+
+Names are marked in the editor and the Continuous view. A document's title has no underline, and neither has the paragraph you are converting text in with your input method until you confirm it. A note's line is drawn over the dots, and a name inside a [link](../writing/) has none.
 
 The underline is drawn on the screen only. It is not saved in the text file, and copying and exporting leave it out.
 
@@ -54,17 +56,20 @@ To hide the underlines, or show them again, choose **View > Show or hide name un
 
 ## Look up a name
 
-Rest the pointer on an underlined name, and after a moment a card shows the page the name stands for. The card sits below the name's line in horizontal writing and beside its column in vertical writing, never over the name. It shows:
+Rest the pointer on a name, underlined or not, and after a moment a card shows the page the name stands for. The card sits below the name's line in horizontal writing and beside its column in vertical writing, never over the name. It shows:
 
 - the page's title and its reading
 - the page's other names
-- its label and status, if it has them
 - its synopsis, or the first lines of its text if the synopsis is empty
+- its label and status, if it has them
 - each custom field that has a value
+- the start of each of the page's [memos](../planning/). Click one, or drag it out of the card, to lay it on the page beside your text.
+- **Open**, which opens the page in another pane
+- **Show on the band**, with how many times the **Manuscript** names the page
 
 When two pages share a name, the card shows both, the page whose title it is first. [Planning](../planning/) describes synopses, labels, statuses and custom fields.
 
-You can move the pointer onto the card to scroll it or click a title. The card closes when the pointer leaves both the name and the card, and when you scroll, click elsewhere or press a key. It doesn't appear while you are converting text with your input method, while you drag to select text, or while the ruby box or the note box is open. The card never takes the keyboard focus, and the caret stays where it was.
+You can move the pointer onto the card to scroll it or click what is on it. The card closes when the pointer leaves both the name and the card, and when you scroll, click elsewhere or press a key. It doesn't appear while you are converting text with your input method, while you drag to select text, or while the ruby box or the note box is open. The card never takes the keyboard focus, and the caret stays where it was.
 
 To look up the name at the caret, press **Ctrl+I** (**Command+I** on macOS), or choose **Look up name or link** in the command palette. The card appears beside the caret at once. Press **Esc** to close it and go on typing where you were. A screen reader reads out the page's title and can read the rest of the card. If there is no name or link at the caret, Ruqoku says **No name or link at the caret**.
 
@@ -72,27 +77,38 @@ To look up the name at the caret, press **Ctrl+I** (**Command+I** on macOS), or 
 
 A [link](../writing/) has a card too, by the pointer or by **Ctrl+I**, and where a link covers a name, the card is the link's. A screen reader reads it as **Link to** and what the link points at, such as **Link to “古い鍵” in 第一話**.
 
-- For a foreshadowing note, the card shows the note's phrase, its text, and then its kind, whether it is paid off and its document. Click the phrase to follow the link.
-- For a document, the card shows the document as a name's card shows a page. Click its title to open it.
+- For a foreshadowing note, the card shows the note's phrase, its text, and then its kind, whether it is paid off and its document. Click **Follow link** to go there.
+- For a document, the card shows the document as a name's card shows a page. Click **Open** to open it.
 - For a broken link, the card says why: the document is in the **Trash**, or what the link pointed at no longer exists.
+
+## See a name on the band
+
+Hold **Ctrl** (**Command** on macOS) with the pointer over a name. The band at the foot keeps only the lines the name is in, so you can see where in the story it comes up, and every use of it in the text is marked with a solid line. In place of the counts, the band says how many uses there are and in how many scenes, such as **12 uses in 4 scenes**. Let go of the key and everything is as it was.
+
+To keep it showing while you read, choose **Show on the band** in the name's card.
+
+- Click a line on the band, or use **Previous use** and **Next use**, to go from one use to the next.
+- Click **Done** or press **Esc** to end it.
+
+Only the **Manuscript** is on the band. A page it never names says **Not in the manuscript yet**. Focus mode has no band, so this and the memos on the card aren't available there.
 
 ## Open a name's page
 
 There are three ways to open the page a name stands for:
 
-- **Ctrl+click** an underlined name (**Command+click** on macOS). A click without **Ctrl** only places the caret.
-- In a name's card, click the page's title.
+- **Ctrl+click** a name (**Command+click** on macOS). A click without **Ctrl** only places the caret.
+- In a name's card, click **Open**.
 - Press **Ctrl+Enter** (**Command+Enter** on macOS), or choose **Open name's page or link** in the command palette, to open the page of the name at the caret.
 
 The page opens in the next pane, as with **Alt+click** in the tree. With only one pane, Ruqoku makes a new one on the right. See [Panes](../panes/). When a name stands for two pages, **Ctrl+click** and **Ctrl+Enter** open the page whose title it is before a page it is an alias of, and otherwise the page higher in the tree.
 
-While the underlines are hidden, resting the pointer on a name shows no card, and **Ctrl+click** only places the caret. **Ctrl+I** and **Ctrl+Enter** still work.
+While the underlines are hidden, resting the pointer on a name shows no card, and **Ctrl** with the pointer does nothing special. **Ctrl+I** and **Ctrl+Enter** still work.
 
 **Ctrl+click** and **Ctrl+Enter** on a link follow it instead, as [Writing Japanese](../writing/) describes. To go back, press **Alt+Left** (**Command+[** on macOS) in the pane the page or link opened in.
 
 ## See where a name appears
 
-Select a name page and choose **Document > Related**, or click the **Related** tab in the inspector. The command is also in the command palette. The tab lists every document whose text holds the page's title or one of its aliases. The **Manuscript**'s documents come first, in their order, and the rest follow under **Elsewhere**. Each shows how many times it names the page.
+Select a name page and choose **Document > Related**, or open the **Related** tab in the inspector. The command is also in the command palette. The tab lists every document whose text holds the page's title or one of its aliases. The **Manuscript**'s documents come first, in their order, and the rest follow under **Elsewhere**. Each shows how many times it names the page.
 
 The line at the top sums them up, such as **3 times in 2 documents**. A page named nowhere says so, such as **No document names 転校生.** Documents in the **Trash** aren't listed, and the page's own text doesn't count.
 
@@ -128,7 +144,7 @@ Choose **Document > Foreshadowing in the project**, also in the command palette.
 
 The notes are grouped under the top-level folder they are in, the **Manuscript** first, in the order of the text. Each row shows the note's phrase, its text, its document, whether it is **Open** or **Paid off**, and how many payoffs link to it. The line at the top sums them up, such as **5 foreshadowing notes, 2 open with no payoff yet**. Notes in the **Trash** aren't listed.
 
-**All** lists every note. **Open, no payoff yet** lists only the notes still open that no link pays off yet: the threads you have left hanging. Click a note to open its document in the next pane with the phrase selected. To plant foreshadowing or mark it paid off, see [Writing Japanese](../writing/).
+**All** lists every note. **Open, no payoff yet** lists only the notes still open that no link pays off yet: the threads you have left hanging. Click a note to open its document in the next pane with the phrase selected. Click **Follow**, the button at the end of its row, to see where it is planted and where it is paid off side by side. To plant foreshadowing, follow it or mark it paid off, see [Writing Japanese](../writing/).
 
 ## Insert a name
 
@@ -173,9 +189,9 @@ Ruqoku creates a new page in the folder marked for names, titled with the select
 - When no folder is marked, Ruqoku tells you how to mark one.
 - When the selection is already a name, Ruqoku names the existing page instead of creating a duplicate, with an **Open** button in the notice.
 
-A notice confirms the new page with an **Open** button to show it in the next pane, and the name is underlined in your text right away. With the tree focused, **Ctrl+Z** moves the new page to **Trash**.
+A notice confirms the new page with an **Open** button to show it in the next pane, and the name is marked in your text right away. With the tree focused, **Ctrl+Z** moves the new page to **Trash**.
 
-New name pages inherit the destination folder's [document template and target](../project-tree/). In a new **Web novel** project, **登場人物** starts each page with a character sheet and **世界観** with a location sheet. Until you edit a built-in sheet, the name card omits its headings—add a synopsis whenever you want custom summary text on the card.
+New name pages inherit the destination folder's [document template and target](../project-tree/). In a new **Web novel** project, **登場人物** starts each page with a character sheet and **世界観** with a location sheet. Until you edit a built-in sheet, the name card leaves out its headings. Add a synopsis when you want a summary on the card.
 
 ## How names are saved
 

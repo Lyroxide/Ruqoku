@@ -16,7 +16,7 @@ Ruqoku draws your text in a font you choose for each writing mode. It comes with
 | BIZ UDMincho | Mincho, a universal design face made for legibility | Regular |
 | BIZ UDGothic | Gothic, a universal design face made for legibility | Regular |
 | Zen Maru Gothic | Rounded Gothic | Regular |
-| Klee One | A handwritten style. Ruqoku treats it as a Mincho. | Regular |
+| Klee One | A handwritten style. Ruqoku treats it as a Mincho, and writes synopses, memos and head notes in it. | Regular |
 
 All of them are under the SIL Open Font License. **Settings > General** lists them under **About**, in **Bundled fonts**. On Linux, Ruqoku also brings Noto Color Emoji, which draws emoji in the interface when the system has no emoji font of its own.
 
@@ -84,4 +84,6 @@ If the settings name a system font that this computer lacks, Ruqoku shows **Syst
 
 ## The interface font
 
-Menus, buttons and dialogs use the system's interface font. Kana and kanji, which that font usually lacks, come from the bundled Noto Sans JP, so kanji keep their Japanese forms whatever the system's language. You can't choose another interface font. Its size follows the system's display scaling. See [Accessibility](../accessibility/).
+Menus, lists, buttons and dialogs are drawn in BIZ UDGothic, one of the bundled fonts, so kanji keep their Japanese forms whatever the system's language. To use Noto Sans JP instead, open **Settings > Appearance** and change **Interface font** under **Details**. The list there writes the first one as **BIZ UDゴシック**. Your choice doesn't change the text you write.
+
+Some parts of the window keep a font of their own: titles are in Noto Serif JP, and synopses, memos and head notes in Klee One. A character that the bundled fonts lack comes from the system's interface font. The size of the interface follows the system's display scaling. See [Accessibility](../accessibility/).

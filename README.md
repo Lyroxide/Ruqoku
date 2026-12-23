@@ -2,7 +2,7 @@
 
 <h1 align="center">Ruqoku 鏤刻</h1>
 
-<p align="center">A quiet place to write Japanese stories.<br><a href="https://lyroxide.github.io/Ruqoku/">Documentation</a> · <a href="README.ja.md">日本語</a></p>
+<p align="center">A place to write Japanese stories.<br><a href="https://lyroxide.github.io/Ruqoku/">Documentation</a> · <a href="README.ja.md">日本語</a></p>
 
 Ruqoku is a desktop editor for novels written in Japanese. It sets your text vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, shows ruby and emphasis dots as you write them, and keeps a long manuscript in order: chapters and scenes in a tree, cards, an outline, targets and snapshots.
 

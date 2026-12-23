@@ -13,7 +13,7 @@ A pane can show your project in four views. The editor shows one document. The C
 | Cards | **Ctrl+2** | **View > Cards view** |
 | Outline | **Ctrl+3** | **View > Outline view** |
 
-The **View** button in the pane's header lists **Editor**, **Continuous**, **Cards** and **Outline**. **Editor** is unavailable when Cards or Outline show a folder, a collection or several items.
+The toolbar has a button named after the current view, such as **Editor**. Click it to choose **Continuous**, **Editor**, **Cards** or **Outline**. **Editor** is unavailable when the pane shows a folder, a collection or several items.
 
 Each switch keeps your place:
 
@@ -25,7 +25,7 @@ Each switch keeps your place:
 
 Ruqoku remembers the last view you used for each folder and opens the folder in it next time. To open items straight in a view, select them in the tree, right-click, and choose **Open as continuous view**, **Open in cards view** or **Open in outline view**. Dragging several items from the tree onto a pane also opens them in the Continuous view.
 
-The folder names before the title in the pane's header lead back up the tree. Click one to show that folder. The Continuous view and Outline stay in their view, and the editor and Cards show the folder as cards.
+The place field on the toolbar shows the folders above the document and then the document's name. Click a folder to go up to it. The Continuous view and Outline stay in their view, and the editor and Cards show the folder as cards. The folder opens with the document you came from selected.
 
 ## Write one document in the editor
 
@@ -40,7 +40,7 @@ The Continuous view shows every document in a folder or a selection as one text,
 - Click a document's title to select the document in the tree.
 - Double-click a title to open that document alone in the editor.
 - Press **Alt+Page Down** or **Alt+Page Up** to move the caret to the start of the next or previous document.
-- The status bar shows how many documents the view holds and which one the caret is in.
+- The place field names the document the caret is in, and the band shows how many documents the view holds.
 
 In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
 
@@ -48,13 +48,15 @@ In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show d
 
 Cards show the items inside a folder as index cards, in tree order. Use them to draft synopses and to see the shape of a chapter.
 
+In a book written vertically, the cards are tall slips of paper with vertical text, and they run from the right. In a book written horizontally, they are wide cards that run from the left.
+
 ### What a card shows
 
 An untouched built-in [document template](../project-tree/) leaves the card's text preview empty rather than showing the sheet headings. A synopsis still appears as usual.
 
-By default, each card shows the item's title, synopsis, label, keywords, character count and status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture.
+By default, each card shows the item's title, synopsis, label, keywords, character count and status. A card without a synopsis shows the start of its text, dimmed. A folder's count is the total of everything in it. A document with a target shows its count against the target with a bar. A picture's card shows the picture. The card of a document that is open in a pane has an accent-coloured edge.
 
-Open the menu labelled **Grid**, **Lanes** or **Freeform** and choose **Card fields** to hide the label, keywords, status or **Characters**, or to show custom fields such as *Location*. Hiding the label also hides its colour. Hiding the count hides the target bar. These choices apply to every Cards pane in this project.
+Open the menu labelled **Grid**, **Lanes** or **Freeform** on the toolbar and choose **Card fields** to hide the label, keywords, status or **Characters**, or to show custom fields such as *Location*. Hiding the label also hides its colour. Hiding the count hides the target bar. These choices apply to every Cards pane in this project.
 
 Custom values share one line in project settings order. Rest the pointer on it to read the whole line. Empty fields and unchecked boxes stay off the card. To change a value, use the [inspector](../planning/) or Outline.
 
@@ -72,13 +74,16 @@ If you select several items in the tree and open Cards, you see those items grou
 | Open a card | **Ctrl+Enter**, or double-click its icon or picture |
 | Rename a card | **F2**, or double-click its title |
 | Edit the synopsis | Double-click the synopsis |
-| Add a card | **Enter**, or the **New card** button |
+| Add a card | **Enter**, or the **New card** button on the toolbar |
+| Add a card at the end | Click the dashed outline after the last card in the grid |
 | Delete cards | **Delete**. On a Mac, **Command+Backspace** also works. |
 | Undo or redo | **Ctrl+Z**, **Ctrl+Shift+Z** or **Ctrl+Y** |
 
 Opening the card of a folder, or of a document with items under it, shows the cards inside it. Opening any other document's card shows the document in the editor.
 
-A new card is a new document placed after the selected card, or at the end. Type its title and press **Enter** to start the synopsis. When you rename an existing card, **Enter** finishes the rename. **Tab** moves from either title to the synopsis. Even if the new title no longer matches a filter, the card stays until you finish editing the synopsis.
+A new card is a new document placed after the selected card, or at the end if nothing is selected. Type its title and press **Enter** to start the synopsis. When you rename an existing card, **Enter** finishes the rename. **Tab** moves from either title to the synopsis. Even if the new title no longer matches a filter, the card stays until you finish editing the synopsis.
+
+You write on a wide card where it lies. Over a slip, or a card too small to read, a sheet opens with a field for the title and one for the synopsis, both in horizontal writing.
 
 In the synopsis, **Enter** starts another line. Press **Ctrl+Enter** or click elsewhere to keep the synopsis, or **Esc** to cancel it. Back on the board, press **Enter** to start the next card.
 
@@ -88,7 +93,7 @@ Right-click a card for **Open card**, **Open in other pane**, **Rename card**, *
 
 ### Arrange cards in a grid, in lanes or freely
 
-Click the current arrangement in the toolbar to choose another, or use **Cards: Grid**, **Cards: Lanes** or **Cards: Freeform** in the command palette.
+Click the current arrangement on the toolbar to choose another, or use **Cards: Grid**, **Cards: Lanes** or **Cards: Freeform** in the command palette.
 
 | Arrangement | What it does |
 |---|---|
@@ -96,9 +101,11 @@ Click the current arrangement in the toolbar to choose another, or use **Cards: 
 | **Lanes** | Cards sit in rows grouped by a field, such as label or status. |
 | **Freeform** | Cards go wherever you drop them. The manuscript order stays as it is until you apply it. |
 
-The same menu sets the **Aspect ratio** (3:2, 4:3, 1:1 or 5:3) and the **Spacing** (**Compact**, **Normal** or **Wide**). Drag the **Width** slider to make cards wider or narrower. Size and spacing apply to every pane in the project. Each pane keeps its own arrangement.
+The same menu sets the **Aspect ratio** of wide cards (3:2, 4:3, 1:1 or 5:3) or the **Height** of slips (**Low**, **Normal**, **Tall** or **Tallest**), and the **Spacing** (**Compact**, **Normal** or **Wide**). Drag the **Width** slider to make cards wider or narrower. Size and spacing apply to every pane in the project. Each pane keeps its own arrangement.
 
-In [Settings](../settings/), on the **Views** tab under **Cards**, **Card label colour** shows a label as a **Stripe** or a **Card tint**. **Row direction** sets whether cards run **Left to right** or **Right to left**.
+When the window has no room for all of these tools, the rest move into the **…** menu.
+
+In [Settings](../settings/), on the **Views** tab under **Cards**, **Card label colour** shows a label as a **Stripe** or a **Card tint**. **Row direction** runs the cards **As the book is bound**, from the right in a vertical book, or always **Left to right** or **Right to left**.
 
 ### Reorder cards in the grid
 
@@ -112,7 +119,7 @@ Drag a card between two others to move it there. Drop it on the middle of a fold
 
 Cards without a value go in the **Unassigned** lane. A card with several of the chosen keywords goes in the lane of the first one. Within a lane, cards run in manuscript order.
 
-Drag a card to another lane to change its value. Moving it to **Unassigned** clears the value. Drag a card along its lane to change its place in the manuscript. **Left** and **Right** move along a lane, and **Up** and **Down** move to the next lane with cards.
+Drag a card to another lane to change its value. Moving it to **Unassigned** clears the value. Drag a card along its lane to change its place in the manuscript. A lane with many cards runs on over several rows. **Left** and **Right** move along a lane, and **Up** and **Down** move to the next row, in the same lane or the next one with cards.
 
 ### Lay out cards freely
 
@@ -144,7 +151,7 @@ Arrows belong to the folder or collection, not to a temporary selection of items
 When the freeform layout tells the story in the order you want, make it the manuscript order.
 
 1. Click **Apply order**, or choose **Apply card order to manuscript** from the command palette.
-2. Check the new order in **Apply order to manuscript**. Cards are read in rows from top to bottom, and in each row in the **Row direction** from Settings. Each card shows its old and new place.
+2. Check the new order in **Apply order to manuscript**. Cards are read in rows from top to bottom, and in each row in the **Row direction** from Settings. Each card shows its new place, and a card that moves also shows where it was.
 3. Click **Apply** or press **Enter**. Press **Esc** to cancel.
 
 **Apply** is unavailable when the cards are already in manuscript order. **Apply order** works on one folder or a manual collection with at least two cards. Undo it with **Ctrl+Z** in Cards or in the tree.
@@ -155,7 +162,7 @@ Outline shows the items inside a folder as rows, with their fields in columns. U
 
 ### Rows
 
-Rows follow the tree. Click the arrow beside a row, or press **Right** and **Left**, to expand or collapse it. **Expand all** and **Collapse all** work on every row.
+Rows follow the tree. Click the arrow beside a row, or press **Right** and **Left**, to expand or collapse it. **Expand all** and **Collapse all** on the toolbar work on every row.
 
 | To | Do this |
 |---|---|
@@ -188,11 +195,11 @@ If you select several items in the tree and open Outline, you see those items an
 
 Fields you add in project settings appear as columns too. At first, Outline shows **Title**, **Label**, **Status**, **Chars**, **Target** and **Progress**.
 
-- Click **Columns** (the three-column icon) to choose which columns to show. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
+- Click **Columns** on the toolbar to choose which columns to show. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
 - Drag a column's header to move the column. Drag the edge of a header to resize it, and double-click the edge to reset its width.
 - Click a header to sort by that column. Click again to reverse the order, and a third time to return to manuscript order.
 
-While the rows are sorted, a bar names the column and you can't reorder rows by dragging. Click **Restore manuscript order** in the bar to go back.
+While the rows are sorted, a line above the table names the column, and you can't reorder rows by dragging. Click **Restore manuscript order** there to go back.
 
 Column choices apply to every pane in the project.
 
@@ -217,7 +224,7 @@ The last line of the table shows the number of items, how many are selected, the
 
 ## Filter Cards or Outline
 
-In Cards or Outline, click **Filter** in the pane header or press **Ctrl+F** to narrow down the visible items. Type part of a title, synopsis, label, status, keyword or custom field value. Matching ignores case and character width, and searches hidden fields too (though not document prose).
+In Cards or Outline, click **Filter** on the toolbar or press **Ctrl+F** to narrow down the visible items. Type part of a title, synopsis, label, status, keyword or custom field value. Matching ignores case and character width, and searches hidden fields too (though not document prose).
 
 Press **Enter** to return to the matches. The filter stays active if you switch between Cards and Outline for the same items in that pane. Press **Esc** in the field or close the filter bar to clear it; opening another folder or collection, leaving these views, or adding a card also clears it.
 
@@ -225,4 +232,4 @@ In Outline, parent rows stay visible whenever a nested row matches, even inside 
 
 ## Open selections in another pane
 
-In Cards and Outline, the pane menu (**Pane menu** in the header) has **Open selection in other pane**. With it on, selecting a single card or row opens it in another pane, so you can plan in one pane and read in the next. See [Panes](../panes/).
+In Cards and Outline, the **…** menu on the toolbar has **Open selection in other pane**. With it on, selecting a single card or row opens it in another pane, so you can plan in one pane and read in the next. See [Panes](../panes/).

@@ -176,7 +176,7 @@ These work while the caret is in the editor. In vertical writing, Up and Down mo
 | Paste without assists | **Ctrl+Shift+V** | **Ctrl+Shift+V** |
 | Ruby | **Ctrl+R** | **Ctrl+R** |
 | Emphasis dots | **Ctrl+Shift+R**, **Ctrl+B** | **Ctrl+Shift+R**, **Ctrl+B** |
-| Add note | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
+| Add comment… | **Ctrl+Alt+M** | **Ctrl+Alt+M** |
 | Quick fix for warning at caret | **Ctrl+.** | **Ctrl+.** |
 | Zoom in | **Ctrl+=**, **Ctrl++** | **Ctrl+=**, **Ctrl++** |
 | Zoom out | **Ctrl+-** | **Ctrl+-** |
@@ -245,6 +245,25 @@ These work while the project tree has the focus. See [The project tree](../proje
 | Outdent item | **Ctrl+Left** |  |
 | Paste in the tree | **Ctrl+V** |  |
 
+## Spine, band and memos
+
+On the tabs of the spine, **Up** and **Down** go from tab to tab. **Enter** opens a tab, and closes it when it is open. The tree's shortcuts for **Rename**, **Move item up**, **Move item down**, **Undo in the tree** and **Redo in the tree** work there too.
+
+The band and a memo on the page have keys of their own, which can't be changed. Reach either with **Tab**.
+
+| On the band | Keys |
+|---|---|
+| Next or previous scene | **Left** and **Right**, in the direction the story runs, or **Down** and **Up** |
+| First or last scene | **Home**, **End** |
+| Back to the text | **Enter**, **Esc** |
+
+| On the strip of a memo | Keys |
+|---|---|
+| Move the memo | The arrow keys |
+| Change its size | **Shift** with the arrow keys |
+| Write in it | **Enter** |
+| Back to the text | **Esc** |
+
 ## Cards
 
 These work in the Cards view. See [Views](../views/).
@@ -281,6 +300,7 @@ These work in the Outline view.
 | Collapse row | **Left** |  |
 | Open row | **Enter** |  |
 | Rename row | **F2** |  |
+| Edit synopsis | **Shift+F2** |  |
 | Move row to trash | **Delete** | **Command+Backspace**, **Delete** |
 | Undo in outline | **Ctrl+Z** |  |
 | Redo in outline | **Ctrl+Shift+Z**, **Ctrl+Y** | **Command+Shift+Z** |
@@ -309,6 +329,8 @@ These work in [Settings](../settings/) and the [user guide](../getting-started/)
 | Previous tab | **Ctrl+Page Up**, **Ctrl+Shift+Tab** | **Control+Page Up**, **Control+Shift+Tab** |
 | Close | **Esc** |  |
 
+While a tab has the focus, **←** and **→** open the tab beside it, and **Home** and **End** the first and the last one. In the guide, **↑** and **↓** open the page before or after this one.
+
 ## Ruby and note boxes
 
 These work in the box where you type a reading, and in the box where you type a note. See [Writing Japanese](../writing/).
@@ -330,11 +352,11 @@ These work while you compare two versions of a document. See [Snapshots and comp
 
 ## Change a shortcut
 
-The shortcut editor lists every command with the place it works in and its keys. To open it, choose **Help > Keyboard shortcuts**, or open Settings and choose **Keyboard**. On macOS it shows keys as symbols, such as ⇧⌘P.
+The shortcut editor lists every command with the place it works in and its keys. The commands are grouped by the menu that holds them, and those in no menu come last. On the band at the top, each group has a line, and a dot over it when you changed a shortcut in it. To open the editor, choose **Help > Keyboard shortcuts**, or open Settings and choose **Keyboard**. On macOS it shows keys as symbols, such as ⇧⌘P.
 
 ### Find a command
 
-- Type part of a command's name in **Search commands**. Names match in English and Japanese.
+- Type part of a command's name in **Search commands**. Names match in English and Japanese. **Search settings** at the top of the window finds commands too.
 - To find what a shortcut does, choose **Search by keys** and press the keys. The list shows the commands that use them. Choose **Search by name again** to go back.
 
 ### Add or remove keys

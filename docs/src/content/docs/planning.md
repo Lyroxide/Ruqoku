@@ -7,29 +7,42 @@ Planning in Ruqoku happens beside the story, not in it. The inspector holds a sy
 
 ## Open the inspector
 
-Press **Ctrl+Shift+I**, or choose **View > Show or hide the inspector**. The inspector opens at the right of the window. Press the same key again to hide it.
+Press **Ctrl+Shift+I**, or choose **View > Show or hide the inspector**. The **Details** button on the toolbar does the same. The inspector opens at the side of the window away from the spine: at the left in vertical writing, at the right in horizontal. Press the same key again to hide it.
 
-The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together, and for a name page its reading and aliases under **Names**, as [Names](../names/) describes. Documents and folders with text also have a **Comments** tab, which lists their [notes](../writing/), a [Snapshots](../snapshots/) tab, and a **Related** tab, which lists where a name page's names appear, or the name pages a document names, and the links leaving and arriving, as [Names](../names/) describes. The **Related** tab of the **Manuscript** and the other top-level folders lists the project's foreshadowing. When the inspector is narrow, the tabs you aren't on show only their icons. Rest the pointer on one to see its name.
+The inspector follows the selection in the tree, collections, Cards or Outline, or the document in the active pane. **Details** brings the synopsis, memos and metadata together, and for a name page its reading and aliases under **Names**, as [Names](../names/) describes. Documents and folders with text also have a **Comments** tab, which lists their [notes](../writing/), a [Snapshots](../snapshots/) tab, and a **Related** tab, which lists where a name page's names appear, or the name pages a document names, and the links leaving and arriving, as [Names](../names/) describes. The **Related** tab of the **Manuscript** and the other top-level folders lists the project's foreshadowing.
 
 ## Write a synopsis and notes
 
 In **Details**, write a short summary under **Synopsis**. This also appears on the item's card in Cards. For an image, the picture appears above the synopsis. Top-level folders such as **Manuscript** show only the synopsis and memos. When you edit metadata for several items at once, top-level folders are skipped.
 
-Click the dotted **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
+Click the dashed **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
-- Drag the page icon at the left of a memo onto the editor, or open its menu and choose **Float over editor**. Drag the top edge to move the whole sheet, including its pictures. It stays editable when you hide the inspector or switch documents. **Return to inspector** puts it back on its original item.
-- Drop image files on a memo or choose **Add images** from its menu. Ruqoku copies the pictures into the project. Use the **×** on a picture to detach it.
-- To remove a memo, open its menu and choose **Delete**.
+- Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. **Remove image**, the button on the picture, detaches it.
+- To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**.
+
+### Keep a memo beside the text
+
+A memo can leave the inspector and lie on the page as a slip of paper, or be tucked into the band until you need it. It still belongs to its item.
+
+- **Put it on the page.** Drag the memo from **Details** onto the page, or choose **Put on the page** from its menu. The slip stays there when you hide the inspector or open another document. Write in it as you would in **Details**. In vertical writing its text runs in columns too.
+- **Move and resize it.** Drag the strip at the top of the slip to move it. Drag its bottom corner to change its size, and double-click that corner to go back to the automatic size. Slips line up with the lines of the text and don't lie on one another. When the caret's line runs under a slip, the slip turns to glass so you can read through it.
+- **See whose it is.** The strip names the item the memo belongs to. Click the name to show that item in **Details**.
+- **Tuck it into the band.** Drag the slip onto the band, or choose **Tuck into the band**. Its end shows above the edge of the band. Point at it to read the memo, and click it to take it out again.
+- **Bring it back.** Choose **Back to Details** on the strip or in the menu. While a memo is out, **Details** says whether it is on the page or in the band, with **Bring back** beside it.
+
+From the keyboard, **Tab** to the strip of a slip. The arrow keys move the slip, **Shift** with the arrow keys resizes it, **Enter** starts writing in it, and **Esc** returns to your text.
+
+When the page has no room left for every slip, Ruqoku tucks the rest into the band and says how many.
 
 ## Set a label, status and keywords
 
-Choose the label and status just under the title in **Details**. The other fields follow the memos.
+The status stands beside the title in **Details**. Click it to change it. All the fields are under **Metadata**, after the memos.
 
 | Field | What it does |
 |---|---|
 | **Label** | A coloured tag. Choose one from the list, or **None**. |
 | **Status** | A stage of work, such as **First draft**. Choose one, or **None**. |
-| **Keywords** | Any number of tags. Type a keyword and press **Enter**. |
+| **Keywords** | Any number of tags. Click **Add** to choose or type one. |
 | Custom fields | The fields you define for the project, described below. |
 | **Include in export** | Whether the item's text goes into exports. See [Copying and exporting](../export/). |
 | **Target** and **Upper limit** | A character goal for one document. See [Targets and statistics](../targets/). |
@@ -38,15 +51,15 @@ Choose the label and status just under the title in **Details**. The other field
 
 A new project has six labels and four statuses. The labels are **Red**, **Orange**, **Yellow**, **Green**, **Blue** and **Purple**. The statuses are **To do**, **First draft**, **Revising** and **Done**. You can rename and change all of them in project settings.
 
-The status shows its place in the list of statuses beside its name. The cards and the outline show the same figure, so a status reads as a stage.
+A small round mark shows how far along the list a status is: a dashed ring for the first, a circle that fills with each stage, and a tick for the last. The tree, the cards and the outline show the same mark.
 
 You can also set a label or a status from the tree. Right-click an item and open the **Label** or **Status** submenu.
 
 ### Add and remove keywords
 
-1. Click the **Keywords** field and type a keyword.
-2. While you type, keywords already in the project that contain your text appear under the field. Click one to add it.
-3. Press **Enter** to add what you typed. A keyword the project doesn't have yet is created with its own colour.
+1. Click **Add** beside **Keywords**. A list of the project's keywords opens.
+2. Click a keyword to add it to the item. Click it again to take it off. Type to narrow the list.
+3. To make a new keyword, type it and press **Enter**. It gets its own colour.
 
 Each keyword on the item shows as a chip. Click the **×** on a chip to remove the keyword from the item.
 
@@ -104,7 +117,7 @@ The type shows beside the field's name. You choose the type when you add the fie
 
 A collection lists items from anywhere in the tree without moving them. Removing an item from a collection never deletes it.
 
-Choose **View > Show collections**, or click **Collections** at the top of the sidebar, beside **Tree** and **Search**. The list at the top has two collections that are always there:
+Choose **View > Show collections**, or click **Collections** on the spine. The list under the cover has two collections that are always there:
 
 - **Recently edited** lists the 30 documents you changed most recently, newest first.
 - **Search results** lists the items found by the last project search.
@@ -113,26 +126,26 @@ Your own collections follow. A manual collection holds exactly the items you put
 
 ### Cover and characters
 
-Click the cover beside the project title to choose a picture, or drop an image file on it. Ruqoku copies the picture into the project. Click it again to replace it, or right-click and choose **Remove cover**. This does not remove the picture from any memos.
+The cover stands at the top of the panel, beside the title, the author and the length of the manuscript. Click it to choose a picture, or drop an image file on it. Ruqoku copies the picture into the project. Click it again to replace it, or right-click and choose **Remove cover**. This does not remove the picture from any memos. Without a picture, the cover shows the title.
 
-Any project can show character portraits below its collections. In a **Blank** project, make a folder under **Research**, right-click it in the tree and choose **Show character portraits**. You can also use **Research** itself. In a **Web novel** project this is already on for **Characters**.
+Any project can show character portraits below its collections. In a **Blank** project, make a folder under **Research**, right-click it in the tree and choose **Show character portraits**. You can also use **Research** itself: right-click its tab on the spine. In a **Web novel** project this is already on for **Characters**.
 
-Make a document for each character and attach a picture to its memos. The strip shows the first picture for each document. Click a portrait to open the document, use the arrows to see more characters, or click the folder name to jump to it in the tree.
+Make a document for each character and attach a picture to its memos. The strip shows the first picture for each document, or the first letter of its title while it has none. Click a portrait to open the document, use the arrows to see more characters, or click the folder name to go to it in the tree.
 
 You can turn portraits on for several folders outside **Manuscript** and **Trash**. If one is inside another, each document appears only in its nearest strip. Choose **Show character portraits** again to hide a strip without removing any pictures.
 
 ### Work with the items in a collection
 
-Click a collection to list its items under it.
+Click a collection to list its items below the collections, under its name.
 
 - Click an item to open it. Double-click to open it and move the keyboard to it. **Alt**+click opens it in the next pane.
 - **Ctrl**+click adds an item to the selection, and **Shift**+click selects a range. **Up** and **Down** move through the list, and **Enter** opens the item.
-- The buttons below the list open the whole collection in a view: **Open as continuous view**, **Open in cards view** and **Open in outline view**. See [Views](../views/).
+- The buttons beside the collection's name open the whole collection in a view: **Open as continuous view**, **Open in cards view** and **Open in outline view**. See [Views](../views/).
 - Right-click an item for **Open item**, **Open in other pane** or **Reveal in Tree**. The last command selects the item in the tree without opening it.
 
 ### Create a manual collection
 
-1. Click **+** (**New collection**) at the top of the collections panel and choose **New manual collection**.
+1. Click **+** (**New collection**) beside the **Collections** heading and choose **New manual collection**.
 2. Type a name. Click a colour if you want one, or the first swatch for none.
 3. Click **Save**, or press **Enter**.
 
@@ -191,6 +204,6 @@ You can also save a project search as a collection. See [Find and search](../sea
 
 ### Edit or delete a collection
 
-To change a collection's name, colour or rules, select it and click **Edit collection** (the gear below its items), or right-click it and choose **Edit collection**. Click **Save** when you are done, or **Cancel**.
+To change a collection's name, colour or rules, select it and click **Edit collection**, the last button beside its name, or right-click it and choose **Edit collection**. Click **Save** when you are done, or **Cancel**.
 
 To delete a collection, right-click it, choose **Delete collection**, then confirm with **Delete**. A deleted collection can't be brought back. The items in it stay where they are in the tree.

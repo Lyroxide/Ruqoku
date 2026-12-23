@@ -3,7 +3,7 @@ title: Research
 description: Keep notes, pictures, PDFs and saved web pages in Research, apart from the manuscript.
 ---
 
-Research is the place for material that is not part of the story: notes on a period, maps, photographs, articles from the web. Every project has a **Research** folder at the top of the tree. What you keep there stays in the project but never goes into the text you export.
+Research is the place for material that is not part of the story: notes on a period, maps, photographs, articles from the web. Every project has a **Research** folder with its own tab on the spine. What you keep there stays in the project but never goes into the text you export.
 
 ## Keep material out of the manuscript
 
@@ -18,7 +18,7 @@ Project search looks in Research too, including text in PDFs and saved web pages
 
 ## Write notes
 
-A note is an ordinary document. Select **Research** in the tree and press **Ctrl+N** for a new document, or **Ctrl+Shift+N** for a folder. Notes have everything a manuscript document has: ruby, emphasis, snapshots and the views. See [The project tree](../project-tree/).
+A note is an ordinary document. Click **Research** on the spine to open its panel, then click in the panel and press **Ctrl+N** for a new document, or **Ctrl+Shift+N** for a folder. You can also right-click the tab and choose **New document** or **New folder**. Notes have everything a manuscript document has: ruby, emphasis, snapshots and the views. See [The project tree](../project-tree/).
 
 Every item, including a picture, PDF or web page, also has a synopsis and notes in the inspector. See [Planning](../planning/).
 
@@ -47,25 +47,27 @@ If a file can't be added, Ruqoku names it and gives the reason.
 
 ### View a picture
 
-Open an image item to show the picture in the pane. The pane's header has the controls.
+Open an image item to show the picture in the pane. The controls are on the toolbar. In a narrow window some of them move into the **…** menu (**Pane menu**).
 
 | Control | What it does |
 |---|---|
+| **Zoom out**, **Zoom in** | Changes the size. The zoom level stands between them. |
 | **Fit** | Fits the whole picture in the pane, never larger than its actual size. **Ctrl+0** does the same. |
 | **Actual size** | Shows one pixel of the picture on one pixel of the screen. |
 | **Rotate image left**, **Rotate image right** | Turns the picture a quarter turn. |
+| **Open in system viewer** | Opens the picture's file in your usual picture app. |
 
-The zoom level shows beside **Fit** and **Actual size**. Press **Ctrl++** and **Ctrl+-** to zoom in and out, or turn the mouse wheel to zoom around the pointer. Drag the picture to move it.
+Press **Ctrl++** and **Ctrl+-** to zoom in and out, or turn the mouse wheel to zoom around the pointer. Drag the picture to move it.
 
 Rotating and zooming are for viewing only. Ruqoku never changes the picture's file, and the view isn't saved. The rotate commands are also in the command palette, **Ctrl+Shift+P**.
 
 A very large picture is shown reduced. A bar above it says **Shown reduced from** its full size. Click **Open in system viewer** there to see every pixel in another app.
 
-The status bar shows the picture's format, its size and the zoom. In the inspector, the picture appears above the synopsis. In Cards, the card shows a small copy.
+The band shows the picture's format, its size and the zoom. If the item has a synopsis, its title and synopsis stand under the picture. In the inspector, the picture appears above the synopsis. In Cards, the card shows a small copy.
 
 ### Find a linked picture that moved
 
-When a linked file is missing, the pane says **The picture's file is missing or cannot be read** and offers **Locate…**.
+When a linked file is missing, the pane says **This picture cannot be shown**, gives the reason and offers **Locate…**. If you put the file back in its old place, click **Read again**.
 
 1. Click **Locate…**.
 2. Choose the file in its new place.
@@ -73,7 +75,7 @@ When a linked file is missing, the pane says **The picture's file is missing or 
 
 The item now links to the new file. To undo, move the keyboard to the tree and press **Ctrl+Z**.
 
-A picture that can't be shown says why:
+These are the reasons a picture can't be shown:
 
 | Message | Meaning |
 |---|---|
@@ -92,12 +94,14 @@ You can also drop PDF files on the tree or a pane, or copy files in your file ma
 
 Open the PDF in a [second pane](../panes/) to keep your draft in view. Pages fit the width of the pane and scroll from top to bottom.
 
-- Click the arrows or press **Page Up** or **Page Down** to change pages. To jump, type a page number in the header and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
+- Click the arrows on the toolbar or press **Page Up** or **Page Down** to change pages. To jump, type a page number between the arrows and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
 - Use **Ctrl++** and **Ctrl+-** to zoom. **Fit width** or **Ctrl+0** resets the zoom. Each pane has its own page and zoom while it's open.
-- Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F** to find a passage. A two-tone outline marks the current match. Press **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
+- Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F**, or click **Find** on the toolbar, to find a passage. A two-tone outline marks the current match. Press **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
 - Record a page number and a quotation in an inspector memo. **Open in system viewer** opens the project copy in your usual PDF app.
 
 Find and copy use the text stored in the PDF. If **取材** ends one line or vertical column and **旅行** starts the next, search for **取材旅行**. Ruqoku joins wrapped lines on the same page, keeping a space between English words. On complex pages the order and spacing can differ from the printed page.
+
+If a PDF can't be shown, the pane says why and offers **Read again**.
 
 Scans without text still display, but Ruqoku doesn't recognize text in pictures. You can still search the title, synopsis and memos.
 
@@ -147,23 +151,25 @@ If the capture fails, the notice gives one of these reasons:
 
 ### Read a saved page
 
-Open the web page item. The header shows the page's title, its address and when it was captured. The buttons at the right are:
+Open the web page item. The bar over the page shows its title, its address and when it was captured. Its buttons are:
 
-- **Open original in browser** opens the address in your web browser.
 - **Capture again** fetches the page again, as described below.
 - **Copy URL** copies the address.
+- **Open original in browser** opens the address in your web browser.
 
-The text is set in a reading column. Text highlighted by the page's author appears in bold. Press **Ctrl++** and **Ctrl+-** to change the text size, and **Ctrl+0** to reset it. The status bar shows the page's length and the text size.
+The text is set in a reading column on a sheet of paper in the colours of your theme. Text highlighted by the page's author appears in bold. Press **Ctrl++** and **Ctrl+-** to change the text size, and **Ctrl+0** to reset it. The band shows the page's length and the text size.
 
-Press **Ctrl+F** to find text on the page. The current match stands out from the other highlights: light text on dark amber in the light theme, dark text on gold in the dark theme. Press **Enter** or **F3** for the next match and **Shift+Enter** or **Shift+F3** for the previous one. On macOS, **Command+G** and **Command+Shift+G** also work. Press **Esc** to close the find bar.
+Press **Ctrl+F** to find text on the page. Every match is marked, and the current one more strongly than the rest. Press **Enter** or **F3** for the next match and **Shift+Enter** or **Shift+F3** for the previous one. On macOS, **Command+G** and **Command+Shift+G** also work. Press **Esc** to close the find bar.
 
 Click a link to open it in your web browser, or move to it with **Tab** or **Shift+Tab** and press **Enter**. Ruqoku opens only `http` and `https` links.
 
 A saved copy loads nothing from the internet. Its pictures come from the project folder, and the page is checked again each time you open it.
 
+If the copy is missing or can't be read, the pane says **The saved copy cannot be shown** and why. **Capture again** saves a new one, and **Open original in browser** still opens the address.
+
 ### Capture a page again
 
-Click **Capture again** to replace the saved copy with the page as it is now. Ruqoku asks first, because the old copy is lost.
+Click **Capture again** to replace the saved copy with the page as it is now. Ruqoku asks first, because the old copy is lost. It doesn't ask when the old copy can't be read.
 
 While the page is fetched, the old copy stays on screen with **Capturing the page again…** and **Cancel** above it. If the new capture can only keep a bookmark, the old copy stays as it was.
 

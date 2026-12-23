@@ -3,13 +3,15 @@ title: Find and search
 description: Find and replace in the current view, search every item in the project, and replace across documents after a preview.
 ---
 
-Ruqoku has two ways to look for text. The find bar searches the text in front of you, in one pane. Project search looks through every item in the project and lists what it finds. Both can replace what they find.
+Ruqoku looks for text in two ranges. The find bar searches the text in front of you, in one pane. Project search looks through every item in the project and lists what it finds. Both can replace what they find.
+
+Both start with the same switch, **Shown text** and **Whole project**. Your words go along when you change it, and only one of the two is open at a time.
 
 ## Find in the current view
 
-Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens at the top of the active pane. A selection of up to 1,024 characters in one document fills the search field. Each paragraph break counts as one character. For a longer passage, paste it into the field.
+Press **Ctrl+F**, or choose **Edit > Find**. The find bar opens over the text of the active pane. A selection of up to 1,024 characters in one document fills the search field. Each paragraph break counts as one character. For a longer passage, paste it into the field.
 
-As you type, Ruqoku highlights every match and selects the first one after the caret. The current match has light text on dark amber on light paper, or dark text on gold on dark paper. If the match is in a ruby reading, the highlight appears on the reading itself. The bar shows where you are:
+As you type, Ruqoku highlights every match and selects the first one after the caret. The current match is a stronger yellow than the others, or black in the **E-paper** theme. If the match is in a ruby reading, the highlight appears on the reading itself. The bar shows where you are:
 
 - **3 / 17** means the selected match is the third of 17.
 - **17 found** gives the total when the selection is not on a match.
@@ -27,7 +29,9 @@ To move between matches, use these keys or the **Previous match** and **Next mat
 
 On macOS, **Command+G** and **Command+Shift+G** also find the next and previous match. **F3** opens the find bar when it is closed.
 
-In a PDF or saved web page, **Ctrl+F** finds text in the open copy. See [Research](../research/). Cards, Outline and pictures have no find bar.
+To look for the same words in every document, click **Whole project** in the find bar. The bar closes and the **Search** panel opens with your words.
+
+In a PDF or saved web page, **Ctrl+F** finds text in the open copy. See [Research](../research/). In Cards and Outline, **Ctrl+F** opens the view's own filter, as [Views](../views/) describes. A picture has no text to look in.
 
 ## Choose the find options
 
@@ -52,7 +56,7 @@ The down arrows in the search and replacement fields open **Search history** and
 
 ## Replace in the current view
 
-Press **Ctrl+H**, or choose **Edit > Replace**. On macOS the shortcut is **Command+Option+F**. You can also click the arrow at the left of the find bar, **Show or hide replace**. A second field, **Replace with**, opens under the find field.
+Press **Ctrl+H**, or choose **Edit > Replace**. On macOS the shortcut is **Command+Option+F**. You can also click the arrow at the start of the find bar, **Show or hide replace**. A second field, **Replace with**, opens under the find field.
 
 1. Type the search text, then the replacement in **Replace with**.
 2. Click **Replace** to replace the selected match and go to the next one. **Enter** in **Replace with** does the same.
@@ -89,14 +93,14 @@ Rule-based collections use the same patterns in their **matches regex** conditio
 
 ## Search the whole project
 
-Press **Ctrl+Shift+F**, or choose **Edit > Search in project**. The sidebar switches to **Search** and its field takes the keyboard. As in Find, a selection of up to 1,024 characters in one document fills the search field.
+Press **Ctrl+Shift+F**, choose **Edit > Search in project**, or click **Search** on the spine. The search panel opens beside the spine and its field takes the keyboard. As in Find, a selection of up to 1,024 characters in one document fills the search field.
 
-You can also type in the search field in the title bar, which shows **Search** and the project's title. The results appear in the sidebar's **Search** tab. Type `>` first to run a command instead.
+From [Quick open](../panes/), the last row, such as **Search the text for “鷺坂”**, brings what you typed here too. Click **Shown text** at the top of the panel to go back to the find bar.
 
-Ruqoku searches as you type. The panel has the same option buttons as the find bar, except **Within selection**. Under them are two rows of buttons that set where to look.
+Ruqoku searches as you type. The panel has the same option buttons as the find bar, except **Within selection**. Under them are two groups of buttons that set where to look.
 
-- The first row holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** includes documents, folders, text in PDFs and the body of each saved web page. PDFs and saved web pages are read-only. Bookmarks and scans without embedded text have no body to search.
-- The second row has a button for each top-level folder, such as **Manuscript**, **Research** and **Trash**. All are on at first except **Trash**.
+- The first group holds the fields: **Title**, **Text**, **Synopsis**, **Notes** and **Keywords**. All are on at first. Click one to leave it out. **Text** includes documents, folders, text in PDFs and the body of each saved web page. PDFs and saved web pages are read-only. Bookmarks and scans without embedded text have no body to search.
+- The second group has a button for each top-level folder, such as **Manuscript**, **Research** and **Trash**. All are on at first except **Trash**.
 
 The line under the buttons sums up the search, for example **24 results in 5 items**. It adds **Searching…** while the search runs. If there are more than 10,000 matches, it says **Too many results; showing the first ones**. If a file could not be read, it says how many.
 
@@ -113,9 +117,9 @@ Click a match to open the item with the match selected. Click an item's row to g
 
 Press **Enter** in the search field for the next result and **Shift+Enter** for the previous one. Going past the last result goes round to the first.
 
-After you open a result, the pane's find bar holds the same search. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. **Shift+F3** goes back the same way.
+After you open a result, the pane's find bar holds the same search, with **Whole project** chosen. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. **Shift+F3** goes back the same way. Click **Shown text** in the bar to stay in this text.
 
-When a match is in a synopsis or notes, the inspector opens on the **Details** tab and shows the match. The results stay up to date as you edit.
+When a match is in a synopsis, its item opens and the inspector shows the match in the **Details** tab. When you open a match in **Notes** from the list, the [memo](../planning/) that holds it comes out onto the page with the words selected, and your text stays where it is. **F3** shows such a match in the **Details** tab instead. The results stay up to date as you edit.
 
 ### Replace across documents
 
@@ -143,7 +147,7 @@ When a search has finished, click the bookmark button (**Save as collection**) b
 - **Save results as manual collection** keeps the items found now as a fixed list.
 - **Save query as rule-based collection** keeps the search itself, so the collection follows the project as it changes.
 
-The collection is named after the search text and opens in the **Collections** tab. See [Planning](../planning/).
+The collection is named after the search text and opens in **Collections** on the spine. See [Planning](../planning/).
 
 A rule-based collection matches with the default options, whatever options the search had. For **Keywords**, it lists the keywords that matched when you saved it. If several fields were on and some top-level folders were off, the folder choice can't be kept. Ruqoku then says **Saved without folder scope because multiple search fields were selected**.
 

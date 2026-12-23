@@ -1,6 +1,6 @@
 ---
 title: Writing Japanese
-description: Vertical and horizontal writing, the input method, caret movement, ruby, emphasis dots, typing assists, convention warnings, notes, foreshadowing, links, invisible characters and text zoom.
+description: Vertical and horizontal writing, the input method, caret movement, ruby, emphasis dots, typing assists, convention warnings, notes, foreshadowing, links, the head notes in the margin, invisible characters and text zoom.
 ---
 
 This page covers the text itself: the writing direction, typing and moving the caret, ruby and emphasis dots, the small changes Ruqoku makes as you type, and the marks it can show over the text.
@@ -11,9 +11,9 @@ Each pane sets its text in vertical writing (縦書き) or horizontal writing (�
 
 - Press **Ctrl+Shift+T**.
 - Choose **View > Toggle vertical / horizontal**.
-- Click **縦** or **横** in the pane header. A narrow pane hides this toggle, so use the shortcut there.
+- Click **縦** or **横** on the toolbar. When the window is too narrow for them, they are **Vertical** and **Horizontal** in the **…** menu.
 
-Switching keeps the caret on the same character. It changes how the text is shown, not the text that is saved.
+Switching keeps the caret on the same character and the same words in view. It changes how the text is shown, not the text that is saved. Once every pane that shows text runs the same way, the spine and the panels move to the side that direction is bound on.
 
 Each pane keeps its own direction, so you can draft horizontally in one pane and read vertically in another. A pane that you haven't switched uses the project's default writing mode. You choose it when you create the project, and you change it in **Settings > Project > Default writing mode**.
 
@@ -26,7 +26,7 @@ In vertical writing:
 - Ruby and emphasis dots stand to the right of the line. In horizontal writing they stand above it.
 - Half-width letters and digits lie on their side. Two half-width digits, or `!!`, `!?`, `?!` and `??`, stand upright side by side in the space of one character (縦中横). If only part of the group has ruby or emphasis, the characters stay separate. **Settings > Writing > Horizontal-in-vertical** sets this to **2 digits**, the default, **Up to 3 digits** or **Off**.
 
-The font, size, line spacing, letter spacing and line length are set separately for each direction in **Settings > Editor**. Choose the direction in **Settings for** first. [Settings](../settings/) and [Fonts](../fonts/) have the details.
+The font, size, line spacing, letter spacing and line length are set separately for each direction. **Change the font, size and spacing** below explains how.
 
 ## Type with your input method
 
@@ -65,6 +65,8 @@ macOS uses its own keys for words, paragraphs, lines and the document. Character
 | Start or end of the document | **Command+Up**, **Command+Down** | **Command+Right**, **Command+Left** |
 
 Ruqoku finds the words in Japanese text, so a word step stops at a likely word and not only where kanji turn to kana.
+
+When you scroll away from the caret, **To the caret** appears at the edge of the page. Click it to go back to the line you were writing. A document you return to opens where you left it.
 
 ## Select text
 
@@ -239,7 +241,7 @@ To copy a whole scene for a posting site, see [Copying and exporting](../export/
 
 Ruqoku marks possible corrections with a wavy underline. The warnings themselves never change your text and aren't saved or exported.
 
-- Click **3 warnings** in the status bar, or run **Next warning** from the command palette, to move to the next mark and see the suggested change.
+- Click **3 warnings** beside the save state on the band, or run **Next warning** from the command palette, to move to the next mark and see the suggested change.
 - Press **Ctrl+.** or choose **Edit > Quick fix for warning at caret** to apply just that change.
 - Choose **Edit > Tidy Manuscript** to fix all enabled warnings in the selected paragraphs. Without a selection it checks the whole document, or every document in the Continuous view. Locked and read-only documents stay as they are.
 
@@ -263,9 +265,9 @@ After tidying, a notice shows how many corrections were made. **Ctrl+Z** undoes 
 2. In the manuscript, put the caret in the paragraph **before** the picture. For a picture before the opening text, use a blank first paragraph.
 3. Choose **Edit > Insert illustration…** or right-click and choose **Insert illustration…**. Type to narrow the list of pictures, then press **Enter** or click one.
 
-A blue mark appears at the end of the paragraph. The picture appears on its own page in the preview, PDF, EPUB and DOCX. On a blank paragraph, it takes the place of the blank line. It adds no characters to the document, text exports or copies for posting.
+A small mark appears at the end of the paragraph. The picture appears on its own page in the preview, PDF, EPUB and DOCX. On a blank paragraph, it takes the place of the blank line. It adds no characters to the document, text exports or copies for posting.
 
-Choose **Document > Comments**, then **Illustrations**, to see thumbnails. Click the pencil to edit the alternative text for EPUB and DOCX. It starts as the picture's title. Click the trash button to remove this placement without deleting the picture. To move it, remove it here and insert it again.
+Choose **Document > Comments**, then **Illustrations**, to see thumbnails. The **…** menu of each one has **Edit alternative text**, for the text EPUB and DOCX carry with the picture. It starts as the picture's title. **Remove illustration from text** takes out this placement without deleting the picture. To move it, remove it here and insert it again.
 
 Placements follow edits within a document. Undoing a paragraph join puts the picture back beside its original paragraph. Placements stay with the original document when you split, merge or duplicate documents, so check them again afterward.
 
@@ -274,45 +276,81 @@ Placements follow edits within a document. Undoing a paragraph join puts the pic
 To leave a note on a phrase or sentence without writing it into your prose:
 
 1. Select a phrase or sentence, or place the caret inside a sentence.
-2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add note**, or right-click in the editor and choose **Add note**.
+2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add comment…**, or right-click in the text and choose **Add comment…**.
 3. At the top of the box, choose the kind of note. **Revision note** is chosen at first. Press **Tab** to switch to **Foreshadowing** and back, or click the kind.
-4. Type the note and press **Enter**. Focus returns to the editor right away so you can keep drafting.
+4. Type the note and press **Enter**. Focus returns to the text right away so you can keep drafting.
 
 Press **Esc** or click outside the box to cancel.
 
 | Kind | What it is for | How the phrase is marked |
 |---|---|---|
-| **Revision note** | Something to fix, such as "Check the tone". Mark it resolved once it is done. | Amber |
-| **Foreshadowing** | A hint you plant for later, such as "The key opens the cellar". Mark it paid off once the story pays it off. | Violet |
-| **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | A teal line, with no highlight |
+| **Revision note** | Something to fix, such as "Check the tone". Mark it resolved once it is done. | Yellow |
+| **Foreshadowing** | A hint you plant for later, such as "The key opens the cellar". Mark it paid off once the story pays it off. | Blue |
+| **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | Teal |
 
-- A revision note or foreshadowing note is softly highlighted and underlined until it is resolved or paid off. The anchors follow your text as you edit or undo.
+- A resolved revision note keeps a fainter mark. With the **E-paper** theme, foreshadowing is hatched and links are dotted, so you can tell the kinds apart without colour.
+- The marks follow your text as you edit or undo.
 - Notes are saved in `comments.toml` under `.ruqoku/data/attachments/` and never modify the document’s text file. Only revision notes can go into a text export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
+
+### Head notes
+
+The margin of the page shows the notes beside the text they belong to: above the lines in vertical writing, and to the right of them in horizontal writing. The scene's synopsis stands at its beginning, and a thread joins every other note to its phrase. The note for the paragraph with the caret is darker than the others. Point at a note or its phrase to light up both.
+
+Click a note to go on from it:
+
+- A synopsis opens in the **Details** tab of the inspector.
+- A revision note or an illustration opens in the **Comments** tab.
+- A link goes where it points.
+- A foreshadowing note opens beside its payoff. See **Follow foreshadowing** below.
+
+When a note is cut short with "…", or folded into a round mark because the margin is crowded, point at it to read all of it.
+
+**Head notes** on the toolbar chooses what the margin shows. Tick or untick **Synopsis**, **Revision notes**, **Foreshadowing** and **Links**. **Shorter** makes the margin lower. **Marks only** shows a round mark for each line that has notes. Ruqoku does this by itself when the window has too little room for the notes. The menu stays open while you try the choices, and they apply to every page.
 
 ### The Comments tab
 
-Open the inspector's **Comments** tab, or choose **Document > Comments**, to see the document's notes in reading order.
+Open the **Comments** tab of the inspector, or choose **Document > Comments**, to see the document's notes in reading order.
 
 - The buttons at the top choose a kind: **Revision notes**, **Foreshadowing**, **Links** or **Illustrations**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
 - Filter revision notes by **All**, **Open** or **Resolved**, and foreshadowing by **All**, **Open** or **Paid off**.
-- Edit a note, mark it resolved or paid off, delete it, or turn a revision note into foreshadowing and back. A note keeps whether it was done when its kind changes.
-- Click a note to jump to its phrase in the editor.
+- The **…** menu of a note edits it, marks it resolved or paid off, turns a revision note into foreshadowing and back, or deletes it. A note keeps whether it was done when its kind changes.
+- Click a note to jump to its phrase in the text.
 
-Under each foreshadowing note, **Payoffs** lists the links that point at it, with how many there are. An open note with none says **No payoff yet**. Each shows its phrase and document. Click one to open that document in the next pane with the phrase selected.
+Under each foreshadowing note are the links that point at it, its payoffs. An open note with none says **No payoff yet**. Click a payoff to open its document in the next pane with the phrase selected, or click **Follow** to see the note and its payoffs side by side.
+
+## Follow foreshadowing
+
+Ruqoku can show the place where you plant something next to the place where it pays off. To open this view, do one of these:
+
+- Click an arc over the band at the foot of the window.
+- Click a foreshadowing note in the margin.
+- Click **Follow** under a note in the **Comments** tab, or in the **Related** tab.
+- Put the caret in the phrase and choose **Document > Follow the foreshadowing at the caret**.
+
+The two passages take the place of your panes, each in the middle of its page. With more than one payoff, the buttons over the second page choose which one to show. If nothing pays the note off yet, that page lists later places where the same words come up.
+
+| Do this | Shortcut |
+|---|---|
+| Go to the next or the previous foreshadowing | **F7**, **Shift+F7** |
+| Move to the other page | **F6** |
+| Close the view and go to the passage in your text (**Go to this passage**) | **Enter** |
+| Go back to your panes as they were (**Back to where you were**) | **Esc** |
+
+You can read and scroll both pages here, but not type in them.
 
 ## Link a phrase
 
 A link ties a phrase to another document, such as a setting sheet or an earlier scene, or to one foreshadowing note, so you can jump there from the text. A link to a foreshadowing note is one of its payoffs. Nothing is written into the text.
 
 1. Select the phrase, or place the caret in a sentence to link the whole sentence.
-2. Press **Ctrl+L** (**Command+L** on macOS), choose **Edit > Link to…**, or right-click in the editor and choose **Link to…**. The command is also in the command palette.
+2. Press **Ctrl+L** (**Command+L** on macOS), choose **Edit > Link to…**, or right-click in the text and choose **Link to…**. The command is also in the command palette.
 3. A list opens with the project's foreshadowing notes first, then its documents. A note's row shows its phrase, its text and its document. Type to narrow the list, while your input method is still composing too. Choose one with **Up** and **Down** and press **Enter**.
 
 A notice says what the phrase now links to, and the caret sits at the end of the phrase. **Esc** closes the list and makes no link, and your caret or selection is as it was.
 
 To follow a link, **Ctrl+click** it (**Command+click** on macOS), or put the caret in it and press **Ctrl+Enter**. Its document opens in the next pane, at the top or with the foreshadowing note's phrase selected, and the text you were in keeps the keyboard. Resting the pointer on a link, or pressing **Ctrl+I** in it, shows a card with what it points at. Where a link covers a name, the link wins. See [Names](../names/).
 
-A link whose document or note is deleted, or whose document is in the **Trash**, is broken. Its line turns wavy, its card says why, and following it shows a notice instead. Restoring the document from the **Trash** mends the link. The **Related** tab lists the links leaving and arriving at a document, and has a button to remove a broken one. See [Names](../names/).
+A link whose document or note is deleted, or whose document is in the **Trash**, is broken. It gets a wavy line, its card says why, and following it shows a notice instead. Restoring the document from the **Trash** mends the link. The **Related** tab lists the links leaving and arriving at a document, and has a button to remove a broken one. See [Names](../names/).
 
 ## Show invisible characters
 
@@ -327,6 +365,16 @@ Choose **View > Show or hide invisible characters** to draw faint marks for char
 
 To see the full-width spaces only, turn on **Settings > Editor > Show full-width spaces only**. The marks are drawn on the screen only.
 
+## Change the font, size and spacing
+
+**Text 20 · 2.2** on the toolbar shows the size and the line spacing of the text in the active pane. Click it to change them. The page changes behind the menu as you choose.
+
+- Choose a font, and set **Size**, **Line spacing**, **Letter spacing** and **Longest line**. When the window has room for fewer characters than **Longest line**, the menu says how many fit.
+- Tick **Typewriter scrolling**, **Show invisible characters**, **Underline names** or **Ruled lines** to turn them on.
+- **Editor settings…** opens the rest in **Settings > Editor**.
+
+The font, the size and the spacing apply to every pane in the same writing direction, in every project. To set the other direction, switch to it first, or choose it in **Settings > Editor > Settings for**. [Settings](../settings/) and [Fonts](../fonts/) have the details.
+
 ## Zoom the text
 
 | Action | Shortcut |
@@ -335,7 +383,7 @@ To see the full-width spaces only, turn on **Settings > Editor > Show full-width
 | **Zoom out** | **Ctrl+-** |
 | **Reset zoom** | **Ctrl+0** |
 
-The same commands are in the **View** menu. Zoom goes from 50% to 300% in steps of 10%. It applies to the active pane only and doesn't change the font size in Settings. Each pane keeps its own zoom. While the zoom is not 100%, the status bar shows the percentage. Click it to reset the zoom.
+The same commands are in the **View** menu. Zoom goes from 50% to 300% in steps of 10%. It applies to the active pane only and doesn't change the font size in Settings. Each pane keeps its own zoom. While the zoom is not 100%, the band shows the percentage. Click it to reset the zoom.
 
 ## Undo and redo
 
@@ -361,5 +409,6 @@ These settings change how the text looks, never the text itself. [Settings](../s
 | **Highlight the current line** | **Editor** | Tints the line with the caret. |
 | **Show the document title above the text** | **Editor** | Shows the title before the first line. On by default. |
 | **Typewriter scrolling: keep the current line in the middle** | **Editor** | Keeps the line with the caret in the middle of the pane as you write. **View > Toggle typewriter scrolling** switches it too. |
-| **Caret blink**, **Caret width** | **Editor** | Set how the caret looks. |
-| **Underline names** | **Editor** | Underlines the names of characters, places and other name pages. On by default. See [Names](../names/). |
+| **Ruled lines** | **Editor** | Draws thin lines between the lines of text. On by default. |
+| **Caret blink**, **Caret width** | **Editor** | Set how the caret looks. It doesn't blink with the **E-paper** theme or while your system asks for less motion. |
+| **Underline names** | **Editor** | Underlines the names of characters, places and other name pages where each document first uses them. On by default. See [Names](../names/). |

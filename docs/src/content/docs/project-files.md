@@ -72,7 +72,9 @@ aliases = [{ text = "彼女", reading = "かのじょ", ruby = true }]
 
 `project.toml` keeps the rule for where names get their ruby in its own `[names]` table, as `ruby = "first"` for the first place in each document or `ruby = "every"` for every place.
 
-The `[editor]` table in `project.toml` holds the project's palette choices, backdrop and paper opacity. A theme without a saved palette follows the application's [Editor settings](../settings/).
+The `[editor]` table in `project.toml` holds the project's backdrop and paper opacity. A project without a backdrop has no `[editor]` table. The colours of the page come from the theme in [Settings > Appearance](../settings/), not from the project.
+
+`created` is when the book was begun, by the clock and time zone of the computer you began it on. The book's number is worked out from it, so leave it as it is.
 
 `comments.toml` keeps each note in a `[[comments]]` table. Here a phrase is linked to a foreshadowing note in another document:
 
@@ -124,7 +126,7 @@ When Ruqoku reads a file, it also accepts a half-width `|` as the bar, and ruby 
 
 - Ruqoku writes UTF-8 without a byte-order mark, with line feeds on every system. A document with text ends with a line feed.
 - It also reads Windows and old Mac line endings and a byte-order mark. The next save of that file writes line feeds.
-- A text file that isn't valid UTF-8, such as one saved in Shift_JIS or UTF-16, opens read-only, and the pane's header shows **Read-only**. Ruqoku works out its encoding as [importing](../import/) does and shows its text. Characters that can't be read show as �.
+- A text file that isn't valid UTF-8, such as one saved in Shift_JIS or UTF-16, opens read-only, and the toolbar shows **Read-only**. Ruqoku works out its encoding as [importing](../import/) does and shows its text. Characters that can't be read show as �.
 - To edit such a document, check that its text reads correctly, click **Read-only** and choose **Rewrite as UTF-8**. This saves the text as it is shown.
 - Until a document is rewritten, its file stays as it is. It can't be split, merged or restored from a snapshot, and replacing across the project leaves its text alone.
 - Notes and synopses in another encoding are read the same way. You can edit them at once, and the first edit saves them as UTF-8.
@@ -142,7 +144,7 @@ Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to 
 | `data/history/` | One writing history file per month. |
 | `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
 | `originals/` | Text files that weren't valid UTF-8, as they were before Ruqoku rewrote them. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
-| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings. |
+| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings, and which memos lie on the page or are tucked into the band. The memos' own text stays in `notes.txt`. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
 | `files.json` and `cache/` | Local file information for detecting renames and cached thumbnails. |
 
@@ -177,10 +179,10 @@ Your settings belong to Ruqoku on each computer, not to a project. None of them 
 | Settings, shortcuts, imported fonts and focus-mode presets | `~/.config/ruqoku` | `~/Library/Application Support/Ruqoku` | `%APPDATA%\Ruqoku` |
 | The list of recent projects | `~/.local/state/ruqoku` | `~/Library/Application Support/Ruqoku` | `%LOCALAPPDATA%\Ruqoku` |
 
-- `settings.toml` holds your settings.
+- `settings.toml` holds your settings and the themes you made.
 - `keymap.toml` holds the shortcuts you changed.
 - `fonts/` holds the fonts you imported.
 - `focus/` holds your focus-mode presets and their backdrop pictures.
-- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it.
+- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it. It also keeps what the covers show without opening the project: when the book was begun, its target, deadline and writing days, the scene you were last in and the last line of that scene. **Remove from list** on the start screen removes a project's entry.
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` take the place of `~/.config` and `~/.local/state` when they are set. The environment variables `RUQOKU_CONFIG_DIR` and `RUQOKU_STATE_DIR` move the two folders anywhere you like. To take your settings to another computer, copy the settings folder. [Fonts](../fonts/) explains what happens to a font that the other computer doesn't have. [Troubleshooting](../troubleshooting/) says where the log is.

@@ -22,7 +22,7 @@ Ruqoku numbers the headings from one in the order they go out. Empty, excluded a
 
 ## Print preview
 
-Open a document in **Manuscript** and press **F8**, click the book icon in the pane toolbar or choose **File > Print preview**. The preview opens near the caret. It shows vertical pages even when you're editing horizontally.
+Open a document in **Manuscript** and press **F8** or choose **File > Print preview**. The **…** menu of the toolbar (**Pane menu**) has it too. The preview opens near the caret. It shows vertical pages even when you're editing horizontally.
 
 Choose a layout and check the page number. Use **Zoom in** for a closer look at ruby and punctuation. **Left** or **Page Down** turns to the next page, **Right** or **Page Up** to the previous one. **Home** and **End** go to the first and last pages. Press **F8** again, press **Esc** or click **Back to editing** to resume writing.
 
@@ -63,7 +63,9 @@ If a character is missing, choose a [font](../fonts/) that has it or replace the
 
 EPUB 3 turns pages right to left and sets the text vertically, with ruby, emphasis and horizontal-in-vertical numbers. The text reflows: the reader's screen, fonts and settings decide where pages break. Check the exported file in the reader you plan to use.
 
-To include a cover, first click the cover space beside the project title in **Collections** and choose a picture. Then turn on **Include project cover** in EPUB export. It's off by default.
+To include a cover, first click the cover at the top of the **Collections** panel and choose a picture. Then turn on **Include project cover** in EPUB export. It's off by default.
+
+Every EPUB of a project carries the same identifier, made from the book's [number](../getting-started/), so a file you export again can be recognised as the same book.
 
 ### DOCX for editing
 
@@ -126,10 +128,12 @@ Two settings in **Settings > Project** change how emphasis is written:
 
    Like export, it copies only documents in **Manuscript**.
 2. Press **Ctrl+Shift+C**, or choose **File > Copy for posting…**.
-3. Click a profile to copy, or choose one with **Up** and **Down** and press **Enter**. Press **Esc** to cancel.
-4. Paste the text into the site's editor, and check it in the site's own preview before you publish.
+3. Choose the profile in **Posting to**, or change it with **Up** and **Down**. The one you used last is chosen at first.
+4. Read the text at the right, as it will be copied, and what the checks found under **Check**. **Show** closes the dialog and goes to the place in your text.
+5. Click **Copy**, or press **Enter**. Press **Esc** to cancel.
+6. Paste the text into the site's editor, and check it in the site's own preview before you publish.
 
-The list shows the profiles in the order of the table above, and the profile you used last is selected.
+**Scope** changes what is copied: what you chose in step 1, the document in the active pane or the whole **Manuscript**. **Revision notes** is **Omit** each time. Choose another setting to copy your notes with the text, for example to send a draft to someone for comments.
 
 A notice confirms the copy, such as **Copied 3,200 chars for カクヨム**. When the checks below find problems, the notice lists up to 20 of them and stays until you close it. Click a problem to go to its place in the text.
 
@@ -188,10 +192,10 @@ The dialog opens with **Selection** when you start it from the tree's context me
 | **Headings** | **Omit** writes no headings. **Heading per file** puts a heading on the first line of each file. **Heading per document** adds one before each document's text. A blank line follows each heading. |
 | **Heading style** | Use the original title or number the headings automatically. Appears when you insert headings or use `{heading}` in the file name. |
 | **Revision notes** | **Omit** leaves revision notes out (the default for posting). For self-proofreading, choose **After each paragraph** or **At end of document** (either **open** notes only or **all** notes including resolved ones) to include each note with its quoted phrase and timestamp. Foreshadowing notes and links are never exported. |
-| **Blank lines between** | The blank lines between documents in one file, from 0 to 5. |
-| **Line** | A separator line between documents, or nothing. Type it, or pick one of the **Common lines**: `＊　＊　＊`, `◇　◇　◇`, `＊＊＊` or `――――`. |
+| **Blank lines** | The blank lines between documents in one file, from 0 to 5. |
+| **Separator line** | A line of text between documents, or nothing. Type it, or pick one of the **Common lines**: `＊　＊　＊`, `◇　◇　◇`, `＊＊＊` or `――――`. |
 
-**Blank lines between** and **Line** each follow the project's settings until you change them here. Click the undo arrow to the right of either field to use the project setting again. These changes don't affect posting copies.
+**Blank lines** and **Separator line** each follow the project's settings until you change them here. Click the arrow beside the name, **Restore project setting**, to use the project setting again. These changes don't affect posting copies.
 
 For a single **pixiv小説** work, choose **One file** under **Split**. Under **Headings**, choose **Chapters by top-level item, pages by document** to turn folders into chapters, or **Chapter and page per document**. Both insert `[chapter:第一章]` with the chosen heading and use `[newpage]` between nonempty documents instead of the usual separator. A heading containing `]` is left as text with a warning. These options apply only to file export.
 
@@ -215,12 +219,7 @@ Other profiles show **Omit** for either pixiv option. Switching back to **pixiv�
 
 Characters that a file name can't hold are replaced. When two files would get the same name, the second gets a number, such as `第一話 (2).txt`. Very long names are shortened. The field can't be empty.
 
-Click **Line endings and encoding** to show two more settings:
-
-| Setting | Choices |
-|---|---|
-| **Line endings** | **LF** or **CRLF**. CRLF is the default on Windows, and LF on macOS and Linux. |
-| **Encoding** | **UTF-8** or **UTF-8 with BOM**. Files are always UTF-8. |
+**Encoding** sets the line endings and the byte order mark together, such as **LF · UTF-8** or **CRLF · UTF-8 with BOM**. CRLF is the default on Windows, and LF on macOS and Linux. Files are always UTF-8.
 
 ### Choose the folder
 

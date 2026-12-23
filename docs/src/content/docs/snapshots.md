@@ -31,7 +31,7 @@ A title helps you find the version later, for example *Before the new ending*.
 2. Type the title in **Snapshot title (optional)**.
 3. Press **Enter**. Press **Esc** to cancel.
 
-You can also take a snapshot from the **Snapshots** tab of the inspector. Type a title in the field at the top if you want one, and click **Take snapshot** or press **Enter**.
+You can also take a snapshot from the **Snapshots** tab of the inspector. Type a title in the field at the top if you want one, and click **Take** at the end of the field or press **Enter**.
 
 ## Automatic snapshots
 
@@ -64,8 +64,9 @@ The list shows the newest snapshot first. Each row has:
 - the snapshot's name: its title, **Snapshot** if it has none, or the reason for an automatic one
 - when it was taken and its length in characters
 - how much longer or shorter the text is now, such as **+120**, or **same as now**
+- **Manual** for one you took yourself, or **Automatic**
 
-Each row has three buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**.
+Click a snapshot to show its buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**. Pointing at a row shows the same three as icons.
 
 For images, PDFs, web pages, top-level folders and multiple selections, the inspector shows only **Details**.
 
@@ -75,36 +76,36 @@ The compare view takes the place of the document in a pane. It uses the pane's w
 
 ### Compare a snapshot with the current text
 
-Click **Compare with the current text** on the snapshot's row. The header names the snapshot and when it was taken, followed by **against the current text**.
+Click **Compare with the current text** on the snapshot's row. The heading over the text names the snapshot, when it was taken and the **Current text**.
 
 While the compare view is open, the comparison follows your edits. Edit the document in another pane, and the compare view updates when you pause.
 
 ### Compare two snapshots
 
 1. Click the first snapshot.
-2. **Ctrl**+click the second. The tab says **Two snapshots selected**.
+2. **Ctrl**+click the second. The foot of the tab says **Two snapshots selected**.
 3. Click **Compare the two**.
 
-The snapshot taken earlier is the older version, whichever you clicked first. **Compare the two** appears when the document has at least two snapshots. It works with exactly two selected.
+The snapshot taken earlier is the older version, whichever you clicked first. **Compare the two** appears when exactly two snapshots are selected.
 
 ### Read the comparison
 
-The header holds the controls.
+The bar over the comparison holds the controls.
 
 | Control | What it does |
 |---|---|
 | **Inline**, **Side by side** | Shows one text with both versions, or the two versions next to each other. |
-| **Change 3 of 12** | Which change you are at, and how many there are. It says **No changes** when the texts are the same. |
 | **+120 chars** | Characters added, less those removed. **Same length** when the two are equal. |
-| **Previous change**, **Next change** | Moves to the previous or next change. |
-| **Restore this change** | Takes just the highlighted passage from the snapshot, leaving other changes in the draft. |
+| **Previous change**, **Next change** | Moves to the previous or next change. The arrows point the way the text runs. |
+| **Change 3 / 12** | Which change you are at, and how many there are. It says **No changes** when the texts are the same. |
 | **Restore this version**, **Restore older**, **Restore newer** | Restores a version, as described below. |
+| **Restore this change** | Takes just the highlighted passage from the snapshot, leaving other changes in the draft. |
 | **Close** | Closes the compare view and shows the document again. |
 
-In both presentations, added text is underlined and tinted green, and removed text is struck through and tinted red. The change you are at is drawn stronger than the others.
+In both presentations, added text is underlined and tinted blue-green, and removed text is struck through and tinted red. Each change has its number beside it. The change you are at is drawn stronger than the others.
 
 - **Inline** shows a single text that holds what was removed and what was added.
-- **Side by side** shows the older version and the newer version, and they scroll together. In vertical writing, the two stand one above the other.
+- **Side by side** shows the older version and the newer version, each under its name, and they scroll together. In vertical writing the older version is at the right, in horizontal at the left. In a narrow pane, the two stand one above the other.
 
 A change of a ruby reading or an emphasis mark counts as a change. The compared texts can't be edited. Ruqoku remembers the presentation you chose.
 
@@ -117,6 +118,8 @@ These keys work in the compare view:
 | **F6** | **Go to the other version**, side by side |
 
 Stepping past the last change goes round to the first. The command palette also has **Toggle inline / side by side**.
+
+If the versions can't be compared, the view gives the reason, with **Compare again** and **Back to the text**.
 
 ## Restore one change
 

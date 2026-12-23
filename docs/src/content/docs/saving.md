@@ -21,7 +21,7 @@ You never need **Ctrl+S**. Use it when you want to be sure, for example before y
 
 ## Read the save state
 
-The save state is at the left end of the status bar.
+The save state is on the band along the bottom of the window, at the end away from the spine: at the left in vertical writing, at the right in horizontal.
 
 | Status | Meaning |
 |---|---|
@@ -32,7 +32,7 @@ The save state is at the left end of the status bar.
 
 ## When a save fails
 
-When a file can't be written, the status bar shows **Not saved:** followed by the reason, and a screen reader announces it. Your text stays in the window. Ruqoku tries again every 5 seconds, and the status goes back to **Saved** as soon as a write succeeds. After you fix the cause, press **Ctrl+S** to try again at once.
+When a file can't be written, the band shows **Not saved:** followed by the reason, and a screen reader announces it. Your text stays in the window. Ruqoku tries again every 5 seconds, and the status goes back to **Saved** as soon as a write succeeds. After you fix the cause, press **Ctrl+S** to try again at once.
 
 | Reason | What to do |
 |---|---|
@@ -79,7 +79,7 @@ A lock left by a Ruqoku on this computer that is no longer running, after a cras
 A project is a folder of plain files, so other programs can change them: a text editor, a sync service or `git pull`. Ruqoku watches the project folder. It waits until the folder has been quiet for a second, and in a git repository until git has finished, then reads what changed. On a network drive that doesn't report changes, Ruqoku looks every few seconds.
 
 - A file that has no unsaved changes in Ruqoku is read again. An open document shows the new text, and the caret stays on text that both versions share. Undo in that document starts again from the new text. The tree, the project settings and the collections follow their files the same way.
-- A file that also has unsaved changes in this window is not overwritten. The status bar shows **A file was changed outside Ruqoku** and three buttons. The same happens when you are converting text with the input method in that document.
+- A file that also has unsaved changes in this window is not overwritten. The band shows **A file was changed outside Ruqoku** and three buttons. The same happens when you are converting text with the input method in that document.
 
 ### Choose which version to keep
 

@@ -77,7 +77,7 @@ Ruqoku hands the address to the browser you use, and the browser makes the reque
 
 - Your projects, in the folders you chose. See [The project folder](../project-files/).
 - Your settings, shortcuts, imported fonts and focus-mode presets, in Ruqoku's settings folder.
-- The list of recent projects for the start screen, with each project's title, folder, length and when you last opened it.
+- The list of recent projects for the start screen, in Ruqoku's own folder on this computer, not in the project. For each project it holds the title, the folder, the length, when you began it and last opened it, its target, deadline and writing days, the name of the scene you were last in, and **the last line of that scene**, shortened if it is long. **Remove from list** on the start screen removes a project's entry.
 - Copied text, which goes to your system's clipboard like any other copy.
 
 ## What the log records

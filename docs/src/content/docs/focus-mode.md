@@ -7,9 +7,9 @@ Focus mode fills the screen with the text you are writing and hides everything e
 
 ## Enter and leave focus mode
 
-Press **Ctrl+Shift+Enter** or **F11** to enter focus mode, or choose **View > Focus mode**. On macOS the shortcut is **Command+Shift+Enter**, and **F11** isn't bound.
+Press **Ctrl+Shift+Enter** or **F11** to enter focus mode, or choose **Focus mode** from the **View** menu or from **…** on the toolbar. On macOS the shortcut is **Command+Shift+Enter**, and **F11** isn't bound.
 
-The window goes full screen and shows the active pane's text alone, on the page of your default preset. The tree, the inspector, the other panes and the status bar are hidden. The caret stays where it was.
+The window goes full screen and shows the active pane's text alone, on the page of your default preset. The toolbar, the spine and its panel, the inspector, the other panes and the band are hidden. The caret stays where it was.
 
 Focus mode needs text to show. In Cards or the outline, select one document first, and focus mode opens it.
 
@@ -52,15 +52,15 @@ Three presets come with Ruqoku. They can't be changed or deleted, but you can du
 
 | Preset | Page |
 |---|---|
-| **Paper** | Dark ink on cream, with the cream filling the whole screen. |
+| **Paper** | The page and ink of your theme. In the light, the page fills the whole screen. In the dark, it lies on a darker ground. |
 | **Night** | Light grey ink on a dark page, on a darker backdrop. |
-| **Mishima Pond** | Dark ink on a translucent page with a pond scene behind it. |
+| **Mishima Pond** | Dark ink on a translucent page with a pond scene behind it. In the dark, the scene is dimmed and the page and ink are the theme's. |
 
 All three set 40 characters to a line, with margins of 3 characters, and dim nothing. Paper is the default and is also used if a saved preset is no longer available.
 
 Your default preset is the one focus mode opens with. Set it from the bar's **Appearance** menu, or with **Make default** in **Settings > Focus mode**. Presets belong to the app, not to a project, so the same ones are there in every project.
 
-When you leave focus mode, the project's usual palette and backdrop return. To change those without editing a preset, open [Settings > Editor](../settings/) in the project.
+When you leave focus mode, your theme and the project's backdrop return. The theme is in **Settings > Appearance**, and the backdrop is under **Editor backdrop (this project)** in **Settings > Editor**. See [Settings](../settings/).
 
 ### Local collections
 
@@ -71,7 +71,7 @@ To install a local collection, quit Ruqoku and put its `collection` folder insid
 ## Make your own preset
 
 1. Open **Settings > Focus mode**, or choose **Edit presets…** in the bar's **Appearance** menu.
-2. Click **New preset**. The new preset looks like Paper and is called **New preset**. To start from another preset instead, select its card and click **Duplicate**. The copy is called, for example, "Paper copy".
+2. Click **New preset**. The new preset is called **New preset** and starts with dark ink on a cream page. To start from another preset instead, select its card and click **Duplicate**. The copy is called, for example, "Paper copy".
 3. Change the preset's settings below **Preview**. Each change takes effect at once, and **Preview** shows it.
 
 The presets are cards, four to a row. Each card has a picture of the preset's page and its name. It also says **Built in** for a built-in preset, and **Default** for your default. To select a preset, click its card. When the cards have the focus, the arrow keys, **Home** and **End** select a preset too.
@@ -82,7 +82,7 @@ A built-in preset shows every setting with its value, but you can't change them.
 
 Click **Make default** to open focus mode with the selected preset. While your default isn't Paper, **Reset to default** beside **Make default** makes Paper the default again. Click **Delete** to remove one of your presets, and confirm. If it was your default, Paper becomes the default.
 
-Each setting has a reset button that returns it to Paper's value.
+A preset you made keeps its own colours when the theme changes. Each setting has a reset button that returns it to the value a new preset starts with.
 
 ### Appearance
 
@@ -115,7 +115,7 @@ For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copi
 | **Opacity** | How much the page hides the backdrop, from 0% to 100%. |
 | **Margins** | The page beside the text on each side, from 0 to 10 characters. |
 
-Without a frame, when the opacity is 100% and the backdrop is the paper colour, the page fills the whole screen, as in Paper. Otherwise the page is a sheet on the backdrop.
+Without a frame, when the opacity is 100% and the backdrop is the paper colour, the page fills the whole screen. Otherwise the page is a sheet on the backdrop.
 
 ### Text
 

@@ -4,6 +4,18 @@ All notable changes to Ruqoku. The release workflow takes each release's notes f
 
 ## Unreleased
 
+**Updating from 0.1.1?** The colours of the paper now come from a theme, which you choose in **Settings > Appearance**. The light or dark choice and the accent colour have moved there from **General**. Palettes chosen in **Settings > Editor** or saved in a project no longer apply, but a project keeps its backdrop. If **Black** was your palette for the dark theme, **Pure black background in dark** is on.
+
+A few defaults are new: a line spacing of 2.2, ruled lines between the lines of text, an accent colour that follows the theme, rows of cards that start on the side the book is bound on, and BIZ UDゴシック for menus and buttons. Values still at the old defaults change with them, and anything else you set stays. You can change them all in **Settings**.
+
+- **Window.** One toolbar above the page holds the tools of the document you are in. On Windows and Linux, the menus open from Ruqoku's seal at its left end. **Details** opens the inspector, on the side away from the spine.
+- **Spine and side panel.** The top-level folders, Collections, Search, Trash and Settings are tabs on the spine. It stands on the right in vertical writing and on the left in horizontal writing. Click a tab to open its panel beside the spine, and click it again to close it.
+- **The band.** The foot of the window shows the whole Manuscript in one strip, with its narration and dialogue, foreshadowing, revision notes and what is left to each scene's target. Point at it to read a passage and click it to go there. The save state, counts and targets are on the band too.
+- **Head notes.** The margin of the page shows the synopsis, revision notes, foreshadowing and links beside the text they belong to. **Head notes** on the toolbar chooses which ones to show.
+- **Following foreshadowing.** Click **Follow** on a foreshadowing note to read where it was planted and where it pays off side by side, then go back to where you were.
+- **Memos.** Put a memo on the page as a slip of paper, or tuck it into the band so that only its end shows. Each project remembers where its memos lie.
+- **Themes.** Choose from nine themes, with one for the light and another for the dark if you like. You can also make your own and share it as a line of text.
+- **Cover and book number.** The start screen is a book's jacket, with the book you opened last on the front and your other books on the back. Every book has a number that stands for the moment you began it, with a barcode you can save as an image, and exported EPUB files carry it. To fill the cover, the list of recent projects on this computer now also keeps the last line of the scene you were in.
 - **Project format.** Projects and project templates now require the current `project.toml` format. Check the automatic backup folder and schedule on each computer. Existing ZIPs are unchanged.
 
 ## 0.1.1

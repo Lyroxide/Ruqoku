@@ -78,6 +78,6 @@ Windows and old Mac line endings become ordinary line breaks. Each line of the f
 
 ## Drop files on the tree
 
-You can also drag `.txt` files from your file manager onto the tree. They are imported where you drop them, without the dialog. A dropped file is read as **Ruqoku or カクヨム** notation, with middle-dot readings as emphasis, and isn't split.
+You can also drag `.txt` files from your file manager onto the tree. They are imported where you drop them, without the dialog. You can also drop them on a folder's tab on the spine, which puts them at the end of that folder. A dropped file is read as **Ruqoku or カクヨム** notation, with middle-dot readings as emphasis, and isn't split.
 
 Files you copy in your file manager and paste in the tree with **Ctrl+V** are imported the same way. They go where a new document would go. Pictures and PDFs dropped or pasted with them are added as separate items, not converted to text. See [Research](../research/).

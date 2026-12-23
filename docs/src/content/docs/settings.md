@@ -3,7 +3,7 @@ title: Settings
 description: Every setting in Ruqoku, tab by tab, with what it does and its default.
 ---
 
-Settings holds the choices that shape how Ruqoku looks and behaves. Most apply to every project on this computer. The **Project** tab, project targets and the editor palette and backdrop you choose in a project are saved with that project. This page goes through the tabs in the order Settings shows them.
+Settings holds the choices that shape how Ruqoku looks and behaves. Most apply to every project on this computer. The **Project** tab, project targets and the picture you put behind the editor are saved with the open project. This page goes through the tabs in the order Settings shows them.
 
 ## Open Settings
 
@@ -13,11 +13,25 @@ Settings holds the choices that shape how Ruqoku looks and behaves. Most apply t
 - Choose **Help > Keyboard shortcuts** to open the **Keyboard** tab.
 - Choose **Help > About Ruqoku** to open the **General** tab at **About**. On macOS, **Ruqoku > About Ruqoku** does the same.
 
-Settings takes the place of the project or the start screen in the window. At the top are **Back**, the search field and the tabs: **General**, **Editor**, **Writing**, **Views**, **Targets**, **Focus mode**, **Keyboard** and **Project**. The chosen tab shows its settings below, in titled groups. When the window is too narrow for the names of the tabs, the tabs show only their icons. Point at an icon to see its name.
+Settings takes the place of the project or the start screen in the window. At the top are **Back** and the search field. Under them is a band with the tabs: **General**, **Appearance**, **Editor**, **Writing**, **Views**, **Targets**, **Focus mode**, **Keyboard** and **Project**. The chosen tab shows its settings below, in titled groups.
 
 To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. On macOS, these keys use Control, not Command.
 
 To find a setting, press **Ctrl+F** or click **Search settings**, and type. The search looks in every tab and matches English and Japanese names. It lists what it finds under the name of each tab. When the title of a group matches, the whole group is shown.
+
+## Read the band
+
+Over the name of each tab is a row of short lines, one for each setting in it. A longer line is a setting with a longer name, and a gap parts one group from the next.
+
+- **A frame** on the open tab goes round the settings that are on the screen. Scroll, and it moves.
+- **A dot** over a line marks a setting you changed from its default.
+- **While you search**, the lines of what was found stay dark and the others fade. A number beside the tab's name says how many there are.
+
+Point at the lines of a group to see its name. In the open tab, click them to go to that group. Click the name of the open tab to go back to its top. During a search, click any tab to open it at the first setting that was found there.
+
+In a narrow window the lines are left out, and in a narrower one the names too. Point at an icon to see the tab's name.
+
+## Change a setting and put it back
 
 A change applies and is saved as soon as you make it. A setting you changed shows **Reset to default**, an arrow before its control. Choose it to go back to the default.
 
@@ -31,7 +45,7 @@ The application settings are in `settings.toml` in Ruqoku's settings folder:
 - macOS: `~/Library/Application Support/Ruqoku/`
 - Windows: `%APPDATA%\Ruqoku\`
 
-The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If some of `settings.toml` can't be read, Ruqoku uses the defaults for those settings. A notice in the project window says so, and whether the project's [automatic backups](../saving/) are still on. The top of Settings shows the error. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
+The same folder holds `keymap.toml` for changed shortcuts, `fonts` for imported fonts and `focus` for focus-mode presets. If some of `settings.toml` can't be read, Ruqoku uses the defaults for those settings. A notice in the project window says so, and whether the project's [automatic backups](../saving/) are still on. Every tab except **Keyboard** and **Project** shows the error at the top. Changes then apply until you quit but aren't saved, so the file isn't overwritten. Fix or remove the file and restart Ruqoku to save settings again.
 
 The project settings are in the project's `project.toml` file. See [The project folder](../project-files/).
 
@@ -42,8 +56,6 @@ The project settings are in the project's `project.toml` file. See [The project 
 | Setting | What it does | Default |
 |---|---|---|
 | **Interface language** | Sets the language of menus, dialogs and this guide. You can also choose **English** or **日本語** on the start screen. Names a project already holds, such as **Manuscript**, stay as written. | **Follow system**: Japanese if it appears anywhere in your system's preferred languages, otherwise English |
-| **Theme** | **Follow system**, **Light** or **Dark**, for the whole interface. | **Follow system** |
-| **Accent colour** | Colours buttons, selections, switches, focus rings, links and the manuscript grid on the start screen. The choices are **Blue**, **Indigo**, **Purple**, **Pink**, **Vermilion**, **Orange**, **Green** and **Teal**. | **Vermilion** |
 
 ### Startup
 
@@ -103,20 +115,67 @@ If the check fails, the line starts with **Couldn't check:** and gives the reaso
 
 **Team** lists the people who make Ruqoku. **Profile** opens a person's GitHub profile in your browser. **All contributors** opens the list of everyone who has worked on Ruqoku's code.
 
-## Editor
+## Appearance
 
-The first row, **Settings for**, chooses **Vertical** or **Horizontal**. Under it, a preview shows a few paragraphs of sample text, with ruby and dialogue. The editor draws the preview in that writing mode, with the font, size and spacing of that mode and the editor palette of the current theme. A change below shows in the preview at once.
+The colours of the window and of the page you write on come from here. They apply to every project.
 
-The **Font** and **Size and spacing** groups apply to the chosen writing mode only, so each mode keeps its own values.
+### Brightness
 
-### Editor palette and backdrop
+Three small windows show what each choice looks like in the themes you have chosen. **Automatic** follows the light or dark setting of your computer, and its picture shows both. **Light** and **Dark** stay as they are. **Automatic** is the default.
 
-The palette sets the paper and ink colours. Choose **White**, **Paper**, **Sepia**, **Dark** or **Black** for each theme. With a project open, the choices apply to that project alone, in both writing modes and in every pane. **Reset to default** returns that theme to the application palette. To change the application palettes, open **Settings > Editor** from the start screen.
+**Pure black background in dark** makes the page fully black whenever the window is dark. The theme's colour stays on the band and the buttons. It's off by default.
+
+### Themes
+
+A theme is a colour for the band, the paper and the marks around the text. Each one is drawn as a pair of books, a light one on the left and a dark one on the right. Click a light book to use that theme while the window is light, and a dark book to use it while the window is dark. A ring goes round the book in use, with a sun or a moon in its corner.
+
+The dark side uses the same theme as the light side until you choose a dark book. The arrow beside the title puts both sides back to **Straw** and lets the dark side follow again.
+
+The themes that come with Ruqoku are **Straw**, **Thin ink**, **Pine needle**, **Pale indigo**, **Grey cherry**, **Unbleached**, **Navy**, **Kerria** and **E-paper**. **E-paper** uses only black and white, for e-paper screens. Text is readable in all of them.
+
+### Make a theme
+
+Choose **Make a theme**, or point at a theme that comes with Ruqoku and choose the copy button under it to start from its colours. The two small windows show the light and the dark side as you change it.
+
+| Setting | What it does |
+|---|---|
+| **Name** | Up to 8 characters. Until you type one, the theme is named after the traditional Japanese colour nearest to its own. |
+| **Colour** | The hue. |
+| **Strength** | How strong the colour is on the band and the buttons. |
+| **Tint of the paper** | How much of the colour the paper takes. |
+| **Band** | **Pale** gives a light band with dark text, and **Bold** a dark band with light text. |
+
+Drag a slider, or click it and use the arrow keys. With **Shift** the arrow keys move ten at a time. You don't set how light the colours are. Ruqoku does, so the text stays readable in any colour.
+
+**Make and use** puts the theme with the others and uses it on the side you're looking at. To change a theme you made, choose the pencil under it. **Delete** is in the same dialog. After you delete a theme, **Restore** under the themes brings it back, until you close Settings or add another theme.
+
+### Share a theme
+
+The line beside **To share it**, such as `菖蒲/325/60/35`, holds the whole theme. **Copy** puts it on the clipboard, to send to someone else.
+
+To add a theme you were given, choose **Add from text** and paste the line. The dialog shows the theme before you add it. If the line can't be read, the dialog says which part is wrong.
+
+### Details
 
 | Setting | What it does | Default |
 |---|---|---|
-| **With the light theme** | The palette while the interface is light. | **Paper** |
-| **With the dark theme** | The palette while the interface is dark. | **Dark** |
+| **Accent colour** | The colour of the caret, the open tab and progress. **Follow the theme** takes it from the theme. The other choices are **Blue**, **Indigo**, **Purple**, **Pink**, **Vermilion**, **Orange**, **Green** and **Teal**. The E-paper theme uses ink alone. | **Follow the theme** |
+| **Interface font** | The Japanese font of menus, lists and buttons: **BIZ UDゴシック** or **Noto Sans JP**. It doesn't change the text you write. | **BIZ UDゴシック** |
+| **Height of the band** | How tall the band under the text is: **Automatic**, **Full**, **Low** or **Slim**. **Automatic** makes it full, or slim when the window is low. | **Automatic** |
+| **Show the spine as icons** | The spine is the strip at the side of the window with the folders. On, it shows their icons instead of their names. | Off |
+
+## Editor
+
+The first row, **Settings for**, chooses **Vertical** or **Horizontal**. Under it, a preview shows a few paragraphs of sample text, with ruby and dialogue. The editor draws the preview in that writing mode, with its font, size and spacing and the colours of the theme. A change below shows in the preview at once.
+
+The **Font** and **Size and spacing** groups apply to the chosen writing mode only, so each mode keeps its own values.
+
+### Editor backdrop (this project)
+
+This group appears while a project is open. The backdrop is saved in the project and shown in both writing modes and in every pane. The colour of the paper itself comes from the theme in **Settings > Appearance**.
+
+| Setting | What it does | Default |
+|---|---|---|
 | **Backdrop** | **None** fills the pane with paper. **Colour** adds a colour around the paper. **Image** asks for a picture to copy into the project. | **None** |
 | **Paper opacity** | How much of the backdrop the paper hides. At 100% the backdrop shows only around the paper. | 90% |
 
@@ -124,7 +183,7 @@ For an image, **Cover** fills the pane. Use **Horizontal position** and **Vertic
 
 If Ruqoku can't read a picture you choose, it keeps the previous backdrop. If the saved picture is missing from the project, the editor uses opaque paper. Choose another picture or set **Backdrop** to **None**.
 
-The backdrop is shared by the two themes. It doesn't change your [Focus mode](../focus-mode/) presets or the exported text.
+The backdrop is the same in the light and in the dark. It doesn't change your [Focus mode](../focus-mode/) presets or the exported text.
 
 ### Font
 
@@ -141,7 +200,7 @@ The backdrop is shared by the two themes. It doesn't change your [Focus mode](..
 | Setting | What it does | Default |
 |---|---|---|
 | **Size** | The text size, from 10 to 48 px. | 20 px vertical, 18 px horizontal |
-| **Line spacing** | The distance from one line to the next, as a multiple of the text size, from 1.5 to 3.0. | 1.8 vertical, 2.0 horizontal |
+| **Line spacing** | The distance from one line to the next, as a multiple of the text size, from 1.5 to 3.0. | 2.2 |
 | **Letter spacing** | Extra space between characters, as a share of the text size, from 0 to 0.20. | 0.00 |
 | **Line length** | The most characters a line holds, from 10 to 80. | 40 chars |
 | **Shorten lines to fit the window** | On, lines shorten when the pane is too small for the full line length. Off, every line has the full length. | On |
@@ -153,11 +212,23 @@ The backdrop is shared by the two themes. It doesn't change your [Focus mode](..
 | **Caret blink** | Off, the caret stays solid. On, it blinks, and stays solid while you type. | On |
 | **Caret width** | From 1 to 4 px. | 2 px |
 | **Highlight the current line** | Marks the line that holds the caret. | Off |
+| **Ruled lines** | Draws thin lines between the lines of text. | On |
 | **Show the document title above the text** | Shows the title before the first line of a document. | On |
 | **Typewriter scrolling: keep the current line in the middle** | Scrolls as you write so the caret's line stays in the middle of the editor. **View > Toggle typewriter scrolling** switches it too. | Off |
 | **Show invisible characters** | Draws faint marks for spaces, tabs and paragraph ends. **View > Show or hide invisible characters** switches it too. | Off |
 | **Show full-width spaces only** | Draws faint boxes for full-width spaces and nothing else. | Off |
-| **Underline names** | Underlines the names of name pages in the text with faint dots. **View > Show or hide name underlines** switches it too. See [Names](../names/). | On |
+| **Underline names** | Underlines the names of name pages in the text with faint dots, where each document first uses them. **View > Show or hide name underlines** switches it too. See [Names](../names/). | On |
+| **Underline every time a name appears** | Underlines a name wherever it stands, not only the first time in a document. | Off |
+
+### Head notes
+
+Head notes stand in the margin over the lines they belong to.
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Synopsis**, **Revision notes**, **Foreshadowing**, **Links** | Chooses which kinds of notes the margin shows. | On |
+| **Shorter** | Makes the margin lower, with fewer characters to a line. | Off |
+| **Marks only** | Shows a round mark for each line that has notes instead of the notes. **Automatic** does so only where the text would have too little room. **Always** and **Never** decide it for every window. | **Automatic** |
 
 ### Imported fonts
 
@@ -222,14 +293,14 @@ These settings change the Continuous view, the Cards view and the tree. See [Vie
 | Setting | What it does | Default |
 |---|---|---|
 | **Card label colour** | Shows a card's label colour as a **Stripe** along one edge, or as a **Card tint** over the whole card. | **Stripe** |
-| **Row direction** | Fills the Cards grid **Left to right** or **Right to left**. | **Left to right** |
+| **Row direction** | Fills the Cards grid **As the book is bound**, which is from the right for a vertical book, or always **Left to right** or **Right to left**. | **As the book is bound** |
 
 ### Tree
 
 | Setting | What it does | Default |
 |---|---|---|
 | **Label colour** | Shows an item's label colour on its **Icon**, or as a **Row tint**. | **Icon** |
-| **Badge at the end of each row** | What the tree shows at the end of each row: **None**, the **Character count**, the status, or **Target progress**. The status choice takes the name the project gives that field. | **None** |
+| **Badge at the end of each row** | What the tree shows at the end of each row: **None**, the **Character count**, the status, or **Target progress**. The status choice takes the name the project gives that field. | The status |
 
 ## Targets
 
@@ -257,7 +328,7 @@ Above the cards are **New preset**, **Duplicate**, **Make default** and, for a p
 
 ## Keyboard
 
-This tab is the shortcut editor. [Keyboard shortcuts](../shortcuts/) explains it.
+This tab is the shortcut editor, with the commands grouped by menu. [Keyboard shortcuts](../shortcuts/) explains it.
 
 ## Project
 
@@ -267,7 +338,7 @@ These settings belong to the open project and are saved in its `project.toml`. W
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Title** | The project's name. It appears in the search field at the top of the window and in the list of recent projects. It can't be empty. | The title you gave the project |
+| **Title** | The project's name. It appears on the spine, on the cover and in the list of recent projects. It can't be empty. | The title you gave the project |
 | **Author** | Your name, stored in the project and in the metadata of exported books. The A4 layouts omit it. | Empty |
 | **Default writing mode** | The writing mode documents open in. **Ctrl+Shift+T** switches a pane to the other one. | The mode you chose when you created the project |
 | **Include spaces in character count** | Counts each space, full-width space and tab as one character, including in [targets and writing history](../targets/). | Off |

@@ -2,7 +2,7 @@
 
 <h1 align="center">鏤刻 Ruqoku</h1>
 
-<p align="center">日本語の物語を書くための静かな場所<br><a href="https://lyroxide.github.io/Ruqoku/ja/">ドキュメント</a> · <a href="README.md">English</a></p>
+<p align="center">日本語の物語を書くための場所<br><a href="https://lyroxide.github.io/Ruqoku/ja/">ドキュメント</a> · <a href="README.md">English</a></p>
 
 鏤刻（るこく）は、日本語で小説を書くためのデスクトップエディタです。縦書きと横書きで、禁則処理をした本文を組み、ルビや傍点も書いたその場で表示します。章と場面のツリー、カード、アウトライン、目標文字数、スナップショットで、長い原稿も見通しよく整理できます。
 

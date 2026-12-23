@@ -28,7 +28,7 @@ If a notice says **Skipped unreadable font file:** and a file name, a file in Ru
 | Message | What to do |
 |---|---|
 | **This is not a Ruqoku project** | Choose the folder that holds `project.toml`, or that file itself. |
-| **Folder not found**, next to a recent project | The folder was moved or renamed. Open it with **File > Open project** (**Ctrl+O**) where it is now. **Remove from list** takes the old entry away. |
+| **Folder not found**, on a recent project | The folder was moved or renamed. Click the project on the start screen, choose **Find the folder…** and select the folder where it is now. **Remove from list** takes the entry away. |
 | **This project was saved by a newer version of Ruqoku** | Install the newer version of Ruqoku that the message names. |
 | **The project file could not be read** | `project.toml` is damaged. The details give the line. If you edited the file, fix it in a text editor. Otherwise use your backup. |
 | **Another file or folder is in the way** | Move the **destination** named in the message somewhere safe outside the project. Leave the source and `.ruqoku/` in place and reopen the project to finish the interrupted operation. |
@@ -42,17 +42,17 @@ If the message says the project is open in Ruqoku on this computer but no Ruqoku
 
 ## A save fails
 
-The status bar shows **Not saved:** and a reason, and Ruqoku keeps trying every 5 seconds. Don't close the window. Use **Save a copy elsewhere…** to keep your latest text, then fix the cause, such as a full disk or a folder that was moved. [Saving and recovery](../saving/) explains each reason.
+The band at the bottom of the window shows **Not saved:** and a reason, and Ruqoku keeps trying every 5 seconds. Don't close the window. Use **Save a copy elsewhere…** to keep your latest text, then fix the cause, such as a full disk or a folder that was moved. [Saving and recovery](../saving/) explains each reason.
 
 If **A file was changed outside Ruqoku** appears often, another program, such as a sync service, is writing to the project while you work. Let it finish before you write, or work on a copy outside the synced folder.
 
 ## A document opens read-only
 
-The pane's header shows **Read-only** when the document's text file isn't valid UTF-8, such as a file saved in Shift_JIS. If the text reads correctly, click **Read-only** and choose **Rewrite as UTF-8** to edit it. Ruqoku keeps a copy of the original file. See [The project folder](../project-files/).
+The toolbar shows **Read-only** when the document's text file isn't valid UTF-8, such as a file saved in Shift_JIS. If the text reads correctly, click **Read-only** and choose **Rewrite as UTF-8** to edit it. Ruqoku keeps a copy of the original file. See [The project folder](../project-files/).
 
 ## Settings or shortcuts aren't saved
 
-- A notice says **Some settings could not be read**, and the top of **Settings** shows what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes you make apply until you quit. Fix the file in a text editor, or remove it, and restart Ruqoku.
+- A notice says **Some settings could not be read**, and the tabs in **Settings**, except **Keyboard** and **Project**, show at the top what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes you make apply until you quit. Fix the file in a text editor, or remove it, and restart Ruqoku.
 - **Settings > Keyboard** says **keymap.toml could not be read**. Fix or remove `keymap.toml` and restart Ruqoku to change shortcuts again.
 
 Both files are in Ruqoku's settings folder. See [The project folder](../project-files/).
