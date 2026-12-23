@@ -74,23 +74,25 @@ impl WindowState {
 #[serde(default)]
 pub struct PaneState {
     /// The document shown, or in the Continuous view the one holding the caret.
+    #[serde(deserialize_with = "known_or_none")]
     pub item: Option<ItemId>,
     /// The view shown in this pane, or none for an empty pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewKind>,
     /// The subject shown in [`Self::view`]: one item or a multi-selection.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "known_ids", skip_serializing_if = "Vec::is_empty")]
     pub subject: Vec<ItemId>,
     /// The collection shown in [`Self::view`], if any.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub collection: Option<CollectionRef>,
     /// Caret and scroll position of the Continuous view, when active.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub continuous_caret: Option<CaretState>,
+    #[serde(deserialize_with = "known_or_none")]
     pub mode: Option<WritingMode>,
     pub zoom: f32,
     /// Caret and scroll per document, in this pane.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
     pub carets: HashMap<ItemId, CaretState>,
     /// The pane ignores requests from the side panel to open something.
     #[serde(skip_serializing_if = "is_false")]
@@ -181,6 +183,10 @@ pub struct SavedLayout {
     pub windows: Vec<WindowLayout>,
     pub tree_visible: bool,
     pub tree_width: f32,
+    /// The top-level folder the side panel lists. None, as in a layout saved
+    /// before it was kept, leaves the one that is listed.
+    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub tree_root: Option<ItemId>,
     pub sidebar: SidebarTab,
     pub inspector_visible: bool,
     pub inspector_width: f32,
@@ -234,12 +240,13 @@ pub struct WorkspaceState {
     pub tree_visible: bool,
     pub tree_width: f32,
     /// The top-level folder the side panel lists; the Manuscript when unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub tree_root: Option<ItemId>,
     /// The side the book is bound on: vertical text on the right, horizontal
     /// on the left.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub binding: Option<WritingMode>,
+    #[serde(deserialize_with = "known_ids")]
     pub expanded: Vec<ItemId>,
     /// The panes and how they are split. Read through
     /// [`WorkspaceState::layout`].
@@ -327,6 +334,11 @@ fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D
     Ok(serde_json::from_value(v).ok())
 }
 
+fn known_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ItemId>, D::Error> {
+    let v = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(v.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
 fn known_entries<'de, D: Deserializer<'de>, V: serde::de::DeserializeOwned>(
     d: D,
 ) -> Result<HashMap<ItemId, V>, D::Error> {
@@ -368,10 +380,22 @@ impl WorkspaceState {
     }
 
     pub fn load(path: &Path) -> WorkspaceState {
-        let mut state: WorkspaceState =
-            std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let saved = std::fs::read_to_string(path).unwrap_or_default();
+        let mut state: WorkspaceState = serde_json::from_str(&saved).unwrap_or_else(|_| Self::readable_part(&saved));
         state.outline = state.outline.sanitized();
         state
+    }
+
+    /// A session in which something can't be read, without it: one value that
+    /// is damaged costs only itself.
+    fn readable_part(s: &str) -> WorkspaceState {
+        use serde_json::{Map, Value};
+        let Ok(mut entries) = serde_json::from_str::<Map<String, Value>>(s) else { return Self::default() };
+        entries.retain(|key, value| {
+            let alone = Map::from_iter([(key.clone(), value.clone())]);
+            serde_json::from_value::<WorkspaceState>(Value::Object(alone)).is_ok()
+        });
+        serde_json::from_value(Value::Object(entries)).unwrap_or_default()
     }
 
     /// The saved outline column configuration, sanitized.
@@ -433,6 +457,53 @@ mod tests {
         assert_eq!(back.layout().unwrap().panes()[0], &pane);
         let s: WorkspaceState = serde_json::from_str(r#"{"layout": {"bad": 1}}"#).unwrap();
         assert_eq!(s.layout(), None);
+    }
+
+    #[test]
+    fn one_damaged_value_costs_only_itself() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let pane = PaneState {
+            item: Some(a.clone()),
+            view: Some(ViewKind::Editor),
+            subject: vec![a.clone()],
+            ..PaneState::default()
+        };
+        let session = WorkspaceState {
+            tree_width: 330.0,
+            tree_root: Some(a.clone()),
+            expanded: vec![a.clone(), b.clone()],
+            layout: Some(Layout::single(pane)),
+            window: Some(window(10.0, 20.0, 1280.0, 820.0)),
+            inspector_width: 400.0,
+            ..WorkspaceState::default()
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("workspace.json");
+        let read = |key: &str, value: serde_json::Value| {
+            let mut data = serde_json::to_value(&session).unwrap();
+            data[key] = value;
+            std::fs::write(&path, data.to_string()).unwrap();
+            WorkspaceState::load(&path)
+        };
+        let whole = read("tree_width", serde_json::json!(330.0));
+        assert_eq!((&whole.tree_root, &whole.layout, whole.window), (&Some(a), &session.layout, session.window));
+        for bad in [serde_json::json!(""), serde_json::json!(7)] {
+            assert_eq!(read("tree_root", bad), WorkspaceState { tree_root: None, ..whole.clone() });
+        }
+        let some = read("expanded", serde_json::json!(["", b]));
+        assert_eq!(some, WorkspaceState { expanded: vec![b], ..whole.clone() });
+        let half = read("window", serde_json::json!({ "x": 10.0 }));
+        assert_eq!(half, WorkspaceState { window: None, ..whole.clone() });
+        let word = read("inspector_width", serde_json::json!("wide"));
+        let width = WorkspaceState::default().inspector_width;
+        assert_eq!(word, WorkspaceState { inspector_width: width, ..whole.clone() });
+
+        // Of a pane, too, only what is damaged goes.
+        let text = serde_json::to_string(&session.layout).unwrap().replacen("\"item\":\"", "\"item\":\"../", 1);
+        let layout = read("layout", serde_json::from_str(&text).unwrap()).layout().unwrap();
+        assert_eq!(layout.panes()[0], &PaneState { item: None, ..session.layout().unwrap().panes()[0].clone() });
+        std::fs::write(&path, "{ \"tree_width\": 330").unwrap();
+        assert_eq!(WorkspaceState::load(&path).tree_width, WorkspaceState::default().tree_width);
     }
 
     fn window(x: f32, y: f32, width: f32, height: f32) -> WindowState {

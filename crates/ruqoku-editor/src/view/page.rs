@@ -27,8 +27,6 @@ const NOTE_WIDTH: f32 = 214.0;
 const MARK: f32 = 22.0;
 /// How far the paper goes past what is on it, over a backdrop.
 const PAPER: f32 = 12.0;
-/// The fewest characters a line is cut down to.
-const FEWEST: f32 = 6.0;
 
 /// How the notes about the text are shown in its margin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -128,11 +126,13 @@ impl Room {
         }
     }
 
+    /// As many characters as `room` holds, but at least one: a line kept
+    /// longer than that would end where nothing scrolls to.
     fn length(&self, room: f32) -> f32 {
         if !self.fit {
             return self.chars * self.cell;
         }
-        (room / self.cell + 1e-3).floor().max(FEWEST).min(self.chars) * self.cell
+        (room / self.cell + 1e-3).floor().max(1.0).min(self.chars) * self.cell
     }
 }
 
@@ -402,10 +402,23 @@ mod tests {
     }
 
     #[test]
-    fn a_small_view_keeps_a_few_characters_to_a_line() {
+    fn a_line_never_goes_past_a_narrow_view() {
+        // Large type in a narrow pane.
+        for (room, len) in [(COLUMNS, 260.0), (LINES, 260.0), (COLUMNS, 360.0), (LINES, 360.0)] {
+            for notes in [false, true] {
+                let r = Room { width: len, height: len, cell: 54.0, pitch: 119.0, notes, ..room };
+                let p = Page::new(&r);
+                assert!(p.length >= 54.0 && p.length < 6.0 * 54.0, "{:?} in {len}: {p:?}", r.mode);
+                assert!(p.frame.1 <= len, "{:?} in {len}, notes {notes}: {p:?}", r.mode);
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_view_keeps_a_character_to_a_line() {
         for room in [COLUMNS, LINES] {
             let p = Page::new(&Room { width: 60.0, height: 60.0, ..room });
-            assert_eq!(p.length, FEWEST * room.cell);
+            assert_eq!(p.length, room.cell);
             assert!(p.shown > 0.0 && p.least() >= 0.0, "{p:?}");
             let fixed = Page::new(&Room { width: 60.0, height: 60.0, fit: false, ..room });
             assert_eq!(fixed.length, 40.0 * room.cell, "unless the writer fixed the length");

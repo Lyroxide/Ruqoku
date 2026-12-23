@@ -259,7 +259,8 @@ pub(super) fn emit_names(
     type Ends = (DocPos, DocPos);
     let mut push_run = |ln: usize, i0: f32, i1: f32, (start, end): Ends, names: &Arc<[Name]>, line: NameLine| {
         let em = l.line_em(ln);
-        let bounds = g.line(i0, i1, pb + em.1 + HAIR, thickness(g, line), scroll);
+        let thick = thickness(g, line);
+        let bounds = g.line(i0, i1, pb + g.after(em.1, thick), thick, scroll);
         if c.cull.intersects(&bounds) {
             if line == NameLine::Solid {
                 let (b0, b1) = g.marked(em);

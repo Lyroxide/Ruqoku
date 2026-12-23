@@ -204,19 +204,47 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
+    replace(target, data, false, c)
+}
+
+/// As [`write_atomic`], for a file outside a project that holds some of the
+/// writer's text: nobody else on the computer may read it, even when the file
+/// it replaces let them.
+pub fn write_private(target: &Path, data: &[u8]) -> io::Result<()> {
+    write_private_with(target, data, &Real)
+}
+
+pub fn write_private_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
+    replace(target, data, true, c)
+}
+
+fn replace(target: &Path, data: &[u8], private: bool, c: &dyn Committer) -> io::Result<()> {
     let temp = temp_path(target);
     let cleanup = |e: io::Error| {
         let _ = fs::remove_file(&temp);
         e
     };
+    let permissions = if private { None } else { fs::metadata(target).ok().map(|m| m.permissions()) };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // Whoever may not read the file may not read it on its way there.
+        options.mode(match &permissions {
+            Some(p) => (p.mode() & 0o777) | 0o600,
+            None if private => 0o600,
+            None => 0o666,
+        });
+    }
     c.before(Step::CreateTemp)?;
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut f = options.open(&temp)?;
     let result = (|| {
         c.before(Step::WriteTemp)?;
         f.write_all(data)?;
         c.before(Step::CopyPermissions)?;
-        if let Ok(meta) = fs::metadata(target) {
-            fs::set_permissions(&temp, meta.permissions())?;
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&temp, permissions)?;
         }
         c.before(Step::FlushTemp)?;
         full_flush(&f)?;
@@ -621,6 +649,45 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
         write_atomic(&p, b"y").unwrap();
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    /// Notes who may read each file in a folder while one is being written.
+    #[cfg(unix)]
+    struct Readers(PathBuf, std::sync::Mutex<Vec<u32>>);
+    #[cfg(unix)]
+    impl Committer for Readers {
+        fn before(&self, _step: Step) -> io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in fs::read_dir(&self.0)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                    self.1.lock().unwrap().push(entry.metadata()?.permissions().mode() & 0o777);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let (new, old, kept) = (d.path().join("new"), d.path().join("old"), d.path().join("kept"));
+        fs::write(&old, b"x").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&kept, b"x").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        let readers = Readers(d.path().to_owned(), Default::default());
+        write_private_with(&new, b"text", &readers).unwrap();
+        write_private_with(&old, b"text", &readers).unwrap();
+        // A file its owner made private stays so while it is replaced.
+        write_atomic_with(&kept, b"text", &readers).unwrap();
+        assert_eq!([mode(&new), mode(&old), mode(&kept)], [0o600; 3]);
+        assert_eq!(fs::read(&old).unwrap(), b"text");
+        let seen = readers.1.into_inner().unwrap();
+        assert_eq!(seen, [0o600; 12], "four steps of each write have a file beside the target");
     }
 
     #[test]

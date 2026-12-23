@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::i18n;
-use ruqoku_core::memos::{self, MemoRef, OutMemo, OwnSize, Spot};
+use ruqoku_core::memos::{self, Deletions, MemoRef, OutMemo, OwnSize, Spot};
 use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{PageBox, Translate};
@@ -37,8 +37,6 @@ const PITCH: f32 = 44.0;
 const STILL: Duration = Duration::from_millis(160);
 /// How long the pointer rests on a slip of glass before it clears.
 const REST: Duration = Duration::from_millis(180);
-/// How many deleted memos can be brought back.
-const KEPT: usize = 8;
 
 /// The far corner of a slip, by which it is pulled to a size.
 pub(super) struct PulledMemo(MemoRef);
@@ -65,13 +63,6 @@ struct Pulled {
     from: Point<Pixels>,
     rect: Rect,
     was: Option<OwnSize>,
-}
-
-struct Deleted {
-    key: u64,
-    memo: MemoRef,
-    text: String,
-    entry: Option<(usize, OutMemo)>,
 }
 
 /// What a memo that is out keeps from one frame to the next.
@@ -141,8 +132,10 @@ pub(super) struct Slips {
     /// The tucked memo that is being read.
     peek: Option<MemoRef>,
     zoom: Option<(Entity<Zoom>, Subscription)>,
-    deleted: Vec<Deleted>,
-    deletions: u64,
+    deleted: Deletions,
+    /// Deleted memos that wait for the others of their item to be read, to go
+    /// back among them. Closing waits for them.
+    restoring: Option<Task<()>>,
 }
 
 /// How far the writing on a memo and its pictures reach across the lines,
@@ -249,29 +242,64 @@ impl Workspace {
         let Some(text) = self.inspector.update(cx, |i, cx| i.remove_memo(at, window, cx)) else { return };
         let entry = memos::forget(&mut self.state.memos, at);
         self.slips.room = None;
-        self.slips.deletions += 1;
-        let key = self.slips.deletions;
-        self.slips.deleted.push(Deleted { key, memo: at.clone(), text, entry });
-        if self.slips.deleted.len() > KEPT {
-            self.slips.deleted.remove(0);
-        }
+        let key = self.slips.deleted.add(at.clone(), text, entry);
         let action = Some(NoticeAction::UndoMemo(key));
         self.notices.update(cx, |n, cx| {
             n.post_with(cx.t("memo.deleted"), Vec::new(), NoticeKind::Done, false, action, cx);
         });
     }
 
-    /// Brings back the memo a notice said was deleted.
+    /// Brings back the memo a notice said was deleted, once the others of its
+    /// item are read. Until it is among them it can still be asked for.
     pub(super) fn undo_memo(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.slips.deleted.iter().position(|d| d.key == key) else { return };
-        let Deleted { memo, text, entry, .. } = self.slips.deleted.remove(i);
-        if self.project.read(cx).project().item(&memo.item).is_none() {
+        let Some(gone) = self.slips.deleted.get(key) else { return };
+        let (at, text) = (gone.memo.clone(), gone.text.clone());
+        if self.project.read(cx).project().item(&at.item).is_none() {
             return;
         }
-        memos::remember(&mut self.state.memos, &memo, entry);
+        if let Some(read) = self.inspector.update(cx, |i, cx| i.read_memos(&at.item, window, cx)) {
+            let before = self.slips.restoring.take();
+            self.slips.restoring = Some(cx.spawn_in(window, async move |ws, cx| {
+                let read = read.await;
+                let _ = ws.update_in(cx, |ws, window, cx| match read {
+                    true => ws.undo_memo(key, window, cx),
+                    false => ws.offer_undo(key, cx),
+                });
+                if let Some(before) = before {
+                    before.await;
+                }
+            }));
+            return;
+        }
+        let Some(index) = self.inspector.update(cx, |i, cx| i.insert_memo(&at, &text, window, cx)) else { return };
+        let Some(back) = self.slips.deleted.restored(key, index) else { return };
+        memos::remember(&mut self.state.memos, &back.memo, back.entry);
         self.slips.room = None;
-        self.inspector.update(cx, |i, cx| i.insert_memo(memo, text, window, cx));
         self.memos_moved(window, cx);
+    }
+
+    /// Says that a deleted memo could not go back, and lets the writer try
+    /// again.
+    fn offer_undo(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(gone) = self.slips.deleted.get(key) else { return };
+        if self.project.read(cx).project().item(&gone.memo.item).is_none() {
+            return;
+        }
+        let action = Some(NoticeAction::UndoMemo(key));
+        self.notices.update(cx, |n, cx| {
+            n.post_with(cx.t("memo.not_restored"), Vec::new(), NoticeKind::Error, true, action, cx);
+        });
+    }
+
+    /// Whether a deleted memo is on its way back to its item.
+    pub(super) fn is_restoring(&self) -> bool {
+        self.slips.restoring.as_ref().is_some_and(|task| !task.is_ready())
+    }
+
+    /// The deleted memos on their way back. Each is with the save queue by
+    /// the time the task is done, or has turned out not to go back.
+    pub(super) fn take_restoring(&mut self) -> Option<Task<()>> {
+        self.slips.restoring.take()
     }
 
     fn enlarge(&mut self, at: &MemoRef, n: usize, window: &mut Window, cx: &mut Context<Self>) {

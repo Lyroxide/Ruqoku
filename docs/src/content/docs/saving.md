@@ -10,12 +10,13 @@ Ruqoku saves every change into the project folder by itself. There is no unsaved
 - Text you type in a document, a synopsis or notes is saved 1 second after you stop typing. While you keep typing, it is saved at least every 10 seconds.
 - Changes to the tree, titles, metadata, collections and project settings are saved at once.
 - Waiting text is saved at once when you leave the document, close it in a pane, take a snapshot, copy for posting, export, close the project or quit.
+- Closing the project or quitting also keeps a title, detail or note you are still typing, and waits for pictures you have just dropped on a memo.
 
 Each file is replaced in one step. Ruqoku writes the new version to a temporary file beside the old one, then puts it in place. A crash or a power cut leaves either the old file or the new one, never a mix of both. An operation that changes several files, such as splitting, merging, importing or restoring a snapshot, is recorded before it starts. If it is cut short, Ruqoku finishes or undoes it the next time you open the project.
 
 ### Save now
 
-Press **Ctrl+S** or choose **File > Save now**. Ruqoku confirms text you are still converting with the input method, writes everything that is waiting, and shows **Saved** in a notice. If something could not be saved, the notice gives the reason instead.
+Press **Ctrl+S** or choose **File > Save now**. Ruqoku confirms what you are still typing in a field or converting with the input method, writes everything that is waiting, and shows **Saved** in a notice. If something could not be saved, the notice gives the reason instead.
 
 You never need **Ctrl+S**. Use it when you want to be sure, for example before you switch off the computer.
 

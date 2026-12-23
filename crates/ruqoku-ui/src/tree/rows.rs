@@ -448,6 +448,9 @@ impl TreeView {
         let name = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
         let selected = self.selection.contains(&id);
         let into = cx.has_active_drag() && self.drop.as_ref().is_some_and(|(d, _)| *d == id);
+        // As the heading of what is shown it goes without saying that the
+        // folder is chosen, until other rows are chosen with it.
+        let chosen = into || selected && self.selection.len() > 1;
         let trash = id == p.manifest().trash;
         let title = match &self.renaming {
             Some(r) if r.item == id => div()
@@ -475,9 +478,8 @@ impl TreeView {
                     .px_1()
                     .rounded(px(widgets::CONTROL_RADIUS))
                     .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
-                    .when(selected && self.selection.len() > 1, |d| d.bg(c.selected))
-                    .when(into, |d| d.bg(c.selected))
+                    .hover(|d| d.bg(if chosen { c.selected_hover } else { c.hover }))
+                    .when(chosen, |d| d.bg(c.selected).text_color(c.selected_ink))
                     .child(widgets::bold(div().ui_panel().truncate(), cx).child(name))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.click(&click, ev, window, cx)))
                     .on_mouse_down(
@@ -513,7 +515,7 @@ impl TreeView {
             .child(
                 widgets::bar_icon("tree-toggle-filter")
                     .debug_selector(|| "tree-toggle-filter".into())
-                    .text_color(if self.filter_visible { c.accent_text } else { c.muted })
+                    .text_color(if self.filter_visible { c.chosen().accent_text } else { c.muted })
                     .selected(self.filter_visible)
                     .toggled(self.filter_visible)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -533,13 +535,13 @@ impl TreeView {
                     widgets::bar_icon("tree-new-doc")
                         .debug_selector(|| "tree-new-doc".into())
                         .text_color(c.muted)
-                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Text, None, window, cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.create_here(ItemKind::Text, window, cx)))
                         .icon_key_tip(IconName::Plus, lang.t("item.new_document"), "ruqoku::NewDocument", cx),
                 )
                 .child(
                     widgets::bar_icon("tree-new-folder")
                         .text_color(c.muted)
-                        .on_click(cx.listener(|this, _, window, cx| this.create(ItemKind::Folder, None, window, cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.create_here(ItemKind::Folder, window, cx)))
                         .icon_key_tip(
                             Icon::from(AssetIcon::FolderPlus),
                             lang.t("item.new_folder"),

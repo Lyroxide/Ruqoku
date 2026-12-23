@@ -202,6 +202,55 @@ fn the_band_goes_the_way_the_book_does(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_band_goes_along_with_an_edit_and_its_undo(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::{Comment, Kind};
+    use ruqoku_core::doc::Paragraph;
+    use ruqoku_core::edit::InsertMode;
+    use ruqoku_core::history::{Selection, StepKind};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, &ten_lines(), &ten_lines());
+    let sixth = Pos::new(5, 0)..Pos::new(5, 9);
+    let note = Comment::new(&notation::read_document(&ten_lines()), sixth, Kind::REVISION, String::new());
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_comments(&f.a, &[note]);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = wide(cx, &f);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    // The mark of a note stands a little over the bars.
+    let noted = |cx: &mut TestAppContext, x: f32| {
+        let (x, y) = along(cx, &win, x);
+        win.point_at(cx, x, y - 28.0);
+        win.settle(cx);
+        win.shown(cx, "band-note")
+    };
+    assert_eq!([noted(cx, 45.0), noted(cx, 135.0)], [true, false], "on the sixth of ten lines");
+
+    let doc = win.doc(cx, 0);
+    let mut before = vec![Paragraph::new("い".repeat(30)); 10];
+    before.push(Paragraph::default());
+    let at = Selection::caret(Pos::default());
+    win.with(cx, |_, cx| {
+        doc.update(cx, |m, cx| {
+            m.edit(cx, |b| b.replace(StepKind::Paste, at.range(), &before, InsertMode::Paste, at));
+        })
+    });
+    win.settle(cx);
+    assert_eq!([noted(cx, 45.0), noted(cx, 135.0)], [false, true], "it goes along with its words at once");
+    click_along(cx, &win, 139.0);
+    assert_eq!(win.caret(cx, 0).0, 15, "the sixteenth of twenty lines");
+
+    win.with(cx, |_, cx| doc.update(cx, |m, cx| m.edit(cx, |b| b.undo())));
+    win.settle(cx);
+    assert_eq!([noted(cx, 45.0), noted(cx, 135.0)], [true, false], "and back with them");
+    click_along(cx, &win, 100.0 + 22.0);
+    assert_eq!((win.items(cx), win.caret(cx, 0).0), (vec![Some(f.b.clone())], 2), "the other scene is back as well");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_text_under_the_pointer_is_shown_over_the_band(cx: &mut TestAppContext) {
     let (_f, win) = two_scenes(cx);
     // One is open, and the other is read for this.

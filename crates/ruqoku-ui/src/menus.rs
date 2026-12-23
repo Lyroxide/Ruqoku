@@ -313,7 +313,7 @@ pub(crate) fn update_recent(cx: &mut App, change: impl FnOnce(&mut RecentList)) 
     }
     if let Some(files) = cx.try_global::<crate::settings_page::AppFiles>() {
         match list.bytes() {
-            Ok(bytes) => files.queue.write_now(&files.recent, ruqoku_core::save_queue::Folder::Create, bytes),
+            Ok(bytes) => files.queue.write_now(&files.recent, ruqoku_core::save_queue::Folder::Private, bytes),
             Err(error) => tracing::warn!(%error, "could not save recent projects"),
         }
     }

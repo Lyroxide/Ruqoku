@@ -126,25 +126,22 @@ struct InView {
 }
 
 impl InView {
-    /// The stretch of the band it is, from the binding. None for what isn't
-    /// in the Manuscript, and while nothing is written there.
-    fn on(&self, book: &book::Book) -> Option<Range<f32>> {
+    /// The stretches of the band it is, from the binding: more than one where
+    /// the pane shows documents that don't follow each other in the book. What
+    /// isn't in the Manuscript has none, nor has anything while nothing is
+    /// written there.
+    fn on(&self, book: &book::Book) -> Vec<Range<f32>> {
         if !book.written() {
-            return None;
+            return Vec::new();
         }
         let last = self.docs.len().saturating_sub(1);
-        let spans = self.docs.iter().enumerate().filter_map(|(i, id)| {
+        book.plan.stretches(self.docs.iter().enumerate().filter_map(|(i, id)| {
             let scene = book.scene_of(id)?;
-            let span = book.plan.scenes.get(scene)?;
             let lines = &book.scenes[scene].lines;
-            if lines.is_empty() {
-                return Some((span.x, span.x + span.width));
-            }
-            let from = if i == 0 { book.plan.at(scene, lines.at(self.from))? } else { span.x };
-            let to = if i == last { book.plan.at(scene, lines.at(self.to))? } else { span.x + span.written };
-            Some((from, to))
-        });
-        spans.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(from, to)| from..to)
+            let from = if i == 0 { lines.at(self.from) } else { 0.0 };
+            let to = if i == last { lines.at(self.to) } else { lines.len() as f32 };
+            Some((scene, from..to))
+        }))
     }
 }
 

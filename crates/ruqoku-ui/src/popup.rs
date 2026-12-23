@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gpui_kit::base::actions::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::base::{A11yDisabledExt, ElementExt, POPUP_PRIORITY, TextSelection, layer_priority};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input as text_input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable};
@@ -23,7 +24,9 @@ use gpui_kit::{
 };
 
 use ruqoku_core::keymap::{Keys, Platform};
+use ruqoku_editor::actions as ed;
 
+use crate::actions::{CardsUndo, OutlineUndo, TreeUndo};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
@@ -69,7 +72,8 @@ pub struct PopupMenuItem {
     keys: Option<(Keys, Platform)>,
     icon: Option<Icon>,
     dot: Option<Hsla>,
-    checked: bool,
+    /// Whether the row is ticked, for one that can be.
+    checked: Option<bool>,
     disabled: bool,
     danger: bool,
     action: Option<Box<dyn Action>>,
@@ -87,7 +91,7 @@ impl PopupMenuItem {
             keys: None,
             icon: None,
             dot: None,
-            checked: false,
+            checked: None,
             disabled: false,
             danger: false,
             action: None,
@@ -136,8 +140,10 @@ impl PopupMenuItem {
         self
     }
 
+    /// Whether the row is ticked. One that is never given this is a row that
+    /// can't be, which is read aloud as another thing than one that isn't.
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.checked = Some(checked);
         self
     }
 
@@ -163,6 +169,10 @@ impl PopupMenuItem {
         self
     }
 
+    fn is_ticked(&self) -> bool {
+        self.checked == Some(true)
+    }
+
     fn is_row(&self) -> bool {
         matches!(self.what, What::Row | What::Submenu(_))
     }
@@ -174,8 +184,8 @@ impl PopupMenuItem {
 }
 
 /// The next row that can be chosen after `from`, or before it, going round at
-/// the end.
-fn step(from: Option<usize>, live: &[bool], forward: bool) -> Option<usize> {
+/// the end. The arrow keys go so among other choices too.
+pub(crate) fn step(from: Option<usize>, live: &[bool], forward: bool) -> Option<usize> {
     let can = |ix: &usize| live[*ix];
     if forward {
         let from = from.map_or(0, |ix| ix + 1).min(live.len());
@@ -194,6 +204,9 @@ pub struct PopupMenu {
     action_context: Option<FocusHandle>,
     /// What had the keyboard before the menu opened.
     previous: Option<FocusHandle>,
+    /// The text that had it last, for the actions [`Self::action_context`]
+    /// has no use for.
+    text: Option<FocusHandle>,
     selected: Option<usize>,
     least: Option<Pixels>,
     most: Option<Pixels>,
@@ -208,6 +221,8 @@ pub struct PopupMenu {
     bounds: Bounds<Pixels>,
     /// Whether there was no room for it at the right of the menu it is from.
     at_left: bool,
+    /// What closes the menu when the keyboard leaves it.
+    _leaving: [Subscription; 2],
 }
 
 impl FluentBuilder for PopupMenu {}
@@ -236,12 +251,24 @@ impl PopupMenu {
         fill: impl FnOnce(Self, &mut Window, &mut Context<Self>) -> Self,
     ) -> Entity<Self> {
         cx.new(|cx| {
+            // What the menu is on may not be there in a window of another
+            // size. An unchanged size is reported too.
+            let size = window.viewport_size();
+            cx.observe_window_bounds(window, move |menu: &mut Self, window, cx| {
+                if menu.parent.is_none() && window.viewport_size() != size {
+                    menu.close(window, cx);
+                }
+            })
+            .detach();
+            let focus = cx.focus_handle();
             let menu = Self {
-                focus: cx.focus_handle(),
+                _leaving: [Self::close_on_tab(window, cx), Self::close_on_blur(&focus, window, cx)],
+                focus,
                 items: Vec::new(),
                 name: None,
                 action_context: None,
                 previous,
+                text: None,
                 selected: None,
                 least: None,
                 most: None,
@@ -257,6 +284,36 @@ impl PopupMenu {
         })
     }
 
+    /// Closes the menu on Tab, which would take the keyboard to what is
+    /// behind it. The kit has bound the key, so this comes before bindings.
+    fn close_on_tab(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let (menu, handle) = (cx.weak_entity(), window.window_handle());
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            let held = ev.keystroke.modifiers;
+            let tab = ev.keystroke.key == "tab" && !held.control && !held.alt && !held.platform;
+            if !tab || window.window_handle() != handle {
+                return;
+            }
+            let Some(menu) = menu.upgrade() else { return };
+            menu.update(cx, |menu, cx| {
+                if menu.parent.is_none() && menu.focus.contains_focused(window, cx) {
+                    menu.close(window, cx);
+                    cx.stop_propagation();
+                }
+            });
+        })
+    }
+
+    /// Closes the menu when the keyboard is taken out of it and of all it
+    /// opened. A window that goes behind another keeps its menu.
+    fn close_on_blur(focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.on_focus_out(focus, window, |menu, _, window, cx| {
+            if menu.parent.is_none() && !menu.focus.contains_focused(window, cx) {
+                menu.close(window, cx);
+            }
+        })
+    }
+
     /// Has the menu's actions dispatched where `focus` is, and gives it the
     /// keyboard back.
     pub fn action_context(mut self, focus: FocusHandle) -> Self {
@@ -264,7 +321,9 @@ impl PopupMenu {
         self
     }
 
-    /// The same, with what had the keyboard before the menu opened.
+    /// The same, with what had the keyboard before the menu opened. Where that
+    /// is a button, as the menu's own is when it is opened by key, what it has
+    /// no use for goes to the text that had the keyboard before it.
     pub fn acts_on_focus(mut self) -> Self {
         self.action_context = self.previous.clone();
         self
@@ -395,7 +454,7 @@ impl PopupMenu {
         if let Some(handler) = item.handler.clone() {
             handler(event, window, cx);
         } else if let Some(action) = item.action.as_ref().map(|action| action.boxed_clone()) {
-            if let Some(target) = self.target(cx) {
+            if let Some(target) = self.target(action.as_ref(), window, cx) {
                 target.focus(window, cx);
             }
             window.dispatch_action(action, cx);
@@ -403,10 +462,15 @@ impl PopupMenu {
         self.close(window, cx);
     }
 
-    /// Where the menu's actions go: its own context, or that of the nearest
-    /// menu it was opened from that has one.
-    fn target(&self, cx: &App) -> Option<FocusHandle> {
-        self.action_context.clone().or_else(|| self.parent.as_ref()?.upgrade()?.read(cx).target(cx))
+    /// Where `action` goes: the menu's own context, or that of the nearest
+    /// menu it was opened from that has one, unless only the text takes it.
+    fn target(&self, action: &dyn Action, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let Some(context) = &self.action_context else {
+            return self.parent.as_ref()?.upgrade()?.read(cx).target(action, window, cx);
+        };
+        let takes = |focus: &FocusHandle| window.is_action_available_in(action, focus, cx);
+        let text = self.text.as_ref().filter(|text| !takes(context) && takes(text));
+        Some(text.unwrap_or(context).clone())
     }
 
     /// Closes the menu with all it was opened from. The keyboard goes back to
@@ -445,7 +509,7 @@ impl PopupMenu {
         if self.looks == 0 {
             return;
         }
-        let chosen = self.items.iter().position(|item| item.checked).filter(|ix| *ix > 0);
+        let chosen = self.items.iter().position(PopupMenuItem::is_ticked).filter(|ix| *ix > 0);
         let Some(chosen) = chosen.filter(|_| self.is_list()) else {
             self.looks = 0;
             return;
@@ -514,7 +578,7 @@ impl PopupMenu {
                 .child(div().min_w_0().truncate().children(item.name.clone()))
                 .into_any_element(),
         };
-        let end = match (&item.what, item.checked) {
+        let end = match (&item.what, item.is_ticked()) {
             (What::Submenu(_), _) => Some(Icon::new(IconName::ChevronRight).small().text_color(c.muted)),
             (_, true) => {
                 let ink = if live { c.accent_text } else { c.muted };
@@ -527,12 +591,16 @@ impl PopupMenu {
         div()
             .id(ix)
             .debug_selector(move || format!("menu-row-{name}"))
-            .role(Role::MenuItem)
+            .role(if item.checked.is_some() { Role::MenuItemCheckBox } else { Role::MenuItem })
             .when_some(item.name.clone(), |d, name| d.aria_label(name))
             .aria_position_in_set(place.0)
             .aria_size_of_set(place.1)
             .aria_selected(on)
-            .when(item.checked, |d| d.aria_toggled(Toggled::True))
+            // The keyboard is the whole menu's, which says which row it is on.
+            // One with the pointer in what it opened leaves that to no other.
+            .when(on && self.focus.is_focused(window), |d| d.aria_active_descendant())
+            .when_some(item.checked, |d, on| d.aria_toggled(Toggled::from(on)))
+            .when(matches!(item.what, What::Submenu(_)), |d| d.aria_expanded(on))
             .relative()
             .flex_none()
             .min_h(scale::CONTROL)
@@ -617,7 +685,7 @@ impl Render for PopupMenu {
         let tallest = if self.is_list() { room.min(px(TALLEST)) } else { room };
         let columns = (
             self.items.iter().any(|item| item.icon.is_some()),
-            self.items.iter().any(|item| item.checked || matches!(item.what, What::Submenu(_))),
+            self.items.iter().any(|item| item.is_ticked() || matches!(item.what, What::Submenu(_))),
         );
         let ends_in_line = self.items.last().is_some_and(|item| matches!(item.what, What::Line));
         let shown = self.items.len() - usize::from(ends_in_line);
@@ -712,6 +780,41 @@ struct Under {
     /// What had the keyboard before the popover took it. A strong handle
     /// would keep the keyboard on something that is gone.
     before: Option<WeakFocusHandle>,
+    /// The text that had it last. The keyboard goes from there over other
+    /// buttons to this one, and what is chosen is still meant for the text.
+    text: Option<WeakFocusHandle>,
+}
+
+impl Under {
+    /// Notes what has the keyboard while the menu isn't open.
+    fn look(this: &Entity<Self>, window: &Window, cx: &mut App) {
+        if this.read(cx).open {
+            return;
+        }
+        let now = window.focused(cx);
+        // What has just been given the keyboard may not be drawn yet, so it is
+        // asked again as it gives it up.
+        let left = this.read(cx).before.as_ref().and_then(WeakFocusHandle::upgrade);
+        let is_text = |focus: &&FocusHandle| window.is_action_available_in(&ed::Copy, focus, cx);
+        let text = [&now, &left].into_iter().flatten().find(is_text);
+        let (before, text) = (now.as_ref().map(FocusHandle::downgrade), text.map(FocusHandle::downgrade));
+        this.update(cx, |under, _| {
+            under.before = before;
+            under.text = text.or(under.text.take());
+        });
+    }
+
+    /// What had the keyboard before the menu opens, and the text that what is
+    /// chosen may be meant for: none where the keyboard was in a field, a tree
+    /// or a board, which have an undo of their own.
+    fn targets(&self, window: &Window, cx: &App) -> (Option<FocusHandle>, Option<FocusHandle>) {
+        let before = self.before.as_ref().and_then(WeakFocusHandle::upgrade);
+        let own: [&dyn Action; 4] = [&text_input::Undo, &TreeUndo, &CardsUndo, &OutlineUndo];
+        let apart = |focus: &FocusHandle| own.iter().any(|undo| window.is_action_available_in(*undo, focus, cx));
+        let text = self.text.as_ref().and_then(WeakFocusHandle::upgrade);
+        let text = text.filter(|_| !before.as_ref().is_some_and(apart));
+        (before, text)
+    }
 }
 
 #[derive(IntoElement)]
@@ -725,24 +828,28 @@ pub struct Dropdown {
 impl RenderOnce for Dropdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shown = window.use_keyed_state(self.id.clone(), cx, |_, _| Under::default());
-        if !shown.read(cx).open {
-            let before = window.focused(cx).map(|focus| focus.downgrade());
-            shown.update(cx, |shown, _| shown.before = before);
-        }
+        Under::look(&shown, window, cx);
+        // A press here that closes another menu gives the keyboard back
+        // first, with no frame before this one opens.
+        let pressed = shown.clone();
+        let look = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| Under::look(&pressed, window, cx);
+        let button = self.button.on_mouse_down(MouseButton::Left, look);
         let (fill, changed) = (self.fill, shown.clone());
         Popover::new(SharedString::from(format!("under-{}", self.id)))
             .appearance(false)
             .overlay_closable(false)
             .anchor(self.anchor)
-            .trigger(self.button)
+            .trigger(button)
             .on_open_change(move |open: &bool, _, cx| changed.update(cx, |shown, _| shown.open = *open))
             .content(move |_, window, cx| {
                 if let Some(menu) = shown.read(cx).menu.clone() {
                     return menu;
                 }
-                let before = shown.read(cx).before.as_ref().and_then(WeakFocusHandle::upgrade);
+                let (before, text) = shown.read(cx).targets(window, cx);
                 let fill = fill.clone();
-                let menu = PopupMenu::after(before, window, cx, move |menu, window, cx| fill(menu, window, cx));
+                let menu = PopupMenu::after(before, window, cx, move |menu, window, cx| {
+                    fill(PopupMenu { text, ..menu }, window, cx)
+                });
                 shown.update(cx, |shown, _| shown.menu = Some(menu.clone()));
                 menu.read(cx).focus.clone().focus(window, cx);
                 // Both are held weakly: the menu holds this closure, and
@@ -804,6 +911,9 @@ pub struct ContextMenu<E> {
 pub struct Open {
     menu: Option<(Entity<PopupMenu>, Subscription)>,
     at: Point<Pixels>,
+    /// While a frame is laid out, whether an element that the menu may be on
+    /// has turned out to hold that point.
+    held: Option<bool>,
 }
 
 /// An element with a menu, as it was last painted.
@@ -861,8 +971,29 @@ fn open(place: &Rc<Place>, at: Point<Pixels>, window: &mut Window, cx: &mut App)
             }
             window.refresh();
         });
-        *place.open.borrow_mut() = Open { menu: Some((menu, closed)), at };
+        *place.open.borrow_mut() = Open { menu: Some((menu, closed)), at, held: None };
         window.refresh();
+    });
+}
+
+/// Closes the menu once no element that it may be on holds the point it was
+/// asked for at, `here` being whether the one laid out now does. It isn't
+/// drawn then, and would keep the keyboard unseen until it came back.
+fn keep_held(open: &Rc<RefCell<Open>>, here: bool, window: &Window, cx: &mut App) {
+    let mut state = open.borrow_mut();
+    let Some(menu) = state.menu.as_ref().map(|(menu, _)| menu.downgrade()) else { return };
+    if let Some(held) = &mut state.held {
+        *held |= here;
+        return;
+    }
+    state.held = Some(here);
+    let open = open.clone();
+    // After the frame, when all of them have been laid out.
+    window.defer(cx, move |window, cx| {
+        let held = open.borrow_mut().held.take();
+        if held == Some(false) {
+            let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
+        }
     });
 }
 
@@ -939,6 +1070,7 @@ impl<E: ParentElement + IntoElement + 'static> Element for ContextMenu<E> {
         cx: &mut App,
     ) -> Hitbox {
         here.set(bounds.contains(&open.borrow().at));
+        keep_held(open, here.get(), window, cx);
         element.prepaint(window, cx);
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }

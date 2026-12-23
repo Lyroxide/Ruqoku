@@ -58,6 +58,9 @@ pub enum Folder {
     Existing,
     /// The folder is created when missing (machine-local state in `.ruqoku/`).
     Create,
+    /// As [`Folder::Create`], for a file outside the project that holds some
+    /// of the writer's text: nobody else on the computer may read it.
+    Private,
     /// An item's folder. It is never written into through a redirection,
     /// and is created only for an item not yet on disk.
     Item { create: bool },
@@ -69,7 +72,7 @@ pub enum Folder {
 
 impl Folder {
     pub(crate) fn creates(self) -> bool {
-        matches!(self, Folder::Create | Folder::Item { create: true } | Folder::InItem)
+        matches!(self, Folder::Create | Folder::Private | Folder::Item { create: true } | Folder::InItem)
     }
 
     /// Whether writing into `dir` would go through a redirection that this
@@ -78,7 +81,7 @@ impl Folder {
         match self {
             Folder::Item { .. } => fsx::is_redirection(dir),
             Folder::InItem => fsx::is_redirection(dir) || fsx::is_redirection(fsx::parent_dir(dir)),
-            Folder::Existing | Folder::Create => false,
+            Folder::Existing | Folder::Create | Folder::Private => false,
         }
     }
 
@@ -739,7 +742,7 @@ impl State {
         let e = match result {
             Ok(()) => {
                 self.failures.remove(&w.path);
-                if w.folder != Folder::Create {
+                if !matches!(w.folder, Folder::Create | Folder::Private) {
                     self.project_revision = ProjectRevision { version: self.version, saved_at: Some(Timestamp::now()) };
                 }
                 return;
@@ -1368,7 +1371,10 @@ fn write(w: &Write, s: &Shared) -> Result<(), WriteError> {
         w.folder.create(dir)?;
     }
     let bytes = w.content.bytes();
-    fsx::write_atomic_with(path, &bytes, s.committer.as_ref())?;
+    match w.folder {
+        Folder::Private => fsx::write_private_with(path, &bytes, s.committer.as_ref())?,
+        _ => fsx::write_atomic_with(path, &bytes, s.committer.as_ref())?,
+    }
     seen.note_written(path, Some(&bytes));
     Ok(())
 }

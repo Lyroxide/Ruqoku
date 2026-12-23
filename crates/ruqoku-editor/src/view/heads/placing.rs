@@ -1,8 +1,9 @@
 //! Where each note in the margin stands along the text, and how much of it is
 //! written. Notes keep the order of what they are about and never overlap.
 //! Each is as near its own line as the others let it be. Where a crowd would
-//! push one too far, the longest notes are cut short, and if that isn't
-//! enough the least urgent fold into round marks.
+//! push one too far, or past the end of the page where nothing would scroll
+//! to it, the longest notes are cut short, and if that isn't enough the least
+//! urgent fold into round marks.
 //!
 //! Places run across the lines, the way they are read.
 
@@ -111,11 +112,19 @@ impl Spot {
 pub fn place(wants: &[Want], bounds: &Bounds, kept: Vec<Spot>) -> Vec<Spot> {
     let around = !kept.is_empty();
     let list = attempt(wants, bounds, kept);
-    if around && !fits(&list, wants) { attempt(wants, bounds, Vec::new()) } else { list }
+    if around && !fits(&list, wants, bounds) { attempt(wants, bounds, Vec::new()) } else { list }
 }
 
-fn fits(list: &[Spot], wants: &[Want]) -> bool {
+fn fits(list: &[Spot], wants: &[Want], bounds: &Bounds) -> bool {
+    apart(list, wants) && on_the_page(list, wants, bounds)
+}
+
+fn apart(list: &[Spot], wants: &[Want]) -> bool {
     list.windows(2).all(|w| w[0].room(&w[1], wants) >= -SLACK)
+}
+
+fn on_the_page(list: &[Spot], wants: &[Want], bounds: &Bounds) -> bool {
+    list.iter().all(|s| s.pos >= bounds.from - SLACK && s.pos + s.length(wants) <= bounds.to + SLACK)
 }
 
 fn attempt(wants: &[Want], bounds: &Bounds, kept: Vec<Spot>) -> Vec<Spot> {
@@ -135,7 +144,7 @@ fn attempt(wants: &[Want], bounds: &Bounds, kept: Vec<Spot>) -> Vec<Spot> {
     }
     for _ in 0..4 * wants.len() + 4 {
         settle_between_kept(&mut list, wants, bounds);
-        if bounds.marks || !relieve_crowds(&mut list, wants, bounds.pitch) {
+        if bounds.marks || !relieve_crowds(&mut list, wants, bounds) {
             break;
         }
     }
@@ -230,14 +239,14 @@ fn settle(list: &mut [Spot], wants: &[Want], from: f32, to: f32) {
 
 /// Makes room in each crowd that pushes a note too far, by one step. Returns
 /// whether there was any to make.
-fn relieve_crowds(list: &mut Vec<Spot>, wants: &[Want], pitch: f32) -> bool {
+fn relieve_crowds(list: &mut Vec<Spot>, wants: &[Want], bounds: &Bounds) -> bool {
     let mut relieved = false;
     let mut folding = Vec::new();
     let mut i = 0;
     while i < list.len() {
         let apart = (i + 1..list.len()).find(|&j| list[j - 1].room(&list[j], wants) >= 0.5);
         let end = apart.unwrap_or(list.len());
-        match relieve(&mut list[i..end], wants, pitch) {
+        match relieve(&mut list[i..end], wants, bounds) {
             Some(Relief::Cut) => relieved = true,
             Some(Relief::Fold(k)) => folding.push(k),
             None => {}
@@ -256,7 +265,7 @@ enum Relief {
     Fold(usize),
 }
 
-fn relieve(crowd: &mut [Spot], wants: &[Want], pitch: f32) -> Option<Relief> {
+fn relieve(crowd: &mut [Spot], wants: &[Want], bounds: &Bounds) -> Option<Relief> {
     // From the last, since `max_by` takes the last of equals and the first
     // is to give way.
     let written: Vec<usize> = (0..crowd.len()).rev().filter(|&i| !crowd[i].kept && !crowd[i].folded).collect();
@@ -267,8 +276,9 @@ fn relieve(crowd: &mut [Spot], wants: &[Want], pitch: f32) -> Option<Relief> {
         rank(a).cmp(&rank(b)).then(strayed(a).total_cmp(&strayed(b)))
     })?;
     let worst = crowd.iter().filter(|s| !s.kept).map(|s| s.strayed(wants)).fold(0.0, f32::max);
-    let settled = worst <= pitch * 0.6 || (worst <= REACH * pitch && crowd[longest].lines <= CUT_FIRST);
-    if settled && fits(crowd, wants) {
+    let near = |lines: f32| worst <= lines * bounds.pitch;
+    let settled = near(0.6) || (near(REACH) && crowd[longest].lines <= CUT_FIRST);
+    if settled && fits(crowd, wants, bounds) {
         return None;
     }
     let folding = crowd[least_urgent].notes[0];
@@ -347,7 +357,9 @@ pub(super) mod tests {
         assert!(list.windows(2).all(|w| w[0].notes[0] < w[1].notes[0]), "{case}: out of order: {list:?}");
         all.sort_unstable();
         assert!(all.into_iter().eq(0..wants.len()), "{case}: a note is lost: {list:?}");
-        assert!(fits(list, wants), "{case}: two notes overlap: {list:?}");
+        assert!(apart(list, wants), "{case}: two notes overlap: {list:?}");
+        let folded = list.iter().all(|s| s.folded);
+        assert!(folded || on_the_page(list, wants, bounds), "{case}: one is out of reach: {list:?}");
         for s in list {
             assert!(s.pos >= bounds.from - SLACK, "{case}: before the start: {s:?}");
             let whole = wants[s.notes[0]].lines;
@@ -416,6 +428,19 @@ pub(super) mod tests {
         let list = place(&wants, &Bounds { from: 6.0, to: end, ..ENDLESS }, Vec::new());
         assert_eq!(list[0].pos, 6.0);
         assert_eq!(list[1].pos + list[1].length(&wants), end);
+    }
+
+    #[test]
+    fn a_short_page_has_all_its_notes_on_it() {
+        // Twenty lines after a title, each with a short note, on a page of
+        // twenty-five. Written out they take 1204 px of its 1084.
+        let wants: Vec<Want> = (3..23).map(|line| on_line(line, 1)).collect();
+        let bounds = Bounds { from: -25.5, to: 1058.5, ..ENDLESS };
+        let list = place(&wants, &bounds, Vec::new());
+        check(&list, &wants, &bounds, "a short page");
+        assert!(on_the_page(&list, &wants, &bounds), "{list:?}");
+        let folded = list.iter().filter(|s| s.folded).count();
+        assert!((1..=8).contains(&folded), "no more than it takes: {folded} of {list:?}");
     }
 
     #[test]

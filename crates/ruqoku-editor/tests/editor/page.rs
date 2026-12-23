@@ -9,9 +9,10 @@ use gpui_kit::{Capslock, ModifiersChangedEvent, VisualTestContext};
 
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
+use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::theme::{BuiltIn, Color, Colors};
 use ruqoku_editor::colors::hsla;
-use ruqoku_editor::{HeadMode, NameLine};
+use ruqoku_editor::{FindQuery, HeadMode, NameLine};
 
 use super::*;
 
@@ -330,6 +331,55 @@ fn the_page_comes_to_rest_at_once_where_nothing_should_move(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_click_doesnt_stop_the_page_between_two_lines(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = numbered(cx, 300);
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let on_a_line = |cx: &mut TestAppContext| whole(ed.scroll(cx) / ed.page(cx).pitch);
+        ed.wheel(cx, 500.0);
+        // The wheel is still, and the page on its way to a whole line.
+        for millis in [150, 50] {
+            wait(cx, millis);
+            ed.with(cx, frame);
+        }
+        assert!(!on_a_line(cx) && ed.scroll(cx) != 500.0, "{mode:?}: at {}", ed.scroll(cx));
+        let middle = ed.page(cx).text.center();
+        ed.click(cx, middle);
+        assert_ne!(ed.caret(cx).0, 0, "{mode:?}: the click put the caret there");
+        rest(&ed, cx);
+        assert!(on_a_line(cx), "{mode:?}: at {}", ed.scroll(cx));
+        assert!(sees_the_caret(&ed, cx), "{mode:?}");
+    }
+}
+
+#[gpui::test]
+fn typing_under_a_title_that_fills_the_view_shows_the_caret(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = titled(cx, "題名", &["本文"; 40].join("\n"));
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        // Room for three or four lines of large type.
+        let small = match mode {
+            WritingMode::Horizontal => size(px(SIZE.0), px(500.0)),
+            WritingMode::Vertical => size(px(500.0), px(SIZE.1)),
+        };
+        cx.simulate_window_resize(ed.window, small);
+        ed.view.update(cx, |v, cx| v.set_zoom(3.0, cx));
+        ed.press(cx, "ctrl-home");
+        assert!(sees_the_caret(&ed, cx), "{mode:?}: at the start of the text");
+        for typed in ["あ", "い"] {
+            ed.wheel(cx, -5000.0);
+            rest(&ed, cx);
+            assert_eq!(ed.scroll(cx), 0.0, "{mode:?}");
+            assert!(!sees_the_caret(&ed, cx), "{mode:?}: the title takes all of the view");
+            ed.type_text(cx, typed);
+            assert!(sees_the_caret(&ed, cx), "{mode:?}: after {typed}, at {}", ed.scroll(cx));
+        }
+    }
+}
+
+#[gpui::test]
 fn there_is_a_margin_only_for_notes_to_show(cx: &mut TestAppContext) {
     setup(cx);
     let head = |ed: &Ed, cx: &mut TestAppContext| {
@@ -388,6 +438,33 @@ fn marks_on_words_are_as_wide_as_the_words(cx: &mut TestAppContext) {
         ed.view.update(cx, |v, cx| v.set_active_comment(Some(note.id.clone()), cx));
         let deeper = painted(&ed, cx, mode, |c| c.revision.active);
         assert_eq!(deeper.len(), 1, "{mode:?}: deeper while it is the one meant");
+    }
+}
+
+#[gpui::test]
+fn selected_words_are_in_the_ink_of_the_selection_on_an_e_reader(cx: &mut TestAppContext) {
+    setup(cx);
+    settings(cx, |s| s.theme_light = BuiltIn::Eink.id().into());
+    let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
+    let picked = hsla(colors.pick_ink);
+    let inverted = |cx: &mut TestAppContext, ed: &Ed| {
+        glyph_ink(cx, ed).iter().map(|(_, ink)| *ink == picked).collect::<Vec<_>>()
+    };
+    // What a search found is under the selection.
+    let m = model(cx, "海の話と海", plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let matcher = Matcher::new(&Query::new("海")).unwrap();
+        ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
+        ed.select(cx, (0, 0, 0), (0, 0, 9));
+        assert_eq!(inverted(cx, &ed), [true, true, true, false, false], "{mode:?}");
+    }
+    // Two digits side by side in a column share one box.
+    let m = model(cx, "第12話", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    for (from, to) in [(3, 4), (4, 5), (3, 5)] {
+        ed.select(cx, (0, 0, from), (0, 0, to));
+        assert_eq!(inverted(cx, &ed), [false, true, true, false], "{from} to {to}");
     }
 }
 
@@ -714,6 +791,39 @@ fn the_same_words_stay_in_view_however_they_are_set(cx: &mut TestAppContext) {
         let now = paras_in_view(&ed, cx);
         assert!(now.contains(&middle), "paragraph {middle} was amid {seen:?}, and after the {what} {now:?}");
         assert!(!sees_the_caret(&ed, cx), "nothing but the reader goes back to it");
+    }
+}
+
+#[gpui::test]
+fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut TestAppContext) {
+    setup(cx);
+    settings(cx, |s| {
+        for mode in MODES {
+            s.appearance_mut(mode).line_length = 10;
+        }
+    });
+    let m = model(cx, &"あ".repeat(600), plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        // In the middle of the thirty-first line, and on to its end.
+        ed.select(cx, (0, 0, 915), (0, 0, 915));
+        ed.press(cx, "end");
+        assert_eq!(ed.caret(cx), (0, 930), "{mode:?}");
+        let before_the_caret = |cx: &mut TestAppContext| {
+            let page = ed.page(cx);
+            let c = page.caret.expect("the caret in view");
+            let c = LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()));
+            ((c.mid() - text_box(&ed, cx, mode).b0) / page.pitch).floor()
+        };
+        let (lines, pitch) = (before_the_caret(cx), ed.page(cx).pitch);
+        ed.wheel(cx, lines * pitch);
+        rest(&ed, cx);
+        assert_eq!(before_the_caret(cx), 0.0, "{mode:?}: its line is the first in view");
+        for zoom in [1.5, 2.0, 1.0] {
+            ed.view.update(cx, |v, cx| v.set_zoom(zoom, cx));
+            ed.with(cx, frame);
+            assert_eq!(before_the_caret(cx), 0.0, "{mode:?}: and still is at {zoom}");
+        }
     }
 }
 

@@ -4,6 +4,7 @@
 use super::*;
 use gpui_kit::{Pixels, Point};
 use ruqoku_core::memos::{MemoRef, SEPARATOR};
+use ruqoku_core::workspace::MIN_WINDOW;
 
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
@@ -309,6 +310,184 @@ fn a_new_document_is_named_in_the_list_whatever_the_panel_shows(cx: &mut TestApp
     win.close(cx);
 }
 
+/// Two scenes with names on the band, the first of them open, in a window
+/// tall enough for the whole of a scene's menu over the band.
+fn over_the_band(cx: &mut TestAppContext) -> (Fixture, Win) {
+    setup(cx);
+    let f = fixture();
+    let lines = vec!["あ".repeat(30); 10].join("\n");
+    set_texts(&f, &lines, &lines);
+    let win = open_sized(cx, &f.root, size(px(1440.0), px(1600.0)));
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    (f, win)
+}
+
+/// Chooses the entry called `key` from the menu of the scene `id` on the band.
+fn choose_on_the_band(cx: &mut TestAppContext, win: &Win, id: &ItemId, key: &str) {
+    right_click(cx, win, leak(format!("band-scene-{id}")));
+    let entry = leak(format!("menu-row-{}", cx.update(|cx| cx.t(key))));
+    win.click_on(cx, entry);
+    win.settle(cx);
+}
+
+#[gpui::test]
+fn a_child_made_from_the_band_is_named_in_the_list_whatever_the_panel_shows(cx: &mut TestAppContext) {
+    let (f, win) = over_the_band(cx);
+    let manuscript = win.manuscript(cx);
+    for (scene, panel) in [(&f.b, None), (&f.a, Some(SidebarTab::Collections))] {
+        match panel {
+            Some(panel) => win.ws(cx, |ws, w, cx| ws.show_sidebar(panel, w, cx)),
+            None => win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx)),
+        }
+        win.settle(cx);
+        assert_eq!(open_folder(cx, &win), None, "the list isn't there to begin with");
+        choose_on_the_band(cx, &win, scene, "sheet.child");
+        assert_eq!(open_folder(cx, &win), Some(manuscript.clone()), "from {panel:?}");
+        win.type_text(cx, "C");
+        win.press(cx, "enter");
+        win.settle(cx);
+        assert_eq!(win.children(cx, scene), [("C".to_string(), ItemKind::Text)], "from {panel:?}");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_titled_snapshot_is_of_the_scene_whose_menu_asked_for_it(cx: &mut TestAppContext) {
+    let (f, win) = over_the_band(cx);
+    choose_on_the_band(cx, &win, &f.b, "cmd.take_snapshot_titled");
+    assert!(win.shown(cx, "snapshot-prompt-take"));
+    win.type_text(cx, "D");
+    win.press(cx, "enter");
+    win.settle(cx);
+    win.close(cx);
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let titles = |id: &ItemId| -> Vec<String> {
+        let list = p.snapshots(id).list().into_iter();
+        list.filter(|s| s.kind == SnapshotKind::Manual).map(|s| s.title).collect()
+    };
+    assert_eq!(titles(&f.b), ["D"]);
+    assert!(titles(&f.a).is_empty(), "the open scene was not meant");
+}
+
+#[gpui::test]
+fn the_heading_makes_a_document_in_the_folder_it_names(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let research = win.research(cx);
+    win.show_root(cx, &research);
+    win.open_item(cx, &f.a);
+    win.close(cx);
+    // Nothing is chosen in the list of a project that was just opened.
+    for (made, by_key) in [(1, false), (2, true)] {
+        let win = open(cx, &f.root);
+        win.settle(cx);
+        assert_eq!(open_folder(cx, &win), Some(research.clone()));
+        assert_eq!(win.items(cx), [Some(f.a.clone())]);
+        if by_key {
+            win.focus_tree(cx);
+            win.press(cx, "secondary-n");
+        } else {
+            win.click_on(cx, "tree-new-doc");
+        }
+        win.settle(cx);
+        win.press(cx, "enter");
+        win.settle(cx);
+        assert_eq!(open_folder(cx, &win), Some(research.clone()), "the list stays where it was");
+        assert_eq!(win.children(cx, &research).len(), made);
+        assert_eq!(tree_titles(cx, &win), ["A", "B"], "and the open document gets no sibling");
+        win.open_item(cx, &f.a);
+        win.close(cx);
+    }
+}
+
+#[gpui::test]
+fn a_name_is_typed_in_the_whole_list_when_the_filter_hides_its_row(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let tree = win.tree(cx);
+    let filter = |cx: &mut TestAppContext, words: &str| {
+        win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter(words, w, cx)));
+        win.settle(cx);
+    };
+    filter(cx, "B");
+    assert!(!win.shown(cx, row(&f.a)) && win.shown(cx, row(&f.b)));
+    win.click_on(cx, "tree-new-doc");
+    win.settle(cx);
+    assert!(!tree.read_with(cx, |t, _| t.filtering()));
+    let made = tree.read_with(cx, |t, cx| t.selection(cx)).remove(0);
+    assert!(win.shown(cx, row(&made)) && win.shown(cx, row(&f.a)));
+    win.type_text(cx, "C");
+    win.press(cx, "enter");
+    win.settle(cx);
+    let title = |cx: &mut TestAppContext, id: &ItemId| {
+        win.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().title.clone())
+    };
+    assert_eq!(title(cx, &made), "C");
+
+    tree.update(cx, |t, cx| t.select_only(&f.b, cx));
+    filter(cx, "C");
+    assert!(!win.shown(cx, row(&f.b)));
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.settle(cx);
+    assert!(win.shown(cx, row(&f.b)), "an item that is renamed is in the list as well");
+    win.type_text(cx, "D");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(title(cx, &f.b), "D");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn only_what_the_list_shows_stays_chosen_after_a_restore(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{TreeRestore, TreeTrash};
+    let (f, win) = start(cx);
+    let (tree, project, research) = (win.tree(cx), win.project(cx), win.research(cx));
+    let note = project
+        .update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Text, "Note", Place::LastIn(research))))
+        .unwrap();
+    let both = [f.b.clone(), note];
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(&both))).unwrap();
+    win.click_on(cx, "spine-trash");
+    win.settle(cx);
+    tree.update(cx, |t, cx| t.select_items(&both, cx));
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)).len(), 2, "both lie in the trash");
+    win.focus_tree(cx);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeRestore), cx));
+    win.settle(cx);
+
+    let in_trash = |cx: &mut TestAppContext| {
+        project.read_with(cx, |m, _| both.iter().filter(|id| m.project().in_trash(id)).cloned().collect::<Vec<_>>())
+    };
+    assert!(in_trash(cx).is_empty());
+    let chosen = tree.read_with(cx, |t, cx| t.selection(cx));
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(parent(cx, &win, &chosen[0]), open_folder(cx, &win));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
+    win.settle(cx);
+    assert_eq!(in_trash(cx), chosen, "what the list doesn't show stays where it is");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_item_that_goes_to_another_folder_is_chosen_no_more(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::TreeTrash;
+    let (f, win) = start(cx);
+    let (tree, research) = (win.tree(cx), win.research(cx));
+    tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
+    // As from a board, which leaves the list alone.
+    let at = Place::LastIn(research.clone());
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), at))).unwrap();
+    win.settle(cx);
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone()]);
+    win.focus_tree(cx);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
+    win.settle(cx);
+    assert!(project.read_with(cx, |m, _| m.project().in_trash(&f.a)));
+    assert_eq!(parent(cx, &win, &f.b), Some(research));
+    win.close(cx);
+}
+
 #[gpui::test]
 fn what_a_menu_opens_while_no_panel_is_open_has_the_keys(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -340,9 +519,8 @@ fn an_item_can_be_opened_over_a_board_from_the_toolbar(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-#[gpui::test]
-fn wide_panels_leave_a_page_between_them_in_a_small_window(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::MIN_WINDOW;
+/// The smallest window, with the panels at its sides set as wide as they go.
+fn crowded(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
     let state = WorkspaceState {
@@ -359,9 +537,44 @@ fn wide_panels_leave_a_page_between_them_in_a_small_window(cx: &mut TestAppConte
     let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
     win.open_item(cx, &f.a);
     win.settle(cx);
+    (f, win)
+}
+
+#[gpui::test]
+fn wide_panels_leave_a_page_between_them_in_a_small_window(cx: &mut TestAppContext) {
+    let (_f, win) = crowded(cx);
     let [side, page, details] = ["tree", "tile-area", "inspector"].map(|part| win.bounds_of(cx, part));
     assert!(side.right() <= page.left() && page.right() <= details.left(), "{side:?}, {page:?}, {details:?}");
     assert!(page.size.width >= px(200.0) && details.right() <= px(MIN_WINDOW.0), "{page:?}, {details:?}");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_edge_of_a_panel_stays_under_the_pointer_in_a_small_window(cx: &mut TestAppContext) {
+    let (_f, win) = crowded(cx);
+    // Each edge is pulled out a little, out until the other panel has to give way, and back.
+    for (panel, by) in [
+        ("tree", 8.0),
+        ("tree", 40.0),
+        ("tree", -60.0),
+        ("inspector", -8.0),
+        ("inspector", -90.0),
+        ("inspector", 60.0),
+    ] {
+        let bounds = win.bounds_of(cx, panel);
+        // The handle is inside the edge.
+        let (edge, held) = match panel {
+            "tree" => (bounds.right().as_f32(), -2.0),
+            _ => (bounds.left().as_f32(), 2.0),
+        };
+        let to = edge + by;
+        win.drag(cx, edge + held, &[edge + by / 2.0, to]);
+        win.settle(cx);
+        let [side, page, details] = ["tree", "tile-area", "inspector"].map(|part| win.bounds_of(cx, part));
+        let edge = if panel == "tree" { side.right() } else { details.left() };
+        assert_eq!(edge, px(to), "the {panel}'s edge, pulled by {by}");
+        assert!(page.size.width >= px(200.0) && details.right() <= px(MIN_WINDOW.0), "{page:?}, {details:?}");
+    }
     win.close(cx);
 }
 

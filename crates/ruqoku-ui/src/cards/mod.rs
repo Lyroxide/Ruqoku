@@ -1303,6 +1303,7 @@ impl CardsView {
 
     fn render_empty_hint(&self, lang: Lang, c: &Chrome) -> Div {
         div()
+            .debug_selector(|| "cards-empty".into())
             .absolute()
             .inset_0()
             .flex()

@@ -1,5 +1,8 @@
 //! Character counting.
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use crate::doc::{Document, Paragraph, Pos};
 use crate::text;
 
@@ -101,6 +104,38 @@ pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
     c
 }
 
+/// The part of a selection that is in one document.
+#[derive(Clone, Debug)]
+pub struct Selected<'a> {
+    /// What tells the document from others, and the version of its text.
+    pub of: (u64, u64),
+    pub doc: &'a Document,
+    pub range: Range<Pos>,
+}
+
+/// The counts of a selection over any number of documents. What is asked
+/// for again is counted again only in a document whose text or part changed.
+#[derive(Clone, Debug, Default)]
+pub struct SelectionCounts {
+    parts: HashMap<(u64, u64), (Range<Pos>, Counts)>,
+}
+
+impl SelectionCounts {
+    pub fn count<'a>(&mut self, parts: impl IntoIterator<Item = Selected<'a>>) -> Counts {
+        let before = std::mem::take(&mut self.parts);
+        let mut total = Counts::default();
+        for Selected { of, doc, range } in parts {
+            let counts = match before.get(&of) {
+                Some((same, counts)) if *same == range => *counts,
+                _ => count_range(doc, range.start, range.end),
+            };
+            total.add(&counts);
+            self.parts.insert(of, (range, counts));
+        }
+        total
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +152,28 @@ mod tests {
         assert_eq!(c.paper_pages(), 1);
         let d = read_document("葛\u{E0100}👍🏽e\u{301}");
         assert_eq!(count_document(&d).all, 3);
+    }
+
+    #[test]
+    fn a_selection_is_counted_again_only_where_it_changed() {
+        let (a, b) = (Document::from_plain("一二 三\n四五"), Document::from_plain("六七八九"));
+        fn part(of: (u64, u64), doc: &Document, from: Pos, to: Pos) -> Selected<'_> {
+            Selected { of, doc, range: from..to }
+        }
+        let (start, end) = (Pos::new(0, 3), Pos::new(0, 6));
+        let mut kept = SelectionCounts::default();
+        let mut count = |parts: Vec<Selected<'_>>| kept.count(parts).no_whitespace;
+        assert_eq!(count(vec![part((1, 0), &a, start, a.end()), part((2, 0), &b, b.start(), end)]), 4 + 2);
+
+        // Another text under the same version shows which one is read.
+        let other = Document::from_plain("犬犬犬犬犬犬犬\n犬犬犬犬");
+        let again = vec![part((1, 0), &other, start, a.end()), part((2, 0), &other, b.start(), end)];
+        assert_eq!(count(again), 4 + 2, "neither text is read for the same selection");
+        let longer = vec![part((1, 0), &other, start, a.end()), part((2, 0), &b, b.start(), b.end())];
+        assert_eq!(count(longer), 4 + 4, "only the one it ends in is read once it grows");
+        let edited = vec![part((1, 1), &other, start, a.end()), part((2, 0), &other, b.start(), b.end())];
+        assert_eq!(count(edited), 8 + 4, "and only the one edited once its text is another");
+        assert_eq!(count(Vec::new()), 0);
     }
 
     #[test]

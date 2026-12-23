@@ -20,7 +20,6 @@ use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorEvent, EditorPaper, Edito
 
 use super::ends::{End, film, is_gone};
 use super::view::{Look, ThreadView};
-use crate::diff_view::numbers::Numbered;
 use crate::theme::{Chrome, over};
 
 /// How far off a page is before it is sent to its passage. The view goes to
@@ -39,7 +38,6 @@ pub(super) enum Shown {
 
 pub(super) struct Page {
     pub editor: Entity<EditorView>,
-    text: Arc<Numbered>,
     _subs: [Subscription; 2],
 }
 
@@ -93,16 +91,16 @@ impl Passage {
     /// the document's notes, whose margin it would have to keep clear, so the
     /// passage isn't marked by the page itself. It takes no clicks.
     pub fn mark(&self, page: &Page, c: &Chrome, cx: &App) -> impl IntoElement + use<> {
-        let (editor, text, at) = (page.editor.clone(), page.text.clone(), self.at.clone());
+        let (editor, at) = (page.editor.clone(), self.at.clone());
         let seen = self.seen.clone();
         let mode = editor.read(cx).mode();
         let about_words = !at.is_empty();
         let tint = if c.eink { c.foreshadowing.fill } else { c.foreshadowing.active };
         let ink = if about_words { film_over(tint, c.bg) } else { c.foreshadowing.line };
         canvas(
-            move |bounds, window, cx| {
+            move |bounds, _, cx| {
                 editor.update(cx, |e, cx| {
-                    let boxes = text.boxes(e, &at, bounds, window, cx);
+                    let boxes = e.boxes_in_view(0, &at, cx);
                     let lines = e.page_box().map_or(bounds, |page| page.text.intersect(&bounds));
                     let shown = boxes.iter().map(|b| b.intersect(&lines)).filter(|b| !b.is_empty());
                     if let Some(all) = shown.reduce(|all, b| all.union(&b)) {
@@ -262,22 +260,20 @@ impl ThreadView {
             p.shown = Shown::Gone;
             return;
         }
-        if let Shown::Page(page) = &mut p.shown {
+        if let Shown::Page(page) = &p.shown {
             let model = page.editor.read(cx).source(0).clone();
             if *model.read(cx).doc() != doc {
-                page.text = Numbered::plain(&doc);
                 model.update(cx, |m, cx| m.reset(doc, cx));
             }
             return;
         }
-        let text = Numbered::plain(&doc);
         let editor = open_page(p.end.doc.clone(), doc, p.at.start, look, paper, window, cx);
         let keys = editor.read(cx).focus_handle(cx);
         let subs = [
             cx.subscribe(&editor, move |this, _, ev: &EditorEvent, cx| this.page_event(which, ev, cx)),
             cx.on_focus(&keys, window, move |this: &mut Self, _, _| this.side = which),
         ];
-        p.shown = Shown::Page(Page { editor, text, _subs: subs });
+        p.shown = Shown::Page(Page { editor, _subs: subs });
         // The keys waited for this page.
         if self.side == which && self.focus.is_focused(window) {
             keys.focus(window, cx);

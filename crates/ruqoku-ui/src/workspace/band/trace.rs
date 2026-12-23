@@ -92,9 +92,11 @@ impl Uses {
         nearest.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(far, _)| *far < NEAR).map(|(_, u)| u)
     }
 
-    /// The one the caret is in or at an end of.
+    /// The one the caret is in or at an end of. Between two that touch it is
+    /// the second, which is where a step to that one leaves the caret.
     pub fn at(&self, caret: (usize, Pos)) -> Option<usize> {
-        self.list.iter().position(|u| u.scene == caret.0 && u.at.start <= caret.1 && caret.1 <= u.at.end)
+        let begun = self.list.partition_point(|u| (u.scene, u.at.start) <= caret);
+        begun.checked_sub(1).filter(|&i| self.list[i].scene == caret.0 && caret.1 <= self.list[i].at.end)
     }
 
     /// The next one after the caret, or the one before it, going round at the
@@ -322,6 +324,19 @@ mod tests {
         assert_eq!(u.at((0, Pos::new(3, 15))), Some(1));
         assert_eq!(u.at((0, Pos::new(3, 16))), None);
         assert_eq!(u.at((1, Pos::new(3, 9))), None);
+    }
+
+    #[test]
+    fn names_that_touch_are_gone_through_one_by_one() {
+        // 広田先生。広田, where 先生 is another name for 広田.
+        let u = Uses::sorted("広田".into(), vec![at(0, 0, 0), at(0, 0, 6), at(0, 0, 15)]);
+        let starts = [0, 6, 15].map(|off| Pos::new(0, off));
+        for (i, start) in starts.into_iter().enumerate() {
+            assert_eq!(u.at((0, start)), Some(i), "a step to it is on it");
+            let step = |forward| u.step(Some((0, start)), forward).map(|to| to.at.start);
+            assert_eq!((step(true), step(false)), (Some(starts[(i + 1) % 3]), Some(starts[(i + 2) % 3])));
+        }
+        assert_eq!(u.at((0, Pos::new(0, 12))), Some(1), "the end of one that nothing touches");
     }
 
     #[test]

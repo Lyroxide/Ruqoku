@@ -156,8 +156,20 @@ impl Book {
         self.plan.at(i, self.scenes[i].lines.at(pos))
     }
 
+    /// Where the words of a note are on the ruler.
+    pub fn x(&self, n: &Noted) -> f32 {
+        self.plan.at(n.scene, self.scenes[n.scene].lines.at(n.at)).unwrap_or_default()
+    }
+
     pub fn written(&self) -> bool {
         self.scenes.iter().any(|s| !s.lines.is_empty())
+    }
+
+    /// Whether `other` has the same scenes in the same places.
+    fn same_scenes(&self, other: &Book) -> bool {
+        self.revision == other.revision
+            && self.scenes.len() == other.scenes.len()
+            && self.scenes.iter().zip(&other.scenes).all(|(a, b)| a.id == b.id)
     }
 }
 
@@ -221,40 +233,108 @@ impl Shelf {
     }
 }
 
-/// Where foreshadowing pays off.
-pub(super) struct Payoff {
+/// The words a note is about, and where they begin.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Noted {
+    /// The note's id.
+    pub id: String,
     pub scene: usize,
-    pub x: f32,
+    pub at: Pos,
     pub quote: String,
 }
 
-/// A foreshadowing note, on the ruler.
+impl Noted {
+    fn of(note: &Comment, scene: usize) -> Noted {
+        Noted { id: note.id.clone(), scene, at: note.start, quote: note.quote.clone() }
+    }
+}
+
+/// A foreshadowing note.
+#[derive(Clone)]
 pub(super) struct Planted {
-    pub id: String,
-    pub quote: String,
-    pub scene: usize,
-    pub x: f32,
-    pub payoffs: Vec<Payoff>,
+    pub from: Noted,
+    /// The links that pay it off.
+    pub payoffs: Vec<Noted>,
     pub done: bool,
 }
 
-/// A revision note, on the ruler.
+/// A revision note.
+#[derive(Clone)]
 pub(super) struct Tick {
-    pub id: String,
     pub doc: ItemId,
-    pub quote: String,
-    pub scene: usize,
-    pub x: f32,
+    pub words: Noted,
     pub done: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Notes {
-    pub planted: Vec<Planted>,
-    pub ticks: Vec<Tick>,
+    pub planted: Vec<Rc<Planted>>,
+    pub ticks: Vec<Rc<Tick>>,
 }
 
-/// Keeps the [`Notes`] while neither they nor the ruler change.
+impl Notes {
+    fn read(
+        m: &mut ProjectModel,
+        threads: &[crate::project::Planted],
+        book: &Book,
+        cx: &mut Context<ProjectModel>,
+    ) -> Notes {
+        let planted = threads.iter().filter_map(|t| {
+            let scene = book.scene_of(&t.doc)?;
+            let note = now(m, &t.doc, &t.note, cx);
+            let Kind::Foreshadowing { paid_off: done } = note.kind else { return None };
+            let links = m.payoffs_of(&t.doc, &note.id, cx);
+            let payoffs = links.iter().filter_map(|l| {
+                let scene = book.scene_of(&l.doc)?;
+                Some(Noted::of(&now(m, &l.doc, &l.link, cx), scene))
+            });
+            Some(Rc::new(Planted { payoffs: payoffs.collect(), from: Noted::of(&note, scene), done }))
+        });
+        let planted = planted.collect();
+        let mut ticks = Vec::new();
+        for (scene, s) in book.scenes.iter().enumerate() {
+            let of_doc = notes_now(m, &s.id, cx);
+            ticks.extend(of_doc.iter().filter_map(|n| {
+                let Kind::Revision { resolved: done } = n.kind else { return None };
+                Some(Rc::new(Tick { doc: s.id.clone(), words: Noted::of(n, scene), done }))
+            }));
+        }
+        Notes { planted, ticks }
+    }
+
+    /// The same with those in one scene where `comments`, its document's, are
+    /// now. The rest are shared, not copied. None when none of them moved.
+    fn followed(&self, scene: usize, comments: &[Comment]) -> Option<Notes> {
+        let now: HashMap<&str, &Comment> = comments.iter().map(|c| (c.id.as_str(), c)).collect();
+        let moved = |n: &Noted| {
+            let note = now.get(n.id.as_str()).filter(|_| n.scene == scene)?;
+            (note.start != n.at || note.quote != n.quote).then(|| Noted::of(note, scene))
+        };
+        let (mut out, mut any) = (self.clone(), false);
+        for tick in &mut out.ticks {
+            if let Some(words) = moved(&tick.words) {
+                Rc::make_mut(tick).words = words;
+                any = true;
+            }
+        }
+        for thread in &mut out.planted {
+            if let Some(from) = moved(&thread.from) {
+                Rc::make_mut(thread).from = from;
+                any = true;
+            }
+            for i in 0..thread.payoffs.len() {
+                if let Some(to) = moved(&thread.payoffs[i]) {
+                    Rc::make_mut(thread).payoffs[i] = to;
+                    any = true;
+                }
+            }
+        }
+        any.then_some(out)
+    }
+}
+
+/// Keeps the [`Notes`], which are read again once they or the tree change.
+/// An edit only moves those in the text it was made in.
 #[derive(Default)]
 pub(super) struct Margin {
     of: Option<(Rc<Book>, u64)>,
@@ -274,40 +354,18 @@ impl Margin {
         if self.of.as_ref().is_some_and(|(b, v)| Rc::ptr_eq(b, book) && *v == version) {
             return self.notes.clone();
         }
-        let notes = project.update(cx, |m, cx| {
-            let planted = threads.iter().filter_map(|t| {
-                let scene = book.scene_of(&t.doc)?;
-                let note = now(m, &t.doc, &t.note, cx);
-                let Kind::Foreshadowing { paid_off } = note.kind else { return None };
-                let payoffs = m.payoffs_of(&t.doc, &note.id, cx);
-                let payoffs = payoffs.iter().filter_map(|l| {
-                    let scene = book.scene_of(&l.doc)?;
-                    let link = now(m, &l.doc, &l.link, cx);
-                    Some(Payoff { scene, x: book.x_of(&l.doc, link.start)?, quote: link.quote })
-                });
-                Some(Planted {
-                    payoffs: payoffs.collect(),
-                    x: book.x_of(&t.doc, note.start)?,
-                    done: paid_off,
-                    id: note.id,
-                    quote: note.quote,
-                    scene,
-                })
-            });
-            let planted: Vec<Planted> = planted.collect();
-            let mut ticks = Vec::new();
-            for (scene, s) in book.scenes.iter().enumerate() {
-                let of_doc = notes_now(m, &s.id, cx);
-                ticks.extend(of_doc.into_iter().filter_map(|n| {
-                    let Kind::Revision { resolved } = n.kind else { return None };
-                    let x = book.x_of(&s.id, n.start)?;
-                    Some(Tick { id: n.id, doc: s.id.clone(), quote: n.quote, scene, x, done: resolved })
-                }));
+        match self.of.replace((book.clone(), version)) {
+            Some((before, v)) if v == version && before.same_scenes(book) => {
+                let scenes = before.scenes.iter().zip(&book.scenes).enumerate();
+                for (scene, (_, now)) in scenes.filter(|(_, (was, now))| !Arc::ptr_eq(&was.lines, &now.lines)) {
+                    let Some(open) = project.read(cx).open_doc(&now.id) else { continue };
+                    if let Some(notes) = self.notes.followed(scene, open.read(cx).comments()) {
+                        self.notes = Rc::new(notes);
+                    }
+                }
             }
-            Notes { planted, ticks }
-        });
-        self.of = Some((book.clone(), version));
-        self.notes = Rc::new(notes);
+            _ => self.notes = Rc::new(project.update(cx, |m, cx| Notes::read(m, &threads, book, cx))),
+        }
         self.notes.clone()
     }
 }
@@ -323,5 +381,38 @@ fn notes_now(m: &mut ProjectModel, doc: &ItemId, cx: &mut Context<ProjectModel>)
     match m.open_doc(doc) {
         Some(open) => open.read(cx).comments().to_vec(),
         None => m.notes_of(doc, cx).map(|n| n.to_vec()).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ruqoku_core::doc::Document;
+
+    use super::*;
+
+    #[test]
+    fn an_edit_moves_the_notes_in_its_text_and_leaves_the_others() {
+        let note = |doc: &Document, at: usize, kind: Kind| {
+            Comment::new(doc, Pos::new(0, at)..Pos::new(0, at + 3), kind, String::new())
+        };
+        let (a, b) = (Document::from_plain("一二三四"), Document::from_plain("五六七八"));
+        let (seed, revision) = (note(&a, 3, Kind::FORESHADOWING), note(&a, 6, Kind::REVISION));
+        let (link, other) = (note(&b, 0, Kind::REVISION), note(&b, 9, Kind::REVISION));
+        let id = ItemId::parse("a").unwrap();
+        let tick = |n: &Comment, scene| Rc::new(Tick { doc: id.clone(), words: Noted::of(n, scene), done: false });
+        let thread = Planted { from: Noted::of(&seed, 0), payoffs: vec![Noted::of(&link, 1)], done: true };
+        let notes = Notes { planted: vec![Rc::new(thread)], ticks: vec![tick(&revision, 0), tick(&other, 1)] };
+
+        assert!(notes.followed(0, &[seed.clone(), revision.clone()]).is_none(), "typing after them moves none");
+        let typed = Document::from_plain("〇一二三四");
+        let on = |n: &Comment, at: usize| Comment { id: n.id.clone(), ..note(&typed, at, n.kind.clone()) };
+        let after = notes.followed(0, &[on(&seed, 6), on(&revision, 9)]).expect("two moved");
+        assert_eq!((after.planted[0].from.at, after.ticks[0].words.at), (Pos::new(0, 6), Pos::new(0, 9)));
+        assert_eq!(after.planted[0].payoffs, notes.planted[0].payoffs);
+        assert!(Rc::ptr_eq(&after.ticks[1], &notes.ticks[1]), "one in another scene is not copied");
+        assert_eq!(notes.ticks[0].words.at, Pos::new(0, 6), "what is drawn already stays as it was");
+        let link = Comment { start: Pos::new(0, 12), ..link };
+        let paid = after.followed(1, &[link]).expect("where it pays off is in another scene");
+        assert_eq!(paid.planted[0].payoffs[0].at, Pos::new(0, 12));
     }
 }

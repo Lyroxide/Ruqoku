@@ -239,7 +239,7 @@ impl CardsView {
             .relative()
             .w_full()
             .h(px(content_h))
-            .children((count == 0).then(|| self.render_empty_hint(cx.lang(), c)))
+            .children((count == 0 && !adds).then(|| self.render_empty_hint(cx.lang(), c)))
             .child(board)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))

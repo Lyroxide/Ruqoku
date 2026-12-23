@@ -11,7 +11,7 @@ use gpui_kit::{
     Styled, Subscription, Window, div, prelude::*, px,
 };
 use ruqoku_core::i18n;
-use ruqoku_core::search::{Hit, Matcher, Query};
+use ruqoku_core::search::{Hit, Matcher, Query, QueryOptions};
 use ruqoku_editor::Translate;
 
 use crate::project::ProjectModel;
@@ -24,14 +24,20 @@ pub(crate) enum FindBeyond {
     /// Past the last match, or before the first, of a project search.
     Step { forward: bool },
     /// Its range was switched to the project.
-    Project(String),
+    Project(Query),
 }
 
 pub(crate) struct FindBar {
     input: Entity<InputState>,
     query: String,
+    /// How the words are looked for. The bar has no switches for it, so it is
+    /// as it was for words that came from the project's search, and plain for
+    /// words typed here.
+    opts: QueryOptions,
     linked: Option<Query>,
     pending_hit: Option<(usize, Range<usize>)>,
+    /// The project search stands at a memo, which isn't in this text.
+    at_memo: bool,
     beside: bool,
     pub matches: Vec<Range<usize>>,
     pub current: Option<usize>,
@@ -53,7 +59,9 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
                 crate::search::track_history(&project, &input, false, cx),
                 cx.subscribe(&input, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
                     InputEvent::Change => {
-                        if this.find_mut().as_ref().is_some_and(|b| b.query != input.read(cx).value().as_ref()) {
+                        let typed = input.read(cx).value();
+                        if let Some(bar) = this.find_mut().as_mut().filter(|b| b.query != typed.as_ref()) {
+                            bar.opts = QueryOptions::default();
                             this.search(cx);
                         }
                     }
@@ -64,8 +72,10 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
             FindBar {
                 input,
                 query: String::new(),
+                opts: QueryOptions::default(),
                 linked: None,
                 pending_hit: None,
+                at_memo: false,
                 beside: false,
                 matches: Vec::new(),
                 current: None,
@@ -74,9 +84,10 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         })
     }
 
-    /// The words in the bar, while it is drawn.
-    fn bar_words(&mut self, cx: &App) -> Option<String> {
-        self.find_mut().as_ref().filter(|b| !b.hidden()).map(|b| b.input.read(cx).value().to_string())
+    /// The words in the bar and how they are looked for, while it is drawn.
+    fn bar_query(&mut self, cx: &App) -> Option<Query> {
+        let bar = self.find_mut().as_ref().filter(|b| !b.hidden())?;
+        Some(Query { text: bar.input.read(cx).value().to_string(), opts: bar.opts })
     }
 
     /// Whether the project search stands beside the page. A bar that isn't
@@ -91,9 +102,9 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
 
     fn choose_range(&mut self, project: bool, window: &mut Window, cx: &mut Context<Self>) {
         if project {
-            let words = self.bar_words(cx).unwrap_or_default();
+            let query = self.bar_query(cx).unwrap_or_default();
             self.close_find(window, cx);
-            cx.emit(FindBeyond::Project(words));
+            cx.emit(FindBeyond::Project(query));
         } else if let Some(bar) = self.find_mut() {
             bar.linked = None;
             bar.pending_hit = None;
@@ -101,13 +112,16 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         }
     }
 
-    fn open_find_with(&mut self, phrase: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_find_with(&mut self, query: Option<Query>, window: &mut Window, cx: &mut Context<Self>) {
         let bar = self.ensure_find(window, cx);
         bar.linked = None;
         bar.pending_hit = None;
+        if let Some(q) = &query {
+            bar.opts = q.opts;
+        }
         bar.input.update(cx, |s, cx| {
-            if let Some(p) = phrase {
-                s.set_value(p, window, cx);
+            if let Some(q) = query {
+                s.set_value(q.text, window, cx);
             }
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -117,13 +131,39 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
     }
 
     fn show_match(&mut self, query: &Query, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
+        self.link(query, Some(hit), window, cx);
+    }
+
+    /// Marks what a project search found here, and goes to `hit` if it is in
+    /// this text.
+    fn link(&mut self, query: &Query, hit: Option<&Hit>, window: &mut Window, cx: &mut Context<Self>) {
         let bar = self.ensure_find(window, cx);
         bar.input.update(cx, |s, cx| s.set_value(query.text.clone(), window, cx));
+        bar.opts = query.opts;
         bar.linked = Some(query.clone());
-        bar.pending_hit = Some((hit.para, hit.range.clone()));
+        bar.pending_hit = hit.map(|hit| (hit.para, hit.range.clone()));
+        bar.at_memo = false;
         bar.current = None;
+        bar.matches.clear();
         self.search(cx);
         cx.notify();
+    }
+
+    /// The project search this bar goes on with looks for something else now.
+    fn follow_search(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+        let linked = self.find_mut().as_ref().and_then(|b| b.linked.as_ref());
+        if linked.is_some_and(|q| q != query) {
+            self.link(query, None, window, cx);
+        }
+    }
+
+    /// The project search went to a memo and this text stays: the next step
+    /// goes on from the memo.
+    fn find_from_memo(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+        self.link(query, None, window, cx);
+        if let Some(bar) = self.find_mut() {
+            bar.at_memo = true;
+        }
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,7 +183,9 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         }
         crate::search::remember(&project, &bar.input, false, cx);
         let n = bar.matches.len();
-        if bar.linked.is_some() && bar.current.is_none_or(|i| if forward { i + 1 == n } else { i == 0 }) {
+        let at_end = |i: usize| if forward { i + 1 == n } else { i == 0 };
+        let past = std::mem::take(&mut bar.at_memo) || n == 0 || bar.current.is_some_and(at_end);
+        if bar.linked.is_some() && past {
             cx.emit(FindBeyond::Step { forward });
             return;
         }
@@ -153,7 +195,8 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         bar.current = Some(match bar.current {
             Some(i) if forward => (i + 1) % n,
             Some(i) => (i + n - 1) % n,
-            None => 0,
+            None if forward => 0,
+            None => n - 1,
         });
         self.paint_matches(cx);
         cx.notify();
@@ -172,7 +215,7 @@ impl FindBar {
             self.matches.clear();
             self.query = query;
         }
-        self.linked.clone().unwrap_or_else(|| Query::new(&self.query))
+        self.linked.clone().unwrap_or_else(|| Query { text: self.query.clone(), opts: self.opts })
     }
 
     pub fn find(query: &Query, text: &str) -> Vec<Range<usize>> {
@@ -186,6 +229,9 @@ impl FindBar {
             let offset: usize = text.split('\n').take(*line).map(|s| s.len() + 1).sum();
             let target = offset + range.start..offset + range.end;
             matches.iter().position(|r| *r == target)
+        } else if self.linked.is_some() {
+            // The project's search says which match is the current one.
+            self.current.filter(|&i| i < matches.len())
         } else {
             (!matches.is_empty()).then(|| self.current.unwrap_or_default().min(matches.len() - 1))
         };
@@ -197,8 +243,9 @@ impl FindBar {
 
     /// A bar that goes through a project search's results isn't drawn while
     /// that search stands beside the page: it would only say the same again.
+    /// Nor is it once that search looks for nothing.
     fn hidden(&self) -> bool {
-        self.linked.is_some() && self.beside
+        self.linked.as_ref().is_some_and(|q| self.beside || q.text.is_empty())
     }
 
     pub fn render<V: FindTarget>(

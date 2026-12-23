@@ -8,13 +8,15 @@
 mod dye;
 mod picture;
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, IntoElement, ParentElement, Role, SharedString, Styled, Toggled, Window, div,
-    prelude::*, px, transparent_black,
+    AnyElement, App, Context, Hsla, IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Styled, Toggled,
+    WeakFocusHandle, Window, div, prelude::*, px, transparent_black,
 };
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::{Accent, AppSettings, BandHeight, InterfaceFont, ThemeChoice};
@@ -35,6 +37,8 @@ pub(super) struct Look {
     deleted: Option<(usize, OwnTheme)>,
     /// How many pairs stand beside each other.
     columns: u16,
+    /// What had the keyboard before the dialog opened.
+    before: Option<WeakFocusHandle>,
 }
 
 /// The narrowest a pair of volumes gets, and what parts two pairs.
@@ -230,6 +234,7 @@ impl SettingsPage {
             (ThemeChoice::Light, "theme.light", name(&s.theme_of(false), lang), light, None),
             (ThemeChoice::Dark, "theme.dark", dark_name, dark, None),
         ];
+        let choices = schemes.each_ref().map(|(choice, ..)| *choice);
         let mut row = div()
             .id("schemes")
             .role(Role::RadioGroup)
@@ -273,6 +278,11 @@ impl SettingsPage {
                         move |s| s.border_color(ring)
                     })
                     .child(div().pt(px(6.0)).px(px(6.0)).pb(px(9.0)).child(picture::small(whole, rest, c)).child(words))
+                    .on_key_down(cx.listener(move |this, key: &KeyDownEvent, window, cx| {
+                        if let Some(to) = widgets::choice_beside(key, i, &[true; 3], window, cx) {
+                            this.set(cx, |s| s.theme = choices[to]);
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.theme = choice))),
             );
         }
@@ -477,6 +487,9 @@ impl SettingsPage {
                     .cursor_pointer()
                     .map(|d| if own { d.bg(c.selected) } else { d.hover(move |d| d.bg(hover)) })
                     .child(lang.t("accent.theme"))
+                    .on_key_down(cx.listener(|this, key: &KeyDownEvent, window, cx| {
+                        this.accent_by_key(0, key, window, cx);
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.accent = None))),
             );
         for (i, accent) in Accent::ALL.into_iter().enumerate() {
@@ -499,10 +512,20 @@ impl SettingsPage {
                     .focus_visible(move |s| s.border_color(ring))
                     .cursor_pointer()
                     .child(div().size(px(22.0)).rounded_full().bg(shade(accent)))
+                    .on_key_down(cx.listener(move |this, key: &KeyDownEvent, window, cx| {
+                        this.accent_by_key(i + 1, key, window, cx);
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.accent = Some(accent)))),
             );
         }
         accents.into_any_element()
+    }
+
+    /// Takes the accent beside the `at`th, of which the first is the theme's.
+    fn accent_by_key(&mut self, at: usize, key: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = widgets::choice_beside(key, at, &[true; Accent::ALL.len() + 1], window, cx) {
+            self.set(cx, |s| s.accent = to.checked_sub(1).map(|i| Accent::ALL[i]));
+        }
     }
 }
 
@@ -519,6 +542,7 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
     let lang = cx.lang();
     let s = cx.global::<EditorConfig>().settings();
     let worn = s.theme_of(c.dark).id().to_owned();
+    let ids: Rc<[String]> = shelved(s).map(|theme| theme.id().to_owned()).collect();
     let mut shelf = div()
         .id("theme-swatches")
         .role(Role::RadioGroup)
@@ -526,7 +550,7 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
         .flex()
         .flex_wrap()
         .gap(px(2.0));
-    for theme in shelved(s) {
+    for (i, theme) in shelved(s).enumerate() {
         let id = theme.id().to_owned();
         let chosen = id == worn;
         let shown = name(&theme, lang);
@@ -535,7 +559,7 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
         let reading = reading(&theme, lang);
         let tip = if reading.is_empty() { shown.clone() } else { format!("{shown}（{reading}）") };
         let selector = format!("swatch-{id}");
-        let (hover, dark) = (c.hover, c.dark);
+        let (hover, ring, dark, ids) = (c.hover, c.accent_text, c.dark, ids.clone());
         shelf = shelf.child(
             div()
                 .id(SharedString::from(selector.clone()))
@@ -545,8 +569,11 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
                 .aria_toggled(on(chosen))
                 .tab_index(0)
                 .w(px(50.0))
-                .p(px(2.0))
+                .p(px(1.0))
                 .rounded(px(4.0))
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |d| d.border_color(ring))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -570,6 +597,11 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
                         .child(short),
                 )
                 .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
+                .on_key_down(move |key, window, cx| {
+                    if let Some(to) = widgets::choice_beside(key, i, &vec![true; ids.len()], window, cx) {
+                        change(window, cx, |s| s.wear(&ids[to], dark));
+                    }
+                })
                 .on_click(move |_, window, cx| change(window, cx, |s| s.wear(&id, dark))),
         );
     }
@@ -597,6 +629,11 @@ pub(crate) fn brightness(cx: &mut App) -> AnyElement {
                 .named(lang.t(key))
                 .role(Role::RadioButton)
                 .toggled(chosen)
+                .on_key_down(move |key, window, cx| {
+                    if let Some(to) = widgets::choice_beside(key, i, &[true; 3], window, cx) {
+                        change(window, cx, |s| s.theme = choices[to].0);
+                    }
+                })
                 .on_click(move |_, window, cx| change(window, cx, |s| s.theme = choice)),
         );
     }

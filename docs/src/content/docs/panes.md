@@ -18,7 +18,7 @@ Each project can have up to four panes across its windows, including at least on
 
 ### Show one document twice
 
-Split a pane that shows the document. With two or more panes, you can also drag the grip at the left of a pane's header onto one of the pane's own edges. The outline names the drop **Split view**. Both panes show the same text, so an edit in one appears in the other at once. Each pane scrolls and keeps its caret on its own. Use this to reread chapter one while you write chapter five of the same document.
+Split a pane that shows the document. With two or more panes, you can also drag the grip at the left of a pane's header onto one of the pane's own edges. With only one pane, drag the document's name on the toolbar to an edge of the page instead. The outline names the drop **Split view**. Both panes show the same text, so an edit in one appears in the other at once. Each pane scrolls and keeps its caret on its own. Use this to reread chapter one while you write chapter five of the same document.
 
 ## Open a document beside another
 
@@ -46,7 +46,7 @@ To keep a character sheet in view as you change chapters, right-click it in the 
 
 - To move a pane you already have open, choose **Move pane to new window** in its **…** menu or the **Window** menu. Moving the only pane leaves an empty pane in the main window. Empty panes and comparisons stay in the main window.
 - Each separate window holds one pane, with the same toolbar as the main window and the save state on it. It has no spine, panels or band. You can edit, find and replace, zoom and change the writing direction there. **Ctrl+P** opens a document in the window you're in, while a click in the tree opens it in the main window. If the same document is open twice, both views share edits and undo, but each has its own caret and scroll position.
-- Project notices appear in the window you're using. **Add comment…** works in either window. Use the main window for the inspector, print preview, adding links and illustrations, inserting names, creating name pages and splitting or merging documents. If you choose one of these in the separate window, a notice says **Return this pane to the main window to use this command**. **Search in project** and a click on a head note take you to the main window. Right-click the name on the toolbar to rename or lock the document, take a snapshot of it, duplicate it or move it to the trash.
+- Project notices appear in the window you're using. **Add comment…** works in either window. Use the main window for the inspector, print preview, adding links and illustrations, inserting names, creating name pages and splitting or merging documents. If you choose one of these in the separate window, a notice says **Return this pane to the main window to use this command**. **Search in project**, **Reveal in Tree** and a click on a head note or on a collection's name take you to the main window. Right-click the name on the toolbar to rename or lock the document, take a snapshot of it, duplicate it or move it to the trash.
 - To bring a pane back, click the return button on its toolbar or choose **Return to main window** in its **…** menu. If you unplug a monitor, choose **Window > Bring all panes back** in the main window.
 - Closing a separate window closes just that view. Permanently deleting the only item it shows also closes the window. Closing the main window saves that project and closes its panes, leaving [other projects](../getting-started/) open. **Quit** closes all projects.
 
@@ -136,7 +136,7 @@ Keep a single pane for drafting and a second layout with a locked character shee
 2. To switch, choose **Window > Apply workspace layout…** and pick a name. You can also type the name directly in the **Command palette**.
 3. To replace a layout, save under the same name and confirm. To delete one, click the trash button beside its name in **Apply workspace layout…**, or choose **Window > Delete workspace layout…**. This doesn't change the window or delete any documents.
 
-A layout remembers the splits and their sizes, each pane's view, writing direction, zoom and lock, and whether the panel beside the spine and the inspector are open, with their widths and tabs. It also reopens separate windows at their saved sizes and positions where the system allows. Applying a layout doesn't move the main window. It doesn't save a copy of the text or an old caret position.
+A layout remembers the splits and their sizes, each pane's view, writing direction, zoom and lock, and whether the panel beside the spine and the inspector are open, with their widths and tabs and the folder the tree shows. It also reopens separate windows at their saved sizes and positions where the system allows. Applying a layout doesn't move the main window. It doesn't save a copy of the text or an old caret position.
 
 Your current manuscript document follows you into the first unlocked manuscript editor or empty pane. If there isn't one, an unlocked Continuous view that includes the document opens at your place. You keep your place even if you moved your only editor to a separate window. An unlocked manuscript editor in the main window takes priority over a separate reference.
 

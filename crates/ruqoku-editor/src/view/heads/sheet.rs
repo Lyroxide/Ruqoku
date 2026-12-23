@@ -9,9 +9,9 @@ use ruqoku_core::theme::{Color, Colors};
 use ruqoku_text::ParagraphLayout;
 
 use super::Shown;
-use super::drawing::{Margin, NUMBER_BACK, Thread, ring};
+use super::drawing::{DOT, Margin, NUMBER_BACK, NUMBERED, Thread, ring};
 use super::leaders::{self, Lead, Zone};
-use super::placing::{LINE, MARK, Spot, TAG};
+use super::placing::{LINE, MARK, Spot, TAG, same_line};
 use super::plan::{Note, NoteId, Part, Plan, Topic, part};
 use super::writing::{Hand, Label, Paper, Pen};
 use crate::colors::hsla;
@@ -104,7 +104,7 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
         let digits = hand.mark(&number.to_string().into(), cx);
         pen.centred(&mut writing, &digits, b, n.topic.inks(colors).label, cx);
     };
-    for ((s, at, stem), lead) in threaded.iter().zip(&leads) {
+    for ((s, at, _), lead) in threaded.iter().zip(&leads) {
         let n = first(s);
         if at.part.is_some_and(|p| p.tag) {
             let hollow = n.is_open_foreshadowing().then_some(ground);
@@ -113,13 +113,21 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
                 None => thread.dot(&mut out, (at.over, lead.from), line(n.topic), hollow),
             }
         }
-        for n in s.notes.iter().map(|&n| &plan.notes[n]) {
+    }
+    for on_line in threaded.chunk_by(|a, b| same_line(Some(a.2), Some(b.2))) {
+        let stem = on_line[0].2;
+        let mut notes: Vec<usize> = on_line.iter().flat_map(|(s, ..)| s.notes.iter().copied()).collect();
+        notes.sort_unstable();
+        let notes: Vec<&Note> = notes.into_iter().map(|n| &plan.notes[n]).collect();
+        let dot = |n: &&Note| match n.number {
+            Some(_) => (n.passage - zone.towards * NUMBER_BACK, NUMBERED),
+            None => (n.passage, DOT),
+        };
+        let dots: Vec<(f32, f32)> = notes.iter().map(dot).collect();
+        for (&n, along) in notes.iter().zip(leaders::apart(&dots, &zone)) {
             match n.number {
-                Some(number) => {
-                    let back = n.passage - zone.towards * NUMBER_BACK;
-                    numbered(&mut out, (*stem, back), n, number, cx);
-                }
-                None => thread.dot(&mut out, (*stem, n.passage), line(n.topic), None),
+                Some(number) => numbered(&mut out, (stem, along), n, number, cx),
+                None => thread.dot(&mut out, (stem, along), line(n.topic), None),
             }
         }
     }

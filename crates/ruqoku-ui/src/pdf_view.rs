@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use ruqoku_core::pdf::{self, Document, Layer, PdfError};
 use ruqoku_core::project::ItemId;
+use ruqoku_core::search::Query;
 use ruqoku_editor::Translate;
 use ruqoku_editor::actions as ed;
 use ruqoku_editor::keymap::context::EDITOR;
@@ -28,7 +29,7 @@ use crate::image_view::{laid, render_image};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
-use crate::theme::chrome;
+use crate::theme::{Chrome, chrome};
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
 use crate::widgets::{self, IconButton, Named};
 
@@ -46,12 +47,24 @@ enum Highlight {
 impl Highlight {
     // A PDF is already rasterized. Keep the tint light over the ink
     // and distinguish the current match by its edge instead.
-    fn tint(self, accent: Hsla) -> Hsla {
-        let amber: Hsla = rgb(0xFFA000).into();
+    fn tint(self, c: &Chrome) -> Hsla {
+        let found: Hsla = rgb(if c.eink { 0x808080 } else { 0xFFA000 }).into();
         match self {
-            Self::Selection => accent.opacity(0.30),
-            Self::Current => amber.opacity(0.25),
-            Self::Other => amber.opacity(0.16),
+            Self::Selection => c.accent.opacity(0.30),
+            Self::Current => found.opacity(if c.eink { 0.40 } else { 0.25 }),
+            Self::Other => found.opacity(if c.eink { 0.28 } else { 0.16 }),
+        }
+    }
+
+    /// The lines around a match, the outer one first. Of two, one can be seen
+    /// whichever paper the PDF uses. Without colour the pale ground of the
+    /// other matches needs a line too.
+    fn edges(self, c: &Chrome) -> Vec<Hsla> {
+        match self {
+            Self::Current if c.eink => vec![gpui_kit::black(), gpui_kit::white()],
+            Self::Current => vec![rgb(0x793500).into(), rgb(0xF7C948).into()],
+            Self::Other if c.eink => vec![rgb(0x808080).into()],
+            Self::Selection | Self::Other => Vec::new(),
         }
     }
 }
@@ -91,12 +104,28 @@ fn pdf_match_frames_follow_horizontal_and_vertical_runs() {
 
 #[test]
 fn pdf_tints_keep_black_and_white_print_legible() {
-    use crate::theme::{contrast, over};
+    use crate::theme::{contrast, over, rgb_of};
+    use ruqoku_core::theme::{BuiltIn, Colors, Theme};
     let black = rgb(0).into();
     let white = rgb(0xFFFFFF).into();
-    for kind in [Highlight::Current, Highlight::Other] {
-        let tint = kind.tint(black);
-        assert!(contrast(over(tint, black), over(tint, white)) >= 7.0);
+    for theme in [BuiltIn::Wara, BuiltIn::Eink] {
+        for dark in [false, true] {
+            let c = Chrome::new(&Colors::new(&Theme::BuiltIn(theme), dark, false, None));
+            for kind in [Highlight::Current, Highlight::Other] {
+                let tint = kind.tint(&c);
+                assert!(contrast(over(tint, black), over(tint, white)) >= 7.0);
+                let edges = kind.edges(&c);
+                assert_eq!(edges.len(), if kind == Highlight::Current { 2 } else { c.eink as usize });
+                for paper in [black, white] {
+                    let seen = edges.iter().any(|edge| contrast(*edge, paper) >= 3.0);
+                    assert!(seen || edges.is_empty(), "{theme:?}: a line that shows on any paper");
+                }
+                for color in edges.into_iter().chain([over(tint, white)]).filter(|_| c.eink) {
+                    let v = rgb_of(color);
+                    assert_eq!(v, (v & 0xFF) * 0x010101, "a grey on e-paper");
+                }
+            }
+        }
     }
 }
 
@@ -579,7 +608,7 @@ impl PdfView {
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let phrase = crate::search::selection_query(self.selected_text().map(str::trim));
-        self.open_find_with(phrase, window, cx);
+        self.open_find_with(phrase.as_deref().map(Query::new), window, cx);
     }
 
     pub fn find_open(&self) -> bool {
@@ -787,21 +816,21 @@ impl PdfView {
                     .object_fit(gpui_kit::ObjectFit::Fill),
             )
             .when(!highlights.is_empty(), |d| {
-                let accent = chrome(cx).accent;
-                // One edge stays visible whichever paper the PDF uses.
-                let (edge, gold): (Hsla, Hsla) = (rgb(0x793500).into(), rgb(0xF7C948).into());
+                let c = chrome(cx);
                 d.child(
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
                             for (rect, kind) in &highlights {
                                 let rect = Bounds::new(bounds.origin + rect.origin, rect.size);
-                                if *kind == Highlight::Current {
-                                    let solid = gpui_kit::BorderStyle::Solid;
-                                    window.paint_quad(outline(rect.dilate(px(2.0)), edge, solid).corner_radii(px(2.0)));
-                                    window.paint_quad(outline(rect.dilate(px(1.0)), gold, solid));
+                                let edges = kind.edges(&c);
+                                for (i, edge) in edges.iter().enumerate() {
+                                    let out = edges.len() - i;
+                                    let around = rect.dilate(px(out as f32));
+                                    let line = outline(around, *edge, gpui_kit::BorderStyle::Solid);
+                                    window.paint_quad(if out == 2 { line.corner_radii(px(2.0)) } else { line });
                                 }
-                                window.paint_quad(fill(rect, kind.tint(accent)));
+                                window.paint_quad(fill(rect, kind.tint(&c)));
                             }
                         },
                     )

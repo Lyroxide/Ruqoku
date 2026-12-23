@@ -538,9 +538,9 @@ fn draw_tab<V: 'static>(
         .rounded_t(px(3.0))
         .cursor_pointer()
         .map(|d| if lit { d.bg(c.obi_open) } else { d.hover(move |d| d.bg(pointed)) })
-        .track_focus(tab.focus)
-        .tab_index(0)
-        .tab_stop(i == open)
+        // An element that tracks a handle takes its place among the stops of
+        // Tab from that handle, not from itself.
+        .track_focus(&tab.focus.clone().tab_index(0).tab_stop(i == open))
         .border_1()
         .border_color(transparent_black())
         .focus_visible(move |s| s.border_color(ink))

@@ -146,7 +146,7 @@ pub(super) struct Drawing {
     /// The scene the caret is in, and where in the strip it is.
     pub here: Option<usize>,
     pub caret: Option<f32>,
-    /// What each pane shows, and whether it is the active one.
+    /// Each part of the strip that a pane shows, and whether it is the active one.
     pub frames: Vec<(bool, Range<f32>)>,
     pub uses: Option<Rc<Uses>>,
     pub hovered: Option<Mark>,
@@ -287,8 +287,8 @@ impl Drawing {
             }
         }
         for (i, tick) in self.notes.ticks.iter().enumerate().filter(|_| !self.following) {
-            let x = self.left(tick.x, 0.0);
-            let rest = if self.here == Some(tick.scene) { 0.5 + 0.5 * self.lit } else { 0.5 };
+            let x = self.left(self.book.x(&tick.words), 0.0);
+            let rest = if self.here == Some(tick.words.scene) { 0.5 + 0.5 * self.lit } else { 0.5 };
             let shown = if self.hovered == Some(Mark::Tick(i)) { 1.0 } else { rest * self.calm() };
             let ink = c.obi_ink.opacity(shown * if tick.done { 0.5 } else { 1.0 });
             let (half, y, down) = if self.slim { (3.0, foot - 4.0, 5.0) } else { (4.0, foot - 5.0, 7.0) };

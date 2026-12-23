@@ -18,7 +18,7 @@ In **Details**, write a short summary under **Synopsis**. This also appears on t
 Click the dashed **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
 - Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. It closes when you press **Esc** or go back to the text. **Remove image**, the button on the picture, detaches it.
-- To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**, which puts the memo back where it was.
+- To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**, which puts the memo back where it was. If it can't be put back, a notice says so and offers **Undo** again.
 
 ### Keep a memo beside the text
 

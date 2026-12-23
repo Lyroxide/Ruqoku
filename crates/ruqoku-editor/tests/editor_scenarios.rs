@@ -24,6 +24,8 @@ use ruqoku_editor::{
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
 
+#[path = "editor/boxes.rs"]
+mod boxes;
 #[path = "editor/heads.rs"]
 mod heads;
 #[path = "editor/page.rs"]
@@ -1971,9 +1973,11 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.5
 }
 
-/// A tint on words, as wide as they are and a hair more.
+/// A tint on words, as wide as they are and a hair more. On the side of their
+/// readings it may be only half of that.
 fn assert_on(mode: WritingMode, tint: LineBox, i0: f32, i1: f32, text: LineBox) {
-    let across = near(tint.b0, text.b0 - 1.0) && near(tint.b1, text.b1 + 1.0);
+    let before = text.b0 - tint.b0;
+    let across = (0.49..1.01).contains(&before) && near(tint.b1, text.b1 + 1.0);
     let ok = near(tint.i0, i0) && near(tint.i1, i1) && across;
     assert!(ok, "{mode:?}: {tint:?} should run from {i0} to {i1} on the characters of {text:?}");
 }

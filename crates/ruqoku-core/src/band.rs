@@ -6,8 +6,10 @@
 //! that is on the screen, in the same unit as the width given.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::doc::{Document, Pos};
+use crate::doc::{Document, Paragraph, Pos};
+use crate::edit::Change;
 
 /// The characters of one line, the unit the band draws by.
 pub const LINE: usize = 30;
@@ -37,97 +39,202 @@ const NAMED_SCENE: f32 = 24.0;
 /// Two scene names begin at least this far apart.
 const NAME_APART: f32 = 62.0;
 
-/// One line of a paragraph.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Line {
-    /// How much of it is written, over zero and up to one.
-    pub full: f32,
-    /// Whether its paragraph begins with an opening quote, 「 or 『.
-    pub spoken: bool,
+/// What some lines hold together.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sum {
+    lines: u32,
+    chars: u32,
+    /// How many of the lines are dialogue.
+    spoken: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What is known of a paragraph without its text. Bytes are counted from its
+/// first character that isn't a space.
+#[derive(Clone, Debug, PartialEq)]
 struct Para {
-    /// The first of its lines.
-    first: u32,
+    /// What the paragraphs before it hold.
+    before: Sum,
     chars: u32,
-    /// Its text without the spaces round it, in bytes.
+    /// The bytes of the spaces before its text, and of its text.
     start: u32,
     bytes: u32,
+    /// Whether it begins with an opening quote, 「 or 『.
+    spoken: bool,
+    /// The byte each of its lines after the first begins at. None when it has
+    /// one line, or characters of one width, which tells as much.
+    turns: Option<Arc<[u32]>>,
 }
 
-/// The lines of one document.
+impl Para {
+    fn of(p: &Paragraph) -> Para {
+        let written = p.text.trim();
+        let chars = written.chars().count();
+        let width = written.chars().next().map_or(0, char::len_utf8);
+        let mixed = chars > LINE && written.chars().any(|c| c.len_utf8() != width);
+        let turns = written.char_indices().skip(LINE).step_by(LINE).map(|(at, _)| at as u32);
+        Para {
+            before: Sum::default(),
+            chars: chars as u32,
+            start: (p.text.len() - p.text.trim_start().len()) as u32,
+            bytes: written.len() as u32,
+            spoken: written.starts_with(['「', '『']),
+            turns: mixed.then(|| turns.collect()),
+        }
+    }
+
+    fn lines(&self) -> usize {
+        (self.chars as usize).div_ceil(LINE)
+    }
+
+    /// What it holds with all that is before it.
+    fn after(&self) -> Sum {
+        let lines = self.lines() as u32;
+        Sum {
+            lines: self.before.lines + lines,
+            chars: self.before.chars + self.chars,
+            spoken: self.before.spoken + if self.spoken { lines } else { 0 },
+        }
+    }
+
+    /// The bytes one of its lines takes, where it has no `turns`.
+    fn line_bytes(&self) -> usize {
+        LINE * (self.bytes / self.chars.max(1)).max(1) as usize
+    }
+
+    /// An offset in the paragraph as a byte of its text.
+    fn within(&self, off: usize) -> usize {
+        off.saturating_sub(self.start as usize).min(self.bytes as usize)
+    }
+
+    /// The line a byte is on; the last one for the end.
+    fn line(&self, byte: usize) -> usize {
+        let line = match &self.turns {
+            Some(turns) => turns.partition_point(|&at| at as usize <= byte),
+            None => byte / self.line_bytes(),
+        };
+        line.min(self.lines().saturating_sub(1))
+    }
+
+    /// Where a line begins and ends, and its characters.
+    fn span(&self, line: usize) -> (usize, usize, usize) {
+        let begins = |line: usize| match &self.turns {
+            _ if line == 0 => 0,
+            _ if line >= self.lines() => self.bytes as usize,
+            Some(turns) => turns[line - 1] as usize,
+            None => line * self.line_bytes(),
+        };
+        (begins(line), begins(line + 1), (self.chars as usize - line * LINE).min(LINE))
+    }
+
+    /// How many lines down a byte is.
+    fn down(&self, byte: usize) -> f32 {
+        let line = self.line(byte);
+        let (from, to, chars) = self.span(line);
+        let into = (byte - from) as f32 / (to - from).max(1) as f32;
+        line as f32 + into * chars as f32 / LINE as f32
+    }
+
+    /// The byte `down` lines down, [`Self::down`] the other way round.
+    fn byte(&self, down: f32) -> usize {
+        let at = (down * LINE as f32).round().clamp(0.0, self.chars as f32) as usize;
+        let line = (at / LINE).min(self.lines().saturating_sub(1));
+        let (from, to, chars) = self.span(line);
+        let into = (at - line * LINE) as f32 / chars.max(1) as f32;
+        from + (into * (to - from) as f32).round() as usize
+    }
+}
+
+/// The lines of one document, kept by paragraph: what an edit leaves alone
+/// isn't looked at again, and what a run of lines holds is known without
+/// going through them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lines {
-    lines: Vec<Line>,
     paras: Vec<Para>,
+    all: Sum,
 }
 
 impl Lines {
     pub fn of(doc: &Document) -> Lines {
-        let mut out = Lines { lines: Vec::new(), paras: Vec::with_capacity(doc.len()) };
-        for p in doc.paragraphs() {
-            let written = p.text.trim();
-            let chars = written.chars().count();
-            let start = p.text.len() - p.text.trim_start().len();
-            out.paras.push(Para {
-                first: out.lines.len() as u32,
-                chars: chars as u32,
-                start: start as u32,
-                bytes: written.len() as u32,
-            });
-            let spoken = written.starts_with(['「', '『']);
-            for i in 0..chars.div_ceil(LINE) {
-                let full = ((chars - i * LINE) as f32 / LINE as f32).min(1.0);
-                out.lines.push(Line { full, spoken });
+        let mut lines = Lines { paras: doc.paragraphs().iter().map(|p| Para::of(p)).collect(), all: Sum::default() };
+        lines.add_up(0);
+        lines
+    }
+
+    /// Takes in changes of the text, in the order they were made, and reads
+    /// only the paragraphs they brought. False when they can't be of this
+    /// text, whose lines are to be made again then.
+    pub fn follow<'a>(&mut self, changes: impl IntoIterator<Item = &'a Change>) -> bool {
+        let mut first = self.paras.len();
+        for c in changes {
+            let old = c.start..c.start + c.old.len();
+            if old.end > self.paras.len() {
+                return false;
             }
+            first = first.min(c.start);
+            self.paras.splice(old, c.new.iter().map(|p| Para::of(p)));
         }
-        out
+        self.add_up(first);
+        true
+    }
+
+    /// Adds up what stands before each paragraph from `first` on.
+    fn add_up(&mut self, first: usize) {
+        let mut sum = first.checked_sub(1).map_or(Sum::default(), |i| self.paras[i].after());
+        for p in &mut self.paras[first..] {
+            p.before = sum;
+            sum = p.after();
+        }
+        self.all = sum;
     }
 
     pub fn len(&self) -> usize {
-        self.lines.len()
+        self.all.lines as usize
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
+        self.all.lines == 0
     }
 
     /// The characters of its paragraphs, without the spaces round them.
     pub fn chars(&self) -> usize {
-        self.paras.iter().map(|p| p.chars as usize).sum()
+        self.all.chars as usize
     }
 
-    /// How many lines down `pos` stands. A paragraph's characters are taken
-    /// to be as many bytes each, which is right for Japanese and off by less
-    /// than a bar in a line that mixes in other letters; so a note's place is
-    /// known without the text of its document.
+    /// What the lines before `line` hold.
+    fn before(&self, line: usize) -> Sum {
+        let next = self.paras.partition_point(|p| p.before.lines as usize <= line);
+        let Some(p) = next.checked_sub(1).map(|i| &self.paras[i]) else { return Sum::default() };
+        let into = (line - p.before.lines as usize).min(p.lines());
+        Sum {
+            lines: p.before.lines + into as u32,
+            chars: p.before.chars + (into * LINE).min(p.chars as usize) as u32,
+            spoken: p.before.spoken + if p.spoken { into as u32 } else { 0 },
+        }
+    }
+
+    /// How many lines down `pos` stands. The characters of one line are taken
+    /// to be as many bytes each, which is off by less than a line where it
+    /// mixes letters with Japanese; so a note's place is known without the
+    /// text of its document.
     pub fn at(&self, pos: Pos) -> f32 {
-        let end = self.lines.len() as f32;
-        let Some(p) = self.paras.get(pos.para) else { return end };
-        let into = pos.off.saturating_sub(p.start as usize).min(p.bytes as usize) as f32;
-        let chars = into / (p.bytes.max(1)) as f32 * p.chars as f32;
-        (p.first as f32 + chars / LINE as f32).min(end)
+        let Some(p) = self.paras.get(pos.para) else { return self.len() as f32 };
+        p.before.lines as f32 + p.down(p.within(pos.off))
     }
 
     /// The line `pos` is on, whole, for marking the bar it falls in.
     pub fn line_of(&self, pos: Pos) -> usize {
-        let last = self.lines.len().saturating_sub(1);
+        let last = self.len().saturating_sub(1);
         let Some(p) = self.paras.get(pos.para) else { return last };
-        let lines = (p.chars as usize).div_ceil(LINE).max(1);
-        let into = (self.at(pos) - p.first as f32).max(0.0) as usize;
-        (p.first as usize + into.min(lines - 1)).min(last)
+        (p.before.lines as usize + p.line(p.within(pos.off))).min(last)
     }
 
     /// The place `line` lines down, [`Self::at`] the other way round. The
     /// offset may fall inside a character: [`Document::clamp`] puts it before one.
     pub fn place(&self, line: f32) -> Option<Pos> {
-        let i = self.paras.partition_point(|p| p.first as f32 <= line);
+        let i = self.paras.partition_point(|p| p.before.lines as f32 <= line);
         let i = (0..i).rev().find(|&i| self.paras[i].chars > 0)?;
-        let p = self.paras[i];
-        let chars = ((line - p.first as f32) * LINE as f32).round().clamp(0.0, p.chars as f32);
-        let into = (chars / p.chars as f32 * p.bytes as f32).round() as usize;
-        Some(Pos::new(i, p.start as usize + into))
+        let p = &self.paras[i];
+        Some(Pos::new(i, p.start as usize + p.byte(line - p.before.lines as f32)))
     }
 }
 
@@ -179,6 +286,11 @@ pub struct SceneSpan {
 impl SceneSpan {
     fn end(&self) -> f32 {
         self.x + self.width
+    }
+
+    fn at(&self, line: f32) -> f32 {
+        let share = if self.scene.lines == 0 { 0.0 } else { line / self.scene.lines as f32 };
+        self.x + share.clamp(0.0, 1.0) * self.written
     }
 }
 
@@ -314,9 +426,26 @@ impl Plan {
 
     /// Where a point `line` lines down a scene is.
     pub fn at(&self, scene: usize, line: f32) -> Option<f32> {
-        let s = self.scenes.get(scene)?;
-        let share = if s.scene.lines == 0 { 0.0 } else { line / s.scene.lines as f32 };
-        Some(s.x + share.clamp(0.0, 1.0) * s.written)
+        Some(self.scenes.get(scene)?.at(line))
+    }
+
+    /// The stretches the lines shown of some scenes take, given in the order
+    /// they are shown in. Those of scenes that follow each other in the book
+    /// too are one stretch.
+    pub fn stretches(&self, shown: impl IntoIterator<Item = (usize, Range<f32>)>) -> Vec<Range<f32>> {
+        let mut out: Vec<Range<f32>> = Vec::new();
+        let mut last = None;
+        for (scene, lines) in shown {
+            let Some(s) = self.scenes.get(scene) else { continue };
+            // One with nothing written is in view with all its room.
+            let (from, to) = if s.scene.lines == 0 { (s.x, s.end()) } else { (s.at(lines.start), s.at(lines.end)) };
+            match out.last_mut() {
+                Some(run) if last == scene.checked_sub(1) => run.end = to,
+                _ => out.push(from..to),
+            }
+            last = Some(scene);
+        }
+        out
     }
 
     /// What is at `x`, [`Self::at`] the other way round. Between two scenes it
@@ -345,22 +474,24 @@ impl Plan {
         let Some(s) = self.scenes.get(scene).filter(|s| s.scene.lines == lines.len() && s.written > 0.0) else {
             return Vec::new();
         };
-        let step = self.lines_a_bar(scene);
-        let at = |line: usize| (s.x + line as f32 / lines.len() as f32 * s.written).round();
-        lines
-            .lines
-            .chunks(step)
-            .enumerate()
-            .map(|(i, part)| {
-                let (first, last) = (i * step, i * step + part.len());
+        let (count, step) = (lines.len(), self.lines_a_bar(scene));
+        let at = |line: usize| (s.x + line as f32 / count as f32 * s.written).round();
+        let mut before = Sum::default();
+        (0..count)
+            .step_by(step)
+            .map(|first| {
+                let last = (first + step).min(count);
+                let after = lines.before(last);
+                let (chars, spoken) = (after.chars - before.chars, after.spoken - before.spoken);
+                before = after;
                 let (a, b) = (at(first), at(last));
                 let between = if b - a > 4.0 { 2.0 } else { 1.0 };
-                let count = part.len() as f32;
+                let many = (last - first) as f32;
                 Bar {
                     x: a,
                     width: (b - a - between).max(1.0),
-                    full: part.iter().map(|l| l.full).sum::<f32>() / count,
-                    spoken: part.iter().filter(|l| l.spoken).count() as f32 / count,
+                    full: chars as f32 / LINE as f32 / many,
+                    spoken: spoken as f32 / many,
                     lines: first..last,
                 }
             })
@@ -402,6 +533,9 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::Buffer;
+    use crate::edit::InsertMode;
+    use crate::history::{Selection, Sequence, StepKind};
 
     fn scene(chars: usize, target: usize) -> Scene {
         Scene { chars, target, lines: chars.div_ceil(LINE) }
@@ -437,11 +571,81 @@ mod tests {
     fn a_line_is_thirty_characters_and_dialogue_goes_by_how_the_paragraph_begins() {
         let text = format!("　{}\n\n「{}」\n『え』と言った。", "あ".repeat(45), "い".repeat(28));
         let lines = Lines::of(&Document::from_plain(&text));
-        let full: Vec<(f32, bool)> = lines.lines.iter().map(|l| (l.full, l.spoken)).collect();
-        assert_eq!(full, [(1.0, false), (0.5, false), (1.0, true), (8.0 / 30.0, true)]);
+        assert_eq!(each_line(&lines), [(30, false), (15, false), (30, true), (8, true)]);
         assert_eq!(lines.chars(), 45 + 30 + 8);
-        let first: Vec<u32> = lines.paras.iter().map(|p| p.first).collect();
+        let first: Vec<u32> = lines.paras.iter().map(|p| p.before.lines).collect();
         assert_eq!(first, [0, 2, 2, 3]);
+    }
+
+    /// The characters of each line, and whether it is dialogue.
+    fn each_line(lines: &Lines) -> Vec<(u32, bool)> {
+        let sums: Vec<Sum> = (0..=lines.len()).map(|line| lines.before(line)).collect();
+        sums.windows(2).map(|w| (w[1].chars - w[0].chars, w[1].spoken > w[0].spoken)).collect()
+    }
+
+    #[test]
+    fn letters_of_another_width_do_not_move_what_is_after_them() {
+        let doc = Document::from_plain(&format!("　{}{}", "a".repeat(300), "あ".repeat(300)));
+        let lines = Lines::of(&doc);
+        let lead = "　".len();
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines.at(Pos::new(0, lead + 300)), 10.0, "the letters are half of the characters");
+        assert_eq!(lines.place(10.0), Some(Pos::new(0, lead + 300)));
+        let mixed = format!("{}\n{}", "abc漢字、é𠮷".repeat(40), "Ruqokuで書く「物語」。".repeat(25));
+        for doc in [doc, Document::from_plain(&mixed)] {
+            let lines = Lines::of(&doc);
+            let mut before = 0;
+            for (para, p) in doc.paragraphs().iter().enumerate() {
+                let written = p.text.trim_start();
+                let lead = p.text.len() - written.len();
+                for (i, (off, _)) in written.char_indices().enumerate() {
+                    let pos = Pos::new(para, lead + off);
+                    assert_eq!(lines.line_of(pos), before + i / LINE, "{pos:?}");
+                    let real = before as f32 + i as f32 / LINE as f32;
+                    assert!((lines.at(pos) - real).abs() < 1.0, "{pos:?} is {real} lines down");
+                    if i % LINE == 0 {
+                        assert_eq!((lines.at(pos), lines.place(real)), (real, Some(pos)), "where a line begins");
+                    }
+                }
+                before += written.chars().count().div_ceil(LINE);
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_followed_leaves_the_lines_the_new_text_has() {
+        let text = format!("　{}\n\n「{}」\n{}", "あ".repeat(45), "い".repeat(70), "ab漢字".repeat(20));
+        let mut b = Buffer::new(Document::from_plain(&text), false, Sequence::new());
+        let mut lines = Lines::of(b.doc());
+        let mut follow = |b: &mut Buffer, what: &str| {
+            let delta = b.take_delta().expect(what);
+            assert!(lines.follow(delta.changes()), "{what}");
+            assert_eq!(lines, Lines::of(b.doc()), "{what}");
+        };
+        let steps = [
+            ("a character", Pos::new(0, 6)..Pos::new(0, 6), "う"),
+            ("a line more", Pos::new(2, 3)..Pos::new(2, 3), "「長い台詞」と言って、それから長く話し続けた。"),
+            ("words cut", Pos::new(3, 0)..Pos::new(3, 16), ""),
+            ("three paragraphs", Pos::new(1, 0)..Pos::new(1, 0), "「はい」\n\nabcdefghijklmnopqrstuvwxyzあいうえお"),
+            ("three paragraphs made one", Pos::new(0, 9)..Pos::new(2, 0), ""),
+        ];
+        let count = steps.len();
+        for (what, range, with) in steps {
+            let frag: Vec<Paragraph> = with.split('\n').map(Paragraph::new).collect();
+            let at = Selection::caret(range.start);
+            b.replace(StepKind::Command, range, &frag, InsertMode::Typed, at);
+            follow(&mut b, what);
+        }
+        for _ in 0..count {
+            b.undo();
+        }
+        follow(&mut b, "all of it taken back at once");
+        assert_eq!(b.doc().plain_text(), text);
+        b.reset(Document::new());
+        follow(&mut b, "nothing left");
+
+        let far = Change { start: 7, old: vec![Default::default()], new: Vec::new() };
+        assert!(!Lines::default().follow([&far]), "a change of another text");
     }
 
     #[test]
@@ -603,6 +807,44 @@ mod tests {
         }
         let plan = Plan::new(&[chapter(&[whole])], 0, 1200.0);
         assert_eq!(plan.bars(0, &Lines::default()), Vec::new(), "statistics of another revision draw nothing");
+    }
+
+    #[test]
+    fn a_bar_is_as_full_as_the_lines_it_stands_for() {
+        let paras = (0..400).map(|i| match i % 4 {
+            0 => "　".to_string() + &"あ".repeat(20 + i % 90),
+            1 => format!("「{}」", "い".repeat(i % 50)),
+            2 => String::new(),
+            _ => "ab漢字".repeat(i % 23),
+        });
+        let doc = Document::from_plain(&paras.collect::<Vec<_>>().join("\n"));
+        let lines = Lines::of(&doc);
+        let each = each_line(&lines);
+        assert_eq!(each.iter().map(|(chars, _)| *chars as usize).sum::<usize>(), lines.chars());
+        let whole = Scene { chars: lines.chars(), target: 0, lines: lines.len() };
+        for width in [200.0, 700.0, 4000.0] {
+            for bar in Plan::new(&[chapter(&[whole])], 0, width).bars(0, &lines) {
+                let of = &each[bar.lines.clone()];
+                let full = of.iter().map(|(chars, _)| *chars as f32 / LINE as f32).sum::<f32>() / of.len() as f32;
+                let spoken = of.iter().filter(|(_, spoken)| *spoken).count() as f32 / of.len() as f32;
+                assert!((bar.full - full).abs() < 1e-3 && (bar.spoken - spoken).abs() < 1e-3, "{bar:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_scenes_shown_one_after_the_other_in_the_book_too_are_one_stretch() {
+        let plan = Plan::new(&[chapter(&[scene(300, 0), scene(3000, 0), scene(600, 0), scene(0, 0)])], 0, 1500.0);
+        let [a, b, c, d] = plan.scenes[..] else { panic!("four scenes") };
+        let whole = |i: usize| (i, 0.0..plan.scenes[i].scene.lines as f32);
+        let ends = |shown: &[(usize, Range<f32>)]| plan.stretches(shown.iter().cloned());
+        assert_eq!(ends(&[whole(0), whole(1), whole(2)]), [a.x..c.x + c.written]);
+        assert_eq!(ends(&[whole(0), whole(2)]), [a.x..a.x + a.written, c.x..c.x + c.written], "not what is between");
+        let part = [(1, 50.0..100.0), (0, 0.0..5.0)];
+        let (half, early) = (b.x + b.written / 2.0, a.x + a.written / 2.0);
+        assert_eq!(ends(&part), [half..b.x + b.written, a.x..early], "in another order than the book's");
+        assert_eq!(ends(&[(2, 10.0..20.0), whole(3)]), [c.x + c.written / 2.0..d.x + d.width], "a scene to be written");
+        assert!(ends(&[(9, 0.0..1.0)]).is_empty(), "one that isn't on the band");
     }
 
     #[test]

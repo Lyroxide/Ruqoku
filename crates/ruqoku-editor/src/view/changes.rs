@@ -7,7 +7,7 @@ use ruqoku_text::layout::{ParagraphLayout, RubyBox};
 
 use super::EditorView;
 use super::element::Frame;
-use super::geom::{Geom, HAIR, Scrolled};
+use super::geom::{Geom, Scrolled};
 use super::ruling::{beside_lines, segments};
 use crate::glyphs::GlyphCtx;
 
@@ -150,7 +150,8 @@ fn lines_beside(
     thick: f32,
 ) -> Vec<(f32, f32, f32, f32)> {
     if g.mode == WritingMode::Horizontal {
-        return vec![(i0, i1, e1 + HAIR, g.thick_after(thick))];
+        let thick = g.thick_after(thick);
+        return vec![(i0, i1, g.after(e1, thick), thick)];
     }
     let deep = thick / g.scale;
     let on_words = g.marked((e0, e1)).0 - deep;
@@ -189,5 +190,9 @@ mod tests {
     fn a_line_under_horizontal_text_is_past_its_characters() {
         let g = geom(WritingMode::Horizontal, 20.0, 2.2, 1.0);
         assert_eq!(lines_beside(&g, (24.0, 44.0), (0.0, 40.0), vec![(-1.0, 41.0)], 2.0), [(0.0, 40.0, 45.0, 2.0)]);
+        // Where the lines are close it stops before the next one's readings.
+        let g = geom(WritingMode::Horizontal, 20.0, 1.5, 1.0);
+        let [(_, _, from, thick)] = lines_beside(&g, (10.0, 30.0), (0.0, 40.0), Vec::new(), 2.0)[..] else { panic!() };
+        assert!(from + thick <= 30.0 + g.style.gap() - g.lift - g.style.ruby_size(), "{from} and {thick} more");
     }
 }

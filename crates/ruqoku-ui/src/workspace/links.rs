@@ -125,13 +125,17 @@ impl Workspace {
             self.notices.update(cx, |n, cx| n.text(msg, cx));
             return;
         }
-        let doc = target.doc();
+        let (doc, in_text) = (target.doc(), target.note().is_some());
         let i = if let Some(source) = source {
-            let Some(i) = self.open_in_other_pane(source, doc, window, cx) else { return };
+            let Some(i) = self.open_in_other_pane(source, doc, in_text, window, cx) else { return };
             i
         } else {
             let Some(i) = self.unlocked_pane(window, cx) else { return };
-            self.open_in(i, doc, false, window, cx);
+            if in_text {
+                self.open_text(i, doc, window, cx);
+            } else {
+                self.open_in(i, doc, false, window, cx);
+            }
             i
         };
         if let (Some(note), Some(pane)) = (target.note(), self.pane_at(i)) {

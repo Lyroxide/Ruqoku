@@ -78,8 +78,12 @@ pub enum WorkspaceEvent {
 
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
 
+/// The edge of the details held, with the width the panel was drawn at if it
+/// is open.
 #[derive(Clone)]
-struct ResizeInspector;
+struct ResizeInspector {
+    side: Option<f32>,
+}
 
 impl Render for ResizeInspector {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -87,8 +91,12 @@ impl Render for ResizeInspector {
     }
 }
 
+/// The edge of the panel held, with the width the details were drawn at if
+/// they are open.
 #[derive(Clone)]
-struct ResizeTree;
+struct ResizeTree {
+    details: Option<f32>,
+}
 
 impl Render for ResizeTree {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -129,7 +137,7 @@ struct PendingReplace {
 
 struct PendingImport {
     dialog: Entity<ImportDialog>,
-    editing: Option<ItemId>,
+    beside: Option<ItemId>,
     _sub: Subscription,
 }
 
@@ -653,9 +661,9 @@ impl Workspace {
                     return self.open_from_sidebar(id, false, true, window, cx);
                 }
                 PaneEvent::Follow(target) => return self.follow_link(None, target, window, cx),
-                PaneEvent::SearchProject(words) => {
+                PaneEvent::SearchProject(words, opts) => {
                     window.activate_window();
-                    return self.search_in(true, Some(words.clone()), window, cx);
+                    return self.search_in(true, Some(words.clone()), *opts, window, cx);
                 }
                 PaneEvent::Run(command, item) => {
                     return self.run_tree_command(*command, vec![item.clone()], window, cx);
@@ -664,11 +672,10 @@ impl Workspace {
                     window.activate_window();
                     return cx.emit(WorkspaceEvent::OpenEditorSettings);
                 }
-                // The band, the memos on the page and the notes' panel are
-                // in this window.
-                PaneEvent::Trace(_) | PaneEvent::TakeMemo(_) | PaneEvent::NoteOpened { .. } => {
-                    window.activate_window()
-                }
+                // The panels, the band and the memos on the page are in this
+                // window.
+                PaneEvent::Trace(_) | PaneEvent::TakeMemo(_) | PaneEvent::NoteOpened { .. }
+                | PaneEvent::Reveal(_) | PaneEvent::ShowCollections => window.activate_window(),
                 PaneEvent::Looked | PaneEvent::Traced(_) => {}
                 // Only project-wide settings and explicit tree selections
                 // cross windows. Focus and navigation stay local.
@@ -729,6 +736,8 @@ impl Workspace {
             }
             PaneEvent::DroppedFiles(paths) => self.drop_references(pane, paths.clone(), window, cx),
             PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
+            PaneEvent::Reveal(id) => self.reveal_in_tree(id, window, cx),
+            PaneEvent::ShowCollections => self.show_sidebar(SidebarTab::Collections, window, cx),
             PaneEvent::OpenAlone(id) => {
                 pane.update(cx, |p, cx| {
                     p.open(id, window, cx);
@@ -736,7 +745,7 @@ impl Workspace {
                 });
             }
             PaneEvent::OpenInOther(id) => {
-                self.open_in_other_pane(i, id, window, cx);
+                self.open_in_other_pane(i, id, false, window, cx);
             }
             PaneEvent::Follow(target) => self.follow_link(Some(i), target, window, cx),
             PaneEvent::CardsLayoutChanged(layout) => {
@@ -760,9 +769,9 @@ impl Workspace {
                 self.save_state(cx);
             }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
-            PaneEvent::SearchProject(words) => {
+            PaneEvent::SearchProject(words, opts) => {
                 self.activate_pane(i, window, cx);
-                self.search_in(true, Some(words.clone()), window, cx);
+                self.search_in(true, Some(words.clone()), *opts, window, cx);
             }
             PaneEvent::Run(command, item) => self.run_tree_command(*command, vec![item.clone()], window, cx),
             PaneEvent::Trash(id) => self.tree.update(cx, |t, cx| t.trash(std::slice::from_ref(id), cx)),
@@ -861,6 +870,23 @@ impl Workspace {
         self.open_item(i, id, focus, true, window, cx);
     }
 
+    /// Opens `id` in pane `i` to show a place in its text. A document last
+    /// laid out as a board is opened as text for it, and one whose text the
+    /// pane has already is left as it is.
+    fn open_text(&mut self, i: usize, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_at(i) else { return };
+        let shows = pane.read(cx).shows(id);
+        let stays = shows && pane.read(cx).view_kind() == Some(ViewKind::Editor);
+        if !stays && !matches!(self.view_for(id, cx), ViewKind::Cards | ViewKind::Outline) {
+            return self.open_in(i, id, false, window, cx);
+        }
+        self.inspect_result = None;
+        self.leave_thread(window, cx);
+        if !shows {
+            pane.update(cx, |p, cx| p.open(id, window, cx));
+        }
+    }
+
     /// Opens `item`, picked in the panel beside the spine, in an unlocked
     /// pane. A locked active pane that already shows it keeps it.
     fn open_from_sidebar(
@@ -940,10 +966,12 @@ impl Workspace {
         }
     }
 
+    /// `text` is given to show a place in the item's text there.
     fn open_in_other_pane(
         &mut self,
         source: usize,
         id: &ItemId,
+        text: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
@@ -968,7 +996,11 @@ impl Workspace {
             }
         });
         let target = target?;
-        self.open_in(target, id, false, window, cx);
+        if text {
+            self.open_text(target, id, window, cx);
+        } else {
+            self.open_in(target, id, false, window, cx);
+        }
         self.save_state(cx);
         Some(target)
     }
@@ -980,7 +1012,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(i) = self.open_in_other_pane(self.active, item, window, cx) else { return };
+        let Some(i) = self.open_in_other_pane(self.active, item, range.is_some(), window, cx) else { return };
         if let (Some(range), Some(pane)) = (range, self.pane_at(i)) {
             pane.update(cx, |p, cx| p.select_in(item, range, cx));
         }
@@ -1177,11 +1209,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes in what is typed but not saved yet: compositions, and the fields
+    /// that otherwise save once they are left, as leaving them does.
     pub fn commit_compositions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for pane in self.panes() {
             pane.update(cx, |p, cx| p.commit_composition(window, cx));
         }
         self.commit_detached(cx);
+        self.tree.update(cx, |t, cx| t.finish_rename(window, cx));
+        self.finish_folder_rename(window, cx);
+        self.inspector.update(cx, |i, cx| i.commit_fields(window, cx));
     }
 
     /// Turns the active pane's picture a quarter turn.
@@ -1369,6 +1406,7 @@ impl Workspace {
     fn run_tree_command(&mut self, command: TreeCommand, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             TreeCommand::Snapshot => self.take_snapshots(items, "", window, cx),
+            TreeCommand::SnapshotTitled => self.ask_snapshot_title(items, window, cx),
             TreeCommand::SnapshotAllEpisodes => {
                 let p = self.project.read(cx).project();
                 let batch = crate::tree::episode_folder(p, &items).and_then(|folder| {
@@ -1487,13 +1525,22 @@ impl Workspace {
         self.state.tree_width.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1)
     }
 
-    fn drag_tree_edge(&mut self, ev: &DragMoveEvent<ResizeTree>, _: &mut Window, cx: &mut Context<Self>) {
+    fn drag_tree_edge(&mut self, ev: &DragMoveEvent<ResizeTree>, window: &mut Window, cx: &mut Context<Self>) {
         let x = ev.event.position.x;
         // From the spine to the pointer, whichever side the spine is on.
         let w = if self.binding(cx) == WritingMode::Vertical { ev.bounds.right() - x } else { x - ev.bounds.left() };
-        let w = w.as_f32().round().clamp(TREE_WIDTHS.0, TREE_WIDTHS.1);
-        if w != self.state.tree_width {
-            self.state.tree_width = w;
+        let (w, room) = (w.as_f32().round(), window.viewport_size().width.as_f32());
+        let (side, details) = match ev.drag(cx).details {
+            Some(details) => render::pulled_widths(room, w, details, TREE_WIDTHS, INSPECTOR_WIDTHS),
+            None => (w.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1), self.state.inspector_width),
+        };
+        self.size_panels(side, details, cx);
+    }
+
+    fn size_panels(&mut self, side: f32, details: f32, cx: &mut Context<Self>) {
+        if (side, details) != (self.state.tree_width, self.state.inspector_width) {
+            self.state.tree_width = side;
+            self.state.inspector_width = details;
             self.resizing = true;
             cx.notify();
         }
@@ -1527,11 +1574,19 @@ impl Workspace {
         if pane.editor_focused(window, cx) { pane.item().cloned() } else { None }
     }
 
+    /// What a new item goes by: the document being typed in, or what the list's own commands go
+    /// by while the keys are there.
+    fn beside(&self, window: &Window, cx: &App) -> Option<ItemId> {
+        let tree = self.tree.read(cx);
+        let in_list = || tree.focus_handle(cx).contains_focused(window, cx).then(|| tree.anchor_here(cx));
+        self.editing(window, cx).or_else(in_list)
+    }
+
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self.editing(window, cx);
+        let beside = self.beside(window, cx);
         // The name is typed in the list, whatever the panel showed.
         self.show_sidebar(SidebarTab::Tree, window, cx);
-        self.tree.update(cx, |t, cx| t.create(kind, editing, window, cx));
+        self.tree.update(cx, |t, cx| t.create(kind, beside, window, cx));
         self.save_state(cx);
         cx.notify();
     }
@@ -1540,9 +1595,9 @@ impl Workspace {
         if self.templates.is_some() {
             return;
         }
-        let editing = self.editing(window, cx);
-        let place = self.tree.read(cx).new_item_place(editing.clone(), cx);
-        let item = editing
+        let place = self.tree.read(cx).new_item_place(self.beside(window, cx), cx);
+        let item = self
+            .editing(window, cx)
             .or_else(|| self.tree.read(cx).selection(cx).into_iter().next())
             .or_else(|| self.active_pane().read(cx).item().cloned());
         let dialog = cx.new(|cx| crate::templates::Dialog::new(mode, self.project.clone(), item, &place, window, cx));
@@ -1669,15 +1724,20 @@ impl Workspace {
         self.state.inspector_width.clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1)
     }
 
-    fn drag_inspector_edge(&mut self, ev: &DragMoveEvent<ResizeInspector>, _: &mut Window, cx: &mut Context<Self>) {
+    fn drag_inspector_edge(
+        &mut self,
+        ev: &DragMoveEvent<ResizeInspector>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let x = ev.event.position.x;
         let w = if self.binding(cx) == WritingMode::Vertical { x - ev.bounds.left() } else { ev.bounds.right() - x };
-        let w = w.as_f32().round().clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1);
-        if w != self.state.inspector_width {
-            self.state.inspector_width = w;
-            self.resizing = true;
-            cx.notify();
-        }
+        let (w, room) = (w.as_f32().round(), window.viewport_size().width.as_f32());
+        let (details, side) = match ev.drag(cx).side {
+            Some(side) => render::pulled_widths(room, w, side, INSPECTOR_WIDTHS, TREE_WIDTHS),
+            None => (w.clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1), self.state.tree_width),
+        };
+        self.size_panels(side, details, cx);
     }
 
     fn reveal_target(&self, window: &Window, cx: &App) -> Option<ItemId> {
@@ -1725,7 +1785,7 @@ impl Workspace {
                     ws.open_in(i, item, true, window, cx);
                     ws.activate_pane(i, window, cx);
                 }
-                FinderEvent::Search(words) => ws.search_in(true, Some(words.clone()), window, cx),
+                FinderEvent::Search(words) => ws.search_in(true, Some(words.clone()), None, window, cx),
                 FinderEvent::Run("ruqoku::RevealInTree") => {
                     if let Some(id) = &reveal {
                         ws.reveal_in_tree(id, window, cx);
@@ -1894,10 +1954,13 @@ impl Workspace {
         .detach();
     }
 
-    /// These can start after another book's Quit prompt opens, before
-    /// there's a submission for the save queue to report.
-    pub(crate) fn has_deferred_writes(&self) -> bool {
-        !self.snapshot_batch.is_ready() || self.window_save.as_ref().is_some_and(|task| !task.is_ready())
+    /// These can start during the last flush, or after another book's Quit
+    /// prompt opens, before there's a submission for the save queue to report.
+    pub(crate) fn has_deferred_writes(&self, cx: &App) -> bool {
+        !self.snapshot_batch.is_ready()
+            || self.window_save.as_ref().is_some_and(|task| !task.is_ready())
+            || self.inspector.read(cx).is_importing()
+            || self.is_restoring()
     }
 
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
@@ -1912,14 +1975,20 @@ impl Workspace {
         self.remember_export(cx);
         self.save_state(cx);
         // Closed episodes are read in the background before their snapshots
-        // reach the queue. Include them in the last flush and the backup.
+        // reach the queue, and so are pictures dropped on a memo and the notes
+        // a deleted memo goes back to. Include them in the last flush and the
+        // backup.
         let snapshots = std::mem::replace(&mut self.snapshot_batch, Task::ready(()));
+        let pictures = self.inspector.update(cx, |i, _| i.take_imports());
+        let memos = self.take_restoring();
         let queue = self.queue(cx);
         let project = self.project.clone();
         // After this update, so that the session has counted the compositions committed above.
         cx.spawn(async move |_, cx| {
             let history = project.update(cx, |p, cx| p.finish_history(cx));
-            snapshots.await;
+            for reading in [Some(snapshots), pictures, memos].into_iter().flatten() {
+                reading.await;
+            }
             let flush = cx.background_spawn(async move { queue.flush(Duration::from_secs(5)) });
             history.await;
             flush.await

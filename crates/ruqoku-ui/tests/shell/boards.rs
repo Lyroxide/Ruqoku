@@ -219,6 +219,42 @@ fn the_place_for_the_next_card_is_at_the_end_of_the_folder(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_board_without_cards_has_the_place_for_one_or_says_so(cx: &mut TestAppContext) {
+    setup(cx);
+    let empty = board(cx, WritingMode::Horizontal, 0);
+    assert!(empty.win.shown(cx, "cards-new-tile"));
+    assert!(!empty.win.shown(cx, "cards-empty"), "nothing is written over it");
+    empty.win.close(cx);
+
+    let b = board(cx, WritingMode::Horizontal, 1);
+    b.win.click_on(cx, "board-filter-toggle");
+    b.win.type_text(cx, "9");
+    b.win.settle(cx);
+    assert!(b.order(cx).is_empty());
+    assert!(b.win.shown(cx, "cards-empty") && !b.win.shown(cx, "cards-new-tile"));
+    b.win.close(cx);
+}
+
+#[gpui::test]
+fn all_of_a_wide_card_can_be_seen_between_two_open_panels(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::MIN_WINDOW;
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
+    let ms = win.manuscript(cx);
+    show_cards(cx, &win, &ms);
+    assert!(win.shown(cx, "tree") && win.shown(cx, "inspector"));
+    let first: &'static str = Box::leak(format!("card-{}", f.a).into_boxed_str());
+    for arrangement in [CardArrangement::Grid, CardArrangement::Lanes] {
+        win.pane(cx, 0).update(cx, |p, cx| p.set_cards_arrangement(arrangement, cx));
+        win.settle(cx);
+        let (page, card) = (win.bounds_of(cx, "tile-area"), win.bounds_of(cx, first));
+        assert!(card.left() >= page.left() && card.right() <= page.right(), "{arrangement:?}: {card:?} in {page:?}");
+    }
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_slip_opens_into_a_level_sheet_to_be_written_on(cx: &mut TestAppContext) {
     setup(cx);
     let b = board(cx, WritingMode::Vertical, 3);

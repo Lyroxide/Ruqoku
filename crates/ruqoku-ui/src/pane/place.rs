@@ -9,8 +9,8 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{self as text_input, Escape};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::collections::Subject;
@@ -18,8 +18,8 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, ItemKind, MetaChange, Project, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use super::{Pane, PaneContent, PaneEvent, collection_name};
-use crate::actions::{QuickOpen, ShowCollections};
+use super::{DraggedPane, Pane, PaneContent, PaneEvent, collection_name};
+use crate::actions::QuickOpen;
 use crate::popup::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
@@ -212,7 +212,7 @@ impl Pane {
                     .child(div().min_w_0().truncate().child(title))
                     .on_click(cx.listener(move |this, _, window, cx| match &up {
                         Up::Item(id) => this.click_crumb(id, window, cx),
-                        Up::Collections => window.dispatch_action(Box::new(ShowCollections), cx),
+                        Up::Collections => cx.emit(PaneEvent::ShowCollections),
                     }))
                     .into_any_element(),
             );
@@ -235,7 +235,13 @@ impl Pane {
             .hover(|d| d.bg(c.hover))
             .child(div().flex_1().min_w_0().truncate().ui_title().face(Typeface::Serif, cx).child(name))
             .child(Icon::from(AssetIcon::ChevronDown).small().text_color(c.muted))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickOpen), cx));
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickOpen), cx))
+            // A pane that is alone has no header to be taken by. A press that
+            // is let through would move the window.
+            .when(!self.detached, |d| {
+                d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_drag(DraggedPane(cx.entity_id()), |d, _, _, cx| cx.new(|_| *d))
+            });
         let field = div()
             .id("pane-path")
             .debug_selector(|| "pane-path".into())
@@ -304,7 +310,7 @@ fn own_menu(pane: &Entity<Pane>, item: &ItemId, menu: PopupMenu, cx: &mut Contex
         )
         .item(
             widgets::menu_item(lang.t("cmd.reveal_in_tree"), "ruqoku::RevealInTree", cx)
-                .on_click(emit(PaneEvent::SelectInTree(item.clone()))),
+                .on_click(emit(PaneEvent::Reveal(item.clone()))),
         );
     if p.is_document(item) {
         menu = menu.item(

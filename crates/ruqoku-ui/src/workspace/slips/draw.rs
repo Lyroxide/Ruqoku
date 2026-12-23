@@ -227,7 +227,7 @@ impl Workspace {
         };
         let group = SharedString::from(format!("slip-{}", key.as_u64()));
         let (touched, onto, pulled) = (at.clone(), at.clone(), at.clone());
-        let selected = c.selected;
+        let landing = c.landing();
         let resize = cx.t("memo.resize");
         let grip = div()
             .id("memo-corner")
@@ -271,7 +271,7 @@ impl Workspace {
                 cx.listener(move |ws, ev: &MouseDownEvent, window, cx| ws.touch(&pressed, ev.position, window, cx)),
             )
             .on_drag(CarriedMemo(at), |_, _, _, cx| cx.new(|_| Empty))
-            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(selected))
+            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
             .on_drop(cx.listener(move |ws, files: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 ws.inspector.update(cx, |i, cx| i.attach(&onto, files.paths().to_vec(), cx));

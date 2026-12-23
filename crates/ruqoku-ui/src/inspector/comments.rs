@@ -9,9 +9,9 @@ use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Hsla, MouseButton, ObjectFit, ParentElement, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window,
-    div, img, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Focusable, Hsla, MouseButton, ObjectFit,
+    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Task, Window, div, img, prelude::*, px,
 };
 
 use ruqoku_core::comments::{self, Comment, Kind, Target};
@@ -342,6 +342,26 @@ impl Inspector {
             self.project.update(cx, |p, cx| p.save_comments(&item_id, &list, cx));
         }
         cx.notify();
+    }
+
+    /// Keeps the note being edited in the list, as leaving its field does.
+    pub(super) fn finish_edit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ed) = &self.comments.editing else { return };
+        let Some(id) = self.one().filter(|id| self.project.read(cx).project().item(id).is_some()).cloned() else {
+            return;
+        };
+        let focused = ed.input.read(cx).focus_handle(cx).is_focused(window);
+        self.commit_edit_comment(cx);
+        // An open document saves its notes only once the current update ends,
+        // after the last look at what a closing window has left to save.
+        let m = self.project.read(cx);
+        if let Some(doc) = m.open_doc(&id) {
+            m.project().save_comments(&id, doc.read(cx).comments());
+        }
+        if focused {
+            // The field goes, and no shortcut would work from it.
+            self.focus.focus(window, cx);
+        }
     }
 
     fn cancel_edit_comment(&mut self, cx: &mut Context<Self>) {

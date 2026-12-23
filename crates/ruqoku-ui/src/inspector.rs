@@ -494,10 +494,12 @@ impl Inspector {
     }
 
     /// Gives the items shown what was typed for them in the fields that
-    /// save as they are left, before the fields show other items. A field
-    /// can hear that it was left only after another item is picked, when
-    /// it already shows that item.
-    fn commit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// save as they are left, before the fields show other items or the
+    /// window closes. A field can hear that it was left only after another
+    /// item is picked, when it already shows that item.
+    pub(crate) fn commit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composing(window, cx);
+        self.finish_edit_comment(window, cx);
         if let Some(defaults) = &self.defaults {
             defaults.update(cx, |d, cx| d.commit(cx));
         }
@@ -741,7 +743,8 @@ impl Inspector {
     }
 
     fn save_synopsis(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.texts_of.clone() else { return };
+        let p = self.project.read(cx).project();
+        let Some(id) = self.texts_of.clone().filter(|id| p.item(id).is_some()) else { return };
         let text = self.synopsis.read(cx).value().to_string();
         self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Synopsis, &text, cx));
         self.modified = Some((id, Some(Timestamp::now())));
@@ -894,7 +897,7 @@ fn section_head(text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
 /// The ground of what is chosen among things that have buttons on them. On
 /// e-paper these would be lost on black, so there it is a grey with an edge.
 fn picked_ground(c: &Chrome) -> Hsla {
-    if c.eink { c.hover } else { c.selected }
+    c.landing()
 }
 
 fn picked<E: Styled>(e: E, c: &Chrome) -> E {

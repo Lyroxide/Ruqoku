@@ -1,5 +1,6 @@
 //! The toolbar, the panes' headers and the find bar.
 
+use super::details::{focus_on, focused_is, has_keys};
 use super::*;
 use ruqoku_core::cards::CardArrangement;
 use ruqoku_editor::HeadMode;
@@ -93,6 +94,11 @@ fn right_click_on(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
         w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
     });
     win.settle(cx);
+}
+
+/// The row of an open menu that has the words of `key`.
+fn menu_row(cx: &mut TestAppContext, key: &str) -> &'static str {
+    Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
 }
 
 #[gpui::test]
@@ -451,6 +457,34 @@ fn the_name_on_the_toolbar_has_the_items_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_pane_on_its_own_is_duplicated_by_its_name(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let (from, area) = (win.bounds_of(cx, "pane-title").center(), win.bounds_of(cx, "tile-area"));
+    let to = point(area.right() - px(20.0), area.center().y);
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    win.with(cx, |w, cx| {
+        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
+        w.dispatch_event(down.to_platform_input(), cx);
+        frame(w, cx);
+        for position in [from + point(px(0.0), px(8.0)), to] {
+            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+            w.dispatch_event(moved.to_platform_input(), cx);
+            frame(w, cx);
+        }
+    });
+    assert!(win.shown(cx, "tile-preview"), "the place it goes to is shown");
+    win.with(cx, |w, cx| {
+        w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
+        frame(w, cx);
+    });
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "only a click opens the list of titles");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn one_search_goes_from_the_text_to_the_project_and_back(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
@@ -556,6 +590,55 @@ fn a_panes_own_window_has_the_same_toolbar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_panes_own_window_leads_to_the_panels_of_the_main_one(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let kind = CollectionKind::Manual { items: vec![f.a.clone(), f.b.clone()] };
+    let both = win.project(cx).update(cx, |m, cx| m.create_collection("Both", None, kind, cx)).unwrap();
+    let (window, pane) = win.open_window(cx, &f.b);
+    let child = Win { window, ws: win.ws.clone() };
+    resize(cx, &child, 1100.0);
+    // The main window is behind, with its panel closed.
+    let leave = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
+        win.settle(cx);
+        assert!(!win.shown(cx, "tree"));
+        child.with(cx, |w, _| w.activate_window());
+        child.settle(cx);
+    };
+    let led_to = |cx: &mut TestAppContext, panel: SidebarTab| {
+        win.settle(cx);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(win.window), "{panel:?}");
+        assert!(win.shown(cx, "tree"), "{panel:?}");
+        assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), panel);
+    };
+    let chosen = |cx: &mut TestAppContext| win.tree(cx).read_with(cx, |t, cx| t.selection(cx));
+
+    leave(cx);
+    right_click_on(cx, &child, "pane-path");
+    let row = menu_row(cx, "cmd.reveal_in_tree");
+    child.click_on(cx, row);
+    led_to(cx, SidebarTab::Tree);
+    assert_eq!(chosen(cx), [f.b.clone()]);
+
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
+    leave(cx);
+    child.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::RevealInTree), cx));
+    led_to(cx, SidebarTab::Tree);
+    assert_eq!(chosen(cx), [f.b.clone()], "its command does what the menu does");
+
+    leave(cx);
+    let both = CollectionRef::User(both);
+    child.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(both, ViewKind::Continuous, w, cx)));
+    child.settle(cx);
+    child.click_on(cx, "pane-ancestor-0");
+    led_to(cx, SidebarTab::Collections);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -616,6 +699,75 @@ fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_menu_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let (file, open) = (menu_row(cx, "menu.file"), menu_row(cx, "cmd.open_project"));
+    for key in ["tab", "shift-tab"] {
+        win.open_menu(cx, 0);
+        win.settle(cx);
+        assert!(win.shown(cx, file) && win.shown(cx, open));
+        win.press(cx, key);
+        win.settle(cx);
+        assert!(!win.shown(cx, file) && !win.shown(cx, open), "{key} closes it with what it opened");
+        assert!(win.editor_focused(cx, 0), "and gives the keys back to the text");
+    }
+    win.open_menu(cx, 0);
+    win.settle(cx);
+    assert!(win.shown(cx, file) && win.shown(cx, open));
+    win.focus_tree(cx);
+    win.settle(cx);
+    assert!(!win.shown(cx, file) && !win.shown(cx, open), "nor does it stay when something else takes the keys");
+    assert!(!win.editor_focused(cx, 0), "which has them still");
+    win.close(cx);
+}
+
+/// A row that can be ticked, one that opens a menu and one that does neither
+/// are three things to somebody who only hears them.
+#[gpui::test]
+fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = open_sized(cx, &f.root, size(px(1536.0), px(1200.0)));
+    read_aloud(cx, &win);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    win.open_menu(cx, 2);
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    let arias = tree.split("\"aria\": {").skip(1).filter_map(|node| node.split('}').next());
+    let rows: Vec<&str> = arias.filter(|aria| aria.contains("\"role\": \"MenuItem")).collect();
+    for (key, role, expanded, toggled) in [
+        ("menu.view", "MenuItem", Some("true"), None),
+        ("menu.file", "MenuItem", Some("false"), None),
+        ("cmd.toggle_tree", "MenuItem", None, None),
+        ("cmd.toggle_name_underlines", "MenuItemCheckBox", None, Some("\"True\"")),
+        ("cmd.toggle_invisibles", "MenuItemCheckBox", None, Some("\"False\"")),
+    ] {
+        let label = format!("\"label\": \"{}\"", say(cx, key));
+        let row = rows.iter().find(|row| row.contains(&label)).unwrap_or_else(|| panic!("{key} is in no menu"));
+        let said = |what: &str| {
+            let line = row.lines().find_map(|line| line.trim().strip_prefix(&format!("\"{what}\": ")));
+            line.map(|value| value.trim_end_matches(','))
+        };
+        assert_eq!(said("role"), Some(format!("\"{role}\"").as_str()), "{key}");
+        assert_eq!((said("expanded"), said("toggled")), (expanded, toggled), "{key}");
+    }
+    let (view, first) = (say(cx, "menu.view"), say(cx, "cmd.toggle_continuous"));
+    let on = |cx: &mut TestAppContext, row: &str| has_keys(cx, win.window, "active_descendant_focus", row);
+    assert!(on(cx, &first), "the keys are on the first row of what was opened");
+    win.press(cx, "left");
+    assert!(on(cx, &view), "and then on the row it was opened from");
+    // The pointer can be on a row of the one while the other has the keys.
+    let row = menu_row(cx, "cmd.toggle_tree");
+    let at = win.bounds_of(cx, row).center();
+    win.point_at(cx, at.x.as_f32(), at.y.as_f32());
+    assert!(on(cx, &view));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_notice_says_whether_something_was_done(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -646,5 +798,83 @@ fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContex
     win.settle(cx);
     assert_eq!(text(cx, &doc), before, "undone in the text");
     assert!(win.editor_focused(cx, 0), "which has the keyboard again");
+
+    // The same with another menu open, which the press on the seal closes.
+    win.type_text(cx, "雨");
+    assert_ne!(text(cx, &doc), before);
+    let view = menu_row(cx, "pane.view_cards");
+    win.click_on(cx, "pane-view");
+    win.settle(cx);
+    assert!(win.shown(cx, view));
+    win.open_menu(cx, 1);
+    assert!(!win.shown(cx, view));
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(text(cx, &doc), before, "undone in the text and not in the menu that is gone");
+    assert!(win.editor_focused(cx, 0));
+    win.close(cx);
+}
+
+/// From the keyboard the seal is reached over other controls, and it has the
+/// keys itself as its menus open.
+#[gpui::test]
+fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    read_aloud(cx, &win);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let doc = win.doc(cx, 0);
+    let before = text(cx, &doc);
+    win.type_text(cx, "雨");
+    assert_ne!(text(cx, &doc), before);
+    let (seal, edit) = (say(cx, "menu.app"), menu_row(cx, "menu.edit"));
+    focus_on(cx, win.window, &seal);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, edit));
+    win.press(cx, "escape");
+    win.settle(cx);
+    assert!(!win.shown(cx, edit));
+    assert!(focused_is(cx, win.window, &seal), "with nothing chosen, its button has the keys again");
+
+    win.press(cx, "enter");
+    win.settle(cx);
+    win.press(cx, "down down right enter"); // Edit, which starts with Undo.
+    win.settle(cx);
+    assert_eq!(text(cx, &doc), before, "undone in the text");
+    assert!(win.editor_focused(cx, 0), "which has the keys again");
+    win.close(cx);
+}
+
+/// A menu isn't drawn where its element has gone from under it. It would keep
+/// the keyboard unseen, and be there again when the element came back.
+#[gpui::test]
+fn a_menu_closes_when_what_it_is_on_moves_away(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::TempDir::new().unwrap();
+    // Bound at the right, where the spine goes with the edge of the window.
+    let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
+    let win = open_sized(cx, &root, size(px(1280.0), px(990.0)));
+    let (project, tree) = (win.project(cx), win.tree(cx));
+    let folders = project.read_with(cx, |m, _| m.project().roots());
+    let tab: &'static str = Box::leak(format!("spine-{}", folders[1]).into_boxed_str());
+    let row = menu_row(cx, "cmd.import_image");
+    let in_list = |cx: &mut TestAppContext| win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).is_focused(w));
+    win.focus_tree(cx);
+    right_click_on(cx, &win, tab);
+    assert!(win.shown(cx, row) && !in_list(cx));
+    for width in [1100.0, 1280.0] {
+        cx.simulate_window_resize(win.window, size(px(width), px(990.0)));
+        win.settle(cx);
+        assert!(!win.shown(cx, row), "in a window {width} wide");
+        assert!(in_list(cx), "the keys are back where they were, {width}");
+    }
+
+    right_click_on(cx, &win, tab);
+    assert!(win.shown(cx, row) && !in_list(cx));
+    let place = Place::After(folders[3].clone());
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(&folders[1..2], place))).unwrap();
+    win.settle(cx);
+    assert!(!win.shown(cx, row) && in_list(cx), "the folder went to another place on the spine");
     win.close(cx);
 }

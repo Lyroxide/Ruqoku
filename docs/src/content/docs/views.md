@@ -48,7 +48,7 @@ In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show d
 
 Cards show the items inside a folder as index cards, in tree order. Use them to draft synopses and to see the shape of a chapter.
 
-In a book written vertically, the cards are tall slips of paper with vertical text, and they run from the right. In a book written horizontally, they are wide cards that run from the left.
+In a book written vertically, the cards are tall slips of paper with vertical text, and they run from the right. In a book written horizontally, they are wide cards that run from the left. In a narrow pane, the cards shrink to fit.
 
 ### What a card shows
 

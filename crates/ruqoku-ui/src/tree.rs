@@ -41,6 +41,8 @@ use crate::widgets::{self, act};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeCommand {
     Snapshot,
+    /// Asks for the title first.
+    SnapshotTitled,
     SnapshotAllEpisodes,
     Merge,
     CopyForPosting,
@@ -259,8 +261,12 @@ impl TreeView {
                     this.root = p.manifest().manuscript.clone();
                     this.rows_at = None;
                 }
+                // What has gone to another folder would stay chosen unseen.
+                let here = |id: &ItemId| p.root_of(id).as_ref() == Some(&this.root);
                 let before = this.selection.len();
-                this.selection.retain(|id| p.item(id).is_some());
+                this.selection.retain(here);
+                this.cursor = this.cursor.take().filter(here);
+                this.anchor = this.anchor.take().filter(here);
                 if this.selection.len() != before {
                     cx.emit(TreeEvent::SelectionChanged);
                 }
@@ -667,6 +673,8 @@ impl TreeView {
         }
     }
 
+    /// Turns to the folder the first of `ids` is in and chooses those that are there. The others
+    /// are opened up to, but not chosen, as nothing would show that they are.
     pub fn select_items(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         if let Some((first, others)) = ids.split_first() {
             self.reveal(first, cx);
@@ -674,13 +682,22 @@ impl TreeView {
                 self.unfold(id, cx);
             }
         }
-        self.selection = ids.to_vec();
-        self.cursor = ids.first().cloned();
+        let p = self.project.read(cx).project();
+        self.selection = ids.iter().filter(|id| p.root_of(id).as_ref() == Some(&self.root)).cloned().collect();
+        self.cursor = self.selection.first().cloned();
         self.anchor = self.cursor.clone();
-        if let Some(f) = ids.first().cloned() {
+        if let Some(f) = self.cursor.clone() {
             self.scroll_to(&f, cx);
         }
         cx.emit(TreeEvent::SelectionChanged);
+    }
+
+    /// What the panel's own commands go by: the row the keys are on or the document being written
+    /// in, as long as it is in the folder listed, and else that folder.
+    pub(crate) fn anchor_here(&self, cx: &App) -> ItemId {
+        let p = self.project.read(cx).project();
+        let here = |id: &&ItemId| p.root_of(id).as_ref() == Some(&self.root);
+        [&self.cursor, &self.current].into_iter().flatten().find(here).unwrap_or(&self.root).clone()
     }
 
     pub fn new_item_place(&self, editing: Option<ItemId>, cx: &App) -> Place {
@@ -695,24 +712,32 @@ impl TreeView {
         }
     }
 
-    /// Where references added by command or paste go: after the
-    /// selected item, or last in a selected root, when an
-    /// item of `kind` can go there; otherwise last in Research.
+    /// Where references added by command or paste go: after the selected item, last in a
+    /// selected root or last in the root listed, the first of them where an item of `kind`
+    /// can go; otherwise last in Research.
     pub fn reference_place(&self, kind: ItemKind, cx: &App) -> Place {
         let p = self.project.read(cx).project();
-        let research = Place::LastIn(p.manifest().research.clone());
-        let Some(a) = self.cursor.clone().or_else(|| self.current.clone()) else { return research };
-        let place = match p.item(&a) {
-            Some(it) if it.kind == ItemKind::Root => Place::LastIn(a),
-            Some(_) => Place::After(a),
-            None => return research,
+        let place = |id: &ItemId| match p.item(id)?.kind {
+            ItemKind::Root => Some(Place::LastIn(id.clone())),
+            _ => Some(Place::After(id.clone())),
         };
-        if p.check_place(kind, &place).is_ok() { place } else { research }
+        [self.cursor.as_ref().or(self.current.as_ref()), Some(&self.root)]
+            .into_iter()
+            .flatten()
+            .filter_map(place)
+            .find(|place| p.check_place(kind, place).is_ok())
+            .unwrap_or_else(|| Place::LastIn(p.manifest().research.clone()))
     }
 
     pub fn create(&mut self, kind: ItemKind, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.new_item_place(editing, cx);
         self.create_placed(kind, place, None, window, cx);
+    }
+
+    /// Creates an item in the folder listed.
+    fn create_here(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = self.anchor_here(cx);
+        self.create(kind, Some(anchor), window, cx);
     }
 
     pub(crate) fn create_placed(
@@ -746,6 +771,12 @@ impl TreeView {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
+        // A field in a row that isn't drawn would take the keys unseen.
+        if self.rows(cx).iter().any(|(r, _)| r == id) {
+            self.scroll_to(id, cx);
+        } else {
+            self.show_item(id, window, cx);
+        }
         let placeholder = cx.t("item.untitled");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
@@ -773,6 +804,17 @@ impl TreeView {
             }
         }
         cx.notify();
+    }
+
+    /// Ends a rename under way as leaving its field does. The list takes the
+    /// keys if the field had them, as no shortcut would work from there.
+    pub(crate) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.renaming else { return };
+        let had_keys = r.input.read(cx).focus_handle(cx).is_focused(window);
+        self.commit_rename(false, window, cx);
+        if had_keys {
+            self.focus.focus(window, cx);
+        }
     }
 
     pub(crate) fn rename(&mut self, id: &ItemId, name: &str, cx: &mut Context<Self>) {
@@ -1006,7 +1048,8 @@ impl TreeView {
     /// and pictures and PDFs where the reference commands put them.
     fn paste_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let (txt, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| import::is_text_file(p));
-        let (text_place, place) = (self.new_item_place(None, cx), self.reference_place(ItemKind::Image, cx));
+        let text_place = self.new_item_place(Some(self.anchor_here(cx)), cx);
+        let place = self.reference_place(ItemKind::Image, cx);
         self.bring_in(txt, files, text_place, Some(place), cx);
     }
 
@@ -1500,7 +1543,7 @@ pub(crate) fn context_menu(
     // In a top-level folder a new document is a child already.
     if one && !root && p.item(id).is_some_and(|it| it.kind.can_have_children()) {
         let parent = id.clone();
-        menu = menu.item(PopupMenuItem::new(lang.t("sheet.child")).on_click(act(tree, move |t, w, cx| {
+        menu = menu.item(PopupMenuItem::new(lang.t("sheet.child")).on_click(making(tree, spine, move |t, w, cx| {
             t.create_placed(ItemKind::Text, Place::LastIn(parent.clone()), None, w, cx);
         })));
     }
@@ -1665,7 +1708,7 @@ pub(crate) fn context_menu(
             )
             .item(
                 widgets::menu_item(lang.t("cmd.take_snapshot_titled"), "ruqoku::TakeSnapshotTitled", cx)
-                    .on_click(dispatch(tree, spine, id, TakeSnapshotTitled)),
+                    .on_click(emit(TreeEvent::Run(TreeCommand::SnapshotTitled, texts.clone()))),
             );
     }
     if let Some(has_episodes) = episodes {

@@ -141,13 +141,72 @@ pub fn forget(out: &mut Vec<OutMemo>, memo: &MemoRef) -> Option<(usize, OutMemo)
     gone
 }
 
-/// Makes room among the numbers for a memo put back, and puts back its entry.
+/// Makes room among the numbers for a memo put back, and puts back its entry
+/// under the number it has now.
 pub fn remember(out: &mut Vec<OutMemo>, memo: &MemoRef, entry: Option<(usize, OutMemo)>) {
     for o in out.iter_mut().filter(|o| o.memo.item == memo.item && o.memo.index >= memo.index) {
         o.memo.index += 1;
     }
     if let Some((at, entry)) = entry {
-        out.insert(at.min(out.len()), entry);
+        out.insert(at.min(out.len()), OutMemo { memo: memo.clone(), ..entry });
+    }
+}
+
+/// How many deleted memos can be brought back.
+const KEPT: usize = 8;
+
+/// A memo that was deleted and can be put back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deleted {
+    /// What it is known by, which no other deletion is.
+    pub key: u64,
+    /// Where it goes among the memos its item has now.
+    pub memo: MemoRef,
+    pub text: String,
+    /// What [`forget`] returned for it.
+    pub entry: Option<(usize, OutMemo)>,
+}
+
+/// The memos deleted last. Those of an item are in the order they had on it,
+/// so that each goes back between the right ones, whichever goes back first.
+#[derive(Debug, Default)]
+pub struct Deletions {
+    list: Vec<Deleted>,
+    made: u64,
+}
+
+impl Deletions {
+    /// Keeps a memo that was just taken off its item, and returns its key.
+    pub fn add(&mut self, memo: MemoRef, text: String, entry: Option<(usize, OutMemo)>) -> u64 {
+        let mut at = self.list.len();
+        let after = |d: &Deleted| d.memo.item == memo.item && d.memo.index > memo.index;
+        for (i, d) in self.list.iter_mut().enumerate().filter(|(_, d)| after(d)) {
+            d.memo.index -= 1;
+            at = at.min(i);
+        }
+        self.made += 1;
+        self.list.insert(at, Deleted { key: self.made, memo, text, entry });
+        if self.list.len() > KEPT
+            && let Some(oldest) = self.list.iter().map(|d| d.key).min()
+        {
+            self.list.retain(|d| d.key != oldest);
+        }
+        self.made
+    }
+
+    pub fn get(&self, key: u64) -> Option<&Deleted> {
+        self.list.iter().find(|d| d.key == key)
+    }
+
+    /// Lets go of a memo that is on its item again, as the `index`th.
+    pub fn restored(&mut self, key: u64, index: usize) -> Option<Deleted> {
+        let i = self.list.iter().position(|d| d.key == key)?;
+        let mut back = self.list.remove(i);
+        back.memo.index = index;
+        for d in self.list[i..].iter_mut().filter(|d| d.memo.item == back.memo.item) {
+            d.memo.index += 1;
+        }
+        Some(back)
     }
 }
 
@@ -184,6 +243,61 @@ mod tests {
         assert_eq!(list[2].memo.index, 0);
         remember(&mut list, &MemoRef::new(b, 0), None);
         assert_eq!(list, before);
+    }
+
+    /// Deletes and brings back in every order, and compares with the memos
+    /// that were never deleted.
+    #[test]
+    fn deleted_memos_go_back_between_the_right_ones_in_any_order() {
+        let item = ItemId::generate();
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for gone in orders {
+            for back in orders {
+                let all = ["A", "B", "C", "D"];
+                let mut notes = all.to_vec();
+                let mut out: Vec<OutMemo> = (0..4).map(|i| OutMemo::new(MemoRef::new(item.clone(), i))).collect();
+                let mut deleted = Deletions::default();
+                let mut keys = [0; 3];
+                for which in gone {
+                    let index = notes.iter().position(|n| *n == all[which]).unwrap();
+                    let memo = MemoRef::new(item.clone(), index);
+                    let entry = forget(&mut out, &memo);
+                    keys[which] = deleted.add(memo, notes.remove(index).into(), entry);
+                }
+                assert_eq!((notes.as_slice(), out.len()), (["D"].as_slice(), 1));
+                let mut there = vec!["D"];
+                for which in back {
+                    let index = deleted.get(keys[which]).unwrap().memo.index.min(notes.len());
+                    let memo = deleted.restored(keys[which], index).unwrap();
+                    assert_eq!(memo.text, all[which]);
+                    notes.insert(index, all[which]);
+                    remember(&mut out, &memo.memo, memo.entry);
+                    there.push(all[which]);
+                    there.sort();
+                    assert_eq!(notes, there, "deleted {gone:?}, brought back {back:?}");
+                    let mut numbers: Vec<usize> = out.iter().map(|o| o.memo.index).collect();
+                    numbers.sort();
+                    assert_eq!(numbers, (0..notes.len()).collect::<Vec<_>>());
+                }
+                assert_eq!(deleted.restored(keys[0], 0), None, "it comes back once");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_memos_deleted_last_are_kept_and_each_item_has_its_own_order() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let mut deleted = Deletions::default();
+        let first = deleted.add(MemoRef::new(a.clone(), 3), "a".into(), None);
+        let other = deleted.add(MemoRef::new(b, 0), "b".into(), None);
+        assert_eq!(deleted.get(first).unwrap().memo.index, 3, "another item's memo changes nothing");
+        deleted.restored(other, 0).unwrap();
+        assert_eq!(deleted.get(first).unwrap().memo.index, 3);
+        for _ in 0..KEPT {
+            deleted.add(MemoRef::new(a.clone(), 0), String::new(), None);
+        }
+        assert_eq!(deleted.get(first), None);
+        assert!(deleted.get(first + 2).is_some());
     }
 
     #[test]

@@ -926,6 +926,26 @@ fn named_layouts_keep_the_current_manuscript_and_restore_the_reference(cx: &mut 
 }
 
 #[gpui::test]
+fn named_layouts_turn_back_to_the_folder_they_listed(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let (manuscript, research) = (win.manuscript(cx), win.research(cx));
+    let listed = |cx: &mut TestAppContext| win.tree(cx).read_with(cx, |t, _| t.root().clone());
+    win.show_root(cx, &research);
+    assert_eq!(listed(cx), research);
+    win.focus_pane(cx, 0);
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
+    win.choose_finder(cx, FinderKind::SaveLayout, "調べもの");
+    win.show_root(cx, &manuscript);
+    assert_eq!(listed(cx), manuscript);
+    win.focus_pane(cx, 0);
+    win.choose_finder(cx, FinderKind::Commands, "調べもの");
+    assert_eq!(listed(cx), research);
+    assert_eq!(win.items(cx), [Some(f.a)], "the document being written stays");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn named_layouts_keep_the_draft_when_the_only_editor_was_detached(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -2767,9 +2787,11 @@ fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
         assert_eq!(s.results()[0].id, f.a);
         s.step(true, cx);
     }));
-    cx.run_until_parked();
     let pane = win.pane(cx, 0);
-    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)).as_deref(), Some("一"));
+    let marked = |cx: &mut TestAppContext| pane.read_with(cx, |p, cx| p.find_text(cx));
+    assert_eq!(marked(cx).as_deref(), Some("一"), "the row opens with the query it was found by");
+    cx.run_until_parked();
+    assert_eq!(marked(cx).as_deref(), Some("四"), "and follows the search once that has its results");
     search.read_with(cx, |s, _| {
         assert_eq!(s.results()[0].id, f.b);
         assert_eq!(s.searched().unwrap().text, "四");
@@ -3039,7 +3061,8 @@ fn replace_in_project_leaves_what_changed_while_its_preview_was_open(cx: &mut Te
         .read_with(cx, |ws, _| ws.notices().clone())
         .read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect());
     let want = cx.update(|cx| {
-        [cx.t_args("replace.changed", &[("n", "1")]), cx.t_args("replace.done", &[("n", "1"), ("items", "1")])]
+        let items = cx.t_args("tree.n_items", &[("n", "1")]);
+        [cx.t_args("replace.changed", &[("n", "1")]), cx.t_args("replace.done", &[("n", "1"), ("items", &items)])]
     });
     assert!(want.iter().all(|w| said.contains(w)), "{said:?}");
     win.close(cx);
@@ -5611,8 +5634,12 @@ fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContex
     };
     let manuscript = copy(cx, std::slice::from_ref(&f.a));
     assert!(manuscript.contains("一二三"), "{manuscript:?}");
-    assert_eq!(copy(cx, &[f.a.clone(), note.clone()]), manuscript, "a Research note adds nothing");
     assert_eq!(copy(cx, std::slice::from_ref(&note)), "kept", "Research alone has nothing to copy");
+    // The list chooses in one folder at a time, but a collection can have items of several.
+    let taken: Vec<ItemId> = win.project(cx).read_with(cx, |m, cx| {
+        m.export_texts_of(&[f.a.clone(), note.clone()], cx).into_iter().map(|(id, _)| id).collect()
+    });
+    assert_eq!(taken, [f.a.clone()], "a Research note adds nothing");
     win.close(cx);
 }
 

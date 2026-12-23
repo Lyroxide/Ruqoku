@@ -247,10 +247,14 @@ impl Guide {
         self.pages(self.topics[topic].chapter).take_while(|(i, _)| *i < topic).map(|(_, t)| t.sections.len()).sum()
     }
 
+    /// Opens a chapter at the first thing the search found in it, or at its
+    /// start.
     fn open_chapter(&mut self, chapter: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self.pages(chapter).next().map(|(i, _)| i);
-        if let Some(first) = first {
-            self.show(first, None, window, cx);
+        let mut hits = self.results.iter().flatten();
+        let found = hits.find(|hit| self.topics[hit.topic].chapter == chapter).map(Hit::place);
+        let first = self.pages(chapter).next().map(|(i, _)| (i, None));
+        if let Some((topic, section)) = found.or(first) {
+            self.show(topic, section, window, cx);
         }
     }
 
@@ -285,19 +289,11 @@ impl Guide {
     /// Answers a press on the band.
     fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
         match to {
-            Go::Tab(chapter) => {
-                let found = self.results.as_ref().map(|hits| {
-                    hits.iter().find(|h| self.topics[h.topic].chapter == chapter).map(Hit::place)
-                });
-                match found {
-                    Some(Some((topic, section))) => self.show(topic, section, window, cx),
-                    None if chapter == self.chapter() => {
-                        self.body.top(true, cx);
-                        self.tabs[chapter].focus(window, cx);
-                    }
-                    _ => self.open_chapter(chapter, window, cx),
-                }
+            Go::Tab(chapter) if self.results.is_none() && chapter == self.chapter() => {
+                self.body.top(true, cx);
+                self.tabs[chapter].focus(window, cx);
             }
+            Go::Tab(chapter) => self.open_chapter(chapter, window, cx),
             Go::Group(g) => {
                 let topic = self.pages(self.chapter()).nth(g).map(|(i, _)| i);
                 let Some(topic) = topic else { return };
@@ -374,10 +370,11 @@ impl Guide {
                 .child(Icon::new(chapter.icon.clone()).with_size(scale::ICON))
                 .child(widgets::heading(cx.t(chapter.key), cx));
             let last = rows.len() - 1;
+            // The line between two rows is outside them, as the edge of a row
+            // is its focus ring.
             let rows = rows.into_iter().enumerate().map(|(i, row)| {
-                row.when(i > 0, |d| d.border_t_1().border_color(c.border_faint))
-                    .when(i == 0, |d| d.rounded_t(px(2.0)))
-                    .when(i == last, |d| d.rounded_b(px(2.0)))
+                let row = row.when(i == 0, |d| d.rounded_t(px(2.0))).when(i == last, |d| d.rounded_b(px(2.0)));
+                div().when(i > 0, |d| d.border_t_1().border_color(c.border_faint)).child(row)
             });
             let card = SettingsPage::panel(c).when(c.eink, |d| d.border_color(c.edge)).children(rows);
             let chapter = div()
@@ -406,7 +403,7 @@ impl Guide {
             ..HighlightStyle::default()
         };
         let marks = hit.marked.clone().map(|range| (range, mark));
-        let (hover, chosen) = (c.hover, c.selected);
+        let (hover, ring) = (c.hover, c.accent_text);
         div()
             .id(("guide-result", n))
             .debug_selector(move || format!("guide-result-{n}"))
@@ -414,13 +411,15 @@ impl Guide {
             .aria_label(if hit.lead { heading.to_string() } else { format!("{heading}, {}", topic.title) })
             .tab_index(0)
             .cursor_pointer()
-            .px(px(GUTTER))
-            .py(px(11.0))
+            .px(px(GUTTER - 1.0))
+            .py(px(10.0))
+            .border_1()
+            .border_color(transparent_black())
             .flex()
             .flex_col()
             .gap(px(2.0))
             .hover(move |d| d.bg(hover))
-            .focus_visible(move |s| s.bg(chosen))
+            .focus_visible(move |s| s.border_color(ring))
             .child(
                 div()
                     .flex()
@@ -769,6 +768,88 @@ mod tests {
                 assert!(guide.body.scroll.offset().y < px(0.), "the page scrolled to the section");
             })
             .unwrap();
+    }
+
+    fn focus_search(cx: &mut gpui_kit::TestAppContext, window: gpui_kit::WindowHandle<Guide>) {
+        cx.update_window(window.into(), |_, w, cx| w.dispatch_action(Box::new(FocusSettingsSearch), cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn next_stop(cx: &mut gpui_kit::TestAppContext, window: gpui_kit::WindowHandle<Guide>) {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.focus_next(cx);
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn tab_goes_from_the_search_to_the_open_chapter(cx: &mut gpui_kit::TestAppContext) {
+        let window = open(cx);
+        window.update(cx, |guide, w, cx| guide.go(Go::Tab(2), w, cx)).unwrap();
+        focus_search(cx, window);
+        next_stop(cx, window);
+        window.update(cx, |guide, w, _| assert!(guide.tabs[2].is_focused(w))).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_that_change_chapters_end_a_search_at_what_it_found(cx: &mut gpui_kit::TestAppContext) {
+        let window = open(cx);
+        focus_search(cx, window);
+        cx.simulate_input(window.into(), "typewriter");
+        window
+            .update(cx, |guide, w, cx| {
+                let next = guide.chapter() + 1;
+                let hits = guide.results.as_ref().unwrap();
+                let hit = hits.iter().find(|hit| guide.topics[hit.topic].chapter == next).unwrap();
+                let (topic, section) = hit.place();
+                assert!(section.is_some_and(|section| section > 0), "further down than the chapter's start");
+                guide.step(1, w, cx);
+                assert_eq!((guide.active, guide.results.is_none()), (topic, true));
+                assert!(guide.body.is_waiting(), "the page is about to scroll there");
+            })
+            .unwrap();
+    }
+
+    /// On e-paper what is chosen lies on black, with white writing. A row that
+    /// only has the keys keeps its writing, so it must keep its ground.
+    #[gpui_kit::test]
+    fn a_result_reached_with_tab_has_a_ring_and_can_be_read(cx: &mut gpui_kit::TestAppContext) {
+        use ruqoku_core::settings::ThemeChoice;
+        use ruqoku_core::theme::BuiltIn;
+
+        let window = open(cx);
+        cx.update(|cx| {
+            cx.global_mut::<ruqoku_editor::EditorConfig>().update_settings(|s| {
+                s.theme = ThemeChoice::Light;
+                s.wear(BuiltIn::Eink.id(), false);
+            });
+            crate::theme::apply(None, cx);
+        });
+        focus_search(cx, window);
+        cx.simulate_input(window.into(), "typewriter");
+        let mut ringed = false;
+        for _ in 0..8 {
+            next_stop(cx, window);
+            let mut drawn = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+            let row = drawn.debug_bounds("guide-result-0").expect("a result");
+            cx.update_window(window.into(), |_, w, cx| {
+                let (c, k) = (chrome(cx), w.scale_factor());
+                let near = |a: f32, b: f32| (a / k - b).abs() < 0.6;
+                for quad in w.painted_quads() {
+                    let (top, height) = (quad.bounds.origin.y.0, quad.bounds.size.height.0);
+                    if near(top, row.top().as_f32()) && near(height, row.size.height.as_f32()) {
+                        assert_ne!(quad.background.as_solid(), Some(c.selected), "black under black writing");
+                        ringed |= quad.border_color == c.accent_text;
+                    }
+                }
+            })
+            .unwrap();
+        }
+        assert!(ringed, "Tab reaches the first result");
     }
 
     #[gpui_kit::test]

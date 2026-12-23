@@ -144,6 +144,37 @@ fn along<K: Copy + PartialEq>(line: &[(&Lead<K>, f32)], stem: f32, towards: f32,
     }
 }
 
+/// What is left between two dots on one line.
+const BETWEEN_DOTS: f32 = 1.0;
+
+/// Where along a line the dots at the heads of its passages stand, so that
+/// all of them show. `dots` says where each would stand if it were the only
+/// one and how wide it is, in the order of the text. One that would be under
+/// another stands further back on their thread, and those of one passage
+/// follow each other the way the text is read. None goes back over the notes:
+/// what finds no room before them stands past the head of its passage.
+pub fn apart(dots: &[(f32, f32)], zone: &Zone) -> Vec<f32> {
+    // How far past the notes each is.
+    let mut at: Vec<f32> = dots.iter().map(|d| (d.0 - zone.edge) * zone.towards).collect();
+    let mut order: Vec<usize> = (0..dots.len()).collect();
+    if zone.towards > 0.0 {
+        order.reverse();
+    }
+    // From the furthest. The sort keeps those of one passage as they are.
+    order.sort_by(|&a, &b| at[b].total_cmp(&at[a]));
+    let step = |a: usize, b: usize| (dots[a].1 + dots[b].1) / 2.0 + BETWEEN_DOTS;
+    for w in order.windows(2) {
+        at[w[1]] = at[w[1]].min(at[w[0]] - step(w[0], w[1]));
+    }
+    if let Some(&first) = order.last() {
+        at[first] = at[first].max(dots[first].1 / 2.0);
+    }
+    for w in order.windows(2).rev() {
+        at[w[0]] = at[w[0]].max(at[w[1]] + step(w[0], w[1]));
+    }
+    at.into_iter().map(|v| zone.edge + zone.towards * v).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::placing::tests::{Dice, made_up};
@@ -222,6 +253,30 @@ mod tests {
         let leads: Vec<_> = leads.iter().map(|l| lead(l.over - 300.0, l.stem, &l.ends)).collect();
         let left = turns(&leads, &OVER_COLUMNS);
         assert!(left[0] > left[1] && left[1] > left[2], "{left:?}");
+    }
+
+    #[test]
+    fn dots_of_one_passage_stand_side_by_side_on_their_thread() {
+        // A number is 17 wide, and a dot without one 7.
+        let numbers = |places: &[f32]| places.iter().map(|&at| (at, 17.0)).collect::<Vec<_>>();
+        let columns = |dots: &[(f32, f32)]| apart(dots, &OVER_COLUMNS);
+        assert_eq!(columns(&numbers(&[300.0, 400.0])), [300.0, 400.0], "with room, each where it was");
+        assert_eq!(columns(&numbers(&[400.0, 400.0])), [382.0, 400.0], "read down the column");
+        assert_eq!(columns(&numbers(&[400.0, 390.0, 300.0])), [400.0, 382.0, 300.0]);
+        assert_eq!(columns(&[(400.0, 17.0), (406.0, 7.0)]), [393.0, 406.0]);
+        assert_eq!(apart(&numbers(&[400.0, 400.0]), &BESIDE_LINES), [400.0, 418.0], "read along the line");
+        assert!(columns(&[]).is_empty());
+    }
+
+    #[test]
+    fn dots_never_go_back_over_the_notes() {
+        for zone in [OVER_COLUMNS, BESIDE_LINES] {
+            let head = zone.edge + zone.towards * 20.0;
+            let mut into: Vec<f32> =
+                apart(&[(head, 17.0); 4], &zone).iter().map(|v| (v - zone.edge) * zone.towards).collect();
+            into.sort_by(f32::total_cmp);
+            assert_eq!(into, [8.5, 26.5, 44.5, 62.5], "{zone:?}");
+        }
     }
 
     /// Whether two straight pieces, along the axes, have a point in common.

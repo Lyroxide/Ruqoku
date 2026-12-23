@@ -109,16 +109,22 @@ pub struct ReplacePreview {
     wording: Wording,
 }
 
-/// The locale keys of the preview's title, its summary of `{n}` changes
-/// in `{items}` items, and its button.
+/// The locale keys of the preview's title, its summary of `{n}` changes in
+/// `{items}`, how those items are counted, and its button.
 #[derive(Clone, Copy)]
 pub struct Wording {
     pub title: &'static str,
     pub summary: &'static str,
+    pub items: &'static str,
     pub confirm: &'static str,
 }
 
-const REPLACE: Wording = Wording { title: "replace.title", summary: "replace.summary", confirm: "replace.confirm" };
+const REPLACE: Wording = Wording {
+    title: "replace.title",
+    summary: "replace.summary",
+    items: "tree.n_items",
+    confirm: "replace.confirm",
+};
 
 impl EventEmitter<PreviewEvent> for ReplacePreview {}
 
@@ -310,7 +316,8 @@ impl Render for ReplacePreview {
         let w = self.wording;
         let chosen = self.chosen();
         let (n, items) = (chosen.iter().map(|it| it.count()).sum::<usize>(), chosen.len());
-        let summary = lang.t_args(w.summary, &[("n", &i18n::format_int(n)), ("items", &i18n::format_int(items))]);
+        let items = lang.t_args(w.items, &[("n", &i18n::format_int(items))]);
+        let summary = lang.t_args(w.summary, &[("n", &i18n::format_int(n)), ("items", &items)]);
         let title = lang.t(w.title);
         let rows = list(self.scroll.clone(), cx.processor(|this, j: usize, _, cx| this.render_row(j, cx)));
         let panel = widgets::dialog("replace-dialog", title.clone(), widgets::DIALOG_WIDE, &c)

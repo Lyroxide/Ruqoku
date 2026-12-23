@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{Empty, EntityId, ExternalPaths, PathPromptOptions, WeakEntity};
+use gpui_kit::{Empty, EntityId, EntityInputHandler, ExternalPaths, PathPromptOptions, WeakEntity};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::memos::{MemoRef, SEPARATOR, encode, parse};
 use ruqoku_core::project::{AssetName, NewImage};
@@ -46,6 +46,11 @@ pub(super) struct Memos {
     /// An item whose memos stay read though none is shown: one of them is
     /// just coming out, or was deleted and may come back.
     kept: Option<ItemId>,
+    /// Items one of whose deleted memos is on its way back. The others stay
+    /// read until it is there.
+    awaited: HashSet<ItemId>,
+    /// Pictures that are being read for memos. Closing waits for them.
+    imports: Option<Task<()>>,
     /// The memos that are out, and whether each is tucked into the band.
     out: HashMap<MemoRef, bool>,
     pictures: HashMap<AssetName, Picture>,
@@ -143,11 +148,12 @@ impl Inspector {
     pub(super) fn prune_memos(&mut self, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let current = self.one().cloned();
-        let Memos { books, out, kept, .. } = &mut self.memos;
+        let Memos { books, out, kept, awaited, .. } = &mut self.memos;
         books.retain(|id, book| {
             p.item(id).is_some()
                 && (Some(id) == current.as_ref()
                     || Some(id) == kept.as_ref()
+                    || awaited.contains(id)
                     || out.keys().any(|at| at.item == *id)
                     || book.iter().any(|m| m.importing > 0))
         });
@@ -170,6 +176,24 @@ impl Inspector {
             self.modified = Some((id.clone(), Some(Timestamp::now())));
         }
         self.memos_changed(cx);
+    }
+
+    /// Takes in what an input method still composes in the synopsis or on a
+    /// memo. A field tells of its text only once that is settled.
+    pub(super) fn commit_composing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.synopsis.read(cx).is_composing() {
+            self.synopsis.update(cx, |s, cx| s.unmark_text(window, cx));
+            self.save_synopsis(cx);
+        }
+        let mut composing = Vec::new();
+        for (id, book) in &self.memos.books {
+            let inputs = book.iter().map(|m| &m.input);
+            composing.extend(inputs.filter(|i| i.read(cx).is_composing()).map(|i| (id.clone(), i.clone())));
+        }
+        for (id, input) in composing {
+            input.update(cx, |s, cx| s.unmark_text(window, cx));
+            self.save_memos(&id, cx);
+        }
     }
 
     /// Runs `then` once the memos of `id` are read, which may be at once.
@@ -209,6 +233,33 @@ impl Inspector {
             });
         })
         .detach();
+    }
+
+    /// Reads the memos of an item for a deleted one to go back among. None
+    /// when they are read already; else the task tells whether they could be.
+    pub(crate) fn read_memos(
+        &mut self,
+        id: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
+        if self.memos.books.contains_key(id) {
+            return None;
+        }
+        self.memos.awaited.insert(id.clone());
+        // When they can't be read, the sender goes unused.
+        let (done, read) = async_channel::bounded(1);
+        self.with_memos(id, window, cx, move |_, _, _| {
+            let _ = done.try_send(());
+        });
+        let id = id.clone();
+        Some(cx.spawn(async move |this, cx| {
+            let read = read.recv().await.is_ok();
+            if !read {
+                let _ = this.update(cx, |this, _| this.memos.awaited.remove(&id));
+            }
+            read
+        }))
     }
 
     /// Which memos are out, each with whether it is tucked into the band.
@@ -321,28 +372,32 @@ impl Inspector {
         Some(gone)
     }
 
-    /// Puts a memo that was deleted back where it was.
-    pub(crate) fn insert_memo(&mut self, at: MemoRef, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts a memo that was deleted back among the others of its item, which
+    /// must have been read. Returns the number it has there.
+    pub(crate) fn insert_memo(
+        &mut self,
+        at: &MemoRef,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let mut memo = self.new_memo(&at.item, window, cx);
+        let parsed = parse(text);
+        memo.input.update(cx, |s, cx| s.set_value(parsed.text.to_owned(), window, cx));
+        memo.images = parsed.images;
+        for image in &memo.images {
+            self.load_picture(image.clone(), cx);
+        }
+        let book = self.memos.books.get_mut(&at.item)?;
+        // The field an item without memos keeps gives way to it.
+        book.retain(|m| m.visible);
+        let index = at.index.min(book.len());
+        book.insert(index, memo);
         self.memos.kept = Some(at.item.clone());
-        let item = at.item.clone();
-        let had_been_read = self.memos.books.contains_key(&item);
-        self.with_memos(&item, window, cx, move |this, window, cx| {
-            let mut memo = this.new_memo(&at.item, window, cx);
-            let parsed = parse(&text);
-            memo.input.update(cx, |s, cx| s.set_value(parsed.text.to_owned(), window, cx));
-            memo.images = parsed.images;
-            for image in &memo.images {
-                this.load_picture(image.clone(), cx);
-            }
-            let Some(book) = this.memos.books.get_mut(&at.item) else { return };
-            // The field an item without memos keeps gives way to it. One that
-            // was read just now shows already, as this memo is out.
-            let empty = !had_been_read && matches!(book.as_slice(), [only] if only.is_blank(cx));
-            book.retain(|m| m.visible && !empty);
-            book.insert(at.index.min(book.len()), memo);
-            this.follow_first(&at.item);
-            this.save_memos(&at.item, cx);
-        });
+        self.memos.awaited.remove(&at.item);
+        self.follow_first(&at.item);
+        self.save_memos(&at.item, cx);
+        Some(index)
     }
 
     /// Finds the memo a line of an item's notes is on, and the line on it.
@@ -414,7 +469,7 @@ impl Inspector {
         memo.importing += 1;
         // Its number may change while the pictures are read; its field doesn't.
         let key = memo.id();
-        cx.spawn(async move |this, cx| {
+        let import = cx.spawn(async move |this, cx| {
             for path in paths {
                 let result = cx.background_spawn(async move { NewImage::from_file(&path, false) }).await;
                 let _ = this.update(cx, |this, cx| {
@@ -439,8 +494,25 @@ impl Inspector {
                     this.prune_memos(cx);
                 }
             });
-        })
-        .detach();
+        });
+        let before = self.memos.imports.take();
+        self.memos.imports = Some(cx.spawn(async move |_, _| {
+            if let Some(before) = before {
+                before.await;
+            }
+            import.await;
+        }));
+    }
+
+    /// Whether pictures are still being read for memos.
+    pub(crate) fn is_importing(&self) -> bool {
+        self.memos.imports.as_ref().is_some_and(|task| !task.is_ready())
+    }
+
+    /// The pictures being read for memos. Each has gone to the save queue by
+    /// the time the task is done.
+    pub(crate) fn take_imports(&mut self) -> Option<Task<()>> {
+        self.memos.imports.take()
     }
 
     pub(crate) fn detach_image(&mut self, at: &MemoRef, i: usize, cx: &mut Context<Self>) {
@@ -536,7 +608,7 @@ impl Inspector {
     fn card(&self, at: &MemoRef, memo: &Memo, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = chrome(cx);
         let focused = memo.input.read(cx).focus_handle(cx).is_focused(window);
-        let onto = at.clone();
+        let (onto, landing) = (at.clone(), c.landing());
         paper::sheet(div(), Lift::Card, focused, &c)
             .id(("memo", memo.id()))
             .flex()
@@ -545,7 +617,7 @@ impl Inspector {
             .pr(px(4.0))
             .pb(px(6.0))
             .cursor_grab()
-            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selected))
+            .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 this.attach(&onto, files.paths().to_vec(), cx);
@@ -625,7 +697,7 @@ impl Inspector {
             };
             rows.push(card.flex_none().mb(px(10.0)).debug_selector(move || format!("memo-{i}")).into_any_element());
         }
-        let add = cx.t("inspector.add_memo");
+        let (add, landing) = (cx.t("inspector.add_memo"), c.landing());
         rows.push(
             div()
                 .id("add-memo")
@@ -648,7 +720,7 @@ impl Inspector {
                 .text_color(c.muted)
                 .hover(|d| d.bg(c.hover).text_color(c.fg))
                 .focus_visible(|d| d.border_color(c.accent).text_color(c.fg))
-                .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(c.selected))
+                .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
                 .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
                     cx.stop_propagation();
                     if let Some(at) = this.add_memo(w, cx) {

@@ -213,13 +213,24 @@ impl CardsLayout {
         if self.form.is_slip() { (24.0, 20.0) } else { (22.0, 22.0) }
     }
 
+    /// These cards where one has `room` across. A board only scrolls up and
+    /// down, so a card set wider than that is laid out as if it were set as
+    /// wide as fits, but never under the narrowest setting.
+    pub fn fitted(self, room: f32) -> Self {
+        let set = self.card_size().0;
+        if !room.is_finite() || room >= set {
+            return self;
+        }
+        CardsLayout { width: self.clamped().width * room / set, ..self }.clamped()
+    }
+
     /// The grid as laid out on a board `viewport_width` wide: the set
     /// width decides how many columns fit, and wide cards then share the room
     /// left over, so the board has no wide gutters while a synopsis is cut
     /// short. A card grows by half at most, never past the widest setting, and
     /// keeps its height. A slip stays as wide as its columns of text need.
     pub fn filling(self, viewport_width: f32, pad: f32) -> Self {
-        let base = CardsLayout { grown: 0.0, ..self.clamped() };
+        let base = CardsLayout { grown: 0.0, ..self.clamped() }.fitted(viewport_width - 2.0 * pad);
         if base.form.is_slip() {
             return base;
         }
@@ -1097,13 +1108,27 @@ mod tests {
         assert_eq!(wide.grid(980.0, false).cols, def.grid(980.0, false).cols);
         // A single column stops growing at half as wide again.
         assert_eq!(def.filling(500.0, 24.0).card_size(), (402.0, set.1));
-        // Never past the widest setting, nor narrower than set.
+        // Never past the widest setting.
         assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).card_size().0, CARD_WIDTH.1);
-        assert_eq!(def.filling(200.0, 24.0).card_size(), set);
         assert_eq!(def.filling(f32::NAN, 24.0).card_size(), set);
         // Growth is the grid's alone and never saved, as is what the cards look like.
         let json = serde_json::to_string(&CardsLayout { form: CardForm::Slip, ..wide }).unwrap();
         assert!(!json.contains("grown") && !json.contains("form"), "{json}");
+    }
+
+    #[test]
+    fn a_card_wider_than_its_board_is_laid_out_as_wide_as_fits() {
+        let def = CardsLayout::default();
+        assert_eq!(def.filling(200.0, 24.0).card_size(), (152.0, 101.0));
+        assert_eq!(def.filling(90.0, 24.0).card_size().0, CARD_WIDTH.0, "but never under the narrowest setting");
+        // All of a card can be seen between two open panels in the smallest window.
+        for form in [CardForm::Wide, CardForm::Slip] {
+            for width in [CARD_WIDTH.0, DEFAULT_CARD_WIDTH, CARD_WIDTH.1] {
+                let grid = CardsLayout { width, form, ..def }.grid(258.0, false);
+                let (left, _, w, _) = grid.rect(0);
+                assert!(grid.cols == 1 && left + w <= 258.0 - grid.pad.0, "{form:?} {width}: {grid:?}");
+            }
+        }
     }
 
     #[test]

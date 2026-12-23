@@ -3,7 +3,7 @@
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -83,12 +83,10 @@ impl IconPicker {
     fn cell(&self, icon: ItemIcon, name: String, label: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let chosen = matches!(&self.now, Some(Some(now)) if *now == name);
         let id = format!("icon-{name}");
-        widgets::bar_icon(SharedString::from(id.clone()))
+        widgets::pressed(widgets::bar_icon(SharedString::from(id.clone())), chosen, cx)
             .debug_selector(move || id)
             .w(px(43.0))
             .h(px(CELL))
-            .selected(chosen)
-            .toggled(chosen)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked::Icon(Some(name.clone())))))
             .icon_tip(icon, label)
     }

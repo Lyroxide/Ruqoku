@@ -111,7 +111,7 @@ pub(crate) fn deadline_note(
             (
                 lang.t_args(
                     "target.deadline_pace",
-                    &[("date", &date), ("days", &i18n::format_int(days)), ("daily", &lang.format_chars(daily))],
+                    &[("date", &date), ("n", &i18n::format_int(days)), ("daily", &lang.format_chars(daily))],
                 ),
                 false,
             )

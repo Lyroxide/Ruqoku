@@ -183,6 +183,43 @@ fn several_of_one_kind_on_one_line_have_numbers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn numbers_at_one_passage_stand_side_by_side(cx: &mut TestAppContext) {
+    setup(cx);
+    marks_only(cx, false);
+    let m = lines(cx, 30);
+    for body in ["短く", "語順"] {
+        note(cx, &m, 6, 4..6, Kind::REVISION, body);
+    }
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let numbers = ed.filled(cx, mode, |c| c.page, |along, across| near(along, 17.0) && near(across, 17.0));
+        assert_eq!(numbers.len(), 4, "{mode:?}: on both notes, and one for each at the words: {numbers:?}");
+        for (k, a) in numbers.iter().enumerate() {
+            let clear = |b: &LineBox| a.i1 <= b.i0 || b.i1 <= a.i0 || a.b1 <= b.b0 || b.b1 <= a.b0;
+            assert!(numbers[k + 1..].iter().all(clear), "{mode:?}: none is over another: {numbers:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn every_note_of_a_text_that_fits_the_view_shows(cx: &mut TestAppContext) {
+    setup(cx);
+    marks_only(cx, false);
+    // As many lines as the view holds, and more notes than there is room for.
+    for (mode, count) in [(WritingMode::Horizontal, 13), (WritingMode::Vertical, 15)] {
+        let m = lines(cx, count);
+        let ids: Vec<String> = (0..count).map(|para| note(cx, &m, para, 1..3, Kind::REVISION, "短く")).collect();
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        let notes = ed.notes(cx);
+        let shown: Vec<String> = notes.iter().flat_map(|n| n.comments.clone()).collect();
+        assert_eq!(shown, ids, "{mode:?}");
+        assert!(notes.iter().any(|n| !n.folded), "{mode:?}: those there is room for are written out");
+        ed.wheel(cx, 500.0);
+        assert_eq!(ed.scroll(cx), 0.0, "{mode:?}: nothing would have scrolled to the others");
+    }
+}
+
+#[gpui::test]
 fn a_low_margin_has_a_round_mark_for_each_line(cx: &mut TestAppContext) {
     setup(cx);
     marks_only(cx, true);

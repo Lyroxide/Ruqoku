@@ -12,7 +12,8 @@ The command palette holds every command. Press **Ctrl+Shift+P**, type part of a 
 Other keys that help you move around:
 
 - **Ctrl+P** opens **Quick open**, which finds a document by its title. Its last row searches the text for what you typed.
-- **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the toolbar, the spine, the band, the inspector and dialogs.
+- **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the toolbar, the spine, the band, the inspector and dialogs. In a dialog they stay inside it until you close it.
+- In **Settings**, the arrow keys go from one choice to the next in a row such as **Automatic**, **Light** and **Dark**.
 - In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Writing > Tab inserts**. **Nothing** makes it type nothing.
 - In the project tree and the outline, the arrow keys move between items. **Enter** opens one, **F2** renames it and **Delete** moves it to the trash.
 - On the tabs of the spine, **Up** and **Down** go from tab to tab, **Enter** opens a folder's panel, **F2** renames the folder, and **Ctrl+Up** and **Ctrl+Down** move it.
@@ -24,7 +25,7 @@ Other keys that help you move around:
 - **Ctrl+Alt+Left**, **Ctrl+Alt+Right**, **Ctrl+Alt+Up** and **Ctrl+Alt+Down** move between panes.
 - **F1** opens this guide. On the chapter tabs, use **Left** and **Right** to change chapters or **Up** and **Down** to move through topics. In the article, the arrow keys, **Page Up**, **Page Down**, **Home** and **End** scroll. **Esc** clears a search or closes the guide if the search is empty.
 
-On Windows and Linux, Ruqoku's seal at the left end of the toolbar opens the menu. When it has the focus, **Enter** or **Space** opens it. **Up** and **Down** move through the menu, **Right** opens **File**, **Edit** and the others, **Left** goes back, and **Esc** closes it. On macOS the menus are in the system's menu bar.
+On Windows and Linux, Ruqoku's seal at the left end of the toolbar opens the menu. When it has the focus, **Enter** or **Space** opens it. **Up** and **Down** move through the menu, **Right** opens **File**, **Edit** and the others, **Left** goes back, and **Esc** or **Tab** closes it. A command you choose there acts on the text you were writing. On macOS the menus are in the system's menu bar.
 
 You can change any shortcut in **Settings > Keyboard**. See [Keyboard shortcuts](../shortcuts/).
 
@@ -38,7 +39,7 @@ Ruqoku describes its interface and the editor's text to screen readers, such as 
 
 ### The interface
 
-Buttons, switches, tabs, choices, text fields and the rows of the project tree each give the screen reader their kind and their name. A button that shows only an icon has a name too, which you also see when you rest the pointer on it. Notices are read out as they appear. An error interrupts what the screen reader is saying, and other notices wait until it finishes. The save state on the band is read out when it changes, and a failed save is read out at once.
+Buttons, switches, tabs, choices, text fields and the rows of the project tree each give the screen reader their kind and their name. A button that shows only an icon has a name too, which you also see when you rest the pointer on it. Notices are read out as they appear. An error interrupts what the screen reader is saying, and other notices wait until it finishes. If a save fails, or a file was changed outside Ruqoku, that is read out at once. When everything is saved again, that is read out too. The ordinary saves after each pause in your writing are silent. To hear that everything is saved, press **Ctrl+S**.
 
 The band itself is a slider called **Place in the manuscript**. Its value is the scene you are in, such as **蔦の奥, scene 2 of 3**. A head note in the margin is a button that reads out the note.
 
@@ -78,7 +79,7 @@ Ruqoku reads the setting when it starts. If you change it while Ruqoku is open, 
 
 ## Stop the caret blinking
 
-To keep the caret solid, turn off **Settings > Editor > Caret blink**. It is solid without that when your system asks for reduced motion and in the **E-paper** theme. When the caret blinks, it stays solid while you type. In the same group, **Caret width** makes the caret up to 4 px wide, and **Highlight the current line** marks the line that holds the caret.
+To keep the caret solid, turn off **Settings > Editor > Caret blink**. It is solid without that when your system asks for reduced motion and in the **E-paper** theme. The carets in search boxes and other fields go by the same setting. When the caret blinks, it stays solid while you type. In the same group, **Caret width** makes the caret up to 4 px wide, and **Highlight the current line** marks the line that holds the caret.
 
 ## Contrast and colour
 

@@ -6,8 +6,7 @@ use ruqoku_core::doc::Document;
 use ruqoku_core::i18n;
 use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{
-    ItemId, ItemKind, MergeInput, MetaChange, SnapshotKind, StoreError, Text, TextKind, display_title,
-    title_from_selection,
+    ItemId, ItemKind, MetaChange, SnapshotKind, StoreError, Text, TextKind, display_title, title_from_selection,
 };
 use ruqoku_editor::Translate;
 
@@ -86,55 +85,49 @@ impl Workspace {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
         };
-        let read = self.read_texts(&plan, cx);
+        let read = self.read_closed(&plan, cx);
         cx.spawn_in(window, async move |ws, cx| {
-            let texts = read.await;
-            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_merge(plan, texts, window, cx));
+            let bodies = read.await;
+            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_merge(plan, bodies, window, cx));
         })
         .detach();
     }
 
-    fn read_texts(&self, items: &[ItemId], cx: &App) -> Task<Option<Vec<(Option<Document>, String, String)>>> {
+    /// Reads the bodies of the documents among `items` that aren't open.
+    /// Synopses and notes are left until the command that uses them: a memo
+    /// on the page can be written on while this is under way.
+    fn read_closed(&self, items: &[ItemId], cx: &App) -> Task<Option<Vec<Option<Document>>>> {
         let m = self.project.read(cx);
-        let p = m.project();
-        let files: Vec<_> = items
-            .iter()
-            .map(|id| {
-                let body = m.open_doc(id).is_none().then(|| p.body_file(id));
-                (body, p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes))
-            })
-            .collect();
+        let files: Vec<_> =
+            items.iter().map(|id| m.open_doc(id).is_none().then(|| m.project().body_file(id))).collect();
         cx.background_spawn(async move {
-            let mut texts = Vec::new();
-            for (body, synopsis, notes) in files {
-                let body = match body {
+            let mut bodies = Vec::new();
+            for file in files {
+                bodies.push(match file {
                     Some(f) => Some(f.read().ok()?.doc),
                     None => None,
-                };
-                texts.push((body, synopsis.read().ok()?, notes.read().ok()?));
+                });
             }
-            Some(texts)
+            Some(bodies)
         })
     }
 
     fn finish_merge(
         &mut self,
         plan: Vec<ItemId>,
-        texts: Option<Vec<(Option<Document>, String, String)>>,
+        read: Option<Vec<Option<Document>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(texts) = texts else { return self.refused(StoreError::TextUnavailable, cx) };
+        let Some(read) = read else { return self.refused(StoreError::TextUnavailable, cx) };
         self.commit_compositions(window, cx);
-        let mut input = MergeInput::default();
-        for (id, (body, synopsis, notes)) in plan.iter().zip(texts) {
+        let mut bodies = Vec::new();
+        for (id, body) in plan.iter().zip(read) {
             let open = self.project.read(cx).open_doc(id).map(|d| d.read(cx).doc().clone());
             let Some(body) = open.or(body) else { return self.refused(StoreError::TextUnavailable, cx) };
-            input.bodies.push(body);
-            input.synopses.push(synopsis);
-            input.notes.push(notes);
+            bodies.push(body);
         }
-        let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.merge(&plan, input)));
+        let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.merge(&plan, bodies)));
         match r {
             Ok(o) => {
                 if let Some(s) = o.subject {
@@ -148,8 +141,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn ask_snapshot_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.subject(false, window, cx);
+    pub(super) fn ask_snapshot_title(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if !items.iter().any(|id| self.project.read(cx).project().is_document(id)) {
             return;
         }
@@ -303,10 +295,10 @@ impl Workspace {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
         };
-        let read = self.read_texts(&plan, cx);
+        let read = self.read_closed(&plan, cx);
         cx.spawn_in(window, async move |ws, cx| {
-            let texts = read.await;
-            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_duplicate(items, plan, texts, window, cx));
+            let bodies = read.await;
+            let _ = ws.update_in(cx, |ws, window, cx| ws.finish_duplicate(items, plan, bodies, window, cx));
         })
         .detach();
     }
@@ -315,20 +307,24 @@ impl Workspace {
         &mut self,
         items: Vec<ItemId>,
         plan: Vec<ItemId>,
-        read: Option<Vec<(Option<Document>, String, String)>>,
+        read: Option<Vec<Option<Document>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(read) = read else { return self.refused(StoreError::TextUnavailable, cx) };
+        self.commit_compositions(window, cx);
         let mut texts = Vec::new();
-        for (id, (body, synopsis, notes)) in plan.iter().zip(read) {
+        for (id, body) in plan.iter().zip(read) {
             if let Some(doc) = body {
                 texts.push((id.clone(), TextKind::Body, Text::Body(doc)));
             }
-            texts.push((id.clone(), TextKind::Synopsis, Text::Plain(synopsis)));
-            texts.push((id.clone(), TextKind::Notes, Text::Plain(notes)));
+            for kind in [TextKind::Synopsis, TextKind::Notes] {
+                let Ok(text) = self.project.read(cx).project().plain_file(id, kind).read() else {
+                    return self.refused(StoreError::TextUnavailable, cx);
+                };
+                texts.push((id.clone(), kind, Text::Plain(text)));
+            }
         }
-        self.commit_compositions(window, cx);
         for id in &plan {
             if let Some(d) = self.project.read(cx).open_doc(id) {
                 texts.push((id.clone(), TextKind::Body, Text::Body(d.read(cx).doc().clone())));

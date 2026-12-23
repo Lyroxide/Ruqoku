@@ -319,6 +319,9 @@ impl SettingsPage {
     /// field's blur comes after it has been replaced.
     fn keep_typed_name(&mut self, cx: &mut Context<Self>) {
         let Some(e) = &self.preset_editor else { return };
+        if self.given.untouched(&e.name, cx) {
+            return;
+        }
         let (id, typed) = (e.id.clone(), e.name.read(cx).value().trim().to_string());
         if !typed.is_empty() && presets::presets(cx).user().iter().any(|p| p.id == id && p.name != typed) {
             self.edit_preset(&id, cx, |p| p.name = typed);
@@ -393,10 +396,14 @@ impl SettingsPage {
         let Some(now) = presets::presets(cx).user().iter().find(|p| p.id == id).map(|p| p.name.clone()) else {
             return;
         };
+        if self.given.untouched(input, cx) {
+            return;
+        }
         let typed = input.read(cx).value().trim().to_string();
         if typed.is_empty() {
             input.update(cx, |s, cx| s.set_value(now, window, cx));
         } else if typed != now {
+            self.given.keep(input, cx);
             self.edit_preset(id, cx, |p| p.name = typed);
         }
     }
@@ -456,7 +463,7 @@ impl SettingsPage {
     }
 
     /// Makes the fields match the preset shown: new ones for another
-    /// preset, and colours put back by Reset.
+    /// preset, and what another window or Reset made of this one.
     pub(super) fn sync_preset_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.selected_preset(cx);
         // Typewriter scrolling would set the sample's first line in the
@@ -474,9 +481,9 @@ impl SettingsPage {
         let p = presets::coloured(&p, cx);
         if self.preset_editor.as_ref().is_none_or(|e| e.id != p.id) {
             self.preset_editor = Some(PresetEditor::new(&p, window, cx));
-            return;
         }
         let Some(editor) = &self.preset_editor else { return };
+        self.given.follow(&editor.name, &p.name, window, cx);
         for colour in [Colour::Text, Colour::Paper, Colour::Trim, Colour::Backdrop] {
             let state = editor.picker(colour);
             if let Some(v) = colour.of(&p)

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Bounds, Context, MouseMoveEvent, Pixels, SharedString, Window};
 
+use ruqoku_core::doc::Pos;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::theme::{Colors, NoteColors};
 use ruqoku_text::{Affinity, Engine};
@@ -284,22 +285,30 @@ impl EditorView {
         Some(sheet::draw(&sheet, &self.heads.lit, pointed, cx))
     }
 
-    /// The rows in view and near enough that a note about them could stand
-    /// in it, laid out.
-    fn rows_near(&mut self, g: &Geom, engine: &Engine, cx: &App) -> Range<usize> {
+    /// The part of the text in view and near enough that a note about it could
+    /// stand in it. It moves on by whole lines.
+    fn near_view(&self, g: &Geom) -> (f32, f32) {
         let longest = TAG + MOST as f32 * LINE + GAP;
-        let reach = (g.viewport / 2.0).max(REACH * g.style.pitch + longest);
+        let pitch = g.style.pitch;
+        let reach = (g.viewport / 2.0).max(REACH * pitch + longest);
+        let edge = self.scroll - g.lead;
+        let line = |at: f32| (at / pitch).floor() * pitch;
+        (line(edge - reach), line(edge + g.viewport + reach) + pitch)
+    }
+
+    /// The rows that are near the view, laid out.
+    fn rows_near(&mut self, g: &Geom, engine: &Engine, cx: &App) -> Range<usize> {
         let mut near = 0..0;
         for _ in 0..4 {
             let total = self.rows.total();
-            let edge = self.scroll - g.lead;
-            let first = self.rows.at(edge - reach);
+            let (base, end) = self.near_view(g);
+            let first = self.rows.at(base - 1.0);
             // One without a title takes no room before its first paragraph.
             let first = match self.rows.locate(first) {
                 RowRef::Para(src, 0) => self.rows.heading_row(src),
                 _ => first,
             };
-            near = first..(self.rows.at(edge + g.viewport + reach) + 1).min(self.rows.len());
+            near = first..(self.rows.at(end) + 1).min(self.rows.len());
             for row in near.clone() {
                 self.layout_row(row, g, engine, cx);
             }
@@ -312,9 +321,9 @@ impl EditorView {
 
     fn plan_margin(&mut self, page: &Page, hand: &Hand, g: &Geom, engine: &Engine, cx: &mut App) -> Plan {
         let rows = self.rows_near(g, engine, cx);
-        let (base, end) = (self.rows.start(rows.start), self.rows.start(rows.end));
+        let (base, end) = self.near_view(g);
         let marks = page.head.mode == HeadMode::Mini;
-        let mut notes = self.notes_in(rows.clone(), base, g, engine, cx);
+        let mut notes = self.notes_in(rows, (base, end), g, engine, cx);
         number(&mut notes);
         for n in &mut notes {
             if !marks {
@@ -330,16 +339,26 @@ impl EditorView {
         let bounds = placing::Bounds {
             marks,
             pitch: g.style.pitch,
-            from: if rows.start == 0 { first_line - base } else { f32::NEG_INFINITY },
-            to: if rows.end == self.rows.len() { text_end - base } else { f32::INFINITY },
+            from: if base <= 0.0 { first_line - base } else { f32::NEG_INFINITY },
+            to: if end >= self.rows.total() - 0.5 { text_end - base } else { f32::INFINITY },
         };
         let edge = self.scroll - g.lead;
         let plan = Plan { mode: self.mode, length: page.head.length, bounds, base, end, notes, spots: Vec::new() };
         plan.settled(self.heads.plan.as_ref(), (edge, edge + g.viewport))
     }
 
-    /// The notes of `rows` that the margin shows, in the order of the text.
-    fn notes_in(&mut self, rows: Range<usize>, base: f32, g: &Geom, engine: &Engine, cx: &App) -> Vec<Note> {
+    /// The notes that the margin shows of the lines from `base` to `end`, all
+    /// of them in `rows`, in the order of the text. A line has all its notes or
+    /// none, so that their numbers stay as they are while the view moves.
+    fn notes_in(
+        &mut self,
+        rows: Range<usize>,
+        (base, end): (f32, f32),
+        g: &Geom,
+        engine: &Engine,
+        cx: &App,
+    ) -> Vec<Note> {
+        let near = -0.5..end - base - 0.5;
         let on = cx.global::<EditorConfig>().settings().head_notes;
         let vertical = self.mode == WritingMode::Vertical;
         let start = g.page.map_or(0.0, |p| p.start);
@@ -349,9 +368,9 @@ impl EditorView {
             let (src, para) = match self.rows.locate(row) {
                 RowRef::Para(src, para) => (src, para),
                 RowRef::Heading(src) => {
-                    let written = |t: &&SharedString| on.synopsis && !t.trim().is_empty();
+                    let at = top + g.band_before(src) + g.box_start(0) + if vertical { 4.0 } else { 6.0 };
+                    let written = |t: &&SharedString| on.synopsis && near.contains(&at) && !t.trim().is_empty();
                     if let Some(text) = self.synopses.get(src).and_then(Option::as_ref).filter(written) {
-                        let at = top + g.band_before(src) + g.box_start(0) + if vertical { 4.0 } else { 6.0 };
                         notes.push(Note {
                             id: NoteId { src, comment: None },
                             topic: Topic::Synopsis,
@@ -360,7 +379,7 @@ impl EditorView {
                             passage: 0.0,
                             number: None,
                             whole: 1,
-                            row: top,
+                            row: at,
                             want: Want { at, stem: None, rank: 2, lines: 1, folded: None },
                         });
                     }
@@ -368,22 +387,35 @@ impl EditorView {
                 }
             };
             let comments = self.source(src).read(cx).comments();
-            let first = comments.partition_point(|c| c.start.para < para);
-            if comments.get(first).is_none_or(|c| c.start.para > para) || self.hidden(src, para) {
+            let here = &comments[comments.partition_point(|c| c.start.para < para)..];
+            let here = &here[..here.partition_point(|c| c.start.para == para)];
+            if here.is_empty() || self.hidden(src, para) {
                 continue;
             }
             let Some(l) = self.layout_row(row, g, engine, cx) else { continue };
-            let len = l.line_range(l.line_count() - 1).end;
-            let here = comments[first..].iter().take_while(|c| c.start.para == para);
-            for c in here.filter(|c| page::shown(&on, &c.kind)) {
-                let from = self.layout_offset(src, c.start).min(len);
-                let to = if c.end.para == para { self.layout_offset(src, c.end).min(len) } else { len };
+            let last = l.line_count() - 1;
+            let len = l.line_range(last).end;
+            let offset = |p: Pos| self.layout_offset(src, p).min(len);
+            // A passage may start with what takes no room at the end of the
+            // line before the one its words are on.
+            let line_at = |at: f32| (((at - top) / g.style.pitch).max(0.0) as usize).min(last);
+            let from = l.line_range(line_at(0.0).saturating_sub(1)).start;
+            let to = l.line_range(line_at(end - base)).end;
+            let first = here.partition_point(|c| offset(c.start) < from);
+            let past = here.partition_point(|c| offset(c.start) <= to);
+            for c in here[first..past].iter().filter(|c| page::shown(&on, &c.kind)) {
+                let from = offset(c.start);
+                let to = if c.end.para == para { offset(c.end) } else { len };
                 let words = l.range_rects(from..to).into_iter().find(|(_, i0, i1)| i1 - i0 > 2.0);
                 let (line, i0, i1) = words.unwrap_or_else(|| {
                     let c = l.caret(from, Affinity::Downstream);
                     (c.line, c.inline, c.inline)
                 });
-                let stem = top + line as f32 * g.style.pitch + g.half_gap();
+                let line_start = top + line as f32 * g.style.pitch;
+                if !near.contains(&line_start) {
+                    continue;
+                }
+                let stem = line_start + g.half_gap();
                 let topic = Topic::of(&c.kind);
                 let done = c.done();
                 let gives_way = done == Some(true) || matches!(topic, Topic::Link | Topic::Illustration);
@@ -401,7 +433,7 @@ impl EditorView {
                     passage: start + if vertical { i0 - 2.0 } else { i1 + 2.0 },
                     number: None,
                     whole: 1,
-                    row: top,
+                    row: line_start,
                     want: Want {
                         at: stem - TAG / 2.0,
                         stem: Some(stem),
@@ -440,11 +472,12 @@ impl EditorView {
     }
 
     fn notes_at_caret(&self, cx: &App) -> Vec<NoteId> {
+        let on = cx.global::<EditorConfig>().settings().head_notes;
         let h = self.sel.head;
         let mut nearest = Vec::new();
         let mut least = usize::MAX;
         for c in self.source(h.src).read(cx).comments().iter().filter(|c| c.touches_para(h.pos.para)) {
-            if !self.heads.has(h.src, &c.id) {
+            if !page::shown(&on, &c.kind) {
                 continue;
             }
             let from = if c.start.para == h.pos.para { c.start.off } else { 0 };
@@ -535,7 +568,63 @@ impl Over {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{AppContext, TestAppContext, px, size};
+
+    use ruqoku_core::comments::Kind;
+    use ruqoku_core::history::Sequence;
+    use ruqoku_core::notation;
+    use ruqoku_core::project::ItemId;
+    use ruqoku_core::settings::AppSettings;
+
     use super::*;
+    use crate::model::{DocConfig, DocModel};
+
+    #[gpui::test]
+    fn only_notes_near_the_view_are_looked_for_and_keep_their_numbers(cx: &mut TestAppContext) {
+        const NOTES: usize = 100;
+        let model = cx.update(|cx| {
+            let fonts = ruqoku_text::FontRegistry::bundled().unwrap();
+            cx.set_global(EditorConfig::new(AppSettings::default(), fonts.into()));
+            crate::keymap::install_defaults(cx);
+            // One paragraph, with two notes on every fifth line or so.
+            let doc = notation::read_document(&"あ".repeat(60 * NOTES));
+            let item = ItemId::parse("doc").unwrap();
+            cx.new(|_| DocModel::new(item, "", doc, false, DocConfig::default(), Sequence::new()))
+        });
+        model.update(cx, |m, cx| {
+            for k in 0..NOTES {
+                let from = 3 * (120 * (k / 2) + 4 * (k % 2));
+                m.add_comment(Pos::new(0, from)..Pos::new(0, from + 3), Kind::REVISION, "短く".into(), cx);
+            }
+        });
+        for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+            let docs = vec![model.clone()];
+            let window = cx.open_window(size(px(800.0), px(600.0)), move |window, cx| {
+                EditorView::with_sources(docs, mode, window, cx)
+            });
+            let mut numbers: HashMap<NoteId, Option<usize>> = HashMap::new();
+            for step in 0..60 {
+                window.update(cx, |v, _, _| v.set_scroll(step as f32 * 211.0)).unwrap();
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+                window
+                    .update(cx, |v, _, _| {
+                        let notes = &v.heads.plan.as_ref().expect("a margin").notes;
+                        assert!(notes.len() < NOTES / 2, "{mode:?}: {} at step {step}", notes.len());
+                        for n in notes {
+                            let first = *numbers.entry(n.id.clone()).or_insert(n.number);
+                            assert_eq!(n.number, first, "{mode:?}: {:?} at step {step}", n.id);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(numbers.len(), NOTES, "{mode:?}: each was near the view once");
+            assert!(numbers.values().any(|n| *n == Some(2)), "{mode:?}: some share a line");
+        }
+    }
 
     #[test]
     fn a_note_of_several_paragraphs_is_written_as_one() {

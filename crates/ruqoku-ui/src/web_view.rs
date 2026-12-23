@@ -23,6 +23,7 @@ use gpui_kit::{
 use ruqoku_core::i18n;
 use ruqoku_core::images;
 use ruqoku_core::project::{ItemId, TextKind, WebPageRef, WebPageSource, display_title};
+use ruqoku_core::search::Query;
 use ruqoku_core::web::{self, PageError, PageMarkdown, WebUrl};
 use ruqoku_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
 use ruqoku_editor::keymap::context::EDITOR;
@@ -492,7 +493,8 @@ impl WebView {
     /// the selected text as the query.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.text().map(|t| t.read(cx).selected_text()).unwrap_or_default();
-        self.open_find_with(crate::search::selection_query([selected.trim()]), window, cx);
+        let phrase = crate::search::selection_query([selected.trim()]);
+        self.open_find_with(phrase.as_deref().map(Query::new), window, cx);
     }
 
     /// The matches of the query in the shown text, and the current one.

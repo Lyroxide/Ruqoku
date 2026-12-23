@@ -843,7 +843,7 @@ impl EditorView {
         self.last_input = Instant::now();
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
-        self.reading.stop();
+        self.halt(cx);
         self.reading.placed = true;
         self.pointed.forget();
         cx.emit(EditorEvent::SelectionChanged);

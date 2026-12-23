@@ -47,11 +47,13 @@ pub struct LanesPlan {
 /// each card in `card_lanes`.
 pub fn plan_lanes(card_lanes: &[usize], lane_count: usize, layout: CardsLayout, width: f32, rtl: bool) -> LanesPlan {
     let slips = layout.form.is_slip();
-    let (card, gap, pad) = (layout.card_size(), layout.gaps(), layout.lanes_pad());
+    let (gap, pad) = (layout.gaps(), layout.lanes_pad());
     let beside = if slips { NAME_COLUMN + NAME_GAP } else { 0.0 };
     let over = if slips { 0.0 } else { NAME_LINE };
     let width = if width.is_finite() { width } else { 0.0 };
-    let room = (width - 2.0 * pad.0 - beside).max(card.0);
+    let room = width - 2.0 * pad.0 - beside;
+    let card = layout.fitted(room).card_size();
+    let room = room.max(card.0);
     let grid = CardGrid { cols: columns(room, card.0, gap.0, 0.0), card, gap, pad: (0.0, 0.0), rtl };
     let left = pad.0 + if rtl { room - grid.width() } else { beside };
 
@@ -218,6 +220,18 @@ mod tests {
         let narrow = plan_lanes(&[0, 0], 1, layout(CardForm::Wide), 100.0, false);
         assert_eq!((narrow.rects[0].0, narrow.rects[1].0), (22.0, 22.0));
         assert!(narrow.rects[1].1 > narrow.rects[0].1);
+    }
+
+    #[test]
+    fn a_lane_s_cards_and_name_end_on_their_board() {
+        for form in [CardForm::Wide, CardForm::LaneSlip] {
+            for rtl in [false, true] {
+                let plan = plan_lanes(&[0, 0], 1, CardsLayout { width: 420.0, ..layout(form) }, 258.0, rtl);
+                for (x, _, w, _) in [plan.rects[0], plan.rects[1], plan.lanes[0].name] {
+                    assert!(x >= 22.0 && x + w <= 236.0, "{form:?}, {rtl}: {x} and {w} wide");
+                }
+            }
+        }
     }
 
     #[test]

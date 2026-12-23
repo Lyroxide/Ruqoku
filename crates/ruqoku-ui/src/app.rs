@@ -35,8 +35,10 @@ use crate::workspace::{Workspace, WorkspaceEvent};
 pub(crate) use windows::refresh_active;
 use windows::{Approval, Launch, ProjectPath};
 
-/// How long after a save the start screen's list is brought up to date.
+/// How long after a save the start screen's list is brought up to date, and
+/// how long it then waits at a time while something isn't saved.
 const REMEMBER: Duration = Duration::from_secs(30);
+const UNSAVED: Duration = Duration::from_secs(1);
 
 enum Screen {
     Start(Entity<StartScreen>),
@@ -86,7 +88,8 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
 }
 
 /// Keeps for the start screen what it says of an open book. `opened` is the
-/// folder the book was opened at just now.
+/// folder the book was opened at just now. The list lies outside the book and
+/// quotes it, so this is only for a book that is saved.
 fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
     let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
     let w = ws.read(cx);
@@ -95,10 +98,16 @@ fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
     let model = w.project().read(cx);
     let project = model.project();
     let scenes = project.manuscript_documents();
-    // A board is no scene, so then it is one open beside it, the one listed
+    // A pane in a window of its own counts first while that is in front. A
+    // board is no scene, so then it is one open beside it, the one listed
     // before, or the first.
-    let panes = std::iter::once(w.active_pane().clone()).chain(w.panes());
+    let mut panes = vec![w.active_pane().clone()];
+    panes.extend(w.panes());
+    for (handle, pane) in w.detached_panes(cx) {
+        if cx.active_window() == Some(handle) { panes.insert(0, pane) } else { panes.push(pane) }
+    }
     let scene = panes
+        .into_iter()
         .filter_map(|pane| pane.read(cx).item().cloned())
         .chain(menus::recent(cx).scene(at).cloned())
         .find(|id| scenes.contains(id))
@@ -199,9 +208,7 @@ impl RuqokuApp {
                     StartEvent::Open(p) => this.open_path(p, window, cx),
                     StartEvent::History(p) => {
                         this.open_path(p, window, cx);
-                        if let Some(ws) = this.workspace() {
-                            ws.update(cx, |w, cx| w.open_writing_history(window, cx));
-                        }
+                        windows::show_history(p, cx);
                     }
                     StartEvent::OpenDialog => return this.open_project(&OpenProject, window, cx),
                 }
@@ -221,14 +228,25 @@ impl RuqokuApp {
         }
         self.remembering = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REMEMBER).await;
-            let _ = this.update(cx, |app, cx| {
-                app.remembering = None;
-                if let Some(ws) = app.workspace().cloned() {
-                    app.remembered = ws.read(cx).queue(cx).saved_revision();
-                    remember(&ws, None, cx);
-                }
-            });
+            while let Ok(false) = this.update(cx, |app, cx| app.remember_saved(cx)) {
+                cx.background_executor().timer(UNSAVED).await;
+            }
         }));
+    }
+
+    /// Returns false while the book holds something that isn't saved, which
+    /// the writer may yet throw away.
+    fn remember_saved(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(ws) = self.workspace().cloned() {
+            let saved = ws.read(cx).queue(cx).saved_revision();
+            if saved.is_none() {
+                return false;
+            }
+            self.remembered = saved;
+            remember(&ws, None, cx);
+        }
+        self.remembering = None;
+        true
     }
 
     fn watch_project(&mut self, ws: &Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,7 +507,9 @@ impl RuqokuApp {
             return;
         }
         match r {
-            Ok(()) if queue.status() == SaveStatus::Saved => self.backup_then(ws, then, window, cx),
+            Ok(()) if queue.status() == SaveStatus::Saved && !ws.read(cx).has_deferred_writes(cx) => {
+                self.backup_then(ws, then, window, cx)
+            }
             Err(failures) if queue.submission_generation() == generation => {
                 self.ask_failing(ws, &failures, then, window, cx);
             }
@@ -647,7 +667,7 @@ impl RuqokuApp {
         }
         let Some(ws) = self.workspace() else { return true };
         ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
-        if ws.read(cx).has_deferred_writes() {
+        if ws.read(cx).has_deferred_writes(cx) {
             return false;
         }
         let queue = ws.read(cx).queue(cx);
@@ -657,13 +677,15 @@ impl RuqokuApp {
 
     fn finish_close(&mut self, show_start: bool, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace().cloned() {
-            ws.update(cx, |w, cx| {
-                if discard {
-                    w.queue(cx).discard_failing();
-                }
-                w.close_detached(cx);
-            });
-            remember(&ws, None, cx);
+            if discard {
+                // The open texts still hold what is thrown away here, so the
+                // list goes on saying what it said.
+                ws.read(cx).queue(cx).discard_failing();
+            } else {
+                // The scene can be in one of the windows closed below.
+                remember(&ws, None, cx);
+            }
+            ws.update(cx, |w, cx| w.close_detached(cx));
         }
         if !show_start {
             window.remove_window();
@@ -863,6 +885,7 @@ impl Focusable for RuqokuApp {
 
 impl Render for RuqokuApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        motion::rest_carets(cx);
         if matches!(self.task, Some(ProjectTask::BackingUp(_))) {
             let c = theme::chrome(cx);
             return div()

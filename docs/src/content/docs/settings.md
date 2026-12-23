@@ -15,7 +15,7 @@ Settings holds the choices that shape how Ruqoku looks and behaves. Most apply t
 
 Settings takes the place of the project or the start screen in the window. At the top are **Back** and the search field. Under them is a band with the tabs: **General**, **Appearance**, **Editor**, **Writing**, **Views**, **Targets**, **Focus mode**, **Keyboard** and **Project**. The chosen tab shows its settings below, in titled groups.
 
-To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. On macOS, these keys use Control, not Command. They do nothing while the dialog for making a theme is open.
+To change tabs from the keyboard, press **Ctrl+Page Down** or **Ctrl+Tab** for the next tab, and **Ctrl+Page Up** or **Ctrl+Shift+Tab** for the previous one. After the last tab comes the first. While you search, each tab opens at its first match. On macOS, these keys use Control, not Command. They do nothing while the dialog for making a theme is open.
 
 To find a setting, press **Ctrl+F** or click **Search settings**, and type. The search looks in every tab and matches English and Japanese names. It lists what it finds under the name of each tab. When the title of a group matches, the whole group is shown.
 
@@ -147,7 +147,7 @@ Choose **Make a theme**, or point at a theme that comes with Ruqoku and choose t
 
 Drag a slider, or click it and use the arrow keys. With **Shift** the arrow keys move ten at a time. You don't set how light the colours are. Ruqoku does, so the text stays readable in any colour.
 
-**Make and use** puts the theme with the others and uses it on the side you're looking at. To change a theme you made, choose the pencil under it. **Delete** is in the same dialog. After you delete a theme, **Restore** under the themes brings it back, until you close Settings or add another theme.
+**Make and use** puts the theme with the others and uses it on the side you're looking at. To change a theme you made, choose the pencil under it. If it was changed in another window in the meantime, Ruqoku keeps both versions. **Delete** is in the same dialog. After you delete a theme, **Restore** under the themes brings it back, until you close Settings or add another theme.
 
 ### Share a theme
 

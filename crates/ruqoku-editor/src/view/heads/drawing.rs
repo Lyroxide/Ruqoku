@@ -9,8 +9,8 @@ use crate::glyphs::{self, Draw};
 use crate::view::geom::whole;
 
 /// How wide a dot at the end of a thread is, and one with a number in it.
-const DOT: f32 = 7.0;
-const NUMBERED: f32 = 17.0;
+pub const DOT: f32 = 7.0;
+pub const NUMBERED: f32 = 17.0;
 /// How wide the thread of a lit note is.
 const LIT: f32 = 1.5;
 

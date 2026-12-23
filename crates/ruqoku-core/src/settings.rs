@@ -522,6 +522,10 @@ pub struct AppSettings {
     pub reading_speed: u32,
     /// The focus-mode preset, by id; one that is gone means Paper.
     pub focus_preset: String,
+    /// What a later version keeps here. This one has no use for it, and writes
+    /// it back.
+    #[serde(flatten)]
+    pub rest: toml::Table,
 }
 
 impl Default for AppSettings {
@@ -574,6 +578,7 @@ impl Default for AppSettings {
             restart_session_on_day_change: false,
             reading_speed: 500,
             focus_preset: crate::focus::PAPER.into(),
+            rest: toml::Table::new(),
         }
     }
 }
@@ -652,13 +657,15 @@ impl AppSettings {
     /// Settings saved before there were themes hold every value, chosen or
     /// not. What is still at the default of that time follows the new one, and
     /// black paper becomes a black page. `palette_light`, which only those
-    /// files have, tells them from later ones.
+    /// files have, tells them from later ones, so it isn't kept, nor is
+    /// anything else that only they have.
     fn from_before_themes(mut self, s: &str) -> Self {
         let Ok(table) = toml::from_str::<toml::Table>(s) else { return self };
         let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
         if named("palette_light").is_none() {
             return self;
         }
+        self.rest.clear();
         self.accent = self.accent.filter(|a| *a != Accent::Red);
         self.theme_black = named("palette_dark") == Some("black");
         for (mode, was) in [(WritingMode::Vertical, 1.8), (WritingMode::Horizontal, 2.0)] {
@@ -822,6 +829,35 @@ mod tests {
         assert_eq!(s.interface_font, InterfaceFont::BizUdGothic);
         s.save_to(&p).unwrap();
         assert_eq!(AppSettings::load_from(&p).0, s, "it reads the same once it has been saved as a new file");
+    }
+
+    #[test]
+    fn what_a_later_version_keeps_is_written_back() {
+        let d = tempfile::TempDir::new().unwrap();
+        let p = d.path().join("settings.toml");
+        let later = "reading_speed = 600\nlamp = \"oil\"\nsince = 2027-01-05T06:00:00+09:00\n\
+                     [[own_themes]]\nid = \"own1\"\nname = \"茜\"\nhue = 20\nstrength = 60\npaper = 35\ngrain = 3\n\
+                     [desk]\nwood = \"桜\"\ndrawers = [1, 2]\n[desk.lamp]\non = true\n";
+        std::fs::write(&p, later).unwrap();
+        let (mut s, err) = AppSettings::load_from(&p);
+        assert!(err.is_none(), "{err:?}");
+        s.day_start_hour = 6;
+        s.own_themes[0].hue = 30;
+        s.save_to(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let (now, was): (toml::Table, toml::Table) = (toml::from_str(&text).unwrap(), toml::from_str(later).unwrap());
+        for key in ["lamp", "since", "desk"] {
+            assert_eq!(now.get(key), was.get(key), "{text}");
+        }
+        assert_eq!(now["own_themes"][0]["grain"].as_integer(), Some(3), "{text}");
+        assert_eq!(AppSettings::load_from(&p).0, s);
+        assert_eq!((s.reading_speed, s.day_start_hour, s.own_themes[0].hue), (600, 6, 30));
+
+        // A value it can't read costs only its own setting, as before.
+        std::fs::write(&p, "lamp = \"oil\"\ntheme = \"sepia\"\nreading_speed = 600\n").unwrap();
+        let (s, err) = AppSettings::load_from(&p);
+        assert!(err.is_some());
+        assert_eq!((s.reading_speed, s.rest.len()), (600, 1));
     }
 
     #[test]

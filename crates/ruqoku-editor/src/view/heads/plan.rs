@@ -3,6 +3,8 @@
 //! and more notes come near. An edit that moves the notes against each other
 //! finds them all new places.
 
+use std::collections::HashMap;
+
 use gpui_kit::SharedString;
 
 use ruqoku_core::comments::Kind;
@@ -31,7 +33,7 @@ impl Topic {
 }
 
 /// A comment of one of the documents shown, or the synopsis of one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NoteId {
     pub src: usize,
     pub comment: Option<String>,
@@ -50,7 +52,7 @@ pub struct Note {
     pub number: Option<usize>,
     /// How many lines all of it takes.
     pub whole: usize,
-    /// Where the paragraph or the heading it belongs to starts.
+    /// Where the line it belongs to starts, or the title.
     pub row: f32,
     pub want: Want,
 }
@@ -62,8 +64,8 @@ pub struct Plan {
     /// How long a line of a note is.
     pub length: f32,
     pub bounds: Bounds,
-    /// Where the first of the rows that were looked through starts, and where
-    /// the last one ends.
+    /// Where the first of the lines that were looked through starts, and
+    /// where the last one ends.
     pub base: f32,
     pub end: f32,
     pub notes: Vec<Note>,
@@ -103,8 +105,9 @@ impl Plan {
             return None;
         }
         // The text before them may have grown.
+        let known_then: HashMap<&NoteId, &Note> = before.notes.iter().map(|o| (&o.id, o)).collect();
         let grown = self.notes.iter().find_map(|n| {
-            let o = before.notes.iter().find(|o| o.id == n.id)?;
+            let o = known_then.get(&n.id)?;
             Some(self.base + n.want.at - before.base - o.want.at)
         })?;
         let both = (self.base.max(before.base + grown) - 0.5)..(self.end.min(before.end + grown) - 0.5);
@@ -126,7 +129,7 @@ impl Plan {
             && edge(new.from, old.from)
             && edge(new.to, old.to);
         let spots = before.spots.iter().filter_map(|s| {
-            let is_now = |j: &usize| Some(now[then.iter().position(|t| t == j)?]);
+            let is_now = |j: &usize| Some(now[then.binary_search(j).ok()?]);
             let notes = s.notes.iter().map(is_now).collect::<Option<Vec<usize>>>()?;
             let strayed = s.pos - before.notes[s.notes[0]].want.at;
             let spot = Spot { pos: wants[notes[0]].at + strayed, notes, kept: !all, ..s.clone() };
@@ -145,11 +148,18 @@ impl Plan {
 /// Numbers the notes of one kind that belong to one line, so that each can be
 /// found at its words.
 pub fn number(notes: &mut [Note]) {
-    for i in 0..notes.len() {
-        let same = |o: &Note| o.topic == notes[i].topic && same_line(o.want.stem, notes[i].want.stem);
-        let before = notes[..i].iter().filter(|o| same(o)).count();
-        let all = notes.iter().filter(|o| same(o)).count();
-        notes[i].number = (all > 1).then_some(before + 1);
+    const TOPICS: usize = Topic::Illustration as usize + 1;
+    // In the order of the text, so those of one line follow each other.
+    for line in notes.chunk_by_mut(|a, b| same_line(a.want.stem, b.want.stem)) {
+        let (mut all, mut before) = ([0; TOPICS], [0; TOPICS]);
+        for n in line.iter() {
+            all[n.topic as usize] += 1;
+        }
+        for n in line {
+            let topic = n.topic as usize;
+            before[topic] += 1;
+            n.number = (all[topic] > 1).then_some(before[topic]);
+        }
     }
 }
 

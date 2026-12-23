@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
@@ -153,9 +153,7 @@ impl Pane {
         if !self.is_continuous() {
             let icon = if locked { AssetIcon::Lock } else { AssetIcon::LockOpen };
             let pane = cx.entity().downgrade();
-            let button = widgets::bar_icon("mode-lock")
-                .selected(locked)
-                .toggled(locked)
+            let button = widgets::pressed(widgets::bar_icon("mode-lock"), locked, cx)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.focus(window, cx);
                     this.toggle_mode_lock(cx);

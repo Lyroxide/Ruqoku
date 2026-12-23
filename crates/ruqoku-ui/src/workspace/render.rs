@@ -40,13 +40,34 @@ const PAGE: f32 = 240.0;
 /// write in.
 fn panel_widths(window: f32, side: f32, details: f32) -> (f32, f32) {
     let least = TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0;
-    let (chosen, room) = (side + details, (window - SPINE - PAGE).max(least));
+    let (chosen, room) = (side + details, panels_room(window));
     if chosen <= room {
         return (side, details);
     }
     let kept = (room - least) / (chosen - least);
     let width = |chosen: f32, least: f32| (least + (chosen - least) * kept).floor();
     (width(side, TREE_WIDTHS.0), width(details, INSPECTOR_WIDTHS.0))
+}
+
+/// What the panel and the details have between them in a window `window` wide.
+fn panels_room(window: f32) -> f32 {
+    (window - SPINE - PAGE).floor().max(TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0)
+}
+
+/// The width of a panel whose edge is pulled to make it `to` wide, and of the
+/// other, which was drawn `other` wide when the edge was taken hold of. The
+/// other gives way where the page would, so that the edge stays under the
+/// pointer.
+pub(super) fn pulled_widths(
+    window: f32,
+    to: f32,
+    other: f32,
+    limits: (f32, f32),
+    others_limits: (f32, f32),
+) -> (f32, f32) {
+    let room = panels_room(window);
+    let width = to.clamp(limits.0, limits.1.min(room - others_limits.0));
+    (width, other.min(room - width))
 }
 
 impl Workspace {
@@ -206,6 +227,8 @@ impl Workspace {
             t.set_memos_out(memos, cx);
         });
         let inner = |right: bool| if right { HandleEdge::Leading } else { HandleEdge::Trailing };
+        let resize_tree = ResizeTree { details: self.state.inspector_visible.then_some(details_width) };
+        let resize_inspector = ResizeInspector { side: sidebar.is_some().then_some(side_width) };
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
@@ -217,7 +240,7 @@ impl Workspace {
                 .child(
                     resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
                         .inside(inner(!right))
-                        .on_drag(ResizeInspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_drag(resize_inspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_double_click(cx.listener(|ws, _, _, cx| {
                             ws.state.inspector_width = WorkspaceState::default().inspector_width;
                             ws.save_state(cx);
@@ -258,7 +281,7 @@ impl Workspace {
                 .child(
                     resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
                         .inside(inner(right))
-                        .on_drag(ResizeTree, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_drag(resize_tree, |drag, _, _, cx| cx.new(|_| drag.clone()))
                         .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
                 )
         });
@@ -400,7 +423,10 @@ impl Render for Workspace {
                 let items = ws.subject(false, w, cx);
                 ws.take_snapshots(items, "", w, cx)
             }))
-            .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| ws.ask_snapshot_title(w, cx)))
+            .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| {
+                let items = ws.subject(false, w, cx);
+                ws.ask_snapshot_title(items, w, cx)
+            }))
             .on_action(cx.listener(Self::toggle_inspector))
             .on_action(cx.listener(Self::open_comments))
             .on_action(cx.listener(Self::open_snapshots))
@@ -552,5 +578,24 @@ mod tests {
         assert!((160.0..480.0).contains(&side) && (300.0..520.0).contains(&details), "{side} and {details}");
         assert!(960.0 - SPINE - side - details >= PAGE, "{side} and {details}");
         assert_eq!(panel_widths(300.0, 480.0, 520.0), (160.0, 300.0), "never narrower than they can be dragged");
+    }
+
+    #[test]
+    fn a_pulled_edge_stays_where_it_is_pulled_to() {
+        let drawn = panel_widths(960.0, 480.0, 520.0);
+        let side = |to: f32| pulled_widths(960.0, to, drawn.1, TREE_WIDTHS, INSPECTOR_WIDTHS);
+        let details = |to: f32| pulled_widths(960.0, to, drawn.0, INSPECTOR_WIDTHS, TREE_WIDTHS);
+        for by in [-40.0, -1.0, 0.0, 1.0, 8.0, 40.0] {
+            let (a, b) = side(drawn.0 + by);
+            assert_eq!(a, drawn.0 + by, "{by}");
+            assert_eq!(panel_widths(960.0, a, b), (a, b), "{by}: drawn as they are kept");
+            let (b, a) = details(drawn.1 + by);
+            assert_eq!(b, drawn.1 + by, "{by}");
+            assert_eq!(panel_widths(960.0, a, b), (a, b), "{by}: drawn as they are kept");
+        }
+        assert_eq!(side(200.0), (200.0, drawn.1), "the other takes no more than it had");
+        assert_eq!(side(900.0), (358.0, 300.0), "and is never pushed under its least");
+        assert_eq!(pulled_widths(1520.0, 900.0, 520.0, TREE_WIDTHS, INSPECTOR_WIDTHS), (480.0, 520.0));
+        assert_eq!(pulled_widths(300.0, 900.0, 300.0, TREE_WIDTHS, INSPECTOR_WIDTHS), (160.0, 300.0));
     }
 }

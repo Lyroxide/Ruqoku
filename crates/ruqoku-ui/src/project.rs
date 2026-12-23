@@ -1063,7 +1063,7 @@ impl ProjectModel {
             }
         }
 
-        self.body_changed(item, cx);
+        self.body_edited(item, delta, cx);
         cx.emit(ProjectEvent::TextChanged(item.clone()));
     }
 

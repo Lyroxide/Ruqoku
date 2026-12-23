@@ -430,11 +430,16 @@ webpage.page_missing: {en: "The saved copy is missing or cannot be read", ja: "�
 webpage.page_redirected: {en: "The saved copy is a link, which is not followed", ja: "保存したページがリンクのため、たどりません"}
 webpage.page_too_large: {en: "The saved copy is larger than 15 MB", ja: "保存したページが 15 MB を超えています"}
 webpage.skipped.page_cut: {en: "Only the first 15 MB of the page was kept", ja: "ページの先頭 15 MB だけを保存しました"}
-webpage.skipped.over_count: {en: "{count} pictures past the first 200 were left out", ja: "201枚目以降の画像{count}枚を保存しませんでした"}
-webpage.skipped.too_large: {en: "{count} pictures over 10 MB or 100 megapixels were left out", ja: "10 MB または1億画素を超える画像{count}枚を保存しませんでした"}
-webpage.skipped.over_total: {en: "{count} pictures were left out to keep the page under 100 MB of pictures", ja: "画像の合計を 100 MB 以内に収めるため、画像{count}枚を保存しませんでした"}
-webpage.skipped.out_of_time: {en: "{count} pictures were left out when the 30 seconds ran out", ja: "30秒を過ぎたため、画像{count}枚を保存しませんでした"}
-webpage.skipped.failed: {en: "{count} pictures could not be fetched or are not PNG, JPEG, WebP, GIF, BMP or SVG", ja: "画像{count}枚は取得できないか、PNG・JPEG・WebP・GIF・BMP・SVG ではありませんでした"}
+webpage.skipped.over_count: {en: "{n} pictures past the first 200 were left out", ja: "201枚目以降の画像{n}枚を保存しませんでした"}
+webpage.skipped.over_count.one: {en: "{n} picture past the first 200 was left out", ja: "201枚目以降の画像{n}枚を保存しませんでした"}
+webpage.skipped.too_large: {en: "{n} pictures over 10 MB or 100 megapixels were left out", ja: "10 MB または1億画素を超える画像{n}枚を保存しませんでした"}
+webpage.skipped.too_large.one: {en: "{n} picture over 10 MB or 100 megapixels was left out", ja: "10 MB または1億画素を超える画像{n}枚を保存しませんでした"}
+webpage.skipped.over_total: {en: "{n} pictures were left out to keep the page under 100 MB of pictures", ja: "画像の合計を 100 MB 以内に収めるため、画像{n}枚を保存しませんでした"}
+webpage.skipped.over_total.one: {en: "{n} picture was left out to keep the page under 100 MB of pictures", ja: "画像の合計を 100 MB 以内に収めるため、画像{n}枚を保存しませんでした"}
+webpage.skipped.out_of_time: {en: "{n} pictures were left out when the 30 seconds ran out", ja: "30秒を過ぎたため、画像{n}枚を保存しませんでした"}
+webpage.skipped.out_of_time.one: {en: "{n} picture was left out when the 30 seconds ran out", ja: "30秒を過ぎたため、画像{n}枚を保存しませんでした"}
+webpage.skipped.failed: {en: "{n} pictures could not be fetched or are not PNG, JPEG, WebP, GIF, BMP or SVG", ja: "画像{n}枚は取得できないか、PNG・JPEG・WebP・GIF・BMP・SVG ではありませんでした"}
+webpage.skipped.failed.one: {en: "{n} picture could not be fetched or is not PNG, JPEG, WebP, GIF, BMP or SVG", ja: "画像{n}枚は取得できないか、PNG・JPEG・WebP・GIF・BMP・SVG ではありませんでした"}
 webpage.viewer: {en: "Saved web page", ja: "保存したウェブページ"}
 webpage.open_original: {en: "Open original in browser", ja: "元のページをブラウザで開く"}
 webpage.capture_again: {en: "Capture again", ja: "取り込み直す"}
@@ -1034,11 +1039,13 @@ tree.icon.todo: {en: "To do", ja: "やること"}
 tree.icon.done: {en: "Done", ja: "完了"}
 tree.recognises_names: {en: "Recognises names", ja: "名前を認識中"}
 name_ruby.title: {en: "Add ruby to names", ja: "名前にルビを振る"}
-name_ruby.summary: {en: "{n} places in {items} documents", ja: "{items}文書の{n}か所"}
+name_ruby.summary: {en: "{n} places in {items}", ja: "{items}の{n}か所"}
+name_ruby.summary.one: {en: "{n} place in {items}", ja: "{items}の{n}か所"}
 name_ruby.confirm: {en: "Add ruby", ja: "ルビを振る"}
 name_ruby.other: {en: "Has other ruby", ja: "別のルビ"}
 name_ruby.nothing: {en: "Every name already has the ruby the project's rule calls for", ja: "ルビを振る名前はありません"}
-name_ruby.done: {en: "Added ruby to {n} places in {items} documents", ja: "{items}文書の{n}か所にルビを振りました"}
+name_ruby.done: {en: "Added ruby to {n} places in {items}", ja: "{items}の{n}か所にルビを振りました"}
+name_ruby.done.one: {en: "Added ruby to {n} place in {items}", ja: "{items}の{n}か所にルビを振りました"}
 name_page.need_selection: {en: "Select the name in the text first", ja: "先に本文で名前を選択してください"}
 name_page.one_paragraph: {en: "Select a name within one paragraph", ja: "名前は一つの段落の中で選択してください"}
 name_page.exists: {en: "{name} is already a name, on the page {page}", ja: "「{name}」はすでにページ「{page}」の名前です"}
@@ -1437,6 +1444,7 @@ related.documents.one: {en: "{n} document", ja: "{n}件の文書"}
 related.elsewhere: {en: "Elsewhere", ja: "そのほか"}
 related.find_link: {en: "Go to the link in the text", ja: "本文のリンクへ"}
 related.foreshadowing: {en: "{n} foreshadowing notes, {unpaid} open with no payoff yet", ja: "伏線{n}件、うち未回収で回収箇所のないもの{unpaid}件"}
+related.foreshadowing.one: {en: "{n} foreshadowing note, {unpaid} open with no payoff yet", ja: "伏線{n}件、うち未回収で回収箇所のないもの{unpaid}件"}
 related.links_from: {en: "Links from here", ja: "ここからのリンク"}
 related.links_to: {en: "Links to here", ja: "ここへのリンク"}
 related.finding: {en: "Looking through the project…", ja: "プロジェクトを調べています…"}
@@ -1452,8 +1460,8 @@ related.remove_link: {en: "Remove the broken link", ja: "切れたリンクを�
 related.unpaid: {en: "Open, no payoff yet", ja: "未回収・回収箇所なし"}
 related.times: {en: "{n} times", ja: "{n}回"}
 related.times.one: {en: "{n} time", ja: "{n}回"}
-search.summary: {en: "{n} results in {items} items", ja: "{items}項目に{n}件"}
-search.summary.one: {en: "{n} result in {items} item", ja: "{items}項目に{n}件"}
+search.summary: {en: "{n} results in {items}", ja: "{items}に{n}件"}
+search.summary.one: {en: "{n} result in {items}", ja: "{items}に{n}件"}
 search.hits: {en: "{n} results", ja: "{n}件"}
 search.searching: {en: "Searching…", ja: "検索中…"}
 search.truncated: {en: "Too many results; showing the first ones", ja: "結果が多すぎるため、最初の分だけを表示しています"}
@@ -1468,8 +1476,8 @@ search.save_as_collection: {en: "Save as collection", ja: "コレクションに
 search.save_manual: {en: "Save results as manual collection", ja: "結果を静的コレクションとして保存"}
 search.save_rules: {en: "Save query as rule-based collection", ja: "条件をルールコレクションとして保存"}
 replace.title: {en: "Replace in project", ja: "プロジェクト内で置換"}
-replace.summary: {en: "{n} changes in {items} items", ja: "{items}項目で{n}件を置換"}
-replace.summary.one: {en: "{n} change in {items} item", ja: "{items}項目で{n}件を置換"}
+replace.summary: {en: "{n} changes in {items}", ja: "{items}で{n}件を置換"}
+replace.summary.one: {en: "{n} change in {items}", ja: "{items}で{n}件を置換"}
 replace.cancel: {en: "Cancel", ja: "キャンセル"}
 replace.confirm: {en: "Replace", ja: "置換"}
 replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
@@ -1479,8 +1487,7 @@ replace.not_utf8: {en: "{n} documents that are not valid UTF-8 keep their text",
 replace.not_utf8.one: {en: "{n} document that is not valid UTF-8 keeps its text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
 replace.changed: {en: "{n} items changed while the preview was open, so they were left alone. Open the preview again to include them.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
 replace.changed.one: {en: "{n} item changed while the preview was open, so it was left alone. Open the preview again to include it.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
-replace.done: {en: "Replaced {n} in {items} items", ja: "{items}項目で{n}件を置換しました"}
-replace.done.one: {en: "Replaced {n} in {items} item", ja: "{items}項目で{n}件を置換しました"}
+replace.done: {en: "Replaced {n} in {items}", ja: "{items}で{n}件を置換しました"}
 replace.count: {en: "{n} changes", ja: "{n}件"}
 replace.count.one: {en: "{n} change", ja: "{n}件"}
 
@@ -1562,7 +1569,8 @@ target.chars_placeholder: {en: "Characters", ja: "文字数"}
 target.no_max: {en: "Not set", ja: "未設定"}
 target.deadline: {en: "Deadline", ja: "締切"}
 target.deadline_invalid: {en: "Use YYYY-MM-DD", ja: "YYYY-MM-DD の形式で入力してください"}
-target.deadline_pace: {en: "Deadline {date} · {days} writing days left · {daily}/day", ja: "締切 {date}・残り執筆日 {days}日・1日 {daily}"}
+target.deadline_pace: {en: "Deadline {date} · {n} writing days left · {daily}/day", ja: "締切 {date}・残り執筆日 {n}日・1日 {daily}"}
+target.deadline_pace.one: {en: "Deadline {date} · {n} writing day left · {daily}/day", ja: "締切 {date}・残り執筆日 {n}日・1日 {daily}"}
 target.deadline_met: {en: "Deadline {date} · target met", ja: "締切 {date}・目標達成"}
 target.deadline_no_days: {en: "Deadline {date} · no writing days left", ja: "締切 {date}・残りの執筆日がありません"}
 target.deadline_passed: {en: "Deadline {date} has passed", ja: "締切 {date} を過ぎています"}
@@ -1863,8 +1871,10 @@ memo.enlarge: {en: "View the image large", ja: "画像を大きく見る"}
 memo.image: {en: "Image on a memo", ja: "メモの画像"}
 memo.zoom_out: {en: "Zoom out", ja: "縮小"}
 memo.zoom_in: {en: "Zoom in", ja: "拡大"}
+memo.not_restored: {en: "The memo could not be put back", ja: "メモを元に戻せませんでした"}
 spine.more: {en: "More", ja: "ほか"}
 spine.more_n: {en: "{n} more folders", ja: "ほか{n}個のフォルダ"}
+spine.more_n.one: {en: "{n} more folder", ja: "ほか{n}個のフォルダ"}
 spine.icons: {en: "Show the spine as icons", ja: "背をアイコンで表示"}
 spine.project_menu: {en: "Project menu", ja: "プロジェクトのメニュー"}
 head_notes.title: {en: "Head notes", ja: "頭注"}
@@ -1890,6 +1900,7 @@ type_menu.vertical: {en: "Vertical typesetting", ja: "縦書きの文字組み"}
 type_menu.horizontal: {en: "Horizontal typesetting", ja: "横書きの文字組み"}
 type_menu.line_length: {en: "Longest line", ja: "1行の最大文字数"}
 type_menu.fits: {en: "{n} characters fit in this window", ja: "今のウィンドウでは{n}字"}
+type_menu.fits.one: {en: "{n} character fits in this window", ja: "今のウィンドウでは{n}字"}
 type_menu.typewriter: {en: "Typewriter scrolling", ja: "タイプライタースクロール"}
 type_menu.ruled_lines: {en: "Ruled lines", ja: "行の罫線"}
 type_menu.settings: {en: "Editor settings…", ja: "エディタの設定…"}

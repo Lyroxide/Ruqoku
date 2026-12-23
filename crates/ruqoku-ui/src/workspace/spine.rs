@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, DragMoveEvent, Entity,
     ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -295,6 +295,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ends a rename under way as leaving its field does. The tab takes the
+    /// keys if the field had them, as no shortcut would work from there.
+    pub(super) fn finish_folder_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.spine.renaming else { return };
+        let had_keys = r.input.read(cx).focus_handle(cx).is_focused(window);
+        self.end_rename(true, had_keys, window, cx);
+    }
+
     /// The icons and stamps `items` can take, at the pointer.
     pub(super) fn pick_icon(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let (project, at, back) = (self.project.clone(), window.mouse_position(), window.focused(cx));
@@ -521,7 +529,7 @@ impl Workspace {
         let others: Vec<_> = others.collect();
         let lifted = self.spine.lifted.is_some();
         let (into_trash, turned) = (trash.clone(), trash.clone());
-        let held = c.selected;
+        let held = c.landing();
         let foot = div()
             .flex_none()
             .flex()
@@ -537,10 +545,8 @@ impl Workspace {
                         ws.drop_on_spine(Some(&into_trash), &d.items, window, cx)
                     }))
                     .child(
-                        widgets::bar_icon("spine-trash")
+                        widgets::pressed(widgets::bar_icon("spine-trash"), listed.as_ref() == Some(&trash), cx)
                             .debug_selector(|| "spine-trash".into())
-                            .selected(listed.as_ref() == Some(&trash))
-                            .toggled(listed.as_ref() == Some(&trash))
                             .on_click(cx.listener(move |ws, _, window, cx| {
                                 ws.turn_to(SidebarTab::Tree, Some(turned.clone()), window, cx)
                             }))
@@ -743,7 +749,7 @@ impl Workspace {
         let selector = SharedString::from(format!("spine-{id}"));
         let dragged = DraggedItems::new(vec![id.clone()], name.clone());
         let weak = cx.weak_entity();
-        let held = c.selected;
+        let held = c.landing();
         let act = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
             let id = id.clone();
             move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| f(ws, &id, window, cx)

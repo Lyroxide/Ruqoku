@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{AppContext, Context, Div, Entity, Subscription, Window, div, prelude::*, px};
 
 use ruqoku_core::i18n;
@@ -64,10 +64,8 @@ impl Pane {
 
     pub(super) fn board_filter_button(&self, cx: &mut Context<Self>) -> widgets::KeyTip {
         let open = self.board_filter.is_some();
-        widgets::bar_icon("board-filter-toggle")
+        widgets::pressed(widgets::bar_icon("board-filter-toggle"), open, cx)
             .debug_selector(|| "board-filter-toggle".into())
-            .selected(open)
-            .toggled(open)
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.board_filter.is_some() {
                     this.close_board_filter(window, cx);

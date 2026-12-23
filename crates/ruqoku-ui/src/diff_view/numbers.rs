@@ -7,21 +7,24 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Context, Entity, EntityInputHandler, IntoElement, Pixels, Point,
-    SharedString, Styled, TextAlign, TextRun, Window, canvas, fill, outline, point, px, quad, size,
+    App, BorderStyle, Bounds, ContentMask, Entity, IntoElement, Pixels, SharedString, Styled, TextAlign, TextRun,
+    canvas, fill, outline, point, px, quad,
 };
 
 use ruqoku_core::compare::{Extent, Marked};
-use ruqoku_core::doc::{Document, Pos};
+use ruqoku_core::doc::Pos;
 use ruqoku_core::project::WritingMode;
-use ruqoku_editor::ime::Utf16Index;
-use ruqoku_editor::{EditorView, Typeface};
+use ruqoku_editor::{DocPos, EditorView, Typeface};
 
 use crate::scale;
 use crate::theme::Chrome;
 
-/// The circle a number stands in.
+/// The circle a number stands in, and the smallest that still holds one,
+/// where the lines are close.
 const CIRCLE: f32 = 18.0;
+const LEAST_CIRCLE: f32 = 14.0;
+/// How far a number keeps from the characters and the readings beside it.
+const CLEAR: f32 = 1.0;
 /// How thick the edge round the current change is.
 const EDGE: f32 = 1.5;
 /// How thick the bar is that stands for text only the other version has.
@@ -58,10 +61,6 @@ impl Place {
         self.across.1 - self.across.0
     }
 
-    fn same_line(self, other: Place) -> bool {
-        (self.across.0 - other.across.0).abs() < 1.0
-    }
-
     /// The edge round a stretch of one line. It stands clear of the tint, and
     /// never reaches the lines beside it, `pitch` away.
     fn edged(self, pitch: f32) -> Place {
@@ -83,43 +82,34 @@ impl Place {
         }
     }
 
-    /// Where the middle of a change's number is, by its first character: at
-    /// the shoulder of the line in vertical writing, over it in horizontal.
-    fn number(self, mode: WritingMode) -> Point<Pixels> {
-        let (along, across) = match mode {
-            WritingMode::Horizontal => (self.along.0 + 5.0, self.across.0 - CIRCLE / 2.0 - 1.0),
-            WritingMode::Vertical => (self.along.0 + 4.0, self.across.0 - 3.0),
+    /// The circle round a change's number, by its first character: in the gap
+    /// before the line, at the shoulder of a column or over horizontal words,
+    /// and past none of `beside`, which stands in the same gap. `pitch` is
+    /// from one line to the next, `digits` how wide the number is, and `start`
+    /// where the view starts along the lines.
+    fn number(self, digits: f32, beside: &[(f32, f32)], pitch: f32, start: f32, mode: WritingMode) -> Place {
+        let gap = pitch - self.size();
+        let circle = (gap - 2.0 * CLEAR).clamp(LEAST_CIRCLE, CIRCLE);
+        // Several digits make the circle a pill.
+        let wide = (digits + circle - 10.0).max(circle);
+        let (middle, long, deep) = match mode {
+            WritingMode::Horizontal => (self.along.0 + 5.0, wide, circle),
+            WritingMode::Vertical => (self.along.0 + 4.0, circle, wide),
         };
-        Place { along: (along, along), across: (across, across) }.in_window(mode).origin
+        let from = clear_of(beside, middle - long / 2.0, long, start);
+        // Where the gap is too small for it, it takes as much of either line.
+        let middle = self.across.0 - (deep / 2.0 + CLEAR).min(gap / 2.0);
+        Place { along: (from, from + long), across: (middle - deep / 2.0, middle + deep / 2.0) }
     }
 }
 
-/// The stretches of `count` characters that stand on one line each, from the
-/// first line that reaches `seen.0` until one begins past `seen.1`. `line_of`
-/// says how far across the page the line of a character begins. That never
-/// falls from one character to the next, so a line's end is found by halving,
-/// and a paragraph as long as a book costs no more than a short one.
-fn lines(count: usize, seen: (f32, f32), mut line_of: impl FnMut(usize) -> f32) -> Vec<Range<usize>> {
-    let (mut start, mut past) = (0, count);
-    while start < past {
-        let mid = start + (past - start) / 2;
-        if line_of(mid) < seen.0 { start = mid + 1 } else { past = mid }
-    }
-    let mut lines = Vec::new();
-    while start < count {
-        let here = line_of(start);
-        if here > seen.1 {
-            break;
-        }
-        let (mut on, mut past) = (start, count);
-        while past - on > 1 {
-            let mid = on + (past - on) / 2;
-            if line_of(mid) - here < 1.0 { on = mid } else { past = mid }
-        }
-        lines.push(start..past);
-        start = past;
-    }
-    lines
+/// Where something `long` along a line starts so that it covers none of
+/// `beside`: as near to `wanted` as it can, and not before `start`.
+fn clear_of(beside: &[(f32, f32)], wanted: f32, long: f32, start: f32) -> f32 {
+    let free = |at: &f32| *at >= start && beside.iter().all(|b| at + long <= b.0 || *at >= b.1);
+    let next_to = beside.iter().flat_map(|b| [b.0 - CLEAR - long, b.1 + CLEAR]);
+    let nearest = |a: &f32, b: &f32| (a - wanted).abs().total_cmp(&(b - wanted).abs());
+    [wanted].into_iter().chain(next_to).filter(free).min_by(nearest).unwrap_or(wanted)
 }
 
 /// Adds a stretch of `para` to `runs`, as one with the last where it goes on
@@ -132,165 +122,73 @@ fn join(runs: &mut Vec<(usize, Range<usize>)>, para: usize, bytes: Range<usize>)
     }
 }
 
-/// A compared text, ready to be asked where its changes stand.
-pub(crate) struct Numbered {
-    text: Marked,
-    index: Utf16Index,
+/// The character a change begins at or is missing before, and from where to
+/// where along its line the readings and marks of emphasis beside it stand.
+struct Cell {
+    at: Place,
+    beside: Vec<(f32, f32)>,
 }
 
 /// Where the changes in view stand this frame.
 #[derive(Default)]
 struct Placed {
     /// Each change's number, from 0, and its first character here.
-    numbers: Vec<(usize, Place)>,
+    numbers: Vec<(usize, Cell)>,
     /// The changes this text has nothing of, and the character they stand
     /// before.
-    gaps: Vec<(usize, Place)>,
+    gaps: Vec<(usize, Cell)>,
     /// The current change, line by line.
     edges: Vec<Place>,
     pitch: Option<f32>,
 }
 
-impl Numbered {
-    pub fn new(text: &Marked) -> Arc<Numbered> {
-        Arc::new(Numbered { index: Utf16Index::from_doc(&text.doc), text: text.clone() })
-    }
+/// The changes in the paragraphs in view. No other paragraph is measured.
+fn placed(text: &Marked, editor: &mut EditorView, current: Option<usize>, cx: &App) -> Placed {
+    let mode = editor.mode();
+    let mut out = Placed { pitch: editor.page_box().map(|b| b.pitch), ..Placed::default() };
+    let Some((first, last)) = editor.visible_text() else { return out };
+    let (first, last) = (first.pos.para, last.pos.para);
+    let Marked { doc, marks, anchors } = text;
+    let cell = |editor: &mut EditorView, at: Pos| {
+        let (at, beside) = editor.cell_in_view(DocPos::new(0, at), cx)?;
+        let along = |b: Bounds<Pixels>| Place::on_page(b, mode).along;
+        Some(Cell { at: Place::on_page(at, mode), beside: beside.into_iter().map(along).collect() })
+    };
 
-    /// A text with nothing changed in it, to be asked where a passage stands.
-    pub fn plain(doc: &Document) -> Arc<Numbered> {
-        Self::new(&Marked { doc: doc.clone(), marks: Vec::new(), anchors: Vec::new() })
-    }
-
-    /// What of a passage is in view, one box for the characters on each line,
-    /// as the editor last laid them out. A passage with no text in it is the
-    /// cell it stands before.
-    pub fn boxes(
-        &self,
-        editor: &mut EditorView,
-        passage: &Range<Pos>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<EditorView>,
-    ) -> Vec<Bounds<Pixels>> {
-        let Some((first, last)) = editor.visible_text() else { return Vec::new() };
-        let mode = editor.mode();
-        let seen = Place::on_page(bounds, mode).across;
-        let (start, end) = (passage.start, passage.end);
-        let mut out: Vec<Place> = Vec::new();
-        for para in start.para.max(first.pos.para)..=end.para.min(last.pos.para) {
-            if start == end {
-                out.extend(self.place(editor, start, window, cx));
-                break;
-            }
-            let Some(text) = self.text.doc.paragraphs().get(para).map(|p| p.text.len()) else { break };
-            let from = if para == start.para { start.off } else { 0 };
-            let to = if para == end.para { end.off } else { text };
-            if from < to {
-                out.extend(self.line_by_line(editor, para, from..to, seen, window, cx));
-            }
-        }
-        out.into_iter().map(|at| at.in_window(mode)).collect()
-    }
-
-    /// The character at `at` as the editor last laid it out.
-    fn place(
-        &self,
-        editor: &mut EditorView,
-        at: Pos,
-        window: &mut Window,
-        cx: &mut Context<EditorView>,
-    ) -> Option<Place> {
-        let before = self.text.doc.paragraphs().get(at.para)?.text.get(..at.off)?;
-        let u = self.index.start(at.para) + before.chars().map(char::len_utf16).sum::<usize>();
-        let mode = editor.mode();
-        editor.bounds_for_range(u..u, Bounds::default(), window, cx).map(|b| Place::on_page(b, mode))
-    }
-
-    /// The changes in the paragraphs in view. No other paragraph is measured.
-    fn placed(
-        &self,
-        editor: &mut EditorView,
-        current: Option<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<EditorView>,
-    ) -> Placed {
-        let mut out = Placed { pitch: editor.page_box().map(|b| b.pitch), ..Placed::default() };
-        let Some((first, last)) = editor.visible_text() else { return out };
-        let (first, last) = (first.pos.para, last.pos.para);
-        let Marked { doc, marks, anchors } = &self.text;
-
-        let mut runs = Vec::new();
-        let from = marks.partition_point(|m| m.para < first);
-        for (i, m) in marks.iter().enumerate().skip(from).take_while(|(_, m)| m.para <= last) {
-            let Some(para) = doc.paragraphs().get(m.para) else { break };
-            let bytes = match &m.extent {
-                Extent::Paragraph => 0..para.text.len(),
-                Extent::Range(r) => r.clone(),
-            };
-            let begins = i == 0 || marks[i - 1].change != m.change;
-            if begins && let Some(p) = self.place(editor, Pos::new(m.para, bytes.start), window, cx) {
-                out.numbers.push((m.change, p));
-            }
-            if current == Some(m.change) {
-                join(&mut runs, m.para, bytes);
-            }
-        }
-        let from = anchors.partition_point(|a| a.para < first);
-        for (k, at) in anchors.iter().enumerate().skip(from).take_while(|(_, a)| a.para <= last) {
-            let here = marks.binary_search_by_key(&k, |m| m.change).is_ok();
-            if !here && let Some(p) = self.place(editor, *at, window, cx) {
-                out.gaps.push((k, p));
-            }
-        }
-        let seen = Place::on_page(bounds, editor.mode()).across;
-        for (para, bytes) in runs {
-            out.edges.extend(self.line_by_line(editor, para, bytes, seen, window, cx));
-        }
-        out
-    }
-
-    fn line_by_line(
-        &self,
-        editor: &mut EditorView,
-        para: usize,
-        bytes: Range<usize>,
-        seen: (f32, f32),
-        window: &mut Window,
-        cx: &mut Context<EditorView>,
-    ) -> Vec<Place> {
-        let Some(text) = self.text.doc.paragraphs().get(para).and_then(|p| p.text.get(bytes.clone())) else {
-            return Vec::new();
+    let mut runs = Vec::new();
+    let from = marks.partition_point(|m| m.para < first);
+    for (i, m) in marks.iter().enumerate().skip(from).take_while(|(_, m)| m.para <= last) {
+        let Some(para) = doc.paragraphs().get(m.para) else { break };
+        let bytes = match &m.extent {
+            Extent::Paragraph => 0..para.text.len(),
+            Extent::Range(r) => r.clone(),
         };
-        let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| bytes.start + i).collect();
-        if starts.is_empty() {
-            // A blank line that came or went shows as one empty cell.
-            starts.push(bytes.start);
+        let begins = i == 0 || marks[i - 1].change != m.change;
+        if begins && let Some(c) = cell(editor, Pos::new(m.para, bytes.start)) {
+            out.numbers.push((m.change, c));
         }
-        let mut at = |off: usize| self.place(editor, Pos::new(para, off), window, cx);
-        let size = at(starts[0]).map_or(0.0, Place::size);
-        let seen = (seen.0 - size, seen.1);
-        let found = lines(starts.len(), seen, |i| at(starts[i]).map_or(f32::INFINITY, |p| p.across.0));
-        let mut out = Vec::with_capacity(found.len());
-        for line in found {
-            let (Some(first), Some(last)) = (at(starts[line.start]), at(starts[line.end - 1])) else { continue };
-            // What follows on the same line ends the stretch to the pixel,
-            // where a half-width letter is narrower than its cell.
-            let after = at(starts.get(line.end).copied().unwrap_or(bytes.end));
-            let end = match after {
-                Some(p) if p.same_line(first) && p.along.0 > first.along.0 => p.along.0,
-                _ => last.along.1,
-            };
-            out.push(Place { along: (first.along.0, end), across: first.across });
+        if current == Some(m.change) {
+            join(&mut runs, m.para, bytes);
         }
-        out
     }
+    let from = anchors.partition_point(|a| a.para < first);
+    for (k, at) in anchors.iter().enumerate().skip(from).take_while(|(_, a)| a.para <= last) {
+        let here = marks.binary_search_by_key(&k, |m| m.change).is_ok();
+        if !here && let Some(c) = cell(editor, *at) {
+            out.gaps.push((k, c));
+        }
+    }
+    for (para, bytes) in runs {
+        let run = Pos::new(para, bytes.start)..Pos::new(para, bytes.end);
+        out.edges.extend(editor.boxes_in_view(0, &run, cx).into_iter().map(|b| Place::on_page(b, mode)));
+    }
+    out
 }
 
 /// The layer over `editor`, which shows `text`. It takes no clicks.
 pub(super) fn laid_over(
     editor: &Entity<EditorView>,
-    text: &Arc<Numbered>,
+    text: &Arc<Marked>,
     current: Option<usize>,
     c: &Chrome,
     cx: &App,
@@ -299,19 +197,20 @@ pub(super) fn laid_over(
     let mode = editor.read(cx).mode();
     let font = Typeface::Gothic.font(cx);
     canvas(
-        move |bounds, window, cx| editor.update(cx, |e, cx| text.placed(e, current, bounds, window, cx)),
+        move |_, _, cx| editor.update(cx, |e, cx| placed(&text, e, current, cx)),
         move |bounds, placed, window, cx| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let mark = |k: usize| if current == Some(k) { c.accent } else { c.faint };
-                for (k, at) in &placed.gaps {
-                    window.paint_quad(fill(at.bar().in_window(mode), mark(*k)));
+                for (k, before) in &placed.gaps {
+                    window.paint_quad(fill(before.at.bar().in_window(mode), mark(*k)));
                 }
+                let pitch = |at: &Place| placed.pitch.unwrap_or(at.size() * 1.8);
                 for at in &placed.edges {
-                    let pitch = placed.pitch.unwrap_or(at.size() * 1.8);
-                    let edge = outline(at.edged(pitch).in_window(mode), c.accent, BorderStyle::Solid);
+                    let edge = outline(at.edged(pitch(at)).in_window(mode), c.accent, BorderStyle::Solid);
                     window.paint_quad(edge.border_widths(px(EDGE)).corner_radii(px(3.0)));
                 }
-                for (k, at) in placed.numbers.iter().chain(&placed.gaps) {
+                let start = Place::on_page(bounds, mode).along.0;
+                for (k, Cell { at, beside }) in placed.numbers.iter().chain(&placed.gaps) {
                     let chosen = current == Some(*k);
                     let (ground, ink) = if chosen { (c.accent, c.bg) } else { (c.bg, c.muted) };
                     let digits = SharedString::from((k + 1).to_string());
@@ -324,15 +223,11 @@ pub(super) fn laid_over(
                         strikethrough: None,
                     };
                     let line = window.text_system().shape_line(digits, scale::COUNT, &[run], None);
-                    // Three digits make the circle a pill.
-                    let width = (line.width + px(8.0)).max(px(CIRCLE));
-                    let middle = at.number(mode);
-                    let origin = point(middle.x - width / 2.0, middle.y - px(CIRCLE / 2.0));
-                    let circle = Bounds::new(origin, size(width, px(CIRCLE)));
-                    let round = px(CIRCLE / 2.0);
+                    let circle = at.number(line.width.as_f32(), beside, pitch(at), start, mode).in_window(mode);
+                    let round = circle.size.width.min(circle.size.height) / 2.0;
                     window.paint_quad(quad(circle, round, ground, px(1.0), mark(*k), BorderStyle::Solid));
-                    let start = point(middle.x - line.width / 2.0, circle.top());
-                    let _ = line.paint(start, circle.size.height, TextAlign::Left, None, window, cx);
+                    let origin = point(circle.center().x - line.width / 2.0, circle.top());
+                    let _ = line.paint(origin, circle.size.height, TextAlign::Left, None, window, cx);
                 }
             });
         },
@@ -345,6 +240,7 @@ pub(super) fn laid_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::size;
 
     const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
 
@@ -359,14 +255,44 @@ mod tests {
         }
     }
 
+    /// The circle of a one-digit number by the character at (300, 40), by the
+    /// left, the top, the right and the bottom.
+    fn circle(mode: WritingMode, beside: &[(f32, f32)], pitch: f32, start: f32) -> [f32; 4] {
+        let b = Place::on_page(cell(300.0, 40.0), mode).number(7.0, beside, pitch, start, mode).in_window(mode);
+        [b.left(), b.top(), b.right(), b.bottom()].map(|v| v.as_f32())
+    }
+
     #[test]
-    fn a_number_stands_at_the_shoulder_of_the_line_or_over_it() {
-        let at = |mode| {
-            let p = Place::on_page(cell(300.0, 40.0), mode).number(mode);
-            (p.x.as_f32(), p.y.as_f32())
-        };
-        assert_eq!(at(WritingMode::Vertical), (323.0, 44.0), "right of the column, by its first character");
-        assert_eq!(at(WritingMode::Horizontal), (305.0, 30.0), "clear above the line");
+    fn a_number_stands_in_the_gap_by_the_first_character() {
+        let at = |mode| circle(mode, &[], 44.0, 0.0);
+        assert_eq!(at(WritingMode::Vertical), [321.0, 35.0, 339.0, 53.0], "right of the column");
+        assert_eq!(at(WritingMode::Horizontal), [296.0, 21.0, 314.0, 39.0], "over the line");
+    }
+
+    #[test]
+    fn a_number_keeps_off_the_readings_in_its_gap() {
+        let (across, down) = (WritingMode::Horizontal, WritingMode::Vertical);
+        // The reading of the word the change begins with.
+        assert_eq!(circle(across, &[(300.0, 340.0)], 44.0, 0.0), [281.0, 21.0, 299.0, 39.0], "it is before it");
+        assert_eq!(circle(down, &[(40.0, 80.0)], 44.0, 0.0), [321.0, 21.0, 339.0, 39.0]);
+        // One that starts where the view does, or right after another.
+        for (start, before) in [(295.0, None), (0.0, Some((250.0, 295.0)))] {
+            let beside: Vec<(f32, f32)> = before.into_iter().chain([(300.0, 340.0)]).collect();
+            assert_eq!(circle(across, &beside, 44.0, start), [341.0, 21.0, 359.0, 39.0], "then after it");
+        }
+        assert_eq!(circle(across, &[(200.0, 290.0), (320.0, 360.0)], 44.0, 0.0), circle(across, &[], 44.0, 0.0));
+    }
+
+    #[test]
+    fn a_number_is_smaller_where_the_lines_are_close() {
+        for (pitch, across) in [(44.0, 18.0), (38.0, 16.0), (32.0, 14.0), (30.0, 14.0)] {
+            for mode in MODES {
+                let [left, top, right, bottom] = circle(mode, &[], pitch, 0.0);
+                assert_eq!((right - left, bottom - top), (across, across), "{mode:?} at {pitch}");
+                let into = if mode == WritingMode::Vertical { 320.0 - left } else { bottom - 40.0 };
+                assert!(into <= 2.0 && (into < 0.0 || pitch < 36.0), "{mode:?} at {pitch}: {into} into the text");
+            }
+        }
     }
 
     #[test]
@@ -387,28 +313,6 @@ mod tests {
             assert!(edge.across.1 - 20.0 <= (pitch - 20.0) / 2.0, "{pitch}: {edge:?}");
             assert!(edge.across.1 > 20.0, "{pitch}: {edge:?}");
         }
-    }
-
-    #[test]
-    fn a_stretch_is_split_where_its_lines_turn() {
-        // Five characters to a line, the lines 30 apart.
-        let line_of = |i: usize| (i / 5) as f32 * 30.0;
-        let all = (f32::NEG_INFINITY, f32::INFINITY);
-        assert_eq!(lines(12, all, line_of), [0..5, 5..10, 10..12]);
-        assert_eq!(lines(4, all, line_of), [0..4]);
-        assert!(lines(0, all, line_of).is_empty());
-        assert_eq!(lines(12, all, |_| 0.0), [0..12], "one line");
-    }
-
-    #[test]
-    fn only_the_lines_in_view_are_looked_for() {
-        let mut asked = 0;
-        let found = lines(1_000_000, (3000.0, 3065.0), |i| {
-            asked += 1;
-            (i / 40) as f32 * 30.0
-        });
-        assert_eq!(found, [4000..4040, 4040..4080, 4080..4120]);
-        assert!(asked < 200, "{asked} characters measured");
     }
 
     #[test]

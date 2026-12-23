@@ -50,6 +50,7 @@ mod about;
 mod backups;
 mod discord;
 mod fonts;
+mod given;
 pub(crate) mod look;
 mod paper;
 mod presets;
@@ -213,6 +214,7 @@ pub struct SettingsPage {
     values: Option<Entity<ValueSettings>>,
     custom_fields: Option<Entity<CustomFieldSettings>>,
     shortcuts: Entity<ShortcutEditor>,
+    given: given::Given,
     _subs: Vec<Subscription>,
 }
 
@@ -314,17 +316,19 @@ impl SettingsPage {
             cx.observe_global::<crate::updates::UpdateCheck>(|_, cx| cx.notify()),
         ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+            if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
                 let v = i.read(cx).value().to_string();
                 if v.chars().count() % 2 == 0 {
+                    this.given.keep(&i, cx);
                     update_settings(cx, |s| s.assists.pairs = v);
                     this.changed(cx);
                 }
             }
         }));
         subs.push(cx.subscribe(&closing, |this: &mut Self, i, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
+            if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
                 let v = i.read(cx).value().to_string();
+                this.given.keep(&i, cx);
                 update_settings(cx, |s| s.assists.warn_closing = v);
                 this.changed(cx);
             }
@@ -397,24 +401,26 @@ impl SettingsPage {
             let pp = cx.new(|cx| InputState::new(window, cx).default_value(pa.pairs.clone()));
             let pc = cx.new(|cx| InputState::new(window, cx).default_value(pa.warn_closing.clone()));
             subs.push(cx.subscribe(&pp, |this: &mut Self, i, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
+                if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
                     let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
                     let v = i.read(cx).value().to_string();
                     if v.chars().count() % 2 == 0 {
+                        this.given.keep(&i, cx);
                         this.update_project_assists(cx, |a| a.pairs = v);
                     }
                 }
             }));
             subs.push(cx.subscribe(&pc, |this: &mut Self, i, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
+                if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
                     let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
                     let v = i.read(cx).value().to_string();
+                    this.given.keep(&i, cx);
                     this.update_project_assists(cx, |a| a.warn_closing = v);
                 }
             }));
@@ -478,12 +484,47 @@ impl SettingsPage {
             values,
             custom_fields,
             shortcuts,
+            given: given::Given::default(),
             _subs: subs,
+        }
+    }
+
+    /// Shows in each field what its setting has become elsewhere.
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = &cx.global::<EditorConfig>().settings().assists;
+        let mut fields = vec![
+            (Some(self.pairs.clone()), app.pairs.clone()),
+            (Some(self.closing.clone()), app.warn_closing.clone()),
+        ];
+        if let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) {
+            let p = p.read(cx);
+            let (m, assists) = (p.project().manifest(), p.effective_assists(cx));
+            fields.extend([
+                (self.title.clone(), m.title.clone()),
+                (self.author.clone(), m.author.clone()),
+                (self.separator.clone(), m.separator_line.clone()),
+                (self.ms_target.clone(), m.targets.manuscript.map(|n| n.get().to_string()).unwrap_or_default()),
+                (self.deadline.clone(), m.targets.deadline.map(timestamp::format_day).unwrap_or_default()),
+                (self.proj_pairs.clone(), assists.pairs),
+                (self.proj_closing.clone(), assists.warn_closing),
+            ]);
+            // Hidden for another kind of target, it keeps its number.
+            if let Some(SessionTarget::Fixed(n)) = m.targets.session {
+                fields.push((self.session_fixed.clone(), n.get().to_string()));
+            }
+        }
+        for (field, now) in fields {
+            if let Some(field) = field {
+                self.given.follow(&field, &now, window, cx);
+            }
         }
     }
 
     fn commit_field(&mut self, field: ProjectField, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        if self.given.untouched(input, cx) {
+            return;
+        }
         let raw = input.read(cx).value().to_string();
         let v = raw.trim().to_string();
         let m = p.read(cx).project().manifest();
@@ -495,6 +536,7 @@ impl SettingsPage {
         if *now == raw || *now == v || (matches!(field, ProjectField::Title) && v.is_empty()) {
             return;
         }
+        self.given.keep(input, cx);
         self.update_project(cx, |m| match field {
             ProjectField::Title => m.title = v,
             ProjectField::Author => m.author = v,
@@ -514,6 +556,9 @@ impl SettingsPage {
 
     fn commit_ms_target(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        if self.given.untouched(input, cx) {
+            return;
+        }
         let raw = input.read(cx).value().trim().to_string();
         let next = if raw.is_empty() {
             Some(None)
@@ -523,16 +568,21 @@ impl SettingsPage {
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.manuscript != val
         {
+            self.given.keep(input, cx);
             self.update_project_targets(cx, |t| t.manuscript = val);
         }
     }
 
     fn commit_deadline(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        if self.given.untouched(input, cx) {
+            return;
+        }
         let raw = input.read(cx).value().trim().to_string();
         if raw.is_empty() {
             self.deadline_invalid = false;
             if p.read(cx).project().manifest().targets.deadline.is_some() {
+                self.given.keep(input, cx);
                 self.update_project_targets(cx, |t| t.deadline = None);
             }
             cx.notify();
@@ -542,6 +592,7 @@ impl SettingsPage {
             Some(day) => {
                 self.deadline_invalid = false;
                 if p.read(cx).project().manifest().targets.deadline != Some(day) {
+                    self.given.keep(input, cx);
                     self.update_project_targets(cx, |t| t.deadline = Some(day));
                 }
                 cx.notify();
@@ -555,7 +606,9 @@ impl SettingsPage {
 
     fn commit_session_fixed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        if !matches!(p.read(cx).project().manifest().targets.session, Some(SessionTarget::Fixed(_))) {
+        if !matches!(p.read(cx).project().manifest().targets.session, Some(SessionTarget::Fixed(_)))
+            || self.given.untouched(input, cx)
+        {
             return;
         }
         let raw = input.read(cx).value().trim().to_string();
@@ -567,6 +620,7 @@ impl SettingsPage {
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.session != val
         {
+            self.given.keep(input, cx);
             self.update_project_targets(cx, |t| t.session = val);
         }
     }
@@ -830,6 +884,17 @@ impl SettingsPage {
         self.body.show(at, smooth, cx);
     }
 
+    /// Shows a tab, at the first row a search found on it.
+    fn show_found(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let mut tabs = Category::ALL.into_iter().zip(self.first_found.iter().copied());
+        let found = tabs.find_map(|(k, at)| at.filter(|_| searching && k == category));
+        self.show(category, window, cx);
+        if let Some(at) = found {
+            self.show_row(at, false, window, cx);
+        }
+    }
+
     /// Answers a press on the band.
     fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
         match to {
@@ -840,15 +905,10 @@ impl SettingsPage {
             }
             Go::Tab(i) => {
                 let category = Category::ALL[i];
-                let searching = !self.search.read(cx).value().trim().is_empty();
-                if category == self.category && !searching {
+                if category == self.category && self.search.read(cx).value().trim().is_empty() {
                     self.body.top(true, cx);
                 } else {
-                    let found = self.first_found.get(i).copied().flatten().filter(|_| searching);
-                    self.show(category, window, cx);
-                    if let Some(at) = found {
-                        self.show_row(at, false, window, cx);
-                    }
+                    self.show_found(category, window, cx);
                 }
                 self.tabs[i].focus(window, cx);
             }
@@ -871,7 +931,7 @@ impl SettingsPage {
     /// Shows the tab before or after. A theme being made would be lost by it.
     fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.look.is_open() {
-            self.show(self.category.step(by), window, cx);
+            self.show_found(self.category.step(by), window, cx);
         }
     }
 
@@ -2365,6 +2425,7 @@ const BETWEEN: f32 = 26.0;
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fields(window, cx);
         self.sync_editor_colour(window, cx);
         self.sync_preset_editor(window, cx);
         let lang = cx.lang();

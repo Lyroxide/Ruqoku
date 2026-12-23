@@ -43,7 +43,7 @@ If Ruqoku finds items it can't place when it opens a damaged project, it puts th
 2. Press **Ctrl+N** for a document or **Ctrl+Shift+N** for a folder. The **+** button and the folder button at the top of the panel do the same, as do **File > New document** and **File > New folder**.
 3. The panel opens at the new item. Type a title and press **Enter**.
 
-The new item goes directly after the document you are writing in, or after the selected row if the tree has focus. If that row is a top-level folder, the new item goes at the end of it. With nothing selected, or with the selection in the trash, it goes at the end of **Manuscript**. A new document opens in the active pane.
+The new item goes directly after the document you are writing in, or after the selected row if the tree has focus. If that row is a top-level folder, the new item goes at the end of it. With nothing selected, or with the selection in the trash, it goes at the end of **Manuscript**. The buttons at the top of the panel always create the item in the folder the panel shows. If the list is filtered by title, the filter is cleared so that you can see the new item. A new document opens in the active pane.
 
 ## Start from a document template
 

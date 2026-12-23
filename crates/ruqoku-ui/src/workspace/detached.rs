@@ -457,7 +457,7 @@ impl PaneWindow {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenInOther(item.clone())));
                 }
                 FinderEvent::Search(words) => {
-                    this.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.clone())));
+                    this.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.clone(), None)));
                 }
                 // The list has every command, and some need the main window.
                 FinderEvent::Run(id) => match cx.build_action(id, None) {
@@ -474,7 +474,7 @@ impl PaneWindow {
     }
 
     fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::find_in_pane(&self.pane, replace, None, window, cx);
+        Workspace::find_in_pane(&self.pane, replace, None, None, window, cx);
     }
 
     /// Whether the texts are saved. That they are goes without saying in a
@@ -504,8 +504,8 @@ impl PaneWindow {
 
     /// The project's search stands in the main window; the words go there.
     fn search_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let words = Workspace::leave_bar(&self.pane, window, cx).unwrap_or_default();
-        self.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words)));
+        let (words, opts) = Workspace::leave_bar(&self.pane, window, cx);
+        self.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.unwrap_or_default(), opts)));
     }
 }
 
@@ -578,6 +578,13 @@ impl Render for PaneWindow {
             .on_action(main_only::<SplitWithTitle>)
             .on_action(main_only::<Merge>)
             .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.go_to_document(w, cx)))
+            .on_action(cx.listener(|this, _: &RevealInTree, _, cx| {
+                this.pane.update(cx, |p, cx| {
+                    if let Some(item) = p.inspected_items(cx).into_iter().next() {
+                        cx.emit(PaneEvent::Reveal(item));
+                    }
+                })
+            }))
             .on_action(cx.listener(|this, _: &Find, w, cx| this.find(false, w, cx)))
             .on_action(cx.listener(|this, _: &Replace, w, cx| this.find(true, w, cx)))
             .on_action(cx.listener(|this, _: &FindInProject, w, cx| this.search_project(w, cx)))

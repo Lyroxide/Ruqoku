@@ -33,8 +33,8 @@ pub(super) struct Dyeing {
     theme: OwnTheme,
     /// The writer gave it a name. Until then its name follows its colour.
     named: bool,
-    /// It is on the shelf already.
-    old: bool,
+    /// As it was on the shelf when the dialog opened, for one that isn't new.
+    was: Option<OwnTheme>,
     name: Entity<InputState>,
     copied: bool,
     _sub: Subscription,
@@ -258,8 +258,10 @@ impl SettingsPage {
     fn dye(&mut self, theme: OwnTheme, named: bool, old: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(theme.name.clone()));
         let sub = cx.subscribe_in(&name, window, Self::name_event);
+        self.look.before = window.focused(cx).map(|focus| focus.downgrade());
         name.update(cx, |i, cx| i.focus(window, cx));
-        self.look.open = Some(Open::Dye(Dyeing { theme, named, old, name, copied: false, _sub: sub }));
+        let was = old.then(|| theme.clone());
+        self.look.open = Some(Open::Dye(Dyeing { theme, named, was, name, copied: false, _sub: sub }));
         cx.notify();
     }
 
@@ -271,6 +273,7 @@ impl SettingsPage {
             InputEvent::PressEnter { .. } => this.keep_theme(window, cx),
             _ => {}
         });
+        self.look.before = window.focused(cx).map(|focus| focus.downgrade());
         field.update(cx, |i, cx| i.focus(window, cx));
         self.look.open = Some(Open::Load(Loading { field, _sub: sub }));
         cx.notify();
@@ -325,11 +328,14 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Closes the dialog, if one is open.
+    /// Closes the dialog, if one is open. The keyboard goes back to where it
+    /// was, or to the page where that is gone.
     pub(in crate::settings_page) fn close_look_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open = self.look.open.take().is_some();
         if open {
-            self.focus.focus(window, cx);
+            let before = self.look.before.take().and_then(|focus| focus.upgrade());
+            let before = before.filter(|focus| focus.is_rendered(window));
+            before.as_ref().unwrap_or(&self.focus).focus(window, cx);
             cx.notify();
         }
         open
@@ -341,17 +347,24 @@ impl SettingsPage {
         // Another window may have made one since the dialog opened, so a new
         // theme gets its id only now.
         let fresh = self.fresh_theme_id(cx);
-        let (theme, old) = match &self.look.open {
-            Some(Open::Dye(d)) if d.old => (Some(d.theme.clone()), true),
-            Some(Open::Dye(d)) => (Some(OwnTheme { id: fresh, ..d.theme.clone() }), false),
-            Some(Open::Load(l)) => (OwnTheme::from_code(&l.field.read(cx).value(), fresh), false),
+        let own = &cx.global::<EditorConfig>().settings().own_themes;
+        let (theme, new) = match &self.look.open {
+            Some(Open::Dye(Dyeing { theme, was: Some(was), .. })) => {
+                // Another window may have changed it since, or given its id to
+                // another theme. That one stays, and this goes beside it.
+                let taken = own.iter().any(|t| t.id == was.id && t != was && t != theme);
+                let id = if taken { fresh } else { was.id.clone() };
+                (Some(OwnTheme { id, ..theme.clone() }), false)
+            }
+            Some(Open::Dye(d)) => (Some(OwnTheme { id: fresh, ..d.theme.clone() }), true),
+            Some(Open::Load(l)) => (OwnTheme::from_code(&l.field.read(cx).value(), fresh), true),
             None => (None, false),
         };
         let Some(theme) = theme else { return };
         let dark = cx.global::<EditorConfig>().dark();
         self.look.deleted = None;
         self.set(cx, |s| {
-            if !old {
+            if new {
                 s.wear(&theme.id, dark);
             }
             match s.own_themes.iter().position(|t| t.id == theme.id) {
@@ -365,12 +378,15 @@ impl SettingsPage {
     /// Takes the theme off the shelf. Where it was worn its id stays, so that
     /// it is worn again if it comes back.
     fn delete_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Open::Dye(d)) = &self.look.open else { return };
-        let id = d.theme.id.clone();
+        let Some(Open::Dye(Dyeing { was: Some(was), .. })) = &self.look.open else { return };
+        let was = was.clone();
         let own = &cx.global::<EditorConfig>().settings().own_themes;
-        if let Some(at) = own.iter().position(|t| t.id == id) {
-            self.look.deleted = Some((at, own[at].clone()));
-            self.set(cx, |s| s.own_themes.retain(|t| t.id != id));
+        // One that is something else by now isn't the one to delete.
+        if let Some(at) = own.iter().position(|t| *t == was) {
+            self.set(cx, |s| s.own_themes.retain(|t| t.id != was.id));
+            self.look.deleted = Some((at, was));
+            // The button that opened the dialog goes with the theme.
+            self.look.before = None;
         }
         self.close_look_dialog(window, cx);
     }
@@ -397,7 +413,7 @@ impl SettingsPage {
     pub(in crate::settings_page) fn look_dialog(&self, c: &Chrome, cx: &Context<Self>) -> Option<Div> {
         let (title, body, footer) = match self.look.open.as_ref()? {
             Open::Dye(d) => {
-                let title = cx.t(if d.old { "look.edit" } else { "look.make" });
+                let title = cx.t(if d.was.is_some() { "look.edit" } else { "look.make" });
                 (title, self.dyeing(d, c, cx), Self::dye_footer(d, c, cx))
             }
             Open::Load(l) => (cx.t("look.load_title"), Self::loading(l, c, cx), Self::load_footer(l, c, cx)),
@@ -601,7 +617,7 @@ impl SettingsPage {
     }
 
     fn dye_footer(d: &Dyeing, c: &Chrome, cx: &Context<Self>) -> Div {
-        let delete = d.old.then(|| {
+        let delete = d.was.is_some().then(|| {
             widgets::button("look-delete")
                 .debug_selector(|| "look-delete".into())
                 .ghost()
@@ -612,7 +628,7 @@ impl SettingsPage {
         let keep = widgets::button("look-keep")
             .debug_selector(|| "look-keep".into())
             .primary()
-            .named(cx.t(if d.old { "sheet.save" } else { "look.make_and_wear" }))
+            .named(cx.t(if d.was.is_some() { "sheet.save" } else { "look.make_and_wear" }))
             .on_click(cx.listener(|this, _, window, cx| this.keep_theme(window, cx)));
         widgets::footer_bar(c)
             .child(div().flex_1().flex().ml(px(-8.0)).children(delete))

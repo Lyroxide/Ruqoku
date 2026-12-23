@@ -107,6 +107,55 @@ fn roomy_chars(most: usize, lang: Lang) -> String {
     lang.t_args("unit.chars", &[("n", &roomy(most))])
 }
 
+/// What a screen reader has been told about saving. The texts are saved after
+/// every pause in the writing, so that they are is only news once they
+/// couldn't be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Told {
+    #[default]
+    Nothing,
+    Trouble,
+    Mended,
+}
+
+impl Told {
+    fn then(self, status: &SaveStatus) -> Told {
+        match (status, self) {
+            (SaveStatus::Failed(_) | SaveStatus::Conflict(_), _) => Told::Trouble,
+            (SaveStatus::Saving, Told::Trouble) => Told::Trouble,
+            (SaveStatus::Saved, Told::Trouble | Told::Mended) => Told::Mended,
+            (SaveStatus::Saving | SaveStatus::Saved, _) => Told::Nothing,
+        }
+    }
+
+    fn live(self, status: &SaveStatus) -> Option<Live> {
+        match (status, self) {
+            (SaveStatus::Failed(_) | SaveStatus::Conflict(_), _) => Some(Live::Assertive),
+            (SaveStatus::Saved, Told::Mended) => Some(Live::Polite),
+            _ => None,
+        }
+    }
+}
+
+/// The words on saving, read out when they are news.
+#[derive(IntoElement)]
+struct Spoken {
+    words: Stateful<Div>,
+    status: SaveStatus,
+}
+
+impl RenderOnce for Spoken {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let told = window.use_keyed_state("save-told", cx, |_, _| Told::default());
+        let now = told.read(cx).then(&self.status);
+        told.update(cx, |told, _| *told = now);
+        match now.live(&self.status) {
+            Some(live) => widgets::announce(self.words, live),
+            None => self.words,
+        }
+    }
+}
+
 impl Workspace {
     /// The session's characters, and its progress to the session target.
     pub(in crate::workspace) fn session_readout(
@@ -140,27 +189,27 @@ impl Workspace {
         cx: &App,
     ) -> impl IntoElement + use<> {
         let lang = cx.lang();
-        let (icon, text, color, failing) = match status {
-            SaveStatus::Saved => (AssetIcon::CircleCheck, lang.t("save.saved"), None, false),
-            SaveStatus::Saving => (AssetIcon::Loader, lang.t("save.saving"), None, false),
+        let (icon, text, color) = match status {
+            SaveStatus::Saved => (AssetIcon::CircleCheck, lang.t("save.saved"), None),
+            SaveStatus::Saving => (AssetIcon::Loader, lang.t("save.saving"), None),
             SaveStatus::Failed(f) => {
                 let text = lang.t_args("save.failed", &[("error", &f.error.message(lang))]);
-                (AssetIcon::TriangleAlert, text, Some(c.danger), true)
+                (AssetIcon::TriangleAlert, text, Some(c.danger))
             }
-            SaveStatus::Conflict(_) => (AssetIcon::TriangleAlert, lang.t("save.conflict"), Some(c.warning), false),
+            SaveStatus::Conflict(_) => (AssetIcon::TriangleAlert, lang.t("save.conflict"), Some(c.warning)),
         };
-        div()
+        let words = div()
             .id("save-status")
             .role(Role::Status)
             .aria_label(text.clone())
-            .when(failing, |d| widgets::announce(d, Live::Assertive))
             .when_some(color, |d, color| d.text_color(color))
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(GAP))
             .child(Icon::from(icon).with_size(px(ICON)).flex_none())
-            .child(div().min_w_0().truncate().child(text))
+            .child(div().min_w_0().truncate().child(text));
+        Spoken { words, status: status.clone() }
     }
 
     /// The room the rows need for what they come to say: figures with a
@@ -411,8 +460,9 @@ fn figure(target: Option<usize>, written: Option<usize>, slim: bool, lang: Lang)
         7 => scale::SMALL,
         _ => scale::COUNT,
     };
-    // Only the Japanese one is short enough to stand beside a figure.
-    let unit = if lang == Lang::Ja && text.len() < 6 { lang.t("unit.chars_suffix") } else { String::new() };
+    // Only the Japanese one is short enough to stand beside a figure, and only
+    // beside a short one.
+    let unit = if lang == Lang::Ja && text.len() <= 3 { lang.t("unit.chars_suffix") } else { String::new() };
     (text, size, unit)
 }
 
@@ -486,6 +536,7 @@ mod tests {
         assert_eq!(figure(Some(100), Some(1234), false, Lang::Ja), ("1234".into(), scale::TITLE, "%".into()));
         assert_eq!(figure(None, Some(7), false, Lang::Ja), ("7".into(), large, "字".into()));
         assert_eq!(figure(None, Some(7), true, Lang::Ja).1, scale::HEADING);
+        assert_eq!(figure(None, Some(1783), false, Lang::Ja), ("1,783".into(), scale::TITLE, String::new()));
         assert_eq!(figure(None, Some(1783), false, Lang::En), ("1,783".into(), scale::TITLE, String::new()));
         let mut last = large;
         for n in [7, 1783, 17_830, 178_300, 1_783_000] {
@@ -494,5 +545,26 @@ mod tests {
             last = size;
         }
         assert_eq!(figure(Some(4800), None, false, Lang::Ja).0, "…", "while it is still counted");
+    }
+
+    #[test]
+    fn saving_is_read_out_only_when_it_is_news() {
+        use SaveStatus::{Saved, Saving};
+        let conflict = || SaveStatus::Conflict("scene.md".into());
+        let steps = [
+            (Saving, None),
+            (Saved, None),
+            (conflict(), Some(Live::Assertive)),
+            (Saving, None),
+            (Saved, Some(Live::Polite)),
+            (Saved, Some(Live::Polite)),
+            (Saving, None),
+            (Saved, None),
+        ];
+        let mut told = Told::default();
+        for (i, (status, live)) in steps.into_iter().enumerate() {
+            told = told.then(&status);
+            assert_eq!(told.live(&status), live, "step {i}: {status:?}");
+        }
     }
 }

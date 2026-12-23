@@ -29,7 +29,7 @@ To move between matches, use these keys or the **Previous match** and **Next mat
 
 On macOS, **Command+G** and **Command+Shift+G** also find the next and previous match. **F3** opens the find bar when it is closed.
 
-To look for the same words in every document, click **Whole project** in the find bar. The bar closes and the **Search** panel opens with your words.
+To look for the same words in every document, click **Whole project** in the find bar. The bar closes and the **Search** panel opens with your words and the same find options.
 
 In a PDF or saved web page, **Ctrl+F** finds text in the open copy. See [Research](../research/). In Cards and Outline, **Ctrl+F** opens the view's own filter, as [Views](../views/) describes. A picture has no text to look in.
 
@@ -117,7 +117,7 @@ Click a match to open the item with the match selected. Click an item's row to g
 
 Press **Enter** in the search field for the next result and **Shift+Enter** for the previous one. Going past the last result goes round to the first.
 
-After you open a result, the pane's find bar holds the same search, with **Whole project** chosen. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. **Shift+F3** goes back the same way. Click **Shown text** in the bar to stay in this text.
+After you open a result, the pane's find bar holds the same search, with **Whole project** chosen. **F3**, **Enter** in the find field and the next arrow move through the document, PDF or saved page, then on to the next item with results. A locked pane keeps its document, and the next item opens in another pane. **Shift+F3** goes back the same way. When you change the words in the panel, **F3** looks for the new ones. Click **Shown text** in the bar to stay in this text.
 
 When a match is in a synopsis, its item opens and the inspector shows the match in the **Details** tab. When a match is in **Notes**, Ruqoku selects the words in the [memo](../planning/) that holds them. If the memo's card is in sight in the **Details** tab, you see it there. Otherwise the memo comes out onto the page, from the band too. Your text stays where it is, and **F3** goes on from the memo to the next match. The results stay up to date as you edit.
 

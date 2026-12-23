@@ -20,9 +20,7 @@ use crate::actions::{NextChange, OtherVersion, PreviousChange};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 
-pub(crate) mod numbers;
-
-use numbers::Numbered;
+mod numbers;
 
 /// The narrowest a version stands beside the other. With less room than two
 /// of these, the older stands over the newer.
@@ -69,9 +67,9 @@ pub struct DiffView {
     inline: Entity<EditorView>,
     older: Entity<EditorView>,
     newer: Entity<EditorView>,
-    /// The changes of the inline, the older and the newer text, for their
-    /// numbers.
-    numbered: [Arc<Numbered>; 3],
+    /// The inline, the older and the newer text, for the numbers of their
+    /// changes.
+    numbered: [Arc<Marked>; 3],
     side: Side,
     current: Option<usize>,
     /// How wide the comparison was when last drawn.
@@ -363,15 +361,15 @@ fn stacked(width: Option<Pixels>) -> bool {
     width.is_some_and(|w| w < px(2.0 * VERSION))
 }
 
-fn numbered(comparison: &Comparison) -> [Arc<Numbered>; 3] {
-    [comparison.inline(), comparison.old(), comparison.new()].map(Numbered::new)
+fn numbered(comparison: &Comparison) -> [Arc<Marked>; 3] {
+    [comparison.inline(), comparison.old(), comparison.new()].map(|text| Arc::new(text.clone()))
 }
 
 /// A text under the name of its version, and a line that says how to read it.
 struct Version<'a> {
     id: &'static str,
     editor: &'a Entity<EditorView>,
-    text: &'a Arc<Numbered>,
+    text: &'a Arc<Marked>,
     name: String,
     detail: String,
 }

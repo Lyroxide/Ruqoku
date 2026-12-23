@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{AppContext, Context, Task};
 use ruqoku_core::appearances::Cast;
+use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::Document;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::{BodyFile, ItemId};
@@ -101,9 +102,21 @@ impl ProjectModel {
         Some(rx)
     }
 
+    /// The text of a document is another one.
     pub(super) fn body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.appearances.lines.changed(id);
+        self.look_once_rested(id, cx);
+    }
+
+    /// The text of an open document was edited.
+    pub(super) fn body_edited(&mut self, id: &ItemId, delta: &Delta, cx: &mut Context<Self>) {
+        self.appearances.lines.edited(id, delta);
+        self.look_once_rested(id, cx);
+    }
+
+    /// Looks for the names in a text again once it is left alone.
+    fn look_once_rested(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let a = &mut self.appearances;
-        a.lines.changed(id);
         if !a.found.contains_key(id) && !a.queued.contains(id) && a.look.is_none() {
             return;
         }

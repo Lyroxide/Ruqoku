@@ -24,18 +24,18 @@ use crate::widgets;
 
 impl Workspace {
     pub(super) fn import_text_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self.editing(window, cx);
+        let beside = self.beside(window, cx);
         let prompt = Some(cx.t("import.pick").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
         cx.spawn_in(window, async move |ws, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.open_import(paths, editing, window, cx));
+                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.open_import(paths, beside, window, cx));
             }
         })
         .detach();
     }
 
-    pub fn open_import(&mut self, paths: Vec<PathBuf>, editing: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_import(&mut self, paths: Vec<PathBuf>, beside: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         if !paths.iter().any(|p| ruqoku_core::import::is_text_file(p)) {
             self.notices.update(cx, |n, cx| n.text(cx.t("tree.import_txt_only"), cx));
             return;
@@ -49,7 +49,7 @@ impl Workspace {
                 ws.state.last_import = Some(choice.clone());
                 let files = files.clone();
                 ws.tree.update(cx, |t, cx| {
-                    let place = t.new_item_place(pending.editing, cx);
+                    let place = t.new_item_place(pending.beside, cx);
                     t.finish_import(files, place, cx);
                 });
                 ws.show_sidebar(SidebarTab::Tree, window, cx);
@@ -63,7 +63,7 @@ impl Workspace {
             }
         });
         dialog.read(cx).focus_handle(cx).focus(window, cx);
-        self.import = Some(super::PendingImport { dialog, editing, _sub: sub });
+        self.import = Some(super::PendingImport { dialog, beside, _sub: sub });
         cx.notify();
     }
 

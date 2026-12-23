@@ -5,14 +5,14 @@ use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, Global, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton, PromptLevel,
-    Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton,
+    PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
 };
 
 use std::time::Instant;
 
-use gpui_kit::base::{TooltipDefaults, TooltipPositioner};
+use gpui_kit::base::{FocusTrapElement, TooltipDefaults, TooltipPositioner};
 use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
 use ruqoku_core::keymap::{Keys, Platform};
@@ -596,9 +596,9 @@ pub fn modal(
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
-    let sheet = div().absolute().inset_0().flex().justify_center().items_start().child(panel);
+    let body = div().absolute().inset_0().flex().justify_center().items_start().child(panel);
     overlay(id, occlude, dim, on_cancel).child(
-        sheet.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), move |d, t| {
+        Sheet { id, body }.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), move |d, t| {
             let offset = px(8.0 * (1.0 - t));
             d.top(px(top) - offset).bottom(offset).opacity(t)
         }),
@@ -612,13 +612,37 @@ pub fn centred_modal(
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
-    let sheet = div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel);
+    let body = div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel);
     overlay(id, true, true, on_cancel).child(
-        sheet.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), |d, t| {
+        Sheet { id, body }.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), |d, t| {
             let offset = px(10.0 * (1.0 - t));
             d.top(offset).bottom(-offset).opacity(t)
         }),
     )
+}
+
+/// What stands over the backdrop called `id`. Tab and Shift+Tab go round in it
+/// and never reach what is behind.
+#[derive(IntoElement)]
+struct Sheet {
+    id: &'static str,
+    body: Div,
+}
+
+impl Styled for Sheet {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.body.style()
+    }
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::from(self.id);
+        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        // A press beside the panel is the backdrop's. The sheet would take the
+        // keyboard by it, where none of the dialog's shortcuts are heard.
+        self.body.on_any_mouse_down(|_, window, _| window.prevent_default()).focus_trap((id, "sheet-keys"), &focus)
+    }
 }
 
 fn overlay(
@@ -922,6 +946,8 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         .flex_wrap()
         .when(wide, |d| d.w_full());
     let options: Vec<_> = options.into_iter().collect();
+    let values: std::rc::Rc<[T]> = options.iter().map(|(value, ..)| *value).collect();
+    let live: std::rc::Rc<[bool]> = options.iter().map(|(.., enabled)| *enabled).collect();
     // Choices of one character each, as the emphasis marks are, in equal
     // cells, so the row reads as a set of like choices whatever each
     // glyph's own width.
@@ -948,6 +974,14 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
             .role(Role::RadioButton)
             .toggled(sel)
             .disabled(!enabled)
+            .on_key_down(cx.listener({
+                let (on, values, live) = (on.clone(), values.clone(), live.clone());
+                move |this, key: &KeyDownEvent, window, cx| {
+                    if let Some(to) = choice_beside(key, i, &live, window, cx) {
+                        on(this, values[to], window, cx);
+                    }
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx)));
         d = d.child(match name {
             Some(name) => btn.tip(name).into_any_element(),
@@ -955,6 +989,36 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         });
     }
     d
+}
+
+/// Which of a group of choices an arrow key goes to from the `at`th, as it does
+/// among radio buttons: the next one or the one before, going round at the end.
+/// It gets the keyboard, and the caller chooses it. `live` says of each whether
+/// it can be chosen; those that can are to be tab stops one after another.
+pub fn choice_beside(
+    key: &KeyDownEvent,
+    at: usize,
+    live: &[bool],
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<usize> {
+    let forward = match key.keystroke.key.as_str() {
+        "right" | "down" => true,
+        "left" | "up" => false,
+        _ => return None,
+    };
+    if key.keystroke.modifiers.modified() {
+        return None;
+    }
+    let to = crate::popup::step(Some(at), live, forward).filter(|to| *to != at)?;
+    cx.stop_propagation();
+    let stops = |between: std::ops::Range<usize>| live[between].iter().filter(|live| **live).count();
+    if to > at {
+        (0..stops(at + 1..to + 1)).for_each(|_| window.focus_next(cx));
+    } else {
+        (0..stops(to..at)).for_each(|_| window.focus_prev(cx));
+    }
+    Some(to)
 }
 
 pub fn common_value<I, T: PartialEq>(items: &[I], f: impl Fn(&I) -> T) -> Option<T> {
@@ -1550,6 +1614,13 @@ pub fn bar_icon(id: impl Into<ElementId>) -> Button {
 /// the lines apart.
 pub fn mini_icon(id: impl Into<ElementId>) -> Button {
     button(id).ghost().with_size(px(20.0)).size(scale::MINI).px_0()
+}
+
+/// A ghost button that stays pressed while `on`, its icon then in the ink of
+/// that ground. The button's own ink would be lost on it on e-paper.
+pub fn pressed(b: Button, on: bool, cx: &App) -> Button {
+    let b = b.selected(on).toggled(on);
+    if on { b.text_color(chosen_ink(&crate::theme::chrome(cx))) } else { b }
 }
 
 pub trait HoverPill {

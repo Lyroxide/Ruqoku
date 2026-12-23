@@ -18,10 +18,10 @@ use ruqoku_text::layout::{GlyphKind, Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
 use super::element::{Frame, InvisibleDraw, InvisibleKind, InvisibleMark, Wave};
-use super::geom::{self, Geom, HAIR, Scrolled};
+use super::geom::{self, Geom, Scrolled};
 use super::heads::Passage;
 use super::page::{self, Page, Room};
-use super::place::Held;
+use super::place::{Held, around_caret};
 use super::rows::{Estimate, RowRef};
 use super::ruling::Ruling;
 use super::{By, DocPos, EditorEvent, EditorView};
@@ -186,6 +186,7 @@ impl EditorView {
         scale: f32,
     ) -> Geom {
         let snap = |v: f32| (v * scale).round() / scale;
+        let hair = geom::hair(scale);
         let edge = |v: Pixels| snap(v.as_f32());
         let (left, top, right) = (edge(bounds.left()), edge(bounds.top()), edge(bounds.right()));
         let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
@@ -216,8 +217,8 @@ impl EditorView {
             after: 0.0,
             margin: m.margin,
             page: m.page,
-            lift: geom::lift(&m.style),
-            breaks_beside_ruby: geom::breaks_beside_ruby(&m.style, m.line_spacing),
+            lift: geom::lift(&m.style, m.line_spacing, hair),
+            breaks_beside_ruby: geom::breaks_beside_ruby(&m.style, m.line_spacing, hair),
             scale,
             style: m.style,
         };
@@ -443,27 +444,21 @@ impl EditorView {
 
     fn scroll_to_caret(&mut self, caret_row: usize, line: usize, g: &Geom, typewriter: bool) {
         let pitch = g.style.pitch;
-        let cb0 = self.rows.start(caret_row) + line as f32 * pitch;
-        let cb1 = cb0 + pitch;
+        let start = self.rows.start(caret_row);
         if typewriter && self.selecting.is_none() {
-            self.scroll = Self::centred(g, cb1);
+            self.scroll = Self::centred(g, start + (line + 1) as f32 * pitch);
             return;
         }
-        // Two lines show past the caret's own, where there is room.
-        let past = (g.viewport / pitch / 3.0).floor().clamp(0.0, 2.0) * pitch;
-        let (top, bottom) = (g.before + cb0 - past, g.before + cb1 + past - g.viewport);
+        let lines = |v: f32| (v / pitch).round();
         let h = self.sel.head;
         let on_the_first_line = h.pos.para == 0 && line == 0;
-        let top = if on_the_first_line { top.min(self.rows.start(self.rows.heading_row(h.src))) } else { top };
-        if top < self.scroll {
-            self.scroll = g.whole_lines(top);
-        } else if bottom > self.scroll {
-            self.scroll = g.whole_lines(bottom);
-        }
+        let title = on_the_first_line.then(|| lines(self.rows.start(self.rows.heading_row(h.src))));
+        let (least, most) = around_caret(lines(g.before), lines(start) + line as f32, g.viewport / pitch, title);
+        self.scroll = self.scroll.clamp(least * pitch, most * pitch);
     }
 
     /// The caret among the text and what is being composed in it.
-    fn caret_offset(&self) -> usize {
+    pub(super) fn caret_offset(&self) -> usize {
         let h = self.sel.head;
         match self.comp_at(h.src, h.pos.para) {
             Some(c) => c.range.start + c.selected.as_ref().map(|s| s.end).unwrap_or(c.text.len()).min(c.text.len()),
@@ -491,7 +486,7 @@ impl EditorView {
         let line = self.layout_row(caret_row, g, engine, cx).map(|l| l.caret(self.caret_offset(), self.aff).line);
         let announced = self.autoscroll == Some(By::Writer) || self.reading.sought.is_some();
         if self.autoscroll.is_some() {
-            self.reading.stop();
+            self.halt(cx);
         }
         let shown = self.scroll;
         for _ in 0..4 {
@@ -900,7 +895,7 @@ impl EditorView {
                             f.passages.push(passage(on_line(caret.line, i0, i1)));
                         }
                         let thick = g.thick_after(g.pixels(if is_active { 3.5 } else { 2.5 }));
-                        f.lines.push((g.line(i0, i1, pb + e1 + HAIR, thick, scroll), hsla(ink.line)));
+                        f.lines.push((g.line(i0, i1, pb + g.after(e1, thick), thick, scroll), hsla(ink.line)));
                     } else {
                         let a = if i == c.start.para { c.start.off.min(para_len) } else { 0 };
                         let b_off = if i == c.end.para { c.end.off.min(para_len) } else { para_len };
@@ -993,25 +988,23 @@ impl EditorView {
                     (if i == r.start.para { r.start.off } else { 0 }..end, i < r.end.para || src < self.sel.end().src)
                 });
             let caret_para = (src, i) == (h.src, h.pos.para);
+            let picked_cells = picked.as_ref().map_or(0..0, |(r, _)| cells_in(&l, r.clone()));
             let ink_of = |glyph: &PGlyph| {
-                if let Some(cell) = matches.get(glyph.cluster as usize) {
-                    let hit = match glyph.layer {
-                        Layer::Base => cell.base,
-                        Layer::Ruby => cell.ruby,
-                        Layer::Mark => None,
-                    };
-                    if let Some(current) = hit {
-                        return if current { active.ink } else { other.ink };
-                    }
-                }
-                let cluster = l.clusters.get(glyph.cluster as usize);
-                // Readings stand outside what is picked out.
-                if let Some((r, _)) = &picked
-                    && glyph.layer == Layer::Base
-                    && cluster.is_some_and(|c| r.contains(&(c.start as usize)))
-                {
+                let at = glyph.cluster as usize;
+                let found = matches.get(at).and_then(|cell| match glyph.layer {
+                    Layer::Base => cell.base,
+                    Layer::Ruby => cell.ruby,
+                    Layer::Mark => None,
+                });
+                // The selection's colour lies over every match but the current
+                // one. Readings stand outside what is picked out.
+                if found != Some(true) && glyph.layer == Layer::Base && picked_cells.contains(&at) {
                     return normal_ink(glyph, pick_ink);
                 }
+                if let Some(current) = found {
+                    return if current { active.ink } else { other.ink };
+                }
+                let cluster = l.clusters.get(at);
                 let lit = match &lit {
                     None => true,
                     Some(_) if !caret_para => false,
@@ -1038,7 +1031,7 @@ impl EditorView {
                     for (line, i0, i1) in l.range_rects(base + r.start..base + r.end) {
                         let (_, e1) = l.line_em(line);
                         let thick = g.thick_after(g.pixels(thickness));
-                        f.lines.push((g.line(i0, i1, pb + e1 + HAIR, thick, scroll), ink_c));
+                        f.lines.push((g.line(i0, i1, pb + g.after(e1, thick), thick, scroll), ink_c));
                     }
                 }
             } else {
@@ -1091,11 +1084,24 @@ struct MatchCell {
 }
 
 fn mark_cells(cells: &mut Vec<MatchCell>, l: &ParagraphLayout, range: Range<usize>, ruby: bool, current: bool) {
+    let marked = cells_in(l, range);
+    if marked.is_empty() {
+        return;
+    }
+    cells.resize(l.clusters.len(), MatchCell::default());
+    for cell in &mut cells[marked] {
+        let hit = if ruby { &mut cell.ruby } else { &mut cell.base };
+        *hit = Some(current || *hit == Some(true));
+    }
+}
+
+/// The clusters that a colour laid under `range` is under.
+fn cells_in(l: &ParagraphLayout, range: Range<usize>) -> Range<usize> {
     let clusters = &l.clusters;
     let mut a = clusters.partition_point(|c| c.end as usize <= range.start);
     let mut b = clusters.partition_point(|c| (c.start as usize) < range.end);
     if a >= b {
-        return;
+        return 0..0;
     }
     // A horizontal-in-vertical number shares one highlight rectangle.
     let same_cell = |i: usize| {
@@ -1108,11 +1114,7 @@ fn mark_cells(cells: &mut Vec<MatchCell>, l: &ParagraphLayout, range: Range<usiz
     while b < clusters.len() && same_cell(b) {
         b += 1;
     }
-    cells.resize(clusters.len(), MatchCell::default());
-    for cell in &mut cells[a..b] {
-        let hit = if ruby { &mut cell.ruby } else { &mut cell.base };
-        *hit = Some(current || *hit == Some(true));
-    }
+    a..b
 }
 
 fn link_spans_in_para(

@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 use crate::i18n::Lang;
 use crate::project::{Manifest, OpenError, Project};
@@ -121,18 +121,12 @@ pub struct BookNumber {
 }
 
 impl BookNumber {
-    /// The number of a book begun at `created`, by the clock of the place it
-    /// was begun in. A time kept in UTC no longer says where that was, and is
-    /// read as this computer's.
+    /// The number of a book begun at `created`, by the clock `created` was
+    /// written with: a new book's says where it was begun, an older one's is in
+    /// UTC. It never depends on the computer it is read on, so the same project
+    /// has the same number everywhere.
     pub fn new(created: Timestamp) -> BookNumber {
-        let at = created.datetime();
-        if at.offset() != UtcOffset::UTC {
-            return Self::at(at);
-        }
-        Self::at(at.to_offset(UtcOffset::local_offset_at(at).unwrap_or(UtcOffset::UTC)))
-    }
-
-    fn at(begun: OffsetDateTime) -> BookNumber {
+        let begun = created.datetime();
         let (year, month, day) = begun.to_calendar_date();
         let day = year.rem_euclid(100) as u64 * 10_000 + u64::from(u8::from(month)) * 100 + u64::from(day);
         let (h, m, s) = begun.to_hms();
@@ -144,7 +138,7 @@ impl BookNumber {
         self.code
     }
 
-    /// When the book was begun, by the clock there.
+    /// When the book was begun, by the clock its number is read from.
     pub fn begun(&self) -> OffsetDateTime {
         self.begun
     }
@@ -258,11 +252,10 @@ mod tests {
         assert_eq!(n.to_string(), "2-261220-76868-4");
         assert_eq!(n.code().to_string(), "2261220768684");
         assert_eq!(number("2027-01-05T00:00:07+08:00").to_string(), "2-270105-00007-8");
-        // Kept in UTC, it is read by this computer's clock.
-        let utc = Timestamp::parse("2026-12-20T12:21:08Z").unwrap();
-        let here = UtcOffset::local_offset_at(utc.datetime()).unwrap_or(UtcOffset::UTC);
-        assert_eq!(BookNumber::new(utc), BookNumber::at(utc.at_offset(here)));
-        assert_eq!(BookNumber::new(utc).begun(), utc.datetime());
+        // Kept in UTC, it is read in UTC on every computer.
+        let utc = number("2026-12-20T12:21:08Z");
+        assert_eq!(utc.to_string(), "2-261220-44468-7");
+        assert!(utc.begun().offset().is_utc());
     }
 
     #[test]

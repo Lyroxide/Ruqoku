@@ -62,6 +62,7 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
         t.shadow = !colors.eink;
     });
     crate::motion::rest_on_paper(colors.eink, cx);
+    crate::motion::rest_carets(cx);
     cx.refresh_windows();
 }
 
@@ -166,9 +167,14 @@ fn dye(t: &mut Theme, c: &Colors) {
 
 /// What selected text lies on in the kit's fields and texts, which don't change
 /// its colour. The editor turns it round on e-paper, and that would be ink on
-/// ink here.
+/// ink here. In the dark a field can lie on a memo or a menu, where the
+/// editor's ground, made for the page, would all but vanish.
 fn selection_ground(c: &Colors) -> Hsla {
-    hsla(if c.eink { c.thumb } else { c.pick })
+    hsla(match (c.eink, c.dark) {
+        (true, _) => c.thumb,
+        (false, true) => c.accent.mixed(0.34, c.page),
+        (false, false) => c.pick,
+    })
 }
 
 /// `top` painted over `under`, as one colour: opaque where `under` is.
@@ -393,6 +399,12 @@ impl Chrome {
         c
     }
 
+    /// The ground of what takes the thing dragged over it. What stands on it
+    /// keeps its colours, which would be lost on the black of e-paper.
+    pub fn landing(&self) -> Hsla {
+        if self.eink { self.hover } else { self.selected }
+    }
+
     /// A colour the writer gave a label, a keyword or a status, as this theme
     /// can show it: e-paper has the grey that is as light.
     pub fn label(&self, color: Hsla) -> Hsla {
@@ -520,6 +532,28 @@ mod tests {
                 let c = of(theme, dark, black);
                 let got = contrast(c.fg, c.text_selection);
                 assert!(got >= 4.5, "{theme:?} dark={dark} black={black}: {got:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn writing_on_what_is_chosen_or_held_over_can_be_read() {
+        for theme in BuiltIn::ALL {
+            for (dark, black) in [(false, false), (true, false), (true, true)] {
+                let c = of(theme, dark, black);
+                let on = c.chosen();
+                let grounds = [
+                    ("chosen", c.selected, [on.fg, on.muted], 4.5),
+                    // The kit's ground for a button that stays pressed.
+                    ("pressed", c.selected_hover, [on.fg, on.muted], 4.5),
+                    ("held over", c.landing(), [c.fg, c.muted], 3.9),
+                ];
+                for (name, ground, inks, least) in grounds {
+                    for ink in inks {
+                        let got = contrast(ink, over(ground, c.bg));
+                        assert!(got >= least, "{theme:?} dark={dark} black={black}: on what is {name}, {got:.2}");
+                    }
+                }
             }
         }
     }

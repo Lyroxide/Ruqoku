@@ -73,6 +73,7 @@ fn named_layouts_are_independent_of_the_last_session() {
         ],
         tree_visible: false,
         tree_width: 320.0,
+        tree_root: Some(p.manifest().trash.clone()),
         sidebar: SidebarTab::Collections,
         inspector_visible: true,
         inspector_width: 345.0,
@@ -86,6 +87,15 @@ fn named_layouts_are_independent_of_the_last_session() {
     assert_eq!(p.load_layouts().unwrap(), layouts);
     assert_eq!(WorkspaceState::load(&p.workspace_path()), session);
 
+    for unnamed in [serde_json::Value::Null, serde_json::json!("")] {
+        let mut data = serde_json::to_value(&layouts).unwrap();
+        data["推敲 / 2"]["tree_root"] = unnamed;
+        let read: SavedLayouts = serde_json::from_value(data).unwrap();
+        assert_eq!(read["推敲 / 2"].tree_root, None);
+    }
+    let mut data = serde_json::to_value(&layouts).unwrap();
+    data["推敲 / 2"].as_object_mut().unwrap().remove("tree_root");
+    assert!(serde_json::from_value::<SavedLayouts>(data).is_ok(), "a layout saved before the folder was kept");
     let mut data = serde_json::to_value(&layouts).unwrap();
     let windows = data["推敲 / 2"]["windows"].as_array_mut().unwrap();
     windows.push(windows[0].clone());
@@ -1365,12 +1375,7 @@ fn merge_and_its_undo() {
     assert_eq!(p.merge_plan(std::slice::from_ref(&a)).unwrap(), [a.clone(), b.clone()]);
     let plan = p.merge_plan(&[c.clone(), a.clone(), b.clone()]).unwrap();
     assert_eq!(plan, [a.clone(), b.clone(), c.clone()]);
-    let input = MergeInput {
-        bodies: vec![doc("あ"), doc("い"), doc("")],
-        synopses: vec![String::new(), "要約".into(), String::new()],
-        notes: vec![String::new(); 3],
-    };
-    p.merge(&plan, input).unwrap();
+    p.merge(&plan, vec![doc("あ"), doc("い"), doc("")]).unwrap();
     let ms = p.manifest().manuscript.clone();
     assert_eq!(titles(&p, &ms), ["A"]);
     assert_eq!(titles(&p, &a), ["D"]);
@@ -1389,6 +1394,31 @@ fn merge_and_its_undo() {
     assert_eq!(body(&q, &a), "あ");
     assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "");
     assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file");
+}
+
+/// The bodies of many documents take a while to read, and a memo of one of
+/// them can lie on the page and be written on meanwhile.
+#[test]
+fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "あ");
+    let b = written(&mut p, "B", "い");
+    p.save_plain(&a, TextKind::Notes, "石段");
+    p.save_plain(&b, TextKind::Notes, "踊り場");
+    flush(&p);
+    let plan = p.merge_plan(&[a.clone(), b.clone()]).unwrap();
+    let bodies: Vec<Document> = plan.iter().map(|id| p.body_file(id).read().unwrap().doc).collect();
+    // One of these is on disk by the time of the merge, the other isn't yet.
+    p.save_plain(&b, TextKind::Notes, "踊り場は六十四段目");
+    flush(&p);
+    p.save_plain(&a, TextKind::Notes, "石段は百十八段");
+    p.merge(&plan, bodies).unwrap();
+    let notes = |p: &Project, id: &ItemId| p.plain_file(id, TextKind::Notes).read().unwrap();
+    let q = reopen(&p);
+    assert_eq!(notes(&q, &a), "石段は百十八段\n\n踊り場は六十四段目");
+    assert_eq!(notes(&q, &b), "踊り場は六十四段目");
+    p.undo().unwrap().unwrap();
+    assert_eq!(notes(&reopen(&p), &a), "石段は百十八段", "undoing it doesn't bring older notes back");
 }
 
 #[test]
@@ -1902,12 +1932,7 @@ fn interrupted_merge_recovers() {
         },
         |p, (a, b, _)| {
             let plan = vec![a.clone(), b.clone()];
-            let input = MergeInput {
-                bodies: vec![doc("あ"), doc("い")],
-                synopses: vec![String::new(), String::new()],
-                notes: vec![String::new(), String::new()],
-            };
-            p.merge(&plan, input).unwrap();
+            p.merge(&plan, vec![doc("あ"), doc("い")]).unwrap();
         },
         |n, q, (a, b, d), _| {
             let ms = q.manifest().manuscript.clone();
@@ -3268,12 +3293,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
         MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(999.0).unwrap())) },
     )
     .unwrap();
-    let input = MergeInput {
-        bodies: vec![doc("本文A"), doc("本文A2")],
-        synopses: vec![String::new(), String::new()],
-        notes: vec![String::new(), String::new()],
-    };
-    p.merge(&plan, input).unwrap();
+    p.merge(&plan, vec![doc("本文A"), doc("本文A2")]).unwrap();
     assert_eq!(p.item(&a).unwrap().custom.get(&f_num), Some(&CustomScalar::Number(CustomNumber::new(12.5).unwrap())));
 
     // Trashed items count toward usage (dup_id is in trash after merge).

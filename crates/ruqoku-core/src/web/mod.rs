@@ -120,7 +120,7 @@ impl Skipped {
             (self.failed, "webpage.skipped.failed"),
         ] {
             if n > 0 {
-                notes.push(lang.t_args(key, &[("count", &format_int(n))]));
+                notes.push(lang.t_args(key, &[("n", &format_int(n))]));
             }
         }
         notes

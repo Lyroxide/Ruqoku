@@ -39,6 +39,34 @@ fn every_catalogue_key_is_named() {
 }
 
 #[test]
+fn a_count_in_english_has_a_singular() {
+    // These are only shown for several, or for the length of a bar.
+    const SEVERAL: [&str; 6] = [
+        "band.key_narration",
+        "copy.selected",
+        "head_notes.several",
+        "merge.done",
+        "thread.payoffs",
+        "tree.icon_of_n",
+    ];
+    // A plural noun up to three words after the count, as in "2 more folders".
+    let plural = |text: &str| {
+        text.split("{n} ").skip(1).any(|rest| {
+            let words = rest.split(' ').take(3).take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()));
+            words.map(|w| w.trim_end_matches([',', '.', ':'])).any(|w| w.ends_with('s'))
+        })
+    };
+    let have = catalogue();
+    let without: Vec<&str> = have
+        .iter()
+        .copied()
+        .filter(|k| !k.ends_with(".one") && !have.contains(format!("{k}.one").as_str()))
+        .filter(|k| plural(&ruqoku_core::i18n::Lang::En.t(k)))
+        .collect();
+    assert_eq!(without, SEVERAL, "\"1 folders\" needs a `.one`");
+}
+
+#[test]
 fn the_scan_sees_keys_however_they_are_named() {
     let found = scan();
     assert!(found.len() > 200, "{} keys found", found.len());

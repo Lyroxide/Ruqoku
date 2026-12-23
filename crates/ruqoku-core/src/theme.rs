@@ -302,6 +302,9 @@ pub struct OwnTheme {
     /// A band in the dye itself rather than a pale one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bold: bool,
+    /// What a later version keeps of a theme, written back as it was read.
+    #[serde(flatten)]
+    pub rest: toml::Table,
 }
 
 /// The longest name a theme's cover has room for.
@@ -341,7 +344,8 @@ const TRADITIONAL: [(&str, &str, u32); 26] = [
 impl OwnTheme {
     /// Where making one starts: a purple, as no theme of the app's is one.
     pub fn draft(id: String) -> OwnTheme {
-        let mut t = OwnTheme { id, name: String::new(), hue: 325, strength: 60, paper: 35, bold: false };
+        let rest = toml::Table::new();
+        let mut t = OwnTheme { id, name: String::new(), hue: 325, strength: 60, paper: 35, bold: false, rest };
         t.name = t.traditional().0.to_owned();
         t
     }
@@ -358,6 +362,7 @@ impl OwnTheme {
             strength: percent(if d.gold { (dye.c - 0.03) / 0.13 } else { dye.c / 0.155 }),
             paper: percent((page.c - 0.001) / 0.021),
             bold: d.bold,
+            rest: toml::Table::new(),
         }
     }
 
@@ -442,7 +447,8 @@ impl OwnTheme {
         let percent = |v: f64| v.round().min(100.0) as u8;
         let hue = hue.round().rem_euclid(360.0) as u16;
         let name = name.chars().take(NAME_LIMIT).collect();
-        Some(OwnTheme { id, name, hue, strength: percent(strength), paper: percent(paper), bold })
+        let (strength, paper) = (percent(strength), percent(paper));
+        Some(OwnTheme { id, name, hue, strength, paper, bold, rest: toml::Table::new() })
     }
 
     /// Kept within the ranges its fields have, under a name.
@@ -702,6 +708,7 @@ impl Colors {
             let a = a.oklch();
             Oklch::new(a.l.max(0.76), a.c.min(0.15), a.h).color()
         });
+        let picked = accent.oklch();
         let tint = |v: f32| dye.mixed(v, page);
         let line = dye.mixed(0.66, Color::WHITE);
         let obi = tint(if d.gold { 0.45 } else { 0.38 });
@@ -749,7 +756,7 @@ impl Colors {
             obi_hollow: page.mixed(0.78, obi),
             obi_frame: page.film(0.48),
             obi_warning: Color::hex(0xFFA79C),
-            pick: accent.mixed(0.34, page),
+            pick: Oklch::new(0.395, picked.c.min(0.075), picked.h).color(),
             pick_ink: Color::WHITE,
             found: Color::hex(0xF7C948),
             found_ink: Color::hex(0x14110A),
@@ -1012,7 +1019,7 @@ mod tests {
             for strength in [0, 40, 57, 100] {
                 for paper in [0, 100] {
                     for bold in [false, true] {
-                        let own = OwnTheme { id: "own".into(), name: "色".into(), hue, strength, paper, bold };
+                        let own = OwnTheme { hue, strength, paper, bold, ..OwnTheme::draft("own".into()) };
                         all.push(Theme::Own(own));
                     }
                 }
@@ -1058,7 +1065,10 @@ mod tests {
                     at("ink on the spine", c.ink, c.spine, 7.0);
                     at("ink on the band", c.obi_ink, c.obi, 4.5);
                     at("the button's words", c.on_primary, c.primary, 4.4);
-                    at("selected text", c.pick_ink, c.pick, if dark { 6.0 } else { 9.0 });
+                    at("selected text", c.pick_ink, c.pick, 9.0);
+                    if dark {
+                        at("its ground on the page", c.pick, c.page, 1.4);
+                    }
                     at("ink on a memo", c.ink, c.memo, 7.0);
                     for note in [c.revision, c.foreshadowing, c.link, c.illustration] {
                         at("a note's writing", note.text, c.page, 4.5);
@@ -1174,7 +1184,7 @@ mod tests {
     #[test]
     fn a_colour_is_named_after_the_nearest_traditional_one() {
         let named = |hue, strength| {
-            OwnTheme { id: String::new(), name: String::new(), hue, strength, paper: 0, bold: false }.traditional().0
+            OwnTheme { hue, strength, ..OwnTheme::draft(String::new()) }.traditional().0
         };
         assert_eq!(named(325, 60), "菖蒲");
         assert_eq!(named(325, 5), "墨染");

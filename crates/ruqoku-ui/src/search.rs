@@ -190,7 +190,9 @@ pub enum SearchEvent {
         items: Vec<ItemId>,
         with: String,
     },
-    Searched(String),
+    /// The results are of this query now; one that can't be looked for has
+    /// none.
+    Searched(Query),
     /// The words are to be looked for in the text shown instead.
     LookInText(String),
     OpenCollection(String),
@@ -403,6 +405,16 @@ impl SearchPanel {
         self.searched.as_ref().map(|r| &r.query)
     }
 
+    /// How the words are looked for, as the switches in the panel stand.
+    pub fn query_options(&self) -> QueryOptions {
+        self.opts
+    }
+
+    /// Takes over how a bar looked for its words, for the next search.
+    pub(crate) fn set_query_options(&mut self, opts: QueryOptions) {
+        self.opts = opts;
+    }
+
     fn requested(&self) -> Option<&Query> {
         self.pending.as_ref().or(self.searched.as_ref()).map(|r| &r.query)
     }
@@ -444,7 +456,7 @@ impl SearchPanel {
         }
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    fn clear(&mut self, query: Query, cx: &mut Context<Self>) {
         self.task = None;
         self.updating = None;
         self.dirty.clear();
@@ -459,6 +471,7 @@ impl SearchPanel {
         self.current = None;
         self.unreadable = 0;
         self.truncated = false;
+        cx.emit(SearchEvent::Searched(query));
         self.emit_results_changed(cx);
         cx.notify();
     }
@@ -516,7 +529,6 @@ impl SearchPanel {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let text = self.query.read(cx).value().to_string();
-        cx.emit(SearchEvent::Searched(text.clone()));
         self.error = None;
         let query = Query { text, opts: self.opts };
         let matcher = match Matcher::new(&query) {
@@ -525,11 +537,11 @@ impl SearchPanel {
                 if !query.text.is_empty() {
                     self.error = Some(e.key());
                 }
-                return self.clear(cx);
+                return self.clear(query, cx);
             }
         };
         if self.fields.is_empty() {
-            return self.clear(cx);
+            return self.clear(query, cx);
         }
         let p = self.project.read(cx).project();
         if self.items.is_empty() || self.revision != p.revision() {
@@ -585,6 +597,7 @@ impl SearchPanel {
     fn add_results(&mut self, (found, failed): (Vec<ItemResult>, usize), last: bool, cx: &mut Context<Self>) -> bool {
         let changed = self.pending.is_some() || !found.is_empty() || failed > 0;
         if let Some(request) = self.pending.take() {
+            cx.emit(SearchEvent::Searched(request.query.clone()));
             self.searched = Some(request);
             self.results.clear();
             self.rows = Rows::default();
@@ -811,7 +824,8 @@ impl SearchPanel {
         if hits == 0 && !self.searching {
             return Some((lang.t("find.none"), false));
         }
-        let (n, items) = (i18n::format_int(hits), i18n::format_int(self.results.len()));
+        let n = i18n::format_int(hits);
+        let items = lang.t_args("tree.n_items", &[("n", &i18n::format_int(self.results.len()))]);
         let mut s = lang.t_args("search.summary", &[("n", &n), ("items", &items)]);
         if self.searching {
             s = format!("{s}　{}", lang.t("search.searching"));

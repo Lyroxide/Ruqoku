@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::input::CursorBlink;
 use gpui_kit::{Animation, App, Global, Styled, Window, px};
+use ruqoku_editor::EditorConfig;
 
 pub const PAGE: Duration = Duration::from_millis(250);
 pub const PANEL: Duration = Duration::from_millis(180);
@@ -103,6 +105,18 @@ pub fn rest_on_paper(eink: bool, cx: &mut App) {
             cx.set_reduce_motion(system);
         }
         _ => {}
+    }
+}
+
+/// Lets the carets of the kit's fields blink only where the one in the text
+/// does. The kit forgets it whenever its theme changes, and the system can ask
+/// for less motion at any time.
+pub fn rest_carets(cx: &mut App) {
+    let config = cx.global::<EditorConfig>();
+    let blink = config.settings().caret_blink && !config.colors().eink && !cx.reduce_motion();
+    let caret = if blink { CursorBlink::default() } else { CursorBlink::steady() };
+    if gpui_kit::base::Theme::global(cx).cursor_blink != caret {
+        gpui_kit::base::Theme::global_mut(cx).cursor_blink = caret;
     }
 }
 

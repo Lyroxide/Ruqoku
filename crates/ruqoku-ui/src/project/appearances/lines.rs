@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext, Context};
 use ruqoku_core::band::Lines;
+use ruqoku_core::buffer::Delta;
 use ruqoku_core::project::{BodyFile, ItemId};
 
 use super::super::{ProjectModel, par_map};
@@ -29,6 +30,20 @@ impl LineCache {
         if let Some(known) = self.known.get_mut(id) {
             known.stale = true;
         }
+        if let Some(changed) = self.reading.get_mut(id) {
+            *changed = true;
+        }
+    }
+
+    /// Takes in an edit of an open document: only the paragraphs it brought
+    /// are read, where the lines are of the text it was made in.
+    pub(super) fn edited(&mut self, id: &ItemId, delta: &Delta) {
+        let known = self.known.get_mut(id).filter(|k| !k.stale && k.version == Some(delta.from));
+        let Some(known) = known else { return self.changed(id) };
+        if !Arc::make_mut(&mut known.lines).follow(delta.changes()) {
+            return self.changed(id);
+        }
+        known.version = Some(delta.to);
         if let Some(changed) = self.reading.get_mut(id) {
             *changed = true;
         }
@@ -99,5 +114,41 @@ impl ProjectModel {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ruqoku_core::buffer::Buffer;
+    use ruqoku_core::doc::{Document, Paragraph, Pos};
+    use ruqoku_core::edit::InsertMode;
+    use ruqoku_core::history::{Selection, Sequence, StepKind};
+
+    use super::*;
+
+    #[test]
+    fn the_lines_of_an_open_document_go_along_with_its_edits() {
+        let id = ItemId::parse("a").unwrap();
+        let mut b = Buffer::new(Document::from_plain("一\n二\n三"), false, Sequence::new());
+        let known = Known { lines: Arc::new(Lines::of(b.doc())), version: Some(b.version()), stale: false };
+        let drawn = known.lines.clone();
+        let mut cache = LineCache { known: HashMap::from([(id.clone(), known)]), ..LineCache::default() };
+        let long = [Paragraph::new("あ".repeat(100)), Paragraph::new("「い」")];
+        let at = Pos::new(1, 0);
+        b.replace(StepKind::Paste, at..at, &long, InsertMode::Paste, Selection::caret(at));
+        cache.edited(&id, &b.take_delta().unwrap());
+        b.undo();
+        b.redo();
+        cache.edited(&id, &b.take_delta().unwrap());
+        let known = &cache.known[&id];
+        assert_eq!((known.stale, known.version), (false, Some(b.version())), "nothing is left to read");
+        assert_eq!(*known.lines, Lines::of(b.doc()));
+        assert_eq!(drawn.len(), 3, "what is drawn already stays as it was");
+
+        b.undo();
+        let skipped = b.take_delta();
+        b.redo();
+        cache.edited(&id, &b.take_delta().unwrap());
+        assert!(skipped.is_some() && cache.known[&id].stale, "an edit missed has them made again");
     }
 }

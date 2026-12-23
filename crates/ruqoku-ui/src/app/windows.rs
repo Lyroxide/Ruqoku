@@ -207,6 +207,24 @@ pub(super) fn focus_existing(root: &Path, cx: &mut App) -> bool {
     windows.opening.iter().any(|intent| matches!(intent, Launch::Project(p) if p.root == root))
 }
 
+/// Shows the writing history of the book in `folder`, in whichever window it
+/// is open.
+pub(super) fn show_history(folder: &Path, cx: &mut App) {
+    let Some(root) = Project::resolve(folder).map(|found| ProjectPath::new(found).root) else { return };
+    let mains = &cx.global::<Windows>().mains;
+    let Some(main) = mains.iter().find(|m| m.root.as_ref() == Some(&root)).cloned() else { return };
+    cx.defer(move |cx| {
+        main.update(cx, |app, w, cx| {
+            let Some(ws) = app.workspace().cloned() else { return };
+            // Either would cover it.
+            app.guide = None;
+            app.settings = None;
+            ws.update(cx, |ws, cx| ws.open_writing_history(w, cx));
+            cx.notify();
+        });
+    });
+}
+
 pub(super) fn open_external(path: PathBuf, cx: &mut App) {
     if quitting(cx) {
         return;

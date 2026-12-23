@@ -14,11 +14,11 @@ use ruqoku_core::project::Reason;
 use ruqoku_core::search::{Matcher, Query, QueryError, QueryOptions};
 use ruqoku_editor::{DocPos, FindQuery, Translate};
 
-use super::{Pane, PaneEvent};
+use super::{Pane, PaneEvent, Viewer};
 use crate::scale::TypeScale;
 use crate::search::{HistoryField, history_input, remember, selection_query, track_history};
 use crate::theme::chrome;
-use crate::viewer_find::{BAR_COUNT, BAR_GAP, bar_field, bar_field_box};
+use crate::viewer_find::{BAR_COUNT, BAR_GAP, FindTarget, bar_field, bar_field_box};
 use crate::widgets::{self, IconButton, Named};
 
 /// The height of an option's toggle, between a field's and a row's icon.
@@ -32,6 +32,8 @@ pub(super) struct FindBar {
     within: bool,
     scope: Option<Range<DocPos>>,
     linked: bool,
+    /// The project search stands at a memo, which isn't in this text.
+    at_memo: bool,
     origin: Option<DocPos>,
     error: Option<&'static str>,
     applied: String,
@@ -70,6 +72,7 @@ impl FindBar {
             within: false,
             scope: None,
             linked: false,
+            at_memo: false,
             origin: None,
             error: None,
             applied: String::new(),
@@ -82,9 +85,11 @@ impl FindBar {
         self.linked
     }
 
-    pub(super) fn forget_scope(&mut self) {
+    /// Another text is shown, in which nothing was chosen yet.
+    pub(super) fn forget_place(&mut self) {
         self.within = false;
         self.scope = None;
+        self.at_memo = false;
         self.origin = None;
     }
 }
@@ -108,8 +113,9 @@ impl Pane {
 
     /// Whether the bar only goes through the results of the project search that
     /// stands beside the page. It isn't drawn then: it would say the same again.
+    /// Nor is it once that search looks for nothing.
     fn find_follows(&self) -> bool {
-        self.search_beside && self.find.as_ref().is_some_and(|b| b.linked())
+        self.find.as_ref().is_some_and(|b| b.linked() && (self.search_beside || b.applied.is_empty()))
     }
 
     /// A bar that isn't drawn can't keep the keyboard: the text takes it.
@@ -120,9 +126,10 @@ impl Pane {
         }
     }
 
-    /// The words in the bar, while it is drawn.
-    pub(crate) fn bar_words(&self, cx: &App) -> Option<String> {
-        if self.find_follows() { None } else { self.find_text(cx) }
+    /// The words in the bar and how they are looked for, while it is drawn.
+    pub(crate) fn bar_query(&self, cx: &App) -> Option<Query> {
+        let bar = self.find.as_ref().filter(|_| !self.find_follows())?;
+        Some(Query { text: bar.query.read(cx).value().to_string(), opts: bar.opts })
     }
 
     /// "3 / 17": the current match, if the selection is one, and how
@@ -154,14 +161,15 @@ impl Pane {
     /// takes the selection as its query when it lies within one document,
     /// and its field takes focus with the query selected.
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_find_for(None, replace, window, cx);
+        self.open_find_for(None, None, replace, window, cx);
     }
 
     /// [`Self::open_find`] looking for `words`, brought from elsewhere, in
-    /// place of the selection.
+    /// place of the selection, and in the way they were looked for there.
     pub(crate) fn open_find_for(
         &mut self,
         words: Option<String>,
+        opts: Option<QueryOptions>,
         replace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -181,6 +189,7 @@ impl Pane {
         let Some(bar) = &mut self.find else { return };
         bar.replacing |= replace;
         bar.linked = false;
+        bar.opts = opts.unwrap_or(bar.opts);
         bar.origin = sel.map(|s| s.start());
         bar.scope = sel.filter(|s| !s.is_empty()).map(|s| s.start()..s.end());
         let (query, with) = (bar.query.clone(), bar.with.clone());
@@ -205,12 +214,45 @@ impl Pane {
         }
         let Some(bar) = &mut self.find else { return };
         bar.linked = true;
+        bar.at_memo = false;
         bar.opts = query.opts;
         bar.within = false;
         bar.scope = None;
         let q = bar.query.clone();
         q.update(cx, |q, cx| q.set_value(query.text.clone(), window, cx));
         self.find_changed(false, false, cx);
+    }
+
+    /// The project's search looks for `query` now. A bar that goes through its
+    /// results goes on with that; one with words of its own keeps them.
+    pub(crate) fn follow_search(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+        match self.viewer().cloned() {
+            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.follow_search(query, window, cx)),
+            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.follow_search(query, window, cx)),
+            Some(Viewer::Image(_)) => {}
+            None => {
+                let other = |b: &FindBar| b.linked && (b.applied != query.text || b.opts != query.opts);
+                if self.find.as_ref().is_some_and(other) {
+                    self.find_linked(query, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The project's search went to a memo and the text shown stays. Its words
+    /// are marked here, and the next step goes on from the memo.
+    pub(crate) fn find_from_memo(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+        match self.viewer().cloned() {
+            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.find_from_memo(query, window, cx)),
+            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.find_from_memo(query, window, cx)),
+            None if self.editor().is_some() => {
+                self.find_linked(query, window, cx);
+                if let Some(bar) = &mut self.find {
+                    bar.at_memo = true;
+                }
+            }
+            Some(Viewer::Image(_)) | None => {}
+        }
     }
 
     /// The query was typed. The field reports a change also when its text
@@ -260,14 +302,19 @@ impl Pane {
 
     /// Enter, Shift+Enter, F3 and Shift+F3: the next or previous
     /// match, round past the end. With no query, the bar opens instead.
-    /// From project search, past the last match goes on into the next item.
+    /// From project search, past the last match goes on into the next item,
+    /// and from a memo straight away.
     pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = &self.find else { return self.open_find(false, window, cx) };
+        let Some(bar) = &mut self.find else { return self.open_find(false, window, cx) };
         if bar.query.read(cx).value().is_empty() {
             return self.open_find(false, window, cx);
         }
         let linked = bar.linked;
+        let at_memo = std::mem::take(&mut bar.at_memo);
         remember(&self.project, &bar.query, false, cx);
+        if linked && at_memo {
+            return cx.emit(PaneEvent::FindBeyond { forward });
+        }
         let Some(e) = self.editor().cloned() else {
             if linked {
                 cx.emit(PaneEvent::FindBeyond { forward });
@@ -345,13 +392,13 @@ impl Pane {
     }
 
     /// The range was chosen at the start of the bar. The words go on into the
-    /// project's search, and the bar closes; the other way round, the bar goes
-    /// back to looking in this text alone.
+    /// project's search with the options, and the bar closes; the other way
+    /// round, the bar goes back to looking in this text alone.
     fn choose_find_range(&mut self, project: bool, window: &mut Window, cx: &mut Context<Self>) {
         if project {
-            let words = self.find_text(cx).unwrap_or_default();
+            let Query { text, opts } = self.bar_query(cx).unwrap_or_default();
             self.close_find(window, cx);
-            cx.emit(PaneEvent::SearchProject(words));
+            cx.emit(PaneEvent::SearchProject(text, Some(opts)));
         } else if let Some(bar) = &mut self.find {
             bar.linked = false;
             cx.notify();

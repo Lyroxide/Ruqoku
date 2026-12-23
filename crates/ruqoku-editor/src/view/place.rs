@@ -42,6 +42,8 @@ struct Seen {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
     at: DocPos,
+    /// Whether they end a line or start the next, where a caret can do both.
+    aff: Affinity,
     across: f32,
     /// They are the caret's. Else they are the ones in the middle.
     caret: bool,
@@ -152,6 +154,22 @@ fn brought_in(scroll: f32, across: f32, view: f32, pitch: f32) -> Option<f32> {
     }
 }
 
+/// The least and the most a view `view` lines long may be scrolled, in whole
+/// lines, to show the caret's line and two on either side of it, or as many as
+/// there is room for. The caret's line follows `line` others and `before`
+/// lines of blank page. A caret on the first line under a title has the title,
+/// which starts at line `title`, in view with it if both fit.
+pub(super) fn around_caret(before: f32, line: f32, view: f32, title: Option<f32>) -> (f32, f32) {
+    // A hair less than it takes, so that rounding never asks for a line more.
+    let least = (before + line + 1.0 - view - 1e-3).ceil();
+    let past = (view / 3.0 + 1e-3).floor().clamp(0.0, 2.0);
+    let most = match title {
+        Some(title) if least <= before + title => (before + line - past).min(least.max(title)),
+        _ => before + line - past,
+    };
+    ((least + past).min(most), most)
+}
+
 impl EditorView {
     /// Where the middle of a line's characters is, from the view's leading
     /// edge.
@@ -167,8 +185,13 @@ impl EditorView {
     fn text_across(&mut self, at: DocPos, g: &Geom, engine: &Engine, cx: &App) -> f32 {
         let row = self.rows.para_row(at.src, at.pos.para.min(self.rows.paras(at.src).saturating_sub(1)));
         let l = self.layout_row(row, g, engine, cx);
-        let off = self.layout_offset(at.src, at.pos);
-        let line = l.map_or(0, |l| l.caret(off, Affinity::Downstream).line);
+        // The caret's line may be the one that ends there.
+        let (off, aff) = if at == self.sel.head {
+            (self.caret_offset(), self.aff)
+        } else {
+            (self.layout_offset(at.src, at.pos), Affinity::Downstream)
+        };
+        let line = l.map_or(0, |l| l.caret(off, aff).line);
         self.across(row, line, g)
     }
 
@@ -218,21 +241,21 @@ impl EditorView {
             return;
         }
         let caret = caret.filter(|&c| Self::in_view(c, g));
-        let head = self.sel.head;
+        let head = (self.sel.head, self.aff);
         if self.reading.held.is_some_and(|h| {
-            h.seen == seen && h.caret == caret.is_some() && (!h.caret || h.at == head)
+            h.seen == seen && h.caret == caret.is_some() && (!h.caret || (h.at, h.aff) == head)
         }) {
             return;
         }
-        let (at, across) = match caret {
+        let ((at, aff), across) = match caret {
             Some(across) => (head, across),
             None => {
                 let (row, line) = self.line_at(g.viewport / 2.0, g);
-                (self.line_start_of(row, line), self.across(row, line, g))
+                ((self.line_start_of(row, line), Affinity::Downstream), self.across(row, line, g))
             }
         };
         let (caret, start) = (caret.is_some(), self.scroll == 0.0);
-        self.reading.held = Some(Held { at, across: across / g.viewport.max(1.0), caret, start, seen });
+        self.reading.held = Some(Held { at, aff, across: across / g.viewport.max(1.0), caret, start, seen });
     }
 
     /// The line `across` the view: its row, and its place among the row's
@@ -326,6 +349,14 @@ impl EditorView {
             cx.background_executor().timer(STILL).await;
             let _ = this.update(cx, |v: &mut EditorView, cx| v.rest(announced, cx));
         }));
+    }
+
+    /// Ends a glide where the page is, for a caret that is put somewhere
+    /// meanwhile. The page still goes on to a whole line in a moment.
+    pub(super) fn halt(&mut self, cx: &mut Context<Self>) {
+        if let Some(glide) = self.reading.glide.take() {
+            self.rest_soon(glide.announced, cx);
+        }
     }
 
     fn rest(&mut self, announced: bool, cx: &mut Context<Self>) {
@@ -508,6 +539,33 @@ mod tests {
         assert_eq!(across_after(400.0, 599.0), None, "in view, it stays where it is");
         // A view too small for that gets it in the middle.
         assert_eq!(brought_in(0.0, 200.0, 80.0, 40.0), Some(160.0));
+    }
+
+    #[test]
+    fn the_carets_line_shows_with_two_on_either_side_where_there_is_room() {
+        assert_eq!(around_caret(1.0, 50.0, 12.0, None), (42.0, 49.0));
+        assert_eq!(around_caret(1.0, 50.0, 5.0, None), (48.0, 50.0));
+        assert_eq!(around_caret(1.0, 50.0, 2.0, None), (50.0, 51.0));
+        // It is all there even where only one whole line is.
+        assert_eq!(around_caret(1.0, 50.0, 1.6, None), (51.0, 51.0));
+        assert_eq!(around_caret(1.0, 50.0, 0.4, None), (51.0, 51.0));
+        assert_eq!(around_caret(1.0, 50.0, 12.000001, None), around_caret(1.0, 50.0, 11.999999, None));
+    }
+
+    #[test]
+    fn a_title_shows_with_the_first_line_only_where_both_fit() {
+        // Two lines of title, an empty one and the caret's, after a blank one.
+        let under_a_title = |view| around_caret(1.0, 3.0, view, Some(0.0));
+        assert_eq!(under_a_title(12.0), (-5.0, 0.0), "from the start of the page");
+        assert_eq!(under_a_title(5.0), (0.0, 0.0));
+        assert_eq!(under_a_title(4.0), (1.0, 1.0), "without the blank line");
+        assert_eq!(under_a_title(3.0), (3.0, 3.0), "the caret's line and one on either side");
+        for view in 1..30 {
+            let (least, most) = under_a_title(view as f32);
+            // The caret's is the fifth line of the page.
+            let (from, to) = (4.0 - most, 5.0 - least);
+            assert!(least <= most && from >= 0.0 && to <= view as f32, "{view}: from {least} to {most}");
+        }
     }
 
     #[test]

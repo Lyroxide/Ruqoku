@@ -43,13 +43,25 @@ pub(super) struct Geom {
     pub scale: f32,
 }
 
-/// The least a mark on a word is wider than its characters, on either side.
+/// How much wider than its characters a mark on a word is, on either side,
+/// where a reading leaves it that much.
 pub(super) const HAIR: f32 = 1.0;
 
 /// `v` on a whole pixel of the screen. One that lies between two always goes
 /// the same way, however it was rounded before.
 pub(super) fn whole(v: f32, scale: f32) -> f32 {
     (v * scale - 0.1).round() / scale
+}
+
+/// The whole pixels of the screen in `v`, at least one.
+fn pixels(v: f32, scale: f32) -> f32 {
+    (v * scale + 1e-3).floor().max(1.0)
+}
+
+/// How thick a ruled line is: a pixel of the view, or the whole pixels of the
+/// screen that come nearest under it.
+pub(super) fn hair(scale: f32) -> f32 {
+    pixels(1.0, scale) / scale
 }
 
 impl Geom {
@@ -107,24 +119,34 @@ impl Geom {
         self.style.gap() / 2.0
     }
 
-    /// How thick a ruled line is: a pixel of the view, or the whole pixels
-    /// of the screen that come nearest under it.
+    /// How thick a ruled line is.
     pub fn hair(&self) -> f32 {
-        self.pixels(1.0) / self.scale
+        hair(self.scale)
     }
 
     /// The whole pixels of the screen in `v`, at least one.
     pub fn pixels(&self, v: f32) -> f32 {
-        (v * self.scale + 1e-3).floor().max(1.0)
+        pixels(v, self.scale)
+    }
+
+    /// The room between a line's characters and a reading beside the next.
+    fn to_the_reading(&self) -> f32 {
+        (self.style.gap() - self.style.ruby_size() - self.lift).max(0.0)
     }
 
     /// `wanted` pixels of the screen, or as many as there is room for after
     /// a line's characters: a mark there stays clear of the rule and of what
     /// stands beside the next line.
     pub fn thick_after(&self, wanted: f32) -> f32 {
-        let to_the_rule = self.half_gap() - self.hair() / 2.0;
-        let to_the_reading = self.style.gap() - self.style.ruby_size() - self.lift;
-        wanted.min(self.pixels(to_the_rule.min(to_the_reading) - 2.0 * HAIR))
+        let to_the_rule = to_the_rule(&self.style, self.hair());
+        wanted.min(self.pixels(to_the_rule.min(self.to_the_reading()) - 2.0 * HAIR))
+    }
+
+    /// Where a line `thick` pixels of the screen thick starts after a line's
+    /// characters, which end at `end`: past the marks on them, or where the
+    /// next reading leaves no room for that, as far before it as it takes.
+    pub fn after(&self, end: f32, thick: f32) -> f32 {
+        end + HAIR.min(self.to_the_reading() - thick / self.scale)
     }
 
     /// How far a reading reaches past the start of its line's box, where the
@@ -187,23 +209,37 @@ impl Geom {
     }
 
     /// The characters of a line and a hair on either side, on the block
-    /// axis: how wide every mark on words is. On the side of the ruby there
-    /// is a hair only where the ruby leaves it one.
+    /// axis: how wide every mark on words is. The line's own ruby and that of
+    /// the next line may leave less than a hair, and then it is only that.
     pub fn marked(&self, (e0, e1): (f32, f32)) -> (f32, f32) {
-        (e0 - HAIR.min(self.lift), e1 + HAIR)
+        (e0 - HAIR.min(self.lift), e1 + HAIR.min(self.to_the_reading()))
     }
 }
 
-/// The ruby's distance from its word, a twentieth of a character more than
-/// touching it, where the gap has room for that on either side of the ruby.
-pub(super) fn lift(style: &Style) -> f32 {
-    let wanted = (style.size / 20.0).round().max(1.0);
-    if (style.gap() - style.ruby_size()) / 2.0 >= wanted { wanted } else { 0.0 }
+/// From a line's characters to the rule beside them, which is `hair` thick.
+fn to_the_rule(style: &Style, hair: f32) -> f32 {
+    (style.gap() - hair) / 2.0
 }
 
-/// Whether the ruby beside a line reaches the rule in the middle of its gap.
-pub(super) fn breaks_beside_ruby(style: &Style, line_spacing: f32) -> bool {
-    line_spacing < RULES_CLEAR_RUBY || style.ruby_size() + lift(style) > style.gap() / 2.0
+/// The ruby's distance from its word: a twentieth of a character more than
+/// touching it. Where the rule goes on past the ruby it may be less, to keep
+/// the ruby off the rule. Where the rule breaks off there is none, unless the
+/// gap has room for it on either side of the ruby.
+pub(super) fn lift(style: &Style, line_spacing: f32, hair: f32) -> f32 {
+    let wanted = (style.size / 20.0).round().max(1.0);
+    if !breaks_beside_ruby(style, line_spacing, hair) {
+        wanted.min(to_the_rule(style, hair) - style.ruby_size())
+    } else if (style.gap() - style.ruby_size()) / 2.0 >= wanted {
+        wanted
+    } else {
+        0.0
+    }
+}
+
+/// Whether the ruby beside a line reaches the rule in the middle of its gap,
+/// which is `hair` thick.
+pub(super) fn breaks_beside_ruby(style: &Style, line_spacing: f32, hair: f32) -> bool {
+    line_spacing < RULES_CLEAR_RUBY || style.ruby_size() > to_the_rule(style, hair)
 }
 
 /// The view's geometry as it stands scrolled.
@@ -249,6 +285,7 @@ pub(super) mod tests {
     pub fn geom(mode: WritingMode, size: f32, line_spacing: f32, scale: f32) -> Geom {
         let mut style = style(size, line_spacing);
         style.pitch = (style.pitch * scale).round() / scale;
+        let hair = hair(scale);
         let mut g = Geom {
             mode,
             title_style: style.clone(),
@@ -262,8 +299,8 @@ pub(super) mod tests {
             after: 0.0,
             margin: 0.0,
             page: Some(Page { lead: style.pitch, ..Page::default() }),
-            lift: lift(&style),
-            breaks_beside_ruby: breaks_beside_ruby(&style, line_spacing),
+            lift: lift(&style, line_spacing, hair),
+            breaks_beside_ruby: breaks_beside_ruby(&style, line_spacing, hair),
             scale,
             style,
         };
@@ -332,9 +369,14 @@ pub(super) mod tests {
             for scale in SCALES {
                 let g = geom(WritingMode::Horizontal, 20.0, spacing, scale);
                 let (thick, end) = (g.thick_after(9.0), g.style.pitch);
-                let after = end + HAIR + thick / scale;
+                let from = g.after(end, thick);
+                let to = from + thick / scale;
                 let next_reading = end + g.style.gap() - g.lift - g.style.ruby_size();
-                assert!(thick == 1.0 || (after < g.rule(1).0 && after < next_reading), "{spacing} at {scale}: {thick}");
+                assert!(to < g.rule(1).0 && to <= next_reading + 1e-3, "{spacing} at {scale}: {from} to {to}");
+                assert!(from >= end - 1.0 / scale - 1e-3, "{spacing} at {scale}: {from} is on the characters");
+                if spacing >= 1.8 {
+                    assert_eq!(from, end + HAIR, "{spacing} at {scale}: past the marks on them");
+                }
             }
         }
     }
@@ -381,12 +423,16 @@ pub(super) mod tests {
                 let em = (g.style.gap(), g.style.pitch);
                 let (a, b) = g.marked(em);
                 let ruby_end = em.0 - g.lift;
-                assert!(a >= ruby_end && b == em.1 + 1.0, "{size} at {spacing}: {a} is under the ruby to {ruby_end}");
+                assert!(a >= ruby_end && a <= em.0, "{size} at {spacing}: {a} is under the ruby to {ruby_end}");
                 let ruby_start = ruby_end - g.style.ruby_size();
                 assert!(ruby_start >= -1e-3, "{size} at {spacing}: the ruby reaches the line before");
+                let past = b - em.1;
+                assert!(past >= 0.0 && past <= ruby_start.max(0.0), "{size} at {spacing}: {past} into the next ruby");
                 if spacing >= 1.8 {
-                    assert_eq!(a, em.0 - 1.0, "{size} at {spacing}");
-                    assert!(ruby_start >= 1.0, "{size} at {spacing}: so does the mark on that line");
+                    // Between a rule and its word the ruby has half a pixel
+                    // to spare at one size, and so has the mark.
+                    let hair = if (size, spacing) == (18.0, 2.2) { 0.5 } else { 1.0 };
+                    assert_eq!((em.0 - a, past), (hair, 1.0), "{size} at {spacing}");
                 }
             }
         }
@@ -394,11 +440,33 @@ pub(super) mod tests {
 
     #[test]
     fn rules_break_beside_ruby_only_where_it_reaches_them() {
-        assert!(!breaks_beside_ruby(&style(20.0, 2.2), 2.2));
-        assert!(breaks_beside_ruby(&style(20.0, 2.1), 2.1));
-        assert!(breaks_beside_ruby(&style(20.0, 1.6), 1.6));
+        let breaks = |size, spacing| breaks_beside_ruby(&style(size, spacing), spacing, 1.0);
+        assert!(!breaks(20.0, 2.2) && !breaks(18.0, 2.2) && !breaks(20.0, 2.15));
+        assert!(breaks(20.0, 2.1) && breaks(20.0, 1.6));
         // Over small text the ruby is larger than half of it.
-        assert!(breaks_beside_ruby(&style(12.0, 2.2), 2.2));
+        assert!(breaks(12.0, 2.2));
+        // As thick as the rule is, it leaves the ruby half a pixel too little.
+        assert!(breaks(17.0, 2.2));
+    }
+
+    #[test]
+    fn an_unbroken_rule_is_clear_of_the_ruby_beside_it() {
+        for size in 16..=60 {
+            for spacing in [2.15, 2.2, 2.35, 2.6, 3.0] {
+                for scale in SCALES {
+                    let g = geom(WritingMode::Horizontal, size as f32, spacing, scale);
+                    if g.breaks_beside_ruby {
+                        continue;
+                    }
+                    let what = format!("{size} at {spacing}, {scale}");
+                    let ruby_end = g.style.gap() - g.lift;
+                    let ruby_start = ruby_end - g.style.ruby_size();
+                    assert!(g.lift >= 0.0, "{what}: {} onto the word", g.lift);
+                    assert!(ruby_start >= g.rule(0).1 - 1e-3, "{what}: {ruby_start} is on the rule");
+                    assert!(g.marked((g.style.gap(), g.style.pitch)).0 >= ruby_end, "{what}: the mark is on the ruby");
+                }
+            }
+        }
     }
 
     #[test]

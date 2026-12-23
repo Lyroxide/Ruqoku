@@ -20,14 +20,14 @@ use ruqoku_core::project::ItemId;
 use ruqoku_core::settings::BandHeight;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use super::book::{Book, Margin, Notes, Shelf};
+use super::book::{Book, Margin, Notes, Shelf, Tick};
 use super::excerpt::excerpt;
 use super::marks::{self, Drawn, Room, Thread, Words};
 use super::names::item_menu;
 use super::paint::Drawing;
 use super::slip::{self, Texts};
 use super::trace::{Tracing, Uses};
-use super::{Rows, Seen};
+use super::{InView, Rows, Seen};
 use crate::motion;
 use crate::pane::Pane;
 use crate::popup::ContextMenuExt;
@@ -259,12 +259,12 @@ impl Band {
             .planted
             .iter()
             .map(|p| Thread {
-                planted: across(p.x),
-                quote: p.quote.clone(),
-                payoffs: p.payoffs.iter().map(|to| (across(to.x), to.quote.clone())).collect(),
+                planted: across(book.x(&p.from)),
+                quote: p.from.quote.clone(),
+                payoffs: p.payoffs.iter().map(|to| (across(book.x(to)), to.quote.clone())).collect(),
                 done: p.done,
-                near: here.is_some_and(|h| p.scene == h || p.payoffs.iter().any(|to| to.scene == h)),
-                on: following.as_ref() == Some(&p.id),
+                near: here.is_some_and(|h| p.from.scene == h || p.payoffs.iter().any(|to| to.scene == h)),
+                on: following.as_ref() == Some(&p.from.id),
             })
             .collect();
         let chapters = book.plan.chapters.iter().zip(book.chapters.iter());
@@ -288,7 +288,8 @@ impl Band {
         let at = ((at.x - self.area.left()).as_f32(), (at.y - self.area.top()).as_f32());
         let across = |x: f32| if p.right { p.room.width - x } else { x };
         let shown = p.following.is_none();
-        let tick = p.notes.ticks.iter().position(|t| shown && marks::hits_tick(at, across(t.x), p.room));
+        let hit = |t: &Rc<Tick>| shown && marks::hits_tick(at, across(p.book.x(&t.words)), p.room);
+        let tick = p.notes.ticks.iter().position(hit);
         let thread = || p.drawn.iter().find(|d| d.hit(at, p.room)).map(|d| Mark::Thread(d.thread));
         tick.map(Mark::Tick).or_else(thread)
     }
@@ -396,11 +397,11 @@ impl Band {
         self.pointer = None;
         match mark {
             Mark::Thread(i) => {
-                let Some(id) = notes.planted.get(i).map(|p| p.id.clone()) else { return };
+                let Some(id) = notes.planted.get(i).map(|p| p.from.id.clone()) else { return };
                 self.on_workspace(window, cx, move |ws, window, cx| ws.open_thread(&id, window, cx));
             }
             Mark::Tick(i) => {
-                let Some((doc, id)) = notes.ticks.get(i).map(|t| (t.doc.clone(), t.id.clone())) else { return };
+                let Some((doc, id)) = notes.ticks.get(i).map(|t| (t.doc.clone(), t.words.id.clone())) else { return };
                 self.on_workspace(window, cx, move |ws, window, cx| ws.go_to_note(&doc, &id, window, cx));
             }
         }
@@ -468,8 +469,8 @@ impl Band {
         let pointer = self.pointer.filter(|_| !covered);
         let hovered = pointer.filter(|_| !dragging).and_then(|at| self.mark_at(at, cx));
         // The active pane's frame lies over the others'.
-        let mut frames: Vec<(bool, Range<f32>)> =
-            self.seen.panes.iter().filter_map(|p| Some((p.active, p.on(&book)?))).collect();
+        let shown = |p: &InView| p.on(&book).into_iter().map(|part| (p.active, part)).collect::<Vec<_>>();
+        let mut frames: Vec<(bool, Range<f32>)> = self.seen.panes.iter().flat_map(shown).collect();
         frames.sort_by_key(|(active, _)| !active);
         let d = Rc::new(Drawing {
             c: c.clone(),
@@ -595,9 +596,9 @@ fn note_words(mark: Mark, notes: &Notes, book: &Book, cx: &App) -> String {
                 (true, true) => "band.thread_done",
                 (true, false) => "band.thread_open",
             };
-            lang.t_args(key, &[("quote", &p.quote), ("scene", &paid)])
+            lang.t_args(key, &[("quote", &p.from.quote), ("scene", &paid)])
         }
-        Mark::Tick(i) => lang.t_args("band.revision", &[("quote", &notes.ticks[i].quote)]),
+        Mark::Tick(i) => lang.t_args("band.revision", &[("quote", &notes.ticks[i].words.quote)]),
     }
 }
 

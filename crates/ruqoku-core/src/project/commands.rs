@@ -222,15 +222,6 @@ pub enum ValueKind {
     Keyword,
 }
 
-/// The current texts of the documents to merge, in the order of
-/// [`Project::merge_plan`].
-#[derive(Clone, Debug, Default)]
-pub struct MergeInput {
-    pub bodies: Vec<Document>,
-    pub synopses: Vec<String>,
-    pub notes: Vec<String>,
-}
-
 /// One item's part in a replace in project: its title, as the writer saw it
 /// and after, and each text it changes, as (kind, text seen, text after).
 #[derive(Clone, Debug)]
@@ -1264,12 +1255,19 @@ impl Project {
     /// others' children move to the end of the survivor's; the others, now
     /// empty of children, go to the trash with their texts unchanged. An
     /// automatic snapshot of every document is taken first.
-    pub fn merge(&mut self, plan: &[ItemId], input: MergeInput) -> Result<Outcome, StoreError> {
-        if self.merge_plan(plan)? != plan
-            || [input.bodies.len(), input.synopses.len(), input.notes.len()] != [plan.len(); 3]
-        {
+    ///
+    /// `bodies` are the documents' texts now, in the order of `plan`.
+    /// Synopses and notes are read here: while the bodies were being read,
+    /// the writer may have gone on with a memo that lies on the page.
+    pub fn merge(&mut self, plan: &[ItemId], bodies: Vec<Document>) -> Result<Outcome, StoreError> {
+        if self.merge_plan(plan)? != plan || bodies.len() != plan.len() {
             return Err(StoreError::Changed);
         }
+        let read = |kind| -> Result<Vec<String>, StoreError> {
+            let texts = plan.iter().map(|id| self.plain_file(id, kind).read());
+            texts.collect::<Result<_, _>>().map_err(|_| StoreError::TextUnavailable)
+        };
+        let (synopses, notes) = (read(TextKind::Synopsis)?, read(TextKind::Notes)?);
         let survivor = plan[0].clone();
         let ((), changed) = self.transact(|p| {
             let mut keywords = p.items[&survivor].keywords.clone();
@@ -1288,14 +1286,14 @@ impl Project {
             p.trash_in(&plan[1..])
         })?;
         let mut op = Operation::journaled(&self.root, "merge");
-        for (id, body) in plan.iter().zip(&input.bodies) {
+        for (id, body) in plan.iter().zip(&bodies) {
             let title = self.items[id].title.clone();
             self.snapshot_steps(&mut op, id, body, SnapshotKind::Auto, &title, Some(Reason::Merge));
         }
-        let body = join_bodies(&input.bodies);
+        let body = join_bodies(&bodies);
         let mut texts = vec![(survivor.clone(), TextKind::Body, Text::Body(body.clone()))];
-        let mut undo = vec![(survivor.clone(), TextKind::Body, Text::Body(input.bodies[0].clone()), Text::Body(body))];
-        for (kind, parts) in [(TextKind::Synopsis, &input.synopses), (TextKind::Notes, &input.notes)] {
+        let mut undo = vec![(survivor.clone(), TextKind::Body, Text::Body(bodies[0].clone()), Text::Body(body))];
+        for (kind, parts) in [(TextKind::Synopsis, &synopses), (TextKind::Notes, &notes)] {
             let joined = if kind == TextKind::Notes && parts.iter().any(|s| {
                 s.contains(crate::memos::SEPARATOR) || !crate::memos::parse(s).images.is_empty()
             }) {

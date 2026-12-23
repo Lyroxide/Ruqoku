@@ -262,6 +262,7 @@ impl Rows {
         let e = self.est.heading(&r.para);
         self.rows[row] = r;
         self.ext.set(row, e);
+        self.held.retain(|&i| i != row);
     }
 
     pub fn sync(&mut self, src: usize, doc: &Document) -> Option<Splice> {
@@ -307,6 +308,7 @@ impl Rows {
         let fresh: Vec<Row> = inserted_paras.iter().map(|p| Row::new(p.clone())).collect();
         let values: Vec<f32> = fresh.iter().map(|r| self.est.para(r.chars)).collect();
         let new_extent = values.iter().sum();
+        let delta = inserted as isize - removed as isize;
         if removed == inserted {
             for (slot, row) in self.rows[at..at + removed].iter_mut().zip(fresh) {
                 *slot = row;
@@ -317,24 +319,21 @@ impl Rows {
         } else {
             self.rows.splice(at..at + removed, fresh);
             self.ext.splice(at..at + removed, values);
-            let delta = inserted as isize - removed as isize;
             for f in &mut self.first[src + 1..] {
                 *f = (*f as isize + delta) as usize;
             }
-            // Remap held indices past the splice; drop indices inside the removed span.
-            let mut write = 0;
-            for read in 0..self.held.len() {
-                let idx = self.held[read];
-                if idx < at {
-                    self.held[write] = idx;
-                    write += 1;
-                } else if idx >= at + removed {
-                    self.held[write] = (idx as isize + delta) as usize;
-                    write += 1;
-                }
-            }
-            self.held.truncate(write);
         }
+        // The rows put in have no layout yet, so none of them is held.
+        self.held.retain_mut(|i| {
+            if *i < at {
+                return true;
+            }
+            let after = *i >= at + removed;
+            if after {
+                *i = (*i as isize + delta) as usize;
+            }
+            after
+        });
         Some(Splice { at, removed, inserted, old_extent, new_extent })
     }
 }
@@ -451,5 +450,29 @@ mod tests {
         r.invalidate(Estimate { per_line: 20.0, ..est() });
         assert_eq!(r.extent(1), 30.0);
         assert_eq!(r.next_unlaid(0), Some(0));
+    }
+
+    #[test]
+    fn a_row_edited_again_and_again_is_held_once() {
+        let mut r = Rows::new([("", &notation::read_document("一\n二\n三"))], est());
+        let lay_out = |r: &mut Rows| {
+            for row in 0..r.len() {
+                r.set_layout(row, Arc::new(ParagraphLayout::default()));
+            }
+        };
+        lay_out(&mut r);
+        let mut text = "二".to_string();
+        for _ in 0..5 {
+            text.push('あ');
+            r.sync(0, &notation::read_document(&format!("一\n{text}\n三")));
+            r.set_title(0, &text);
+            lay_out(&mut r);
+        }
+        r.held.sort_unstable();
+        assert_eq!(r.held, [0, 1, 2, 3]);
+        // The rows after a paragraph put in are held where they are now.
+        r.sync_range(0, 0, 0, &[Arc::new(Paragraph::new("零"))]);
+        r.held.sort_unstable();
+        assert_eq!(r.held, [0, 2, 3, 4]);
     }
 }

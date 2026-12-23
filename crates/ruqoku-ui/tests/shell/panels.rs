@@ -3,12 +3,34 @@
 use super::details::wide;
 use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent};
-use ruqoku_ui::actions::ToggleInspector;
+use ruqoku_ui::actions::{ToggleInspector, ToggleLockPane};
+use ruqoku_ui::search::SearchPanel;
 
 fn write_notes(f: &Fixture, id: &ItemId, notes: &str) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_plain(id, TextKind::Notes, notes);
     p.queue().flush(Duration::from_secs(5)).unwrap();
+}
+
+/// Another document at the end of the manuscript.
+fn add_scene(f: &Fixture, title: &str, text: &str) -> ItemId {
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let manuscript = p.manifest().manuscript.clone();
+    let id = p.create_item(ItemKind::Text, title, Place::LastIn(manuscript)).unwrap();
+    p.save_text(&id, notation::read_document(text), Vec::new());
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    id
+}
+
+fn search_panel(cx: &mut TestAppContext, win: &Win) -> Entity<SearchPanel> {
+    win.ws.read_with(cx, |ws, _| ws.search().clone())
+}
+
+/// F3 with the keyboard in the pane.
+fn find_next(cx: &mut TestAppContext, win: &Win, pane: usize) {
+    win.focus_pane(cx, pane);
+    win.press(cx, "f3");
+    win.settle(cx);
 }
 
 /// Looks for `words` in the project and opens the first of the results.
@@ -26,14 +48,7 @@ fn f3_goes_past_a_memo_and_leaves_the_scene_where_it_is(cx: &mut TestAppContext)
     let f = fixture();
     set_texts(&f, "猫と犬", "犬と鳥");
     write_notes(&f, &f.b, "猫の名前");
-    let c = {
-        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-        let manuscript = p.manifest().manuscript.clone();
-        let c = p.create_item(ItemKind::Text, "C", Place::LastIn(manuscript)).unwrap();
-        p.save_text(&c, notation::read_document("鳥と猫"), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
-        c
-    };
+    let c = add_scene(&f, "C", "鳥と猫");
     let win = wide(cx, &f);
     let pane = win.pane(cx, 0);
     look_for(cx, &win, "猫");
@@ -56,6 +71,166 @@ fn f3_goes_past_a_memo_and_leaves_the_scene_where_it_is(cx: &mut TestAppContext)
     win.press(cx, "shift-f3");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_locked_scene_stays_when_the_search_goes_on_from_a_memo(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "犬", "犬と鳥");
+    write_notes(&f, &f.b, "猫の名前");
+    let c = add_scene(&f, "C", "鳥と猫");
+    let win = wide(cx, &f);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleLockPane), cx));
+    win.settle(cx);
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_locked()));
+    look_for(cx, &win, "猫");
+    assert!(win.shown(cx, "slip-0"));
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+
+    find_next(cx, &win, 0);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(c)], "the scene that has it opens beside");
+    assert!(win.active(cx) == 1 && win.editor_focused(cx, 1), "and takes the keyboard");
+    let beside = win.pane(cx, 1);
+    assert_eq!(selected(cx, &beside), ((0, 6), (0, 9)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_goes_from_a_memo_to_the_next_past_a_text_that_was_not_searched(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "鳥と猫", "犬と鳥");
+    write_notes(&f, &f.b, "猫の名前");
+    let c = add_scene(&f, "C", "犬");
+    write_notes(&f, &c, "猫の餌");
+    let win = wide(cx, &f);
+    let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
+    let at = |cx: &mut TestAppContext| search.read_with(cx, |s, _| s.current_item());
+    win.press(cx, "ctrl-shift-f");
+    win.settle(cx);
+    for chip in ["title", "text", "synopsis", "keywords"] {
+        win.click_on(cx, Box::leak(format!("search-field-search.field.{chip}").into_boxed_str()));
+    }
+    look_for(cx, &win, "猫");
+    assert_eq!(at(cx), Some(f.b.clone()));
+
+    for next in [&c, &f.b] {
+        find_next(cx, &win, 0);
+        assert_eq!(at(cx).as_ref(), Some(next));
+        assert_eq!(selected(cx, &pane), ((0, 0), (0, 0)), "the caret stays before the word in the text");
+    }
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_looks_for_what_the_panel_looks_for_now(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と犬と猫と犬", "鳥");
+    let win = open(cx, &f.root);
+    look_for(cx, &win, "猫");
+    let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "犬");
+    win.settle(cx);
+    find_next(cx, &win, 0);
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)), "not the second 猫");
+
+    win.press(cx, "ctrl-f");
+    win.type_text(cx, "と");
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("鳥", w, cx)));
+    win.settle(cx);
+    let words = pane.read_with(cx, |p, cx| p.find_text(cx));
+    assert_eq!(words.as_deref(), Some("と"), "a bar with words of its own keeps them");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_in_a_saved_page_looks_for_what_the_panel_looks_for_now(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let _web = fake_web(cx);
+    let page = win.add_page(cx, PAGE);
+    look_for(cx, &win, "下人");
+    assert_eq!(win.items(cx), [Some(page)]);
+    let view = win.web_view(cx, 0);
+    let matches = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.matches().map(|(m, i)| (m.len(), i)));
+    assert!(matches(cx).is_some_and(|(n, i)| n > 1 && i == Some(0)));
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "蟋蟀");
+    win.settle(cx);
+    assert_eq!(matches(cx), Some((1, None)), "marked, and the page stays where it is");
+    find_next(cx, &win, 0);
+    assert_eq!(matches(cx), Some((1, Some(0))));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_match_in_the_text_opens_as_text_where_a_board_was_left(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let c = add_scene(&f, "湊", "波と風");
+    let win = open(cx, &f.root);
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), Place::LastIn(c.clone()))).unwrap();
+    });
+    let pane = win.pane(cx, 0);
+    let board = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.cards().is_some());
+    win.open_item(cx, &c);
+    win.press(cx, "ctrl-2");
+    win.settle(cx);
+    assert!(board(cx));
+
+    win.open_item(cx, &f.a);
+    look_for(cx, &win, "湊");
+    assert!(board(cx), "a title opens the way it was left");
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-p");
+    win.type_text(cx, "風");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(!board(cx));
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn how_words_are_looked_for_goes_along_when_the_range_changes(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "a1とA2", "a[12]");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
+    let here = |cx: &mut TestAppContext| find_count(cx, &pane).map(|(_, n)| n);
+    let found = |cx: &mut TestAppContext| {
+        search.read_with(cx, |s, _| s.results().iter().map(|r| (r.id.clone(), r.hits.len())).collect::<Vec<_>>())
+    };
+    win.press(cx, "ctrl-f");
+    win.click_on(cx, "find-regex-tip");
+    let field = pane.read_with(cx, |p, _| p.find_input().cloned()).expect("the bar's field");
+    win.focus_input(cx, &field);
+    win.type_text(cx, "a[12]");
+    win.settle(cx);
+    assert_eq!(here(cx), Some(2));
+
+    win.click_on(cx, "find-scope-project");
+    win.settle(cx);
+    assert_eq!(found(cx), [(f.a.clone(), 2)], "still a pattern, which B's text only spells out");
+    win.click_on(cx, "search-case-tip");
+    win.settle(cx);
+    assert_eq!(found(cx), [(f.a.clone(), 1)]);
+    win.click_on(cx, "search-scope-text");
+    win.settle(cx);
+    assert!(win.shown(cx, "find-bar"));
+    assert_eq!(here(cx), Some(1), "and back, with what was switched there");
     win.close(cx);
 }
 

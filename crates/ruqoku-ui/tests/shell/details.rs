@@ -1,8 +1,9 @@
 //! The inspector and the memos in their three places.
 
 use super::*;
-use gpui_kit::{ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
+use gpui_kit::{EntityInputHandler, ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
 use ruqoku_core::memos::{self, MemoRef};
+use ruqoku_core::project::{CustomFieldType, CustomValue};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_ui::inspector::Inspector;
 
@@ -40,7 +41,13 @@ fn notes_of(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> String {
 
 /// Drops a picture from the file manager on what `selector` names.
 fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'static str) {
-    let paths = ExternalPaths([path.to_path_buf()].into_iter().collect());
+    drop_files(cx, win, vec![path.to_path_buf()], selector);
+    win.settle(cx);
+}
+
+/// The same with several files, and nothing of them read yet.
+fn drop_files(cx: &mut TestAppContext, win: &Win, paths: Vec<PathBuf>, selector: &'static str) {
+    let paths = ExternalPaths(paths.into_iter().collect());
     let position = win.bounds_of(cx, selector).center();
     win.with(cx, |w, cx| {
         for event in [
@@ -52,7 +59,14 @@ fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'sta
             frame(w, cx);
         }
     });
-    win.settle(cx);
+}
+
+/// Does all that is done before the window closes, whatever is under way, and
+/// reads the project from the disk.
+fn saved_to_close(cx: &mut TestAppContext, f: &Fixture, win: &Win) -> Project {
+    let saved = win.with(cx, |w, cx| win.ws.update(cx, |ws, cx| ws.prepare_close(w, cx)));
+    cx.foreground_executor().block_test(saved).unwrap();
+    Project::open_unlocked(&f.root, Lang::En).unwrap()
 }
 
 /// Presses at `from` and carries what is there to `to`, still in the hand.
@@ -118,19 +132,34 @@ pub(super) fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
 }
 
 /// Goes from control to control until the one called `label` has the keys.
-fn focus_on(cx: &mut TestAppContext, win: &Win, label: &str) {
+pub(super) fn focus_on(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     for _ in 0..200 {
-        win.tab_from_button(cx);
-        if focused_is(cx, win, label) {
+        cx.update_window(window, |_, w, cx| {
+            w.focus_next(cx);
+            frame(w, cx);
+        })
+        .unwrap();
+        if focused_is(cx, window, label) {
             return;
         }
     }
     panic!("{label} can't be reached by the keyboard");
 }
 
-fn focused_is(cx: &mut TestAppContext, win: &Win, label: &str) -> bool {
-    let tree = win.a11y(cx);
-    let Some((_, rest)) = tree.split_once("\"gpui_focus\": \"") else { return false };
+pub(super) fn focused_is(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> bool {
+    has_keys(cx, window, "gpui_focus", label)
+}
+
+/// Whether what the accessibility tree has as `place` is called `label`: the
+/// control with the keys is there as `gpui_focus`, and the row of a menu that
+/// they are on as `active_descendant_focus`.
+pub(super) fn has_keys(cx: &mut TestAppContext, window: AnyWindowHandle, place: &str, label: &str) -> bool {
+    let tree = cx.update_window(window, |_, w, cx| {
+        frame(w, cx);
+        w.debug_a11y_tree_json()
+    });
+    let tree = tree.unwrap().expect("a tree");
+    let Some((_, rest)) = tree.split_once(&format!("\"{place}\": \"")) else { return false };
     let id = rest.split('"').next().unwrap_or_default();
     let Some((_, node)) = tree.split_once(&format!("\n    \"{id}\": {{")) else { return false };
     node.split("\n    }").next().unwrap_or_default().contains(&format!("\"{label}\""))
@@ -307,6 +336,183 @@ fn the_only_memo_of_a_document_comes_back_alone_after_another_was_deleted(cx: &m
     assert!(win.shown(cx, "slip-0"));
     assert_eq!(notes_of(cx, &win, &f.a), "一枚目", "with no empty memo after it");
     assert_eq!(notes_of(cx, &win, &f.b), "");
+    win.close(cx);
+}
+
+/// Puts the first memo of a document on the page, where no other is, and
+/// deletes it there.
+fn delete_first_memo(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
+    win.ws(cx, |ws, w, cx| ws.show_memo(id.clone(), 0, w, cx));
+    win.settle(cx);
+    let strip = hold(cx, win, "memo-strip-0");
+    right_click(cx, win, strip);
+    win.choose_from_menu(cx, &["Tuck into the band", "Back to Details", "Add images…", "Delete"]);
+    win.settle(cx);
+}
+
+/// The only memo of A was deleted, and then that of B, so that A's notes have
+/// to be read again for its memo to go back.
+fn with_deleted_memos(cx: &mut TestAppContext) -> (Fixture, Win) {
+    let (f, win) = with_memo(cx, "一枚目");
+    delete_first_memo(cx, &win, &f.a);
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    write_memo(cx, &win, "二枚目");
+    delete_first_memo(cx, &win, &f.b);
+    win.flush(cx);
+    (f, win)
+}
+
+#[gpui::test]
+fn undo_stays_until_a_deleted_memo_is_back(cx: &mut TestAppContext) {
+    let (f, win) = with_deleted_memos(cx);
+    // No file can be read where a folder has its name.
+    let notes = attachments(&f, &f.a).join("notes.txt");
+    fs::create_dir_all(&notes).unwrap();
+    undo_deletion(cx, &win, 1);
+    assert!(!win.shown(cx, "slip-0"));
+    let failed = cx.update(|cx| cx.t("memo.not_restored"));
+    assert!(win.notice_texts(cx).contains(&failed), "{:?}", win.notice_texts(cx));
+
+    fs::remove_dir(&notes).unwrap();
+    undo_deletion(cx, &win, 1);
+    assert!(win.shown(cx, "slip-0"));
+    assert_eq!(notes_of(cx, &win, &f.a), "一枚目");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_memo_on_its_way_back_is_waited_for_when_the_window_closes(cx: &mut TestAppContext) {
+    let (f, win) = with_deleted_memos(cx);
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::UndoMemo(1))));
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.plain_file(&f.a, TextKind::Notes).read().unwrap(), "一枚目");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn memos_deleted_one_after_another_come_back_in_their_order(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "一枚目");
+    write_memo(cx, &win, "二枚目");
+    write_memo(cx, &win, "三枚目");
+    delete_first_memo(cx, &win, &f.a);
+    delete_first_memo(cx, &win, &f.a);
+    assert_eq!(notes_of(cx, &win, &f.a), "三枚目");
+    undo_deletion(cx, &win, 1);
+    undo_deletion(cx, &win, 2);
+    assert_eq!(notes_of(cx, &win, &f.a), ["一枚目", "二枚目", "三枚目"].join(memos::SEPARATOR));
+    let mut out = win.ws.read_with(cx, |ws, _| ws.memos_out().iter().map(|o| o.memo.index).collect::<Vec<_>>());
+    out.sort();
+    assert_eq!(out, [0, 1], "each slip is that of its own memo");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn pictures_dropped_on_a_memo_are_waited_for_when_the_window_closes(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "見取り図");
+    let file = |n: u32| {
+        let path = f.root.join(format!("plan{n}.png"));
+        fs::write(&path, png(40 + n, 35)).unwrap();
+        path
+    };
+    let paths = (0..4).map(file).collect();
+    win.point_at(cx, 1200.0, 300.0);
+    drop_files(cx, &win, paths, "memo-0");
+    let p = saved_to_close(cx, &f, &win);
+    let text = p.plain_file(&f.a, TextKind::Notes).read().unwrap();
+    assert_eq!(memos::parse(&text).images.len(), 4, "{text}");
+    win.close(cx);
+}
+
+/// The documents to merge are read in the background, while a memo of one can
+/// be written on.
+#[gpui::test]
+fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_plain(&f.a, TextKind::Notes, "石段");
+    p.save_plain(&f.b, TextKind::Notes, "踊り場");
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = wide(cx, &f);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    win.focus_input_area(cx, &input);
+    win.press(cx, "end");
+    let both = vec![f.a.clone(), f.b.clone()];
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::Merge, both)));
+    win.type_text(cx, "は百十八段");
+    win.settle(cx);
+    assert_eq!(notes_of(cx, &win, &f.a), "石段は百十八段\n\n踊り場");
+    win.close(cx);
+}
+
+/// These fields save once they are left, and nobody leaves them when the
+/// window is closed from the keyboard.
+#[gpui::test]
+fn what_is_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    plant(&f);
+    let win = wide(cx, &f);
+    let place = win.project(cx).update(cx, |m, cx| {
+        m.values(cx, |p| p.add_custom_field("Place", CustomFieldType::Text)).unwrap()
+    });
+    win.settle(cx);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.custom_input(&place).unwrap());
+    win.focus_input(cx, &input);
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("踊り場", w, cx)));
+    let p = saved_to_close(cx, &f, &win);
+    let field = p.manifest().custom_field(&place).unwrap();
+    assert_eq!(p.item(&f.a).unwrap().custom_value(field), Some(CustomValue::Text("踊り場".into())));
+
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.target_chars_input().clone());
+    win.focus_input(cx, &input);
+    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("3000", w, cx)));
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.item(&f.a).unwrap().target.map(|t| t.chars()), Some(3000));
+
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "序章");
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.item(&f.a).unwrap().title, "序章", "in the list");
+    win.press(cx, "secondary-shift-p");
+    assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_some()), "should the window stay, the shortcuts work");
+    win.press(cx, "escape");
+    win.settle(cx);
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.edit_title(w, cx)));
+    win.settle(cx);
+    win.type_text(cx, "終章");
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.item(&f.a).unwrap().title, "終章", "in the toolbar");
+
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    win.settle(cx);
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note"]);
+    win.settle(cx);
+    win.type_text(cx, "雨の匂い");
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.comments_file(&f.a).read().unwrap()[0].body, "雨の匂い");
+    win.close(cx);
+}
+
+/// An input method that still composes when the window closes has written, too.
+#[gpui::test]
+fn a_composition_on_a_memo_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
+    let (f, win) = with_memo(cx, "石段");
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "は", None, w, cx));
+    });
+    assert!(input.read_with(cx, |s, _| s.is_composing()));
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.plain_file(&f.a, TextKind::Notes).read().unwrap(), "石段は");
     win.close(cx);
 }
 
@@ -498,7 +704,7 @@ fn a_slip_is_moved_sized_and_written_on_from_the_keyboard(cx: &mut TestAppContex
     let (f, win) = with_memo(cx, "石段は百十八段");
     win.click_on(cx, "memo-grip");
     win.settle(cx);
-    focus_on(cx, &win, "Move the memo of A");
+    focus_on(cx, win.window, "Move the memo of A");
     let was = win.bounds_of(cx, "slip-0");
     win.press(cx, "down");
     win.settle(cx);

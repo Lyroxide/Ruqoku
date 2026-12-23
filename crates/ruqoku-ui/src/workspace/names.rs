@@ -13,7 +13,12 @@ use crate::finder::FinderKind;
 use crate::notices::{NoticeAction, NoticeKind};
 use crate::replace_preview::{PreviewEvent, PreviewItem, PreviewLine, ReplacePreview, Tick, Wording};
 
-const RUBY: Wording = Wording { title: "name_ruby.title", summary: "name_ruby.summary", confirm: "name_ruby.confirm" };
+const RUBY: Wording = Wording {
+    title: "name_ruby.title",
+    summary: "name_ruby.summary",
+    items: "pane.n_documents",
+    confirm: "name_ruby.confirm",
+};
 
 pub(super) struct RubyReview {
     pub(super) preview: Entity<ReplacePreview>,
@@ -242,8 +247,8 @@ impl Workspace {
         if !reps.is_empty()
             && let Some((n, items)) = self.replace_confirmed(reps, window, cx)
         {
-            let (n, items) = (i18n::format_int(n), i18n::format_int(items));
-            let msg = cx.t_args("name_ruby.done", &[("n", &n), ("items", &items)]);
+            let items = cx.t_args(RUBY.items, &[("n", &i18n::format_int(items))]);
+            let msg = cx.t_args("name_ruby.done", &[("n", &i18n::format_int(n)), ("items", &items)]);
             let undo = Some(NoticeAction::UndoTree);
             self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), NoticeKind::Done, false, undo, cx));
         }

@@ -24,7 +24,7 @@ use gpui_kit::{
 
 use ruqoku_core::cards::{CardArrangement, CardFace, CardField, CardsBoardState, CardsLayout, LanesConfig};
 use ruqoku_core::collections::{CollectionRef, Subject};
-use ruqoku_core::count::{self, Counts};
+use ruqoku_core::count::{Counts, Selected, SelectionCounts};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
 use ruqoku_core::nav::{NavEntry, NavHistory};
@@ -32,6 +32,7 @@ use ruqoku_core::outline::OutlineConfig;
 use ruqoku_core::project::{
     ItemId, ItemKind, MetaChange, Project, SnapshotId, TextKind, WritingMode, display_title,
 };
+use ruqoku_core::search::QueryOptions;
 use ruqoku_core::targets::{DocumentTarget, Stats, TargetStatus};
 use ruqoku_core::workspace::{CaretState, ComparePresentation, PaneState, ViewKind, WorkspaceState};
 use ruqoku_editor::{DocModel, DocPos, EditorConfig, EditorEvent, EditorView, Look, Meant, Translate, ViewSelection};
@@ -76,6 +77,9 @@ pub enum PaneEvent {
     /// Files from the operating system were dropped on the pane.
     DroppedFiles(Vec<std::path::PathBuf>),
     SelectInTree(ItemId),
+    /// Show an item in the panel, which opens for it.
+    Reveal(ItemId),
+    ShowCollections,
     OpenAlone(ItemId),
     /// Open `item` in another pane without taking focus.
     OpenInOther(ItemId),
@@ -90,8 +94,8 @@ pub enum PaneEvent {
     /// or before the first: the next or previous result goes on.
     FindBeyond { forward: bool },
     /// The range of the search in the text was switched to the project,
-    /// which looks for the same words.
-    SearchProject(String),
+    /// which looks for the same words, and in the same way if that is known.
+    SearchProject(String, Option<QueryOptions>),
     /// A command on one item, from the menu on its name in the toolbar.
     Run(TreeCommand, ItemId),
     Trash(ItemId),
@@ -232,6 +236,8 @@ pub struct Pane {
     find: Option<find::FindBar>,
     /// Whether the project's search stands beside the page.
     search_beside: bool,
+    /// What of the text is selected, counted.
+    selected: SelectionCounts,
     board_filter: Option<board_filter::FilterBar>,
     /// In focus mode, its appearance; the pane then shows only the text.
     look: Option<Look>,
@@ -353,6 +359,7 @@ impl Pane {
             detached: false,
             find: None,
             search_beside: false,
+            selected: SelectionCounts::default(),
             board_filter: None,
             look: None,
             synopses: Default::default(),
@@ -822,8 +829,6 @@ impl Pane {
         self.pending_comment = None;
         self.pending_add_comment = false;
         self.pending_caret = None;
-        self.commit_title(false, window, cx);
-        self.commit_target(false, window, cx);
         self.project.read(cx).queue().flush_soon();
     }
 
@@ -887,7 +892,7 @@ impl Pane {
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe(&view, |_, _, ev: &FindBeyond, cx| match ev {
                 FindBeyond::Step { forward } => cx.emit(PaneEvent::FindBeyond { forward: *forward }),
-                FindBeyond::Project(words) => cx.emit(PaneEvent::SearchProject(words.clone())),
+                FindBeyond::Project(q) => cx.emit(PaneEvent::SearchProject(q.text.clone(), Some(q.opts))),
             }),
         ];
         self.content = PaneContent::Viewer { item: id, view: reader(view) };
@@ -1855,7 +1860,7 @@ impl Pane {
             self.place_caret(&id, c, cx);
         }
         if let Some(bar) = &mut self.find {
-            bar.forget_scope();
+            bar.forget_place();
             self.find_changed(false, false, cx);
         }
         if let Some((id, range)) = self.pending_jump.take() {
@@ -1917,10 +1922,16 @@ impl Pane {
         self.editor().map(|e| e.read(cx).selection())
     }
 
-    /// Commits a composition in progress, or a card being renamed or given a
-    /// synopsis, and queues the result at once, for a flush or a switch that
-    /// follows.
+    /// Commits a composition in progress, the title or the target being
+    /// typed, or a card being renamed or given a synopsis, and queues the
+    /// result at once, for a flush or a switch that follows.
     pub fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_keys = |edit: &Option<FieldEdit>| {
+            edit.as_ref().is_some_and(|e| e.input.read(cx).focus_handle(cx).is_focused(window))
+        };
+        let (in_title, in_target) = (has_keys(&self.title_edit), has_keys(&self.target_edit));
+        self.commit_title(in_title, window, cx);
+        self.commit_target(in_target, window, cx);
         if let Some(v) = self.cards().cloned() {
             v.update(cx, |v, cx| v.commit_edit(true, window, cx));
         }
@@ -2095,7 +2106,7 @@ impl Pane {
 
     /// Full statistics for the pane's active document/continuous subject and its
     /// current text selection.
-    pub fn active_stats(&self, cx: &mut Context<Self>) -> (Option<Stats>, Option<Stats>) {
+    pub fn active_stats(&mut self, cx: &mut Context<Self>) -> (Option<Stats>, Option<Stats>) {
         let Some(editor) = self.editor().cloned() else { return (None, None) };
         let items = self.source_items(cx);
         let mut counts = Counts::default();
@@ -2108,16 +2119,25 @@ impl Pane {
         let sel_stats = if editor.read(cx).selection().is_empty() {
             None
         } else {
-            let e = editor.read(cx);
-            let mut c = Counts::default();
-            let mut srcs = HashSet::new();
-            for (src, r) in e.selected_ranges(cx) {
-                srcs.insert(src);
-                c.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
-            }
-            Some(Stats { counts: c, documents: srcs.len().max(1) })
+            let (counts, documents) = self.count_selection(&editor, cx);
+            Some(Stats { counts, documents: documents.max(1) })
         };
         (doc_stats, sel_stats)
+    }
+
+    /// The counts of what is selected, and in how many documents it is. The
+    /// band asks whenever it is drawn, and so as often as the pointer moves
+    /// over it.
+    fn count_selection(&mut self, editor: &Entity<EditorView>, cx: &App) -> (Counts, usize) {
+        let e = editor.read(cx);
+        let ranges = e.selected_ranges(cx);
+        let documents = ranges.len();
+        let parts = ranges.into_iter().map(|(src, range)| {
+            let model = e.source(src);
+            let text = model.read(cx).buffer();
+            Selected { of: (model.entity_id().as_u64(), text.version()), doc: text.doc(), range }
+        });
+        (self.selected.count(parts), documents)
     }
 
     /// The characters of the text the pane shows, and the document's target;
@@ -2217,7 +2237,7 @@ impl Pane {
         (out, Some(zoom))
     }
 
-    fn render_footer_count(&self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn render_footer_count(&mut self, c: &crate::theme::Chrome, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = self.editor().cloned() else { return div().into_any_element() };
         let lang = cx.lang();
         if let Some(t) = &self.target_edit {
@@ -2231,11 +2251,7 @@ impl Pane {
         }
         if !editor.read(cx).selection().is_empty() {
             let basis = self.project.read(cx).project().manifest().primary_count;
-            let e = editor.read(cx);
-            let mut counts = Counts::default();
-            for (src, r) in e.selected_ranges(cx) {
-                counts.add(&count::count_range(e.source(src).read(cx).doc(), r.start, r.end));
-            }
+            let (counts, _) = self.count_selection(&editor, cx);
             let text = lang.t_args("count.selection_of", &[("n", &lang.format_chars(counts.primary(basis)))]);
             return div().child(text).into_any_element();
         }

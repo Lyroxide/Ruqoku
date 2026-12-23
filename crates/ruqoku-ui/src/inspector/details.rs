@@ -514,6 +514,7 @@ impl Inspector {
         .flatten();
         let month = self.date_picker.as_ref().filter(|(id, _)| *id == field.id).map(|(_, month)| *month);
         let id = field.id.clone();
+        let button = SharedString::from(format!("insp-cf-date-btn-{}", field.id));
         let value = div()
             .flex()
             .items_center()
@@ -525,9 +526,7 @@ impl Inspector {
                     .child(Styled::h(widgets::input(input), FIELD).aria_label(field.name.clone())),
             )
             .child(
-                widgets::mini_icon(SharedString::from(format!("insp-cf-date-btn-{}", field.id)))
-                    .selected(month.is_some())
-                    .toggled(month.is_some())
+                widgets::pressed(widgets::mini_icon(button), month.is_some(), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_date_picker(id.clone(), selected, cx);
                     }))

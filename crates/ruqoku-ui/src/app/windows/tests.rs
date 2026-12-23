@@ -15,9 +15,10 @@ use ruqoku_text::FontRegistry;
 use tempfile::TempDir;
 
 use super::*;
-use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject};
+use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject, OpenSettings};
 use crate::app::{Screen, install_interface_font, remember};
 use crate::menus;
+use crate::pane::PaneEvent;
 use crate::settings_page::AppFiles;
 use crate::start::StartEvent;
 use crate::tree::{PaneTarget, TreeEvent};
@@ -378,6 +379,146 @@ fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext
     one.request_quit(cx);
 }
 
+/// The kit forgets how its carets are to be whenever its theme changes, and
+/// the desktop may ask for less motion at any time.
+#[gpui_kit::test]
+fn the_carets_in_fields_rest_with_the_one_in_the_text(cx: &mut TestAppContext) {
+    use ruqoku_core::theme::BuiltIn;
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let steady = |cx: &mut TestAppContext| {
+        cx.update_window(one.handle, |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.update(|cx| gpui_kit::base::Theme::global(cx).cursor_blink.is_steady())
+    };
+    assert!(!steady(cx));
+    for still in [true, false] {
+        cx.update(|cx| cx.set_reduce_motion(still));
+        assert_eq!(steady(cx), still, "asked for by the desktop");
+    }
+    for blink in [false, true] {
+        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.caret_blink = blink));
+        assert_eq!(steady(cx), !blink, "set by the writer");
+    }
+    for theme in [BuiltIn::Eink, BuiltIn::Wara] {
+        cx.update(|cx| {
+            cx.global_mut::<EditorConfig>().update_settings(|s| {
+                s.wear(theme.id(), false);
+                s.wear(theme.id(), true);
+            });
+            crate::theme::apply(None, cx);
+        });
+        assert_eq!(steady(cx), theme == BuiltIn::Eink, "{theme:?}");
+    }
+}
+
+/// The only pane of a book can be in a window of its own, which closes before
+/// the book does.
+#[gpui_kit::test]
+fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    let quoted = |cx: &mut TestAppContext| {
+        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.expect("what its cover says").last_line
+    };
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let look = |cx: &mut TestAppContext| {
+        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), None, cx));
+    };
+    one.document(false, cx);
+    one.edit("朝になった", false, cx);
+    look(cx);
+    assert_eq!(quoted(cx), "朝になった");
+    one.document(false, cx);
+    one.with(cx, |app, _, cx| {
+        let pane = app.workspace().unwrap().read(cx).active_pane().clone();
+        pane.update(cx, |_, cx| cx.emit(PaneEvent::ToggleWindow));
+    });
+    cx.run_until_parked();
+    let child = one.with(cx, |app, _, cx| {
+        let ws = app.workspace().unwrap().read(cx);
+        assert_eq!(ws.active_pane().read(cx).item(), None, "the main window has none left");
+        ws.detached_panes(cx)[0].0
+    });
+    one.edit("霧が出た", false, cx);
+    look(cx);
+    assert_eq!(quoted(cx), "霧が出た");
+
+    // Beside another scene the window in front decides, also on quitting.
+    one.document(false, cx);
+    one.with(cx, |_, w, _| w.activate_window());
+    cx.run_until_parked();
+    look(cx);
+    assert_eq!(quoted(cx), "", "the new scene is empty");
+    child.update(cx, |_, w, _| w.activate_window()).unwrap();
+    cx.run_until_parked();
+    one.request_quit(cx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert_eq!(quoted(cx), "霧が出た");
+}
+
+/// The list of recent books lies outside the book. A line that isn't saved
+/// yet may still be thrown away, and one that was is quoted nowhere.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let books = setup(cx);
+    let recent = books.temp.path().join("recent.json");
+    let quoted = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
+        RecentList::load_from(&recent).projects.remove(0).details.expect("what its cover says").last_line
+    };
+    let wait = |cx: &mut TestAppContext, seconds: u64| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let scene = one.document(false, cx);
+    let queue = one.queue(cx);
+    queue.flush(Duration::from_secs(5)).unwrap();
+    // Half a minute from now the list hears of the new scene.
+    wait(cx, 1);
+
+    let folder = scene.parent().unwrap();
+    let writable = |on: bool| {
+        let mode = if on { 0o755 } else { 0o555 };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(false);
+    if write_atomic(&folder.join("probe"), b"").is_ok() {
+        return writable(true);
+    }
+    one.edit("霧が出た。", false, cx);
+    queue.flush(Duration::from_secs(5)).unwrap_err();
+    wait(cx, 60);
+    assert_eq!(quoted(cx), "", "it isn't saved yet");
+    writable(true);
+    queue.flush(Duration::from_secs(5)).unwrap();
+    wait(cx, 2);
+    assert_eq!(quoted(cx), "霧が出た。", "the list hears of it as soon as it is");
+
+    writable(false);
+    one.edit("だれにも言わない。", false, cx);
+    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+    wait(cx, 60);
+    assert_eq!(quoted(cx), "霧が出た。");
+    writable(true);
+    one.request_quit(cx);
+}
+
 #[gpui_kit::test]
 fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -410,6 +551,34 @@ fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut
     assert!(cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(cx.update(|cx| menus::recent(cx).projects.len()), 6);
     assert!(!pending.join(".ruqoku/lock").exists());
+}
+
+/// A cover beside an open book asks for the history in the book's own window,
+/// where nothing may stand in front of it.
+#[gpui_kit::test]
+fn the_history_asked_for_on_a_cover_opens_where_the_book_is(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    one.with(cx, |app, w, cx| {
+        app.open_settings(&OpenSettings, w, cx);
+        app.new_project(&NewProject, w, cx);
+    });
+    cx.run_until_parked();
+    let other = cx.update(|cx| cx.global::<Windows>().mains.iter().find(|m| m.root.is_none()).cloned().unwrap());
+    other.with(cx, |app, _, cx| {
+        let Screen::Start(start) = &app.screen else { panic!("the start screen") };
+        start.update(cx, |_, cx| cx.emit(StartEvent::History(books.one.clone())));
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(one.handle));
+    one.with(cx, |app, _, cx| {
+        assert!(app.settings.is_none(), "the settings no longer cover the book");
+        assert!(app.workspace().unwrap().read(cx).writing_history().is_some());
+    });
+    assert!(other.with(cx, |app, _, _| app.workspace().is_none()), "the cover stays a cover");
+    one.request_quit(cx);
 }
 
 #[gpui_kit::test]
@@ -624,4 +793,30 @@ fn quit_rechecks_an_earlier_detached_editor_after_another_books_backup_prompt(cx
     assert_eq!(fs::read_to_string(text).unwrap().trim(), "雨");
     assert_eq!(fs::read_dir(first).unwrap().count(), 2, "the new edit needs a new backup");
     assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+}
+
+/// The prompt stands in one window, and the details of the other book can
+/// still be typed in. Nothing leaves that field before its window goes.
+#[gpui_kit::test]
+fn quit_saves_a_details_field_typed_in_beside_another_books_prompt(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    one.document(false, cx);
+    let b = books.two.join(".ruqoku/offline/second");
+    two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
+    two.request_quit(cx);
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    one.with(cx, |app, w, cx| {
+        let inspector = app.workspace().unwrap().read(cx).inspector().clone();
+        let target = inspector.read(cx).target_chars_input().clone();
+        target.update(cx, |s, cx| {
+            s.focus(w, cx);
+            s.replace_text_in_range(None, "3000", w, cx);
+        });
+    });
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    let p = Project::open_unlocked(&books.one, Lang::En).unwrap();
+    let targets: Vec<_> = p.manuscript_documents().iter().filter_map(|id| p.item(id)?.target).collect();
+    assert_eq!(targets.iter().map(|t| t.chars()).collect::<Vec<_>>(), [3000]);
 }

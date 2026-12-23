@@ -162,7 +162,7 @@ impl RecentList {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        fsx::write_atomic(path, &self.bytes()?)
+        fsx::write_private(path, &self.bytes()?)
     }
 
     pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
@@ -369,5 +369,11 @@ mod tests {
         let path = d.path().join("state").join("recent.json");
         r.save_to(&path).unwrap();
         assert_eq!(RecentList::load_from(&path), r);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "it quotes the writer");
+        }
     }
 }
