@@ -1517,6 +1517,27 @@ pub fn segment(b: Button, chosen: bool, cx: &App) -> Button {
     .selected(chosen)
 }
 
+/// The two ranges of the one search: the text shown, and the project. The
+/// bar over the text and the search panel both start with it.
+pub fn search_scope(
+    id: &'static str,
+    project: bool,
+    cx: &App,
+    choose: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let c = crate::theme::chrome(cx);
+    let choose = std::rc::Rc::new(choose);
+    let part = |key: &'static str, whole: bool| {
+        let choose = choose.clone();
+        let selector = format!("{id}-{}", if whole { "project" } else { "text" });
+        segment(button(SharedString::from(selector.clone())).debug_selector(move || selector.clone()), project == whole, cx)
+            .flex_1()
+            .named(cx.t(key))
+            .on_click(move |_, window, cx| choose(whole, window, cx))
+    };
+    segment_track(&c).child(part("search.scope_text", false)).child(part("search.scope_project", true))
+}
+
 /// The text of a toggle or chip that is off.
 pub fn off_ink(c: &Chrome) -> Hsla {
     c.muted

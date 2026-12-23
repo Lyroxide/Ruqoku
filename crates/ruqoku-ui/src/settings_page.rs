@@ -53,6 +53,7 @@ mod about;
 mod backups;
 mod discord;
 mod fonts;
+pub(crate) mod look;
 mod paper;
 mod presets;
 

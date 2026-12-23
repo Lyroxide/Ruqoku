@@ -24,5 +24,5 @@ pub use typeface::{Typeface, Typeset};
 pub use model::{DocConfig, DocEvent, DocModel, FirstEditWatch};
 pub use view::{
     DocPos, EditorEvent, EditorView, FindMatch, FindQuery, InvisibleKind, InvisibleMark, LinkAt, Meant, NameAt,
-    NameMark, ScrollPos, ViewSelection,
+    NameMark, PageBox, ScrollPos, ViewSelection,
 };

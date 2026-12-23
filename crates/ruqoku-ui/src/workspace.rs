@@ -698,6 +698,9 @@ impl Workspace {
                 self.state.compare = Some(*p);
                 self.save_state(cx);
             }
+            PaneEvent::Looked => self.band_looked(cx),
+            PaneEvent::Traced(at) => self.trace_held(at.as_ref(), cx),
+            PaneEvent::NoteOpened { item, comments } => self.open_note(i, item, comments, window, cx),
         }
     }
 
@@ -1474,6 +1477,26 @@ impl Workspace {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Comments, window, cx));
+        self.save_state(cx);
+        cx.notify();
+    }
+
+    /// From a note in the margin to its entry in the inspector, or to the
+    /// synopsis. The caret stays where it is.
+    fn open_note(&mut self, i: usize, item: &ItemId, comments: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_pane(i, window, cx);
+        self.state.inspector_visible = true;
+        let tab = if comments.is_empty() { InspectorTab::Details } else { InspectorTab::Comments };
+        self.inspect_source = InspectSource::Pane;
+        self.inspect_result = Some(item.clone());
+        self.update_inspector(window, cx);
+        let first = comments.first().cloned();
+        self.inspector.update(cx, |ins, cx| {
+            ins.set_tab(tab, window, cx);
+            if first.is_some() {
+                ins.set_active_comment(first, cx);
+            }
+        });
         self.save_state(cx);
         cx.notify();
     }

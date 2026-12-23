@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, HoverListenerMode,
-    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, Subscription, Window, div, prelude::*,
+    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, SharedString, Subscription, Window, div,
+    prelude::*,
 };
 
 use ruqoku_core::assists;
@@ -73,6 +74,12 @@ pub enum EditorEvent {
     /// The writer clicked a link or a name the text underlines with the
     /// secondary modifier held, to follow the link or open the name's page.
     Open(Meant),
+    /// The writer holds the secondary modifier over a name the text
+    /// underlines, or has let go of it (`None`).
+    Traced(Option<NameAt>),
+    /// The writer pressed a note in the margin: the comments it stands for,
+    /// or none for the synopsis of `item`.
+    NoteOpened { item: ruqoku_core::project::ItemId, comments: Vec<String> },
     /// A command changed all of a document: `before` is to be kept as an
     /// automatic snapshot.
     Snapshot {
@@ -90,6 +97,22 @@ pub struct ScrollPos {
     pub src: usize,
     pub para: usize,
     pub into: f32,
+}
+
+/// The text as last painted, in window coordinates, for what the host lays
+/// over it or draws about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageBox {
+    pub mode: WritingMode,
+    /// The part of the window the lines are drawn in, between their first
+    /// and last characters.
+    pub text: Bounds<Pixels>,
+    /// From one line to the next, a whole number of pixels.
+    pub pitch: f32,
+    /// The edge of the first whole line in view: its right in vertical
+    /// writing, its top in horizontal.
+    pub first_line: f32,
+    pub caret: Option<Bounds<Pixels>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +176,10 @@ pub struct EditorView {
     find: Option<find::Find>,
     changes: changes::Changes,
     names: Arc<NameIndex>,
+    /// The pages whose names are marked wherever they are written.
+    traced: Option<Arc<HashSet<ruqoku_core::project::ItemId>>>,
+    /// Each document's synopsis, for the head of its text.
+    synopses: Vec<Option<SharedString>>,
     painted_names: Vec<NameMark>,
     painted_links: Vec<links::LinkMark>,
     pointed: links::Pointed,
@@ -237,6 +264,8 @@ impl EditorView {
             names: Arc::new(NameIndex::default()),
             painted_names: Vec::new(),
             painted_links: Vec::new(),
+            traced: None,
+            synopses: Vec::new(),
             pointed: links::Pointed::Nothing,
             look: None,
             paper: None,
@@ -616,6 +645,40 @@ impl EditorView {
         self.scroll = start + into * extent;
         self.autoscroll = None;
         cx.notify();
+    }
+
+    /// The first and the last place in view, as last painted.
+    pub fn visible_text(&self) -> Option<(DocPos, DocPos)> {
+        let g = self.geom.as_ref()?;
+        let (src, para) = self.para_at_block(self.scroll);
+        let first = DocPos::new(src, Pos::new(para, 0));
+        let (src, para) = self.para_at_block(self.scroll + g.viewport);
+        Some((first, DocPos::new(src, Pos::new(para, 0))))
+    }
+
+    /// Brings a place into view without moving the caret.
+    pub fn reveal(&mut self, at: DocPos, cx: &mut Context<Self>) {
+        self.scroll_to(ScrollPos { src: at.src, para: at.pos.para, into: 0.0 }, cx);
+    }
+
+    pub fn page_box(&self) -> Option<PageBox> {
+        None
+    }
+
+    /// Marks every use of the names of `pages`, or of none.
+    pub fn set_traced(&mut self, pages: Option<Arc<HashSet<ruqoku_core::project::ItemId>>>, cx: &mut Context<Self>) {
+        if self.traced != pages {
+            self.traced = pages;
+            cx.notify();
+        }
+    }
+
+    /// The synopses written at the head of the documents, one for each source.
+    pub fn set_synopses(&mut self, synopses: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+        if self.synopses != synopses {
+            self.synopses = synopses;
+            cx.notify();
+        }
     }
 
     fn para_span(&self, src: usize, para: usize) -> (f32, f32) {

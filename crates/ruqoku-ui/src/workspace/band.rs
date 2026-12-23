@@ -25,6 +25,15 @@ use crate::widgets::{self, HoverPill};
 const HEIGHT: f32 = 116.0;
 
 impl Workspace {
+    /// A pane shows another part of the text, or its caret moved.
+    pub(super) fn band_looked(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    /// The secondary modifier is held over a name in the text (`Some`), or
+    /// let go.
+    pub(super) fn trace_held(&mut self, _at: Option<&ruqoku_editor::NameAt>, _cx: &mut Context<Self>) {}
+
     /// The session's characters, and its progress to the session target.
     pub(super) fn session_readout(&mut self, c: &Chrome, cx: &mut Context<Self>) -> (String, Option<Div>) {
         let lang = cx.lang();

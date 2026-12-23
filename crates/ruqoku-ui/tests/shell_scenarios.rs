@@ -45,6 +45,25 @@ use ruqoku_ui::tree::{PaneTarget, TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
 use ruqoku_ui::workspace::Workspace;
 
+#[path = "shell/band.rs"]
+mod band;
+#[path = "shell/boards.rs"]
+mod boards;
+#[path = "shell/cover.rs"]
+mod cover;
+#[path = "shell/details.rs"]
+mod details;
+#[path = "shell/dialogs.rs"]
+mod dialogs;
+#[path = "shell/settings.rs"]
+mod settings;
+#[path = "shell/spine.rs"]
+mod spine;
+#[path = "shell/thread.rs"]
+mod thread;
+#[path = "shell/toolbar.rs"]
+mod toolbar;
+
 /// The spine's width, which the side panel stands beside.
 const SPINE: f32 = 62.0;
 

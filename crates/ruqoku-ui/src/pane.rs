@@ -88,6 +88,13 @@ pub enum PaneEvent {
     /// "Restore this version" was pressed in the compare view.
     RestoreSnapshot { item: ItemId, snapshot: SnapshotId },
     ComparePresented(ComparePresentation),
+    /// The part of the text in view, or the caret in it, moved.
+    Looked,
+    /// The secondary modifier is held over a name in the text, or let go.
+    Traced(Option<ruqoku_editor::NameAt>),
+    /// A note in the margin was pressed: `comments` of `item`, or none of
+    /// them for its synopsis.
+    NoteOpened { item: ItemId, comments: Vec<String> },
 }
 
 #[derive(Clone, Copy)]
@@ -1734,8 +1741,16 @@ impl Pane {
             EditorEvent::SelectionChanged => {
                 self.close_name_card(cx);
                 self.caret_moved(cx);
+                cx.emit(PaneEvent::Looked);
             }
-            EditorEvent::Scrolled => self.close_name_card(cx),
+            EditorEvent::Scrolled => {
+                self.close_name_card(cx);
+                cx.emit(PaneEvent::Looked);
+            }
+            EditorEvent::Traced(at) => cx.emit(PaneEvent::Traced(at.clone())),
+            EditorEvent::NoteOpened { item, comments } => {
+                cx.emit(PaneEvent::NoteOpened { item: item.clone(), comments: comments.clone() })
+            }
             EditorEvent::HeadingClicked(id) => cx.emit(PaneEvent::SelectInTree(id.clone())),
             EditorEvent::OpenAlone(id) => cx.emit(PaneEvent::OpenAlone(id.clone())),
             EditorEvent::Pointed(at) => self.name_card.update(cx, |card, cx| card.pointed(at.clone(), cx)),

@@ -1388,6 +1388,8 @@ find.replace: {en: "Replace", ja: "置換"}
 find.replace_all: {en: "Replace all", ja: "すべて置換"}
 find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
+search.scope_text: {en: "Shown text", ja: "表示中の本文"}
+search.scope_project: {en: "Whole project", ja: "プロジェクト全体"}
 search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
 related.appears: {en: "{times} in {documents}", ja: "{documents}に{times}"}

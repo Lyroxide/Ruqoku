@@ -24,6 +24,11 @@ use ruqoku_editor::{
 use ruqoku_text::fonts::FontClass;
 use ruqoku_text::{FaceSource, Family, FontRegistry};
 
+#[path = "editor/heads.rs"]
+mod heads;
+#[path = "editor/page.rs"]
+mod page;
+
 fn fonts_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"))
 }

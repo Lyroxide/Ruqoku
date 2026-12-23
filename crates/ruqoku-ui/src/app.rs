@@ -1002,7 +1002,57 @@ gpui_kit::assets::icon_assets!(
         Unlink,
         ArrowUpRight,
         ArrowRightLeft,
-        CornerDownRight
+        CornerDownRight,
+        ArrowDownLeft,
+        BookOpen,
+        Book,
+        CalendarDays,
+        ChartNoAxesColumn,
+        Circle,
+        CircleCheck,
+        Columns2,
+        Contact,
+        CornerDownLeft,
+        Droplet,
+        EyeOff,
+        FileInput,
+        FilePlus,
+        FileType,
+        GripHorizontal,
+        LayoutTemplate,
+        LockOpen,
+        PanelsTopLeft,
+        PictureInPicture2,
+        Printer,
+        Replace,
+        Rows2,
+        Rows3,
+        ScrollText,
+        Settings2,
+        Share,
+        Sprout,
+        Square,
+        StickyNote,
+        Undo2,
+        X,
+        Pencil,
+        Copy,
+        Check,
+        Scissors,
+        Tags,
+        Milestone,
+        Glasses,
+        Highlighter,
+        Quote,
+        ChevronsUp,
+        ChevronsDown,
+        TextAlignJustify,
+        Languages,
+        Palette,
+        Sun,
+        Moon,
+        SunMoon,
+        Monitor
     ]
 );
 
@@ -1253,6 +1303,34 @@ mod tests {
             TriangleAlert,
             Type,
         ];
+        // Every one the sources name, too.
+        fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { sources(&path, out) } else { out.push(path) }
+            }
+        }
+        let bundled: std::collections::HashSet<String> = AppAssets
+            .list("icons")
+            .unwrap()
+            .iter()
+            .map(|path| path.trim_start_matches("icons/").trim_end_matches(".svg").replace('-', ""))
+            .collect();
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for prefix in ["AssetIcon::", "Glyph::", "assets::IconName::"] {
+                for (at, _) in text.match_indices(prefix) {
+                    let name: String = text[at + prefix.len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                    if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name == "ALL" {
+                        continue;
+                    }
+                    let known = bundled.contains(&name.to_ascii_lowercase());
+                    assert!(known, "{name}, named in {}, is not bundled", file.display());
+                }
+            }
+        }
         let item_icons = crate::widgets::ITEM_ICONS.iter().map(|(_, glyph, _)| *glyph);
         for icon in named.into_iter().chain(item_icons) {
             let path = icon.path();
