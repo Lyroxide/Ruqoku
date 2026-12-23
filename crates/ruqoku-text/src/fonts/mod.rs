@@ -23,12 +23,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
 
 use ruqoku_core::font::FamilyId;
 
 use face::{ContentKey, resolve_named_instance};
-use mmap::MappedFile;
+pub use mmap::MappedFile;
 
 pub use face::{
     Face, FaceInfo, FontIssue, FontValidation, IssueSeverity, NamedInstanceInfo, faces_in, faces_in_file, is_ignorable,
@@ -202,45 +203,49 @@ const SANS_FALLBACK: &str = "noto-sans-jp";
 #[cfg(target_os = "linux")]
 pub const EMOJI_FILE: &str = "fonts/noto-color-emoji/NotoColorEmoji.ttf";
 
-/// Sets a face's OS/2 `USE_TYPO_METRICS` flag, so text engines take its
-/// line box from the typographic metrics instead of `hhea`. In the bundled
-/// Japanese faces the typographic box is the ideographic em box (880 above
-/// the baseline, 120 below), while `hhea` reaches 1160 above and 288 below,
-/// a box whose middle is 56 units above the kanji's. Text centred in a row
-/// by its line box would then hang about a pixel below the icons beside it.
-/// Faces without an OS/2 table come back unchanged.
-pub fn with_typo_line_metrics(mut bytes: Vec<u8>) -> Vec<u8> {
+/// A bundled face with its OS/2 `USE_TYPO_METRICS` flag set, so text engines
+/// take its line box from the typographic metrics instead of `hhea`. In the
+/// bundled Japanese faces the typographic box is the ideographic em box (880
+/// above the baseline, 120 below), while `hhea` reaches 1160 above and 288
+/// below, a box whose middle is 56 units above the kanji's. Text centred in a
+/// row by its line box would then hang about a pixel below the icons beside
+/// it. A face without an OS/2 table comes back unchanged.
+pub fn with_typo_line_metrics(path: &Path) -> std::io::Result<MappedFile> {
+    let file = MappedFile::open(path)?;
+    let os2 = typo_os2(&file);
+    Ok(os2.and_then(|table| MappedFile::with_tables(path, &[table])).unwrap_or(file))
+}
+
+/// The face's OS/2 table with the flag [`with_typo_line_metrics`] sets.
+fn typo_os2(font: &[u8]) -> Option<(Tag, Vec<u8>)> {
     const USE_TYPO_METRICS: u16 = 1 << 7;
-    let os2 = FontRef::new(&bytes).ok().and_then(|f| {
-        f.table_directory.table_records().iter().find(|r| r.tag() == read_fonts::types::Tag::new(b"OS/2")).map(|r| r.offset() as usize)
-    });
-    // fsSelection is the u16 at byte 62 of the OS/2 table, in every version.
-    if let Some(at) = os2.map(|o| o + 62)
-        && let Some(field) = bytes.get_mut(at..at + 2)
-    {
-        let flags = u16::from_be_bytes([field[0], field[1]]) | USE_TYPO_METRICS;
-        field.copy_from_slice(&flags.to_be_bytes());
-    }
-    bytes
+    let tag = Tag::new(b"OS/2");
+    let mut os2 = FontRef::new(font).ok()?.table_data(tag)?.as_bytes().to_vec();
+    // fsSelection is the u16 at byte 62 of the table, in every version.
+    let field = os2.get_mut(62..64)?;
+    let flags = u16::from_be_bytes([field[0], field[1]]) | USE_TYPO_METRICS;
+    field.copy_from_slice(&flags.to_be_bytes());
+    Some((tag, os2))
 }
 
 /// The name [`latin_face`] gives its face.
 pub const LATIN_FAMILY: &str = "Ruqoku UI Latin";
 
-/// The face with only its Latin letters, figures and punctuation left to be
-/// found, named [`LATIN_FAMILY`]. Set before a Japanese face whose Latin is all
+/// A bundled face with only its Latin letters, figures and punctuation left to
+/// be found, named [`LATIN_FAMILY`], its line box as in
+/// [`with_typo_line_metrics`]. Set before a Japanese face whose Latin is all
 /// one width, it lends its own and leaves every other character to that one.
-pub fn latin_face(bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn latin_face(path: &Path) -> Option<MappedFile> {
+    use write_fonts::dump_table;
     use write_fonts::tables::cmap::Cmap;
-    let font = FontRef::new(bytes).ok()?;
-    let map = font.cmap().ok()?;
+    let file = MappedFile::open(path).ok()?;
+    let map = FontRef::new(&file).ok()?.cmap().ok()?;
     let latin = ('\u{20}'..='\u{7e}').chain('\u{a0}'..='\u{17f}').chain('\u{2010}'..='\u{203a}');
     let kept: Vec<_> = latin.filter_map(|c| map.map_codepoint(c).map(|glyph| (c, glyph))).collect();
-    let mut b = write_fonts::FontBuilder::new();
-    b.add_table(&face::private_name_table(LATIN_FAMILY)).ok()?;
-    b.add_table(&Cmap::from_mappings(kept).ok()?).ok()?;
-    b.copy_missing_tables(font);
-    Some(b.build())
+    let name = dump_table(&face::private_name_table(LATIN_FAMILY)).ok()?;
+    let cmap = dump_table(&Cmap::from_mappings(kept).ok()?).ok()?;
+    let tables = [(Tag::new(b"name"), name), (Tag::new(b"cmap"), cmap), typo_os2(&file)?];
+    MappedFile::with_tables(path, &tables)
 }
 
 pub fn assets_dir() -> Option<PathBuf> {
@@ -421,7 +426,8 @@ impl FontRegistry {
         if let Some(&id) = self.read().by_content.get(&key) {
             return Ok(id);
         }
-        let parsed = Face::parse(&mapped, key, family.clone())?;
+        let lasting = matches!(family, FamilyId::Bundled(_)).then_some(source.path.as_path());
+        let parsed = Face::parse(&mapped, lasting, key, family.clone())?;
         let mut inner = self.write();
         if let Some(&id) = inner.by_content.get(&key) {
             return Ok(id);

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,6 +12,8 @@ use ruqoku_core::history::Sequence;
 use ruqoku_core::project::ItemId;
 use ruqoku_core::settings::{AssistSettings, TabInserts};
 use ruqoku_core::warnings::Checks;
+
+use crate::ime::Utf16Index;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocConfig {
@@ -49,6 +52,9 @@ pub struct DocModel {
     comment_history: CommentHistory,
     watch_from: Option<FirstEditWatch>,
     last_delta: Option<Arc<Delta>>,
+    /// Cached UTF-16 paragraph-length index at a buffer version, shared across
+    /// editor views and updated incrementally on edits.
+    lens16: RefCell<Option<(u64, Utf16Index)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +91,20 @@ impl DocModel {
             comment_history: CommentHistory::default(),
             watch_from: None,
             last_delta: None,
+            lens16: RefCell::new(None),
         }
+    }
+
+    /// Runs `f` with this document's up-to-date UTF-16 paragraph index,
+    /// building it lazily once and reusing it across pane switches.
+    pub(crate) fn with_utf16_index<R>(&self, f: impl FnOnce(&Utf16Index) -> R) -> R {
+        let version = self.buffer.version();
+        let mut slot = self.lens16.borrow_mut();
+        let fresh = slot.as_ref().is_some_and(|(v, idx)| *v == version && idx.len() == self.buffer.doc().len());
+        if !fresh {
+            *slot = Some((version, Utf16Index::from_doc(self.buffer.doc())));
+        }
+        f(&slot.as_ref().unwrap().1)
     }
 
     pub fn with_comments(mut self, mut list: Vec<Comment>) -> Self {
@@ -287,6 +306,21 @@ impl DocModel {
         let delta = self.buffer.take_delta().map(Arc::new);
         if let Some(d) = &delta {
             self.last_delta = Some(d.clone());
+            let version = self.buffer.version();
+            let slot = self.lens16.get_mut();
+            if let Some((ver, idx)) = slot.as_mut() {
+                if *ver == d.from && version == d.to {
+                    for ch in d.changes() {
+                        idx.splice(
+                            ch.start..ch.start + ch.old.len(),
+                            ch.new.iter().map(|p| ruqoku_core::text::utf16_len(&p.text)),
+                        );
+                    }
+                    *ver = version;
+                } else {
+                    *slot = None;
+                }
+            }
             let comments_moved = if writing {
                 self.comment_history.map_through_delta(&mut self.comments, d, self.buffer.doc())
             } else {
@@ -307,5 +341,62 @@ impl DocModel {
             cx.notify();
         }
         (r, delta)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::AppContext;
+    use ruqoku_core::doc::Paragraph;
+    use ruqoku_core::edit::InsertMode;
+    use ruqoku_core::history::{Selection, StepKind};
+    use ruqoku_core::notation;
+
+    #[gpui_kit::test]
+    fn utf16_index_cache_matches_plain_across_edits_undo_and_reset(cx: &mut gpui_kit::TestAppContext) {
+        let initial = notation::read_document("｜漢字《かんじ》\n\n😀👍🏽𠮷野e\u{0301}");
+        let model = cx.new(|_| {
+            DocModel::new(ItemId::parse("a").unwrap(), "", initial, false, DocConfig::default(), Sequence::new())
+        });
+        let assert_eq_plain = |cx: &gpui_kit::TestAppContext| {
+            model.read_with(cx, |m, _| {
+                let plain = Utf16Index::from_doc(m.doc());
+                m.with_utf16_index(|cached| {
+                    assert_eq!(cached.len(), plain.len());
+                    assert_eq!(cached.total_utf16(), plain.total_utf16());
+                    for i in 0..plain.len() {
+                        assert_eq!(cached.para_len(i), plain.para_len(i), "para {i}");
+                        assert_eq!(cached.start(i), plain.start(i), "start {i}");
+                    }
+                });
+            });
+        };
+        assert_eq_plain(cx);
+        model.update(cx, |m, cx| {
+            let at = Pos::new(1, 0);
+            m.edit(cx, |b| {
+                b.replace(
+                    StepKind::Paste,
+                    at..at,
+                    &[Paragraph::new("あ😀い"), Paragraph::new("《《強》》")],
+                    InsertMode::Paste,
+                    Selection::caret(at),
+                );
+            });
+        });
+        assert_eq_plain(cx);
+        model.update(cx, |m, cx| {
+            m.edit(cx, |b| b.undo());
+        });
+        assert_eq_plain(cx);
+        model.update(cx, |m, cx| {
+            m.edit(cx, |b| b.redo());
+        });
+        assert_eq_plain(cx);
+        model.update(cx, |m, cx| {
+            m.reset(notation::read_document("新しい\n段落𠮷"), cx);
+        });
+        assert_eq_plain(cx);
     }
 }

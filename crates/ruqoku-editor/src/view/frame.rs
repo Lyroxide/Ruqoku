@@ -3,7 +3,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Background, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
@@ -295,43 +294,6 @@ impl EditorView {
         }
     }
 
-    /// Measures an off-screen row's extent for the idle background pass
-    /// without retaining its glyph layout in memory.
-    fn measure_row(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) {
-        match self.rows.locate(row) {
-            RowRef::Heading(src) => {
-                let title = self.rows.row(row).para.clone();
-                let band = g.band_before(src);
-                if !g.show_title || title.text.trim().is_empty() {
-                    self.rows.set_measured(row, band);
-                    self.set_row_extent(row, band);
-                    return;
-                }
-                let ext = engine.layout(&title, &g.title_style).extent();
-                self.rows.set_measured(row, ext);
-                self.set_row_extent(row, band + ext + g.style.pitch);
-            }
-            RowRef::Para(src, para) => {
-                if let Some(c) = self.composing.as_ref().filter(|c| c.src == src) {
-                    if c.comp.hides(para) {
-                        self.rows.set_measured(row, 0.0);
-                        self.set_row_extent(row, 0.0);
-                        return;
-                    }
-                    if c.comp.para == para {
-                        let l = self.composed_layout(row, g, engine, cx);
-                        self.set_row_extent(row, l.extent());
-                        return;
-                    }
-                }
-                let p = self.rows.row(row).para.clone();
-                let ext = engine.layout(&p, &g.style).extent();
-                self.rows.set_measured(row, ext);
-                self.set_row_extent(row, ext);
-            }
-        }
-    }
-
     fn cached_layout(&mut self, row: usize, f: impl FnOnce() -> ParagraphLayout) -> Arc<ParagraphLayout> {
         if let Some(l) = &self.rows.row(row).layout {
             return l.clone();
@@ -590,7 +552,7 @@ impl EditorView {
             self.scroll = g.whole_lines(self.scroll);
             self.reading.stop();
             self.comp_layout = None;
-            self.idle_row = 0;
+            self.ahead = Default::default();
         }
         let kept = self.reading.held().filter(|_| relaid && before.is_some());
         let resized = before.as_ref().is_some_and(|old| old.viewport != g.viewport || old.mode != g.mode);
@@ -611,18 +573,7 @@ impl EditorView {
         let h = self.sel.head;
         let caret_row = self.rows.para_row(h.src, h.pos.para);
         let caret_layout = self.layout_row(caret_row, &g, &engine, cx);
-        let mut pending = false;
-        if self.last_input.elapsed() >= Duration::from_millis(80) && self.autoscroll.is_none() {
-            let t0 = Instant::now();
-            while let Some(row) = self.rows.next_unlaid(self.idle_row) {
-                if t0.elapsed() > Duration::from_millis(1) {
-                    pending = true;
-                    break;
-                }
-                self.measure_row(row, &g, &engine, cx);
-                self.idle_row = row + 1;
-            }
-        }
+        let mut pending = self.measure_ahead(&g, &engine, cx);
         let near = self.visible_rows(g.viewport);
         self.rows.evict_layouts(near.start.saturating_sub(40)..near.end + 40, caret_row);
         let caret_off = self.caret_offset();
@@ -846,7 +797,7 @@ impl EditorView {
                 faint.a = if dark { 0.45 } else { 0.42 };
                 let composed = comp.map(|c| c.composed_paragraph(self.doc(src, cx)).0.text);
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
-                emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &g, cull, scroll);
+                emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &ctx);
             }
             // Marks on words are as wide as the characters and a hair more,
             // clear of the readings and of the next line.
@@ -1045,7 +996,10 @@ impl EditorView {
                 let checks = &self.source(src).read(cx).config().checks;
                 findings.clear();
                 warnings::paragraph_warnings(&self.rows.row(row).para, i, checks, &mut findings);
-                for w in &findings {
+                let seen = ctx.lines_in_view(&l, pb);
+                let from = l.lines.get(seen.start).map_or(0, |line| line.start);
+                let to = l.lines.get(seen.end).map_or(usize::MAX, |line| line.start);
+                for w in findings.iter().filter(|w| w.start < to && w.end > from) {
                     for (line, i0, i1) in l.range_rects(w.start..w.end) {
                         let (_, e1) = l.line_em(line);
                         let b = pb + e1 + 2.0;
@@ -1155,12 +1109,11 @@ fn emit_invisibles(
     pb: f32,
     color: Hsla,
     show_all: bool,
-    g: &Geom,
-    cull: Bounds<Pixels>,
-    scroll: f32,
+    ctx: &GlyphCtx<Scrolled>,
 ) {
+    let (g, scroll, cull) = (ctx.place.geom, ctx.place.scroll, ctx.cull);
     let size = l.size;
-    for cb in &l.clusters {
+    for cb in &l.clusters[ctx.clusters_in_view(l, pb)] {
         let Some(cluster) = text.get(cb.start as usize..cb.end as usize) else { continue };
         match cluster {
             "\u{3000}" => {

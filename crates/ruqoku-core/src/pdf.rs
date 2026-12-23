@@ -115,7 +115,10 @@ impl Document {
     /// Some Japanese PDFs name a reader-supplied font instead of embedding
     /// one. Resolve it only for rasterization: search always uses the PDF's
     /// character map and never depends on the fonts installed on a machine.
-    pub fn with_japanese_fallback(mut self, load: impl Fn() -> Option<Arc<Vec<u8>>> + Send + Sync + 'static) -> Self {
+    pub fn with_japanese_fallback<T: AsRef<[u8]> + Send + Sync + 'static>(
+        mut self,
+        load: impl Fn() -> Option<Arc<T>> + Send + Sync + 'static,
+    ) -> Self {
         let default = self.rendering.font_resolver;
         self.rendering.font_resolver = Arc::new(move |query| {
             if let FontQuery::Fallback(f) = query

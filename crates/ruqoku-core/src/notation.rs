@@ -6,13 +6,29 @@ use std::ops::Range;
 use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
 
+/// Finds the first `《` (`\xE3\x80\x8A`) by scanning for its rare trailing
+/// byte `0x8A` rather than the common Japanese lead byte `0xE3`.
+#[inline]
+fn find_open_ruby(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = memchr::memchr(0x8A, &bytes[from..]) {
+        let pos = from + rel;
+        if pos >= 2 && bytes[pos - 2] == 0xE3 && bytes[pos - 1] == 0x80 {
+            return Some(pos - 2);
+        }
+        from = pos + 1;
+    }
+    None
+}
+
 /// Parses one line (no line breaks) of canonical notation into a paragraph.
 pub fn read_paragraph(line: &str) -> Paragraph {
-    if !line.contains(OPEN_RUBY) {
+    let Some(first_open) = find_open_ruby(line) else {
         return Paragraph::new(line);
-    }
+    };
     let mut spans = Vec::new();
-    let text = parse_line(line, |base, _, reading| spans.push(raw_span(base, reading)));
+    let text = parse_line_from(line, first_open, |base, _, reading| spans.push(raw_span(base, reading)));
     Paragraph::with_spans(text, spans)
 }
 
@@ -36,15 +52,29 @@ fn raw_span(base: Range<usize>, reading: Option<&str>) -> Span {
 
 /// Search needs the same base text as the editor, but not the spans.
 pub(crate) fn base_text(line: &str) -> Cow<'_, str> {
-    if line.contains(OPEN_RUBY) { Cow::Owned(parse_line(line, |_, _, _| {})) } else { Cow::Borrowed(line) }
+    match find_open_ruby(line) {
+        Some(first) => Cow::Owned(parse_line_from(line, first, |_, _, _| {})),
+        None => Cow::Borrowed(line),
+    }
 }
 
 // Only an opening bracket can change the base text. Copy the plain runs
 // in one go, looking backwards for a base only at a well-formed reading.
-fn parse_line(line: &str, mut span: impl FnMut(Range<usize>, Range<usize>, Option<&str>)) -> String {
+fn parse_line(line: &str, span: impl FnMut(Range<usize>, Range<usize>, Option<&str>)) -> String {
+    match find_open_ruby(line) {
+        Some(first) => parse_line_from(line, first, span),
+        None => line.to_owned(),
+    }
+}
+
+fn parse_line_from(
+    line: &str,
+    mut open: usize,
+    mut span: impl FnMut(Range<usize>, Range<usize>, Option<&str>),
+) -> String {
     let mut text = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(open) = rest.find(OPEN_RUBY) {
+    loop {
         let offset = line.len() - rest.len();
         let prefix = &rest[..open];
         let after = &rest[open + OPEN_RUBY.len_utf8()..];
@@ -57,10 +87,10 @@ fn parse_line(line: &str, mut span: impl FnMut(Range<usize>, Range<usize>, Optio
             text.push_str(base);
             span(start..text.len(), offset + open..line.len() - next.len(), None);
             rest = next;
-            continue;
-        }
-        if let Some(literal) = prefix.strip_suffix(is_bar) {
+        } else if let Some(literal) = prefix.strip_suffix(is_bar) {
             text.push_str(literal);
+            text.push(OPEN_RUBY);
+            rest = after;
         } else if let Some((reading, next)) = enclosed(after)
             && !reading.contains(['\n', '\r'])
             && let Some((source, base)) = ruby_base(prefix)
@@ -70,12 +100,13 @@ fn parse_line(line: &str, mut span: impl FnMut(Range<usize>, Range<usize>, Optio
             text.push_str(&prefix[base..]);
             span(start..text.len(), offset + source..line.len() - next.len(), Some(reading));
             rest = next;
-            continue;
         } else {
             text.push_str(prefix);
+            text.push(OPEN_RUBY);
+            rest = after;
         }
-        text.push(OPEN_RUBY);
-        rest = after;
+        let Some(next_open) = find_open_ruby(rest) else { break };
+        open = next_open;
     }
     text.push_str(rest);
     text

@@ -1,4 +1,5 @@
 mod a11y;
+mod ahead;
 mod changes;
 mod editing;
 mod element;
@@ -44,7 +45,6 @@ use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
-use ruqoku_core::text;
 use ruqoku_text::{Affinity, FaceId};
 use ruqoku_text::layout::ParagraphLayout;
 
@@ -52,7 +52,7 @@ use crate::actions::*;
 use crate::backdrop::{self, EditorPaper};
 use crate::comment::CommentPopover;
 use crate::config::{EditorConfig, Translate};
-use crate::ime::{Composition, Utf16Index};
+use crate::ime::Composition;
 use crate::keymap::context;
 use crate::look::Look;
 use crate::model::{DocEvent, DocModel};
@@ -168,9 +168,8 @@ pub struct EditorView {
     comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
     comp_rows: Vec<usize>,
     layout_key: u64,
-    idle_row: usize,
+    ahead: ahead::Ahead,
     geom: Option<Rc<Geom>>,
-    lens16: Option<(usize, u64, Utf16Index)>,
     fonts_cache: (usize, Rc<HashMap<FaceId, FontId>>),
     blink_on: bool,
     is_focused: bool,
@@ -257,9 +256,8 @@ impl EditorView {
             comp_layout: None,
             comp_rows: Vec::new(),
             layout_key: 0,
-            idle_row: 0,
+            ahead: Default::default(),
             geom: None,
-            lens16: None,
             fonts_cache: (0, Rc::new(HashMap::new())),
             blink_on: true,
             is_focused: false,
@@ -362,10 +360,9 @@ impl EditorView {
         let models: Vec<&DocModel> = self.sources.iter().map(|s| s.model.read(cx)).collect();
         self.rows = Rows::new(models.iter().map(|m| (m.title(), m.doc())), Estimate::default());
         self.layout_key = 0;
-        self.idle_row = 0;
+        self.ahead = Default::default();
         self.comp_layout = None;
         self.comp_rows.clear();
-        self.lens16 = None;
         self.first_uses.clear();
         self.heads.put_away();
     }
@@ -474,11 +471,6 @@ impl EditorView {
             return;
         }
         self.sources[src].version = version;
-        // A reset moves the rows on without the index, which then describes an
-        // older text than the one this delta starts from.
-        if self.lens16.as_ref().is_some_and(|(s, v, _)| *s == src && *v != delta.from) {
-            self.lens16 = None;
-        }
         self.restore_comp_rows();
         let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
         for ch in delta.changes() {
@@ -486,16 +478,6 @@ impl EditorView {
             if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
                 self.after_splice(src, s, anchor, caret_row);
             }
-            if let Some((ls, _, idx)) = &mut self.lens16
-                && *ls == src
-            {
-                idx.splice(ch.start..ch.start + ch.old.len(), ch.new.iter().map(|p| text::utf16_len(&p.text)));
-            }
-        }
-        if let Some((ls, lv, _)) = &mut self.lens16
-            && *ls == src
-        {
-            *lv = version;
         }
         if self.composing.as_ref().is_some_and(|c| c.src == src) {
             self.composing = None;
@@ -527,7 +509,7 @@ impl EditorView {
     }
 
     /// Keeps the text at the view's leading edge in place when rows above it
-    /// change, and has the idle pass measure new rows unless only the caret's changed.
+    /// change, and has new rows measured unless only the caret's changed.
     fn after_splice(&mut self, src: usize, s: Splice, anchor: Option<usize>, caret_row: usize) {
         if anchor.is_some_and(|a| s.at + s.removed <= a) {
             self.move_on(s.new_extent - s.old_extent);
@@ -536,7 +518,7 @@ impl EditorView {
             uses.forget_from(s.at - self.rows.para_row(src, 0));
         }
         if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
-            self.idle_row = self.idle_row.min(s.at);
+            self.ahead.from = self.ahead.from.min(s.at);
         }
     }
 

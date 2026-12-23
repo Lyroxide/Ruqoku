@@ -6,6 +6,7 @@ use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, OutlineGlyph, P
 use read_fonts::tables::glyf::PointFlags;
 use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FileRef, FontRef, TableProvider};
+use write_fonts::dump_table;
 
 use ruqoku_core::font::FamilyId;
 
@@ -225,7 +226,7 @@ pub struct Face {
     pub private_name: String,
     /// The standalone, renamed (and instance-pinned) font. The engine reads
     /// these bytes and the framework is given the same ones.
-    pub data: Arc<Vec<u8>>,
+    pub data: Arc<MappedFile>,
     pub font: Font,
     pub upem: f32,
     /// Ascender and descender of the em box as fractions of the em (descender negative).
@@ -235,6 +236,8 @@ pub struct Face {
     /// Whether it lends its ASCII and leaves every other character to the
     /// faces after it.
     pub(super) ascii_only: bool,
+    /// See [`bmp_coverage`].
+    bmp_coverage: Arc<[u64; 1024]>,
 }
 
 impl std::fmt::Debug for Face {
@@ -251,12 +254,28 @@ pub(super) struct ParsedFace {
     family: FamilyId,
     weight: u16,
     private_name: String,
-    data: Arc<Vec<u8>>,
+    data: Arc<MappedFile>,
     font: Font,
     upem: f32,
     ascender: f32,
     descender: f32,
     has_vmtx: bool,
+    bmp_coverage: Arc<[u64; 1024]>,
+}
+
+/// One bit for each character of the Basic Multilingual Plane that
+/// `map_unicode` finds a glyph for.
+fn bmp_coverage(font: &Font) -> Arc<[u64; 1024]> {
+    let map = font.charmap();
+    // The charmap's list leaves out the Latin that a symbol font maps.
+    let latin = (0..=0xFFu32).filter(|&c| map.map_unicode(c).is_some_and(|g| g != GlyphId::NOTDEF));
+    let mut bits = [0u64; 1024];
+    for c in map.unicodes().map(|(c, _)| c).chain(latin) {
+        if let Some(word) = bits.get_mut(c as usize >> 6) {
+            *word |= 1 << (c & 63);
+        }
+    }
+    Arc::new(bits)
 }
 
 impl ParsedFace {
@@ -273,6 +292,7 @@ impl ParsedFace {
             descender: self.descender,
             has_vmtx: self.has_vmtx,
             ascii_only: false,
+            bmp_coverage: self.bmp_coverage,
         }
     }
 }
@@ -293,24 +313,36 @@ impl Face {
             descender: self.descender,
             has_vmtx: self.has_vmtx,
             ascii_only: true,
+            bmp_coverage: self.bmp_coverage.clone(),
         }
     }
 
-    pub(super) fn parse(file: &[u8], key: ContentKey, family: FamilyId) -> Result<ParsedFace, FontError> {
+    /// `lasting` is where `file` was read from if it stays as it is while the
+    /// application runs, and the face may then use the file's own pages.
+    pub(super) fn parse(
+        file: &[u8],
+        lasting: Option<&Path>,
+        key: ContentKey,
+        family: FamilyId,
+    ) -> Result<ParsedFace, FontError> {
         let original = FontRef::from_index(file, key.index).map_err(|_| FontError::NotAFont)?;
         if !has_outlines(&original) {
             return Err(FontError::NoOutlines);
         }
         let private_name = key.private_name();
-        let raw_standalone = standalone(&original, &private_name)?;
+        let name = dump_table(&private_name_table(&private_name)).map_err(|e| FontError::Rewrite(e.to_string()))?;
+        let raw_standalone = lasting
+            .and_then(|path| MappedFile::with_tables(path, &[(Tag::new(b"name"), name)]))
+            .map_or_else(|| standalone(&original, &private_name).map(MappedFile::Owned), Ok)?;
         let (data, font, weight) = pin_if_variable(&original, raw_standalone, &private_name, key.instance)?;
-        let fref = FontRef::new(data.as_slice()).map_err(|_| FontError::NotAFont)?;
+        let fref = FontRef::new(&data).map_err(|_| FontError::NotAFont)?;
         let has_vmtx = fref.table_data(Tag::new(b"vmtx")).is_some();
         let upem = font.units_per_em() as f32;
         let m = font.metrics();
         let line = if m.use_typo_metrics || m.typo_line.is_some() { m.typo_line.or(m.hhea_line) } else { m.hhea_line };
         let (asc, desc) =
             line.map(|l| (l.ascender.to_f32(), l.descender.to_f32())).unwrap_or((upem * 0.88, -upem * 0.12));
+        let bmp_coverage = bmp_coverage(&font);
         Ok(ParsedFace {
             family,
             weight,
@@ -321,6 +353,7 @@ impl Face {
             ascender: asc / upem,
             descender: desc / upem,
             has_vmtx,
+            bmp_coverage,
         })
     }
 
@@ -331,8 +364,27 @@ impl Face {
         self.font.charmap().map_unicode(c).map(|g| g.to_u32()).filter(|&g| g != 0)
     }
 
+    #[inline]
+    pub fn covers_char(&self, c: char) -> bool {
+        if self.ascii_only && !c.is_ascii() {
+            return false;
+        }
+        let u = c as u32;
+        if u < 0x10000 {
+            let idx = u as usize;
+            (self.bmp_coverage[idx >> 6] & (1u64 << (idx & 63))) != 0
+        } else {
+            self.glyph_for(c).is_some()
+        }
+    }
+
     pub fn covers(&self, cluster: &str) -> bool {
-        cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| self.glyph_for(c).is_some())
+        let mut chars = cluster.chars();
+        let Some(first) = chars.next() else { return true };
+        if chars.next().is_none() {
+            return is_ignorable(first) || self.covers_char(first);
+        }
+        cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| self.covers_char(c))
     }
 
     /// Horizontal advance of a glyph in font units.
@@ -359,10 +411,10 @@ pub fn is_ignorable(c: char) -> bool {
 
 fn pin_if_variable(
     original: &FontRef<'_>,
-    raw_standalone: Vec<u8>,
+    raw_standalone: MappedFile,
     private_name: &str,
     instance_idx: Option<u32>,
-) -> Result<(Arc<Vec<u8>>, Font, u16), FontError> {
+) -> Result<(Arc<MappedFile>, Font, u16), FontError> {
     let default_weight = original.os2().map_or(400, |t| t.us_weight_class());
     let data = Arc::new(raw_standalone);
     let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
@@ -383,7 +435,7 @@ fn pin_if_variable(
     // Bake the instance into a static standalone font, so that GPUI's
     // rasterizer, harfrust and the engine read the same outlines and advances
     // whatever a renderer does with variations.
-    let baked = Arc::new(bake_instance(original, &instanced, private_name, inst_weight)?);
+    let baked = Arc::new(MappedFile::Owned(bake_instance(original, &instanced, private_name, inst_weight)?));
     let baked_shared: Arc<dyn AsRef<[u8]> + Send + Sync> = baked.clone();
     let baked_font = Font::new(baked_shared, 0).ok_or(FontError::NotAFont)?;
     Ok((baked, baked_font, inst_weight))

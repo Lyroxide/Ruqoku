@@ -9,6 +9,7 @@ use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_core::theme::Colors;
+use ruqoku_text::fonts::MappedFile;
 use ruqoku_text::{Engine, Face, FaceId, FontRegistry};
 
 /// A rotated glyph as an alpha-mask SVG, with its view box in font units.
@@ -129,11 +130,9 @@ impl Translate for App {
 /// is kept once per process, however often its family is removed and added
 /// again and however many registries load it (every test has its own).
 fn bytes_for_framework(face: &Face) -> &'static [u8] {
-    static KEPT: LazyLock<Mutex<HashMap<String, &'static Arc<Vec<u8>>>>> = LazyLock::new(Mutex::default);
+    static KEPT: LazyLock<Mutex<HashMap<String, &'static MappedFile>>> = LazyLock::new(Mutex::default);
     let mut kept = KEPT.lock().unwrap();
-    let bytes: &'static Arc<Vec<u8>> =
-        kept.entry(face.private_name.clone()).or_insert_with(|| Box::leak(Box::new(face.data.clone())));
-    bytes.as_slice()
+    kept.entry(face.private_name.clone()).or_insert_with(|| &**Box::leak(Box::new(face.data.clone())))
 }
 
 /// Registers faces the engine has loaded with the framework under their

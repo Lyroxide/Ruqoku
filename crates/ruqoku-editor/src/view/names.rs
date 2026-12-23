@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point};
+use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::names::{Name, NameIndex, NameMatch};
@@ -241,19 +241,14 @@ pub(super) fn emit_names(
         return;
     }
     let (g, scroll) = (c.place.geom, c.place.scroll);
-    let (_, cb0) = g.unmap(c.cull.origin, scroll);
-    let (_, cb1) = g.unmap(point(c.cull.right(), c.cull.bottom()), scroll);
-    let (cull_min, cull_max) = (cb0.min(cb1), cb0.max(cb1));
-    let pitch = l.pitch.max(1.0);
-    let first_line = (((cull_min - pb - 4.0) / pitch).floor().max(0.0) as usize).saturating_sub(1).min(l.lines.len());
-    let last_line = ((((cull_max - pb) / pitch).ceil().max(0.0) as usize) + 2).min(l.lines.len());
-    if first_line >= last_line {
+    let seen = c.lines_in_view(l, pb);
+    if seen.is_empty() {
         return;
     }
-    let vis_start = l.lines[first_line].start;
-    let vis_end = l.lines[last_line - 1].end;
+    let vis_start = l.lines[seen.start].start;
+    let vis_end = l.lines[seen.end - 1].end;
     let start_idx = found.partition_point(|m| m.range.end <= vis_start);
-    let mut cluster_cursor = l.lines[first_line].first_cluster;
+    let mut cluster_cursor = l.lines[seen.start].first_cluster;
     let film = Hsla { a: f.ink.a * 0.09, ..f.ink };
 
     type Ends = (DocPos, DocPos);

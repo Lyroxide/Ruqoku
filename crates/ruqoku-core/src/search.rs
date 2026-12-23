@@ -288,6 +288,255 @@ fn literal_pattern(folded: &str, opts: QueryOptions) -> (String, Folding) {
     (pattern, folding)
 }
 
+/// A single character's 1..=3 exact 3-byte UTF-8 forms (e.g. hiragana,
+/// katakana, halfwidth katakana) for SIMD scanning by trailing byte.
+#[derive(Clone, Debug)]
+struct ThreeByteForms {
+    forms: [[u8; 3]; 3],
+    len: usize,
+    /// Distinct trailing bytes (1..=3) for `memchr`/`memchr2`/`memchr3`.
+    tails: [u8; 3],
+    tail_len: usize,
+}
+
+impl ThreeByteForms {
+    fn from_chars(chars: &[char]) -> Option<Self> {
+        if chars.is_empty() || chars.len() > 3 {
+            return None;
+        }
+        let mut forms = [[0u8; 3]; 3];
+        let mut tails = [0u8; 3];
+        let mut tail_len = 0;
+        for (i, &c) in chars.iter().enumerate() {
+            if c.len_utf8() != 3 {
+                return None;
+            }
+            c.encode_utf8(&mut forms[i]);
+            let t = forms[i][2];
+            if !tails[..tail_len].contains(&t) {
+                tails[tail_len] = t;
+                tail_len += 1;
+            }
+        }
+        Some(ThreeByteForms { forms, len: chars.len(), tails, tail_len })
+    }
+
+    #[inline]
+    fn matches_ending_at(&self, bytes: &[u8], pos: usize) -> bool {
+        if pos < 2 {
+            return false;
+        }
+        let slice = [bytes[pos - 2], bytes[pos - 1], bytes[pos]];
+        self.forms[..self.len].contains(&slice)
+    }
+
+    #[inline]
+    fn matches_at(&self, bytes: &[u8]) -> bool {
+        bytes.len() >= 3 && self.forms[..self.len].contains(&[bytes[0], bytes[1], bytes[2]])
+    }
+
+    #[inline]
+    fn find_tail(&self, bytes: &[u8]) -> Option<usize> {
+        match self.tail_len {
+            1 => memchr::memchr(self.tails[0], bytes),
+            2 => memchr::memchr2(self.tails[0], self.tails[1], bytes),
+            _ => memchr::memchr3(self.tails[0], self.tails[1], self.tails[2], bytes),
+        }
+    }
+}
+
+/// An ASCII letter/digit's forms (1-byte ASCII + optional 3-byte fullwidth).
+#[derive(Clone, Debug)]
+struct AsciiForms {
+    a1: u8,
+    a2: u8,
+    fw: [[u8; 3]; 2],
+    fw_len: usize,
+}
+
+impl AsciiForms {
+    fn new(c: char, opts: QueryOptions) -> Option<Self> {
+        if !c.is_ascii_alphanumeric() {
+            return None;
+        }
+        let lower = c.to_ascii_lowercase();
+        let upper = c.to_ascii_uppercase();
+        if !opts.match_case && matches!(lower, 'k' | 's') {
+            // Kelvin sign (U+212A) and long s (U+017F) fold onto k/s under Unicode case folding.
+            return None;
+        }
+        let (a1, a2) = if opts.match_case { (c as u8, c as u8) } else { (lower as u8, upper as u8) };
+        let mut fw = [[0u8; 3]; 2];
+        let mut fw_len = 0;
+        if opts.fold_width {
+            if let Some(w) = width_variant(a1 as char, opts.match_case) {
+                w.encode_utf8(&mut fw[fw_len]);
+                fw_len += 1;
+            }
+            if a2 != a1
+                && let Some(w) = width_variant(a2 as char, opts.match_case)
+            {
+                w.encode_utf8(&mut fw[fw_len]);
+                fw_len += 1;
+            }
+        }
+        Some(AsciiForms { a1, a2, fw, fw_len })
+    }
+
+    #[inline]
+    fn matches_at(&self, bytes: &[u8]) -> Option<usize> {
+        let &b = bytes.first()?;
+        if b == self.a1 || b == self.a2 {
+            return Some(1);
+        }
+        if b == 0xEF && bytes.len() >= 3 {
+            let s = [bytes[0], bytes[1], bytes[2]];
+            if self.fw[..self.fw_len].contains(&s) {
+                return Some(3);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FastNext {
+    Any,
+    ThreeByte(ThreeByteForms),
+    Ascii(AsciiForms),
+}
+
+impl FastNext {
+    #[inline]
+    fn matches_at(&self, rest: &[u8]) -> bool {
+        if rest.is_empty() {
+            return false;
+        }
+        // Ruby/emphasis notation can intervene between two base characters.
+        if rest[0] == b'|'
+            || (rest.len() >= 3
+                && ((rest[0] == 0xEF && rest[1] == 0xBD && rest[2] == 0x9C) // ｜
+                    || (rest[0] == 0xE3 && rest[1] == 0x80 && (rest[2] == 0x8A || rest[2] == 0x8B)))) // 《 》
+        {
+            return true;
+        }
+        match self {
+            FastNext::Any => true,
+            FastNext::ThreeByte(t) => t.matches_at(rest),
+            FastNext::Ascii(a) => a.matches_at(rest).is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FastScan {
+    ThreeByte { first: ThreeByteForms, next: FastNext },
+    Ascii { first: AsciiForms, next: FastNext },
+    Regex(regex::bytes::Regex),
+}
+
+impl FastScan {
+    fn find(&self, bytes: &[u8]) -> Option<usize> {
+        match self {
+            FastScan::ThreeByte { first, next } => {
+                let mut from = 0;
+                while let Some(rel) = first.find_tail(&bytes[from..]) {
+                    let pos = from + rel;
+                    if first.matches_ending_at(bytes, pos)
+                        && (matches!(next, FastNext::Any) || next.matches_at(&bytes[pos + 1..]))
+                    {
+                        return Some(pos - 2);
+                    }
+                    from = pos + 1;
+                }
+                None
+            }
+            FastScan::Ascii { first, next } => {
+                let mut from = 0;
+                loop {
+                    let slice = &bytes[from..];
+                    let rel = if first.fw_len > 0 {
+                        if first.a1 == first.a2 {
+                            memchr::memchr2(first.a1, 0xEF, slice)
+                        } else {
+                            memchr::memchr3(first.a1, first.a2, 0xEF, slice)
+                        }
+                    } else if first.a1 == first.a2 {
+                        memchr::memchr(first.a1, slice)
+                    } else {
+                        memchr::memchr2(first.a1, first.a2, slice)
+                    }?;
+                    let pos = from + rel;
+                    if let Some(len) = first.matches_at(&bytes[pos..])
+                        && (matches!(next, FastNext::Any) || next.matches_at(&bytes[pos + len..]))
+                    {
+                        return Some(pos);
+                    }
+                    from = pos + 1;
+                }
+            }
+            FastScan::Regex(re) => re.find(bytes).map(|m| m.start()),
+        }
+    }
+}
+
+/// Whether `c` (already width-folded) can be produced by composing a halfwidth
+/// kana with a halfwidth voicing/semi-voicing mark (`ﾞ` / `ﾟ`).
+fn is_voiced_composed_kana(c: char) -> bool {
+    let k = if ('\u{3041}'..='\u{3096}').contains(&c) { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
+    matches!(
+        k,
+        '\u{3099}'
+            | '\u{309A}'
+            | 'ヴ'
+            | 'ガ'
+            | 'ギ'
+            | 'グ'
+            | 'ゲ'
+            | 'ゴ'
+            | 'ザ'
+            | 'ジ'
+            | 'ズ'
+            | 'ゼ'
+            | 'ゾ'
+            | 'ダ'
+            | 'ヂ'
+            | 'ヅ'
+            | 'デ'
+            | 'ド'
+            | 'バ'
+            | 'ビ'
+            | 'ブ'
+            | 'ベ'
+            | 'ボ'
+            | 'パ'
+            | 'ピ'
+            | 'プ'
+            | 'ペ'
+            | 'ポ'
+    )
+}
+
+fn three_byte_forms_for(c: char, opts: QueryOptions) -> Option<ThreeByteForms> {
+    if opts.fold_width && is_voiced_composed_kana(c) {
+        return None;
+    }
+    let mut forms = Vec::with_capacity(3);
+    forms.push(c);
+    let kana = opts.fold_kana && ('\u{3041}'..='\u{3096}').contains(&c);
+    let k = if kana { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
+    if kana && !forms.contains(&k) {
+        forms.push(k);
+    }
+    if opts.fold_width
+        && let Some(other) = width_variant(k, opts.match_case)
+        && !forms.contains(&other)
+    {
+        forms.push(other);
+    }
+    ThreeByteForms::from_chars(&forms)
+}
+
 // Ruby and emphasis can interrupt a literal anywhere in the saved file.
 // One character must still be present, in some form. Prefer a kanji to
 // a more common kana, and never require a lossy UTF-8 replacement character.
@@ -296,29 +545,54 @@ struct SavedFilter {
     first: char,
     next: Option<char>,
     opts: QueryOptions,
-    pattern: OnceLock<Option<regex::bytes::Regex>>,
+    scanner: OnceLock<Option<FastScan>>,
 }
 
 impl SavedFilter {
     fn new(folded: &str, opts: QueryOptions) -> Option<Self> {
-        let first = folded
-            .chars()
-            .find(|&c| crate::text::is_kanji(c))
-            .or_else(|| folded.chars().find(|c| c.is_ascii_alphanumeric() || crate::text::is_kana(*c)))?;
-        let next = folded
-            .strip_prefix(first)
-            .and_then(|s| s.chars().next())
-            .filter(|&c| crate::text::is_kana(first) && crate::text::is_kana(c));
-        Some(Self { first, next, opts, pattern: OnceLock::new() })
+        let mut chosen: Option<(char, Option<char>)> = None;
+        let chars: Vec<char> = folded.chars().collect();
+        if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| crate::text::is_kanji(c)) {
+            let next = chars.get(idx + 1).copied().filter(|&n| crate::text::is_kanji(n) || crate::text::is_kana(n));
+            chosen = Some((c, next));
+        } else if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| {
+            c.is_ascii_alphanumeric() || (crate::text::is_kana(c) && !(opts.fold_width && is_voiced_composed_kana(c)))
+        }) {
+            let next = chars.get(idx + 1).copied().filter(|&n| {
+                (c.is_ascii_alphanumeric() && n.is_ascii_alphanumeric())
+                    || (crate::text::is_kana(c) && crate::text::is_kana(n))
+            });
+            chosen = Some((c, next));
+        } else if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| crate::text::is_kana(c)) {
+            let next = chars.get(idx + 1).copied().filter(|&n| crate::text::is_kana(n));
+            chosen = Some((c, next));
+        }
+        let (first, next) = chosen?;
+        Some(Self { first, next, opts, scanner: OnceLock::new() })
     }
 
-    // Only searches of saved notation need this second pattern. Compile
+    // Only searches of saved notation need this second scanner. Build
     // it on the first worker, not for editor find or on the UI thread.
-    fn regex(&self) -> Option<&regex::bytes::Regex> {
-        self.pattern
+    fn scan(&self) -> Option<&FastScan> {
+        self.scanner
             .get_or_init(|| {
+                let next_fast = match self.next {
+                    Some(n) if n.is_ascii_alphanumeric() => {
+                        AsciiForms::new(n, self.opts).map_or(FastNext::Any, FastNext::Ascii)
+                    }
+                    Some(n) => three_byte_forms_for(n, self.opts).map_or(FastNext::Any, FastNext::ThreeByte),
+                    None => FastNext::Any,
+                };
+                if let Some(ascii) = AsciiForms::new(self.first, self.opts) {
+                    return Some(FastScan::Ascii { first: ascii, next: next_fast });
+                }
+                if let Some(three) = three_byte_forms_for(self.first, self.opts)
+                    && three.tail_len == 1
+                {
+                    return Some(FastScan::ThreeByte { first: three, next: next_fast });
+                }
                 let (mut pattern, folding) = literal_pattern(self.first.encode_utf8(&mut [0; 4]), self.opts);
-                if matches!(folding, Folding::Voicing) {
+                if matches!(folding, Folding::Voicing) && is_voiced_composed_kana(self.first) {
                     // A composed character can also come from a pair such as ｶﾞ.
                     pattern.push_str("|[ﾞﾟ]");
                 }
@@ -330,7 +604,11 @@ impl SavedFilter {
                         pattern = format!("(?:{pattern})(?:{second}|[|｜《》])");
                     }
                 }
-                regex::bytes::RegexBuilder::new(&pattern).case_insensitive(!self.opts.match_case).build().ok()
+                regex::bytes::RegexBuilder::new(&pattern)
+                    .case_insensitive(!self.opts.match_case)
+                    .build()
+                    .ok()
+                    .map(FastScan::Regex)
             })
             .as_ref()
     }
@@ -753,15 +1031,14 @@ fn saved_lines(
     required: Option<&SavedFilter>,
     mut visit: impl FnMut(usize, &str) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let required = required.and_then(SavedFilter::regex);
+    let required = required.and_then(SavedFilter::scan);
     // On ordinary LF files, skip straight to candidate lines before decoding UTF-8.
     if let Some(needle) = required
         && memchr::memchr(b'\r', bytes).is_none()
     {
         let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let mut para = 0;
-        while let Some(found) = needle.find(rest) {
-            let at = found.start();
+        while let Some(at) = needle.find(rest) {
             let before = &rest[..at];
             para += memchr::memchr_iter(b'\n', before).count();
             let start = memchr::memrchr(b'\n', before).map_or(0, |i| i + 1);
@@ -779,7 +1056,7 @@ fn saved_lines(
     let (file, _) = encoding_rs::UTF_8.decode_without_bom_handling(bytes);
     let text = notation::document_text(&file);
     for (i, line) in text.split('\n').enumerate() {
-        if required.is_some_and(|r| !r.is_match(line.as_bytes())) {
+        if required.is_some_and(|r| r.find(line.as_bytes()).is_none()) {
             continue;
         }
         visit(i, line)?;
@@ -1111,6 +1388,14 @@ impl Body {
             Body::File(f) => f.contents().map(Some),
         }
     }
+
+    fn contents_for_search(self) -> Result<Option<BodyData>, ReadError> {
+        match self {
+            Body::None => Ok(None),
+            Body::Open(d) => Ok(Some(BodyData::Document(d))),
+            Body::File(f) => f.contents_for_search().map(Some),
+        }
+    }
 }
 
 /// The texts of an item that a search or a replace needs: open documents
@@ -1203,7 +1488,10 @@ impl TextSource {
             if hits.len() == limit { Break(()) } else { Continue(()) }
         };
         if limit > 0 {
-            match self.body.contents()? {
+            match self.body.contents_for_search()? {
+                Some(BodyData::Utf8Bytes(bytes)) => {
+                    let _ = saved_lines(&bytes, m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
+                }
                 Some(BodyData::Notation { text, .. }) => {
                     let _ = saved_lines(text.as_bytes(), m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
                 }
@@ -1243,7 +1531,7 @@ impl TextSource {
             failed |= text.is_none();
             text
         });
-        let body = saved.as_ref().map(|s| Unparsed::Notation(s.as_bytes())).or_else(|| rendered.as_ref().map(|s| Unparsed::Page(s)));
+        let body = saved.as_deref().map(Unparsed::Notation).or_else(|| rendered.as_ref().map(|s| Unparsed::Page(s)));
         let hits = collect_hits(m, &t.texts(), fields, body, limit);
         (ItemResult { id: t.id, hits }, failed)
     }
@@ -1255,12 +1543,17 @@ impl TextSource {
         (t, failed)
     }
 
-    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<String>, bool) {
+    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<Vec<u8>>, bool) {
         let mut failed = false;
         let mut saved = None;
-        let body = match self.body.contents() {
+        let data = if keep_notation { self.body.contents_for_search() } else { self.body.contents() };
+        let body = match data {
+            Ok(Some(BodyData::Utf8Bytes(bytes))) if keep_notation => {
+                saved = Some(bytes);
+                None
+            }
             Ok(Some(BodyData::Notation { text, .. })) if keep_notation => {
-                saved = Some(text);
+                saved = Some(text.into_bytes());
                 None
             }
             Ok(Some(data)) => Some(data.parse().doc),
@@ -1424,9 +1717,9 @@ mod tests {
                     let want: Vec<_> = re.find_iter(&shadow.text).map(|m| shadow.original(m.range())).collect();
                     assert_eq!(matcher.find_in(text), want, "{query:?}");
                     assert_eq!(matcher.is_match(text), !want.is_empty(), "{query:?}");
-                    if let Some(needle) = matcher.required.as_ref().and_then(SavedFilter::regex) {
+                    if let Some(needle) = matcher.required.as_ref().and_then(SavedFilter::scan) {
                         for range in want {
-                            assert!(needle.is_match(&text.as_bytes()[range]), "{query:?}");
+                            assert!(needle.find(&text.as_bytes()[range]).is_some(), "{query:?}");
                         }
                     }
                 }
@@ -1649,5 +1942,39 @@ mod tests {
         let plan = plan_replace(&m, &t, &[Field::Text], "cat");
         assert_eq!(plan.lines.len(), 1);
         assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "｜cat《キャット》 cat\n", "the ruby stays");
+    }
+
+    #[test]
+    fn saved_filter_fast_scan_agrees_with_full_document_search() {
+        let saved = concat!(
+            "　｜東京《とうきょう》の空。\n",
+            "\n",
+            "　PeterとＰｅｔｅｒと｜P《ぴ》eterと《《Pe》》ter。\n",
+            "　さようなら、サヨウナラ、ｻﾖｳﾅﾗ、｜さ《さ》ようなら、《《さ》》ようなら。\n",
+            "　ざわざわ、ザワザワ、ｻﾞﾜｻﾞﾜ、｜ざ《ざ》わざわ。\n",
+            "　𠮷とe\u{0301}とKeepとſleep。\n",
+        );
+        let doc = notation::read_document(saved);
+        let folded = QueryOptions { fold_kana: true, ..Default::default() };
+        for q in [
+            Query::new("東京"),
+            Query { text: "Peter".into(), opts: folded },
+            Query { text: "さようなら".into(), opts: folded },
+            Query { text: "ざわざわ".into(), opts: folded },
+            Query { text: "keep".into(), opts: folded },
+            Query { text: "sleep".into(), opts: folded },
+            Query { text: "の".into(), opts: folded },
+        ] {
+            let m = Matcher::new(&q).unwrap();
+            let plain = search_item(&m, &ItemTexts { body: Some(&doc), ..Default::default() }, &[Field::Text]);
+            let fast = collect_hits(
+                &m,
+                &ItemTexts::default(),
+                &[Field::Text],
+                Some(Unparsed::Notation(saved.as_bytes())),
+                usize::MAX,
+            );
+            assert_eq!(fast, plain, "query {q:?}");
+        }
     }
 }

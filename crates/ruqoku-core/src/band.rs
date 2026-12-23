@@ -40,7 +40,7 @@ const NAMED_SCENE: f32 = 24.0;
 const NAME_APART: f32 = 62.0;
 
 /// What some lines hold together.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sum {
     lines: u32,
     chars: u32,
@@ -48,11 +48,20 @@ struct Sum {
     spoken: u32,
 }
 
+impl Sum {
+    fn add(self, o: Sum) -> Sum {
+        Sum { lines: self.lines + o.lines, chars: self.chars + o.chars, spoken: self.spoken + o.spoken }
+    }
+}
+
+/// The most paragraphs in a chunk of [`Lines`].
+const CHUNK: usize = 256;
+
 /// What is known of a paragraph without its text. Bytes are counted from its
 /// first character that isn't a space.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Para {
-    /// What the paragraphs before it hold.
+    /// What the paragraphs before it in its chunk hold.
     before: Sum,
     chars: u32,
     /// The bytes of the spaces before its text, and of its text.
@@ -65,21 +74,42 @@ struct Para {
     turns: Option<Arc<[u32]>>,
 }
 
+type ParaRef<'a> = (u32, u32, u32, bool, Option<&'a [u32]>);
+
 impl Para {
     fn of(p: &Paragraph) -> Para {
-        let written = p.text.trim();
-        let chars = written.chars().count();
-        let width = written.chars().next().map_or(0, char::len_utf8);
-        let mixed = chars > LINE && written.chars().any(|c| c.len_utf8() != width);
-        let turns = written.char_indices().skip(LINE).step_by(LINE).map(|(at, _)| at as u32);
+        let written = p.text.trim_start();
+        let start = p.text.len() - written.len();
+        let written = written.trim_end();
+        let bytes = written.as_bytes();
+        let width = |lead: u8| match lead {
+            0..0x80 => 1,
+            0x80..0xE0 => 2,
+            0xE0..0xF0 => 3,
+            _ => 4,
+        };
+        let first = bytes.first().map_or(0, |&b| width(b));
+        let (mut at, mut chars, mut mixed) = (0, 0, false);
+        while let Some(&lead) = bytes.get(at) {
+            let width = width(lead);
+            mixed |= width != first;
+            chars += 1;
+            at += width;
+        }
+        let turns = || written.char_indices().skip(LINE).step_by(LINE).map(|(at, _)| at as u32).collect();
         Para {
             before: Sum::default(),
             chars: chars as u32,
-            start: (p.text.len() - p.text.trim_start().len()) as u32,
+            start: start as u32,
             bytes: written.len() as u32,
             spoken: written.starts_with(['「', '『']),
-            turns: mixed.then(|| turns.collect()),
+            turns: (mixed && chars > LINE).then(turns),
         }
+    }
+
+    /// All of it but where it stands.
+    fn held(&self) -> ParaRef<'_> {
+        (self.chars, self.start, self.bytes, self.spoken, self.turns.as_deref())
     }
 
     fn lines(&self) -> usize {
@@ -144,39 +174,15 @@ impl Para {
     }
 }
 
-/// The lines of one document, kept by paragraph: what an edit leaves alone
-/// isn't looked at again, and what a run of lines holds is known without
-/// going through them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Lines {
+/// At least one paragraph and the ones that follow it, added up from the
+/// first of them.
+#[derive(Clone, Debug)]
+struct Chunk {
     paras: Vec<Para>,
-    all: Sum,
+    total: Sum,
 }
 
-impl Lines {
-    pub fn of(doc: &Document) -> Lines {
-        let mut lines = Lines { paras: doc.paragraphs().iter().map(|p| Para::of(p)).collect(), all: Sum::default() };
-        lines.add_up(0);
-        lines
-    }
-
-    /// Takes in changes of the text, in the order they were made, and reads
-    /// only the paragraphs they brought. False when they can't be of this
-    /// text, whose lines are to be made again then.
-    pub fn follow<'a>(&mut self, changes: impl IntoIterator<Item = &'a Change>) -> bool {
-        let mut first = self.paras.len();
-        for c in changes {
-            let old = c.start..c.start + c.old.len();
-            if old.end > self.paras.len() {
-                return false;
-            }
-            first = first.min(c.start);
-            self.paras.splice(old, c.new.iter().map(|p| Para::of(p)));
-        }
-        self.add_up(first);
-        true
-    }
-
+impl Chunk {
     /// Adds up what stands before each paragraph from `first` on.
     fn add_up(&mut self, first: usize) {
         let mut sum = first.checked_sub(1).map_or(Sum::default(), |i| self.paras[i].after());
@@ -184,7 +190,119 @@ impl Lines {
             p.before = sum;
             sum = p.after();
         }
-        self.all = sum;
+        self.total = sum;
+    }
+}
+
+/// A chunk in its place: what stands before it, and its first paragraph.
+#[derive(Clone, Debug)]
+struct Placed {
+    before: Sum,
+    first: usize,
+    chunk: Arc<Chunk>,
+}
+
+/// The lines of one document, kept by paragraph: what an edit leaves alone
+/// isn't looked at again, and what a run of lines holds is known without
+/// going through them. Copies share the chunks no edit has touched since.
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+    chunks: Vec<Placed>,
+    all: Sum,
+    paras: usize,
+}
+
+/// Where the chunks divide says nothing of the text.
+impl PartialEq for Lines {
+    fn eq(&self, other: &Self) -> bool {
+        (self.all, self.paras) == (other.all, other.paras) && self.each_para().eq(other.each_para())
+    }
+}
+
+/// Two `Arc`s of the same lines are then equal without comparing them.
+impl Eq for Lines {}
+
+impl Lines {
+    pub fn of(doc: &Document) -> Lines {
+        let mut lines = Lines::default();
+        lines.chunks.extend(Self::chunked(doc.paragraphs().iter().map(|p| Para::of(p)).collect()));
+        lines.add_up(0);
+        lines
+    }
+
+    /// Each paragraph with what stands before it in the whole text.
+    fn each_para(&self) -> impl Iterator<Item = (Sum, ParaRef<'_>)> {
+        self.chunks.iter().flat_map(|c| c.chunk.paras.iter().map(|p| (c.before.add(p.before), p.held())))
+    }
+
+    /// The chunk `para` is in, which has to be one of the text.
+    fn chunk_of(&self, para: usize) -> usize {
+        self.chunks.partition_point(|c| c.first <= para) - 1
+    }
+
+    fn para(&self, para: usize) -> Option<(Sum, &Para)> {
+        let c = (para < self.paras).then(|| &self.chunks[self.chunk_of(para)])?;
+        let p = &c.chunk.paras[para - c.first];
+        Some((c.before.add(p.before), p))
+    }
+
+    /// Divides evenly, so that Enter in a full chunk leaves two halves. Their
+    /// places are for [`Self::add_up`] to fill in.
+    fn chunked(paras: Vec<Para>) -> impl Iterator<Item = Placed> {
+        let mut parts = paras.len().div_ceil(CHUNK);
+        let mut rest = paras.into_iter();
+        std::iter::from_fn(move || {
+            let len = rest.len().checked_div(parts)?;
+            let paras = rest.by_ref().take(len).collect();
+            parts -= 1;
+            let mut chunk = Chunk { paras, total: Sum::default() };
+            chunk.add_up(0);
+            Some(Placed { before: Sum::default(), first: 0, chunk: Arc::new(chunk) })
+        })
+    }
+
+    /// Takes in changes of the text, in the order they were made, and reads
+    /// only the paragraphs they brought. False when they can't be of this
+    /// text, whose lines are to be made again then.
+    pub fn follow<'a>(&mut self, changes: impl IntoIterator<Item = &'a Change>) -> bool {
+        for c in changes {
+            let end = c.start + c.old.len();
+            if end > self.paras {
+                return false;
+            }
+            let fresh = c.new.iter().map(|p| Para::of(p));
+            let Some(last) = self.chunks.len().checked_sub(1) else {
+                self.chunks.extend(Self::chunked(fresh.collect()));
+                self.add_up(0);
+                continue;
+            };
+            let from = if c.start < self.paras { self.chunk_of(c.start) } else { last };
+            let to = if c.old.is_empty() { from } else { self.chunk_of(end - 1) };
+            let (head, tail) = (c.start - self.chunks[from].first, end - self.chunks[to].first);
+            if from == to && c.old.len() == c.new.len() {
+                let chunk = Arc::make_mut(&mut self.chunks[from].chunk);
+                chunk.paras.splice(head..tail, fresh);
+                chunk.add_up(head);
+            } else {
+                let mut paras = self.chunks[from].chunk.paras[..head].to_vec();
+                paras.extend(fresh);
+                paras.extend_from_slice(&self.chunks[to].chunk.paras[tail..]);
+                self.chunks.splice(from..=to, Self::chunked(paras));
+            }
+            self.add_up(from);
+        }
+        true
+    }
+
+    /// Adds up what stands before each chunk from `first` on.
+    fn add_up(&mut self, first: usize) {
+        let past = |c: &Placed| (c.before.add(c.chunk.total), c.first + c.chunk.paras.len());
+        let (mut sum, mut paras) = first.checked_sub(1).map_or_else(Default::default, |i| past(&self.chunks[i]));
+        for c in &mut self.chunks[first..] {
+            (c.before, c.first) = (sum, paras);
+            (sum, paras) = past(c);
+        }
+        (self.all, self.paras) = (sum, paras);
     }
 
     pub fn len(&self) -> usize {
@@ -202,14 +320,16 @@ impl Lines {
 
     /// What the lines before `line` hold.
     fn before(&self, line: usize) -> Sum {
-        let next = self.paras.partition_point(|p| p.before.lines as usize <= line);
-        let Some(p) = next.checked_sub(1).map(|i| &self.paras[i]) else { return Sum::default() };
+        let next = self.chunks.partition_point(|c| c.before.lines as usize <= line);
+        let Some(c) = next.checked_sub(1).map(|i| &self.chunks[i]) else { return Sum::default() };
+        let line = line - c.before.lines as usize;
+        let p = &c.chunk.paras[c.chunk.paras.partition_point(|p| p.before.lines as usize <= line) - 1];
         let into = (line - p.before.lines as usize).min(p.lines());
-        Sum {
-            lines: p.before.lines + into as u32,
-            chars: p.before.chars + (into * LINE).min(p.chars as usize) as u32,
-            spoken: p.before.spoken + if p.spoken { into as u32 } else { 0 },
-        }
+        c.before.add(p.before).add(Sum {
+            lines: into as u32,
+            chars: (into * LINE).min(p.chars as usize) as u32,
+            spoken: if p.spoken { into as u32 } else { 0 },
+        })
     }
 
     /// How many lines down `pos` stands. The characters of one line are taken
@@ -217,24 +337,28 @@ impl Lines {
     /// mixes letters with Japanese; so a note's place is known without the
     /// text of its document.
     pub fn at(&self, pos: Pos) -> f32 {
-        let Some(p) = self.paras.get(pos.para) else { return self.len() as f32 };
-        p.before.lines as f32 + p.down(p.within(pos.off))
+        let Some((before, p)) = self.para(pos.para) else { return self.len() as f32 };
+        before.lines as f32 + p.down(p.within(pos.off))
     }
 
     /// The line `pos` is on, whole, for marking the bar it falls in.
     pub fn line_of(&self, pos: Pos) -> usize {
         let last = self.len().saturating_sub(1);
-        let Some(p) = self.paras.get(pos.para) else { return last };
-        (p.before.lines as usize + p.line(p.within(pos.off))).min(last)
+        let Some((before, p)) = self.para(pos.para) else { return last };
+        (before.lines as usize + p.line(p.within(pos.off))).min(last)
     }
 
     /// The place `line` lines down, [`Self::at`] the other way round. The
     /// offset may fall inside a character: [`Document::clamp`] puts it before one.
     pub fn place(&self, line: f32) -> Option<Pos> {
-        let i = self.paras.partition_point(|p| p.before.lines as f32 <= line);
-        let i = (0..i).rev().find(|&i| self.paras[i].chars > 0)?;
-        let p = &self.paras[i];
-        Some(Pos::new(i, p.start as usize + p.byte(line - p.before.lines as f32)))
+        let next = self.chunks.partition_point(|c| c.before.lines as f32 <= line);
+        self.chunks[..next].iter().rev().find_map(|c| {
+            let line = line - c.before.lines as f32;
+            let next = c.chunk.paras.partition_point(|p| p.before.lines as f32 <= line);
+            let i = (0..next).rev().find(|&i| c.chunk.paras[i].chars > 0)?;
+            let p = &c.chunk.paras[i];
+            Some(Pos::new(c.first + i, p.start as usize + p.byte(line - p.before.lines as f32)))
+        })
     }
 }
 
@@ -573,8 +697,70 @@ mod tests {
         let lines = Lines::of(&Document::from_plain(&text));
         assert_eq!(each_line(&lines), [(30, false), (15, false), (30, true), (8, true)]);
         assert_eq!(lines.chars(), 45 + 30 + 8);
-        let first: Vec<u32> = lines.paras.iter().map(|p| p.before.lines).collect();
+        let first: Vec<u32> = lines.each_para().map(|(before, _)| before.lines).collect();
         assert_eq!(first, [0, 2, 2, 3]);
+    }
+
+    #[test]
+    fn edits_across_chunks_agree_with_lines_made_anew() {
+        let paras = (0..700).map(|i| match i % 6 {
+            0 => Paragraph::new(format!("　{}「𠮷」e\u{301}", "あ".repeat(15 + i % 40))),
+            1 => Paragraph::default(),
+            2 => crate::notation::read_paragraph("｜漢字《かんじ》とabc、é𠮷の混在。"),
+            3 => Paragraph::new(format!("「{}」", "い".repeat(35 + i % 30))),
+            4 => Paragraph::new("   "),
+            _ => Paragraph::new("abc漢字𠮷e\u{301}".repeat(8)),
+        });
+        let mut b = Buffer::new(Document::from_paragraphs(paras.collect()), false, Sequence::new());
+        let mut lines = Lines::of(b.doc());
+        let before = lines.clone();
+        let follow = |lines: &mut Lines, b: &mut Buffer| {
+            assert!(lines.follow(b.take_delta().unwrap().changes()));
+            let anew = Lines::of(b.doc());
+            assert_eq!(*lines, anew);
+            assert_eq!((lines.len(), lines.chars()), (anew.len(), anew.chars()));
+            assert!(lines.chunks.iter().all(|c| (1..=CHUNK).contains(&c.chunk.paras.len())));
+            for (i, p) in b.doc().paragraphs().iter().enumerate() {
+                let pos = b.doc().clamp(Pos::new(i, p.text.len() / 2));
+                assert_eq!((lines.at(pos), lines.line_of(pos)), (anew.at(pos), anew.line_of(pos)), "{pos:?}");
+            }
+            for line in 0..=anew.len() {
+                assert_eq!(lines.before(line), anew.before(line), "{line}");
+                assert_eq!(lines.place(line as f32 + 0.4), anew.place(line as f32 + 0.4), "{line}");
+            }
+        };
+        let last = Pos::new(699, 0);
+        let edits = [
+            (Pos::new(0, 0)..Pos::new(0, 0), "「新しい台詞」".to_string()),
+            (Pos::new(254, 0)..Pos::new(258, 0), "結合\n\n𠮷e\u{301}abc".into()),
+            (Pos::new(512, 0)..Pos::new(512, 0), "あ\n".repeat(300)),
+            (Pos::new(200, 0)..Pos::new(520, 0), String::new()),
+            (last..last, "末尾".into()),
+        ];
+        let steps = edits.len();
+        for (range, with) in edits {
+            let new: Vec<Paragraph> = with.split('\n').map(Paragraph::new).collect();
+            b.replace(StepKind::Command, range.clone(), &new, InsertMode::Typed, Selection::caret(range.start));
+            follow(&mut lines, &mut b);
+        }
+        for _ in 0..steps {
+            b.undo();
+        }
+        follow(&mut lines, &mut b);
+        assert_eq!(lines, before, "and the copy made first was left alone");
+    }
+
+    /// Enter in a full chunk halves it, or a chapter typed from its middle
+    /// would leave a chunk for each paragraph.
+    #[test]
+    fn enter_leaves_no_scraps() {
+        let mut lines = Lines::of(&Document::from_plain(&"あ\n".repeat(4 * CHUNK)));
+        let para = Arc::new(Paragraph::new("い"));
+        for i in 0..2 * CHUNK {
+            let enter = Change { start: CHUNK + i, old: vec![para.clone()], new: vec![para.clone(), para.clone()] };
+            assert!(lines.follow([&enter]));
+        }
+        assert!(lines.chunks.len() <= 10, "{}", lines.chunks.len());
     }
 
     /// The characters of each line, and whether it is dialogue.

@@ -5,7 +5,7 @@
 //! writing-mode switch can never reuse glyphs shaped for the other direction.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use harfrust::{Buffer, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};
 
@@ -42,7 +42,6 @@ pub struct ShapeCache {
     young_bytes: usize,
     cap: usize,
     max_bytes: usize,
-    buf: Buffer,
     pub hits: u64,
     pub misses: u64,
 }
@@ -67,46 +66,73 @@ impl ShapeCache {
             young_bytes: 0,
             cap,
             max_bytes: DEFAULT_MAX_BYTES_PER_GEN,
-            buf: Buffer::new(),
             hits: 0,
             misses: 0,
         }
     }
 
-    pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
-        let bk = (face.id, dir);
-        if let Some(v) = self.young.get(&bk).and_then(|m| m.get(text)) {
-            self.hits += 1;
-            return v.clone();
-        }
-        let (key, v) = match self.old.get_mut(&bk).and_then(|m| m.remove_entry(text)) {
-            Some((k, v)) => {
-                self.old_entries -= 1;
-                self.hits += 1;
-                (k, v)
-            }
-            None => {
-                self.misses += 1;
-                let shaped: Arc<[SGlyph]> = shape_with_buf(face, dir, text, &mut self.buf).into();
-                (Box::<str>::from(text), shaped)
-            }
-        };
-        let bytes = entry_bytes(key.len(), v.len());
+    fn get(&mut self, face: FaceId, dir: Dir, text: &str) -> Option<Arc<[SGlyph]>> {
+        let bucket = (face, dir);
+        let young = self.young.get(&bucket).and_then(|m| m.get(text)).cloned();
+        let found = young.or_else(|| {
+            let (key, v) = self.old.get_mut(&bucket)?.remove_entry(text)?;
+            self.old_entries -= 1;
+            self.insert(face, dir, key, v.clone());
+            Some(v)
+        });
+        *if found.is_some() { &mut self.hits } else { &mut self.misses } += 1;
+        found
+    }
+
+    fn insert(&mut self, face: FaceId, dir: Dir, text: Box<str>, v: Arc<[SGlyph]>) {
+        let bytes = entry_bytes(text.len(), v.len());
         if self.young_entries >= self.cap || self.young_bytes + bytes > self.max_bytes {
             self.old = std::mem::take(&mut self.young);
             self.old_entries = self.young_entries;
             self.young_entries = 0;
             self.young_bytes = 0;
         }
-        self.young.entry(bk).or_default().insert(key, v.clone());
-        self.young_entries += 1;
-        self.young_bytes += bytes;
-        v
+        // Another thread may have shaped it in the meantime.
+        if self.young.entry((face, dir)).or_default().insert(text, v).is_none() {
+            self.young_entries += 1;
+            self.young_bytes += bytes;
+        }
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.young_entries + self.old_entries
+    }
+}
+
+/// Shapes runs through a cache shared with other threads, which is free while
+/// a new run is shaped: a frame never waits for text measured elsewhere.
+pub struct Shaper<'a> {
+    cache: &'a Mutex<ShapeCache>,
+    keep: bool,
+    buf: Buffer,
+}
+
+impl<'a> Shaper<'a> {
+    pub fn new(cache: &'a Mutex<ShapeCache>) -> Self {
+        Shaper { cache, keep: true, buf: Buffer::new() }
+    }
+
+    /// One that leaves the cache as it is: what is only measured would push
+    /// out what is on screen.
+    pub fn passing(cache: &'a Mutex<ShapeCache>) -> Self {
+        Shaper { keep: false, ..Shaper::new(cache) }
+    }
+
+    pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
+        let known = self.cache.lock().unwrap().get(face.id, dir, text);
+        known.unwrap_or_else(|| {
+            let shaped: Arc<[SGlyph]> = shape_with_buf(face, dir, text, &mut self.buf).into();
+            if self.keep {
+                self.cache.lock().unwrap().insert(face.id, dir, text.into(), shaped.clone());
+            }
+            shaped
+        })
     }
 }
 
@@ -201,14 +227,16 @@ mod tests {
     fn cache_reuses() {
         let r = FontRegistry::bundled().unwrap();
         let f = r.face(r.load(&FamilyId::Bundled("noto-sans-jp".into()), 400).unwrap());
-        let mut c = ShapeCache::with_capacity(2);
+        let cache = Mutex::new(ShapeCache::with_capacity(2));
+        let mut c = Shaper::new(&cache);
         let a = c.shape(&f, Dir::Ltr, "abc");
         let b = c.shape(&f, Dir::Ltr, "abc");
         assert!(Arc::ptr_eq(&a, &b));
         c.shape(&f, Dir::Ttb, "abc");
         c.shape(&f, Dir::Ltr, "x");
         c.shape(&f, Dir::Ltr, "y");
+        let c = cache.lock().unwrap();
         assert!(c.len() <= 4);
-        assert_eq!(c.misses, 4);
+        assert_eq!((c.hits, c.misses), (1, 4));
     }
 }

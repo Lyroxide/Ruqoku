@@ -195,6 +195,36 @@ impl Paragraph {
         }
         let text = &self.text;
         let len = text.len();
+        // Fast path: spans parsed from canonical notation or shifted by an edit
+        // are almost always already sorted, non-overlapping, boundary-aligned
+        // and merged.
+        let mut prev_end = 0;
+        let mut prev_emphasis: Option<(Mark, usize)> = None;
+        let already_clean = self.spans.iter().all(|s| {
+            let ok = s.start >= prev_end
+                && s.start < s.end
+                && s.end <= len
+                && text::is_boundary(text, s.start)
+                && text::is_boundary(text, s.end)
+                && match &s.kind {
+                    SpanKind::Ruby(r) => {
+                        prev_emphasis = None;
+                        ExplicitMark::from_ruby_text(r).is_none()
+                            && valid_ruby_text(r)
+                            && text[s.start..s.end].chars().all(allowed_in_ruby_base)
+                    }
+                    SpanKind::Emphasis(m) => {
+                        let touches_same = prev_emphasis == Some((*m, s.start));
+                        prev_emphasis = Some((*m, s.end));
+                        !touches_same && text[s.start..s.end].chars().all(|c| allowed_in_emphasis(c, *m))
+                    }
+                };
+            prev_end = s.end;
+            ok
+        });
+        if already_clean {
+            return;
+        }
         let bounds = text::grapheme_boundaries(text);
         let floor = |o: usize| match bounds.binary_search(&o.min(len)) {
             Ok(_) => o.min(len),
@@ -222,15 +252,20 @@ impl Paragraph {
         }
         spans.sort_by_key(|s| s.start);
         let mut resolved: Vec<Span> = Vec::new();
+        let mut emphases_raw: Vec<Span> = Vec::new();
         let mut ruby_end = 0usize;
-        for s in spans.iter().filter(|s| s.kind.is_ruby()) {
-            if s.start >= ruby_end {
-                ruby_end = s.end;
-                resolved.push(s.clone());
+        for s in spans {
+            if s.kind.is_ruby() {
+                if s.start >= ruby_end {
+                    ruby_end = s.end;
+                    resolved.push(s);
+                }
+            } else {
+                emphases_raw.push(s);
             }
         }
         let mut emphases: Vec<Span> = Vec::new();
-        for s in spans.into_iter().filter(|s| !s.kind.is_ruby()) {
+        for s in emphases_raw {
             let mut pieces = vec![s];
             for blocker in resolved.iter().chain(emphases.iter()) {
                 let mut next = Vec::new();

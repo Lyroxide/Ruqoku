@@ -224,7 +224,11 @@ enum Seen {
 
 impl Seen {
     fn present(bytes: &[u8], len: u64, modified: Option<SystemTime>) -> Seen {
-        let (hash, utf8) = (*blake3::hash(bytes).as_bytes(), std::str::from_utf8(bytes).is_ok());
+        Self::validated(bytes, len, modified, std::str::from_utf8(bytes).is_ok())
+    }
+
+    fn validated(bytes: &[u8], len: u64, modified: Option<SystemTime>, utf8: bool) -> Seen {
+        let hash = *blake3::hash(bytes).as_bytes();
         Seen::Present { len, modified, hash, utf8 }
     }
 
@@ -305,6 +309,32 @@ impl Fingerprints {
             self.identify(path, fsx::identity(path, meta));
         }
         self.set(path, Some(seen_of(read)));
+    }
+
+    /// [`Self::note_read`] of a file whose text the caller has validated.
+    pub(crate) fn note_validated(&self, path: &Path, bytes: &[u8], meta: &std::fs::Metadata, utf8: bool) {
+        #[cfg(unix)]
+        self.identify(path, fsx::identity(path, meta));
+        self.set(path, Some(Seen::validated(bytes, meta.len(), meta.modified().ok(), utf8)));
+    }
+
+    /// Notes a file read for a search, without hashing it, when it was last
+    /// seen as UTF-8 with this size and time. Says whether it was.
+    pub(crate) fn note_unchanged(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        let Ok(modified) = meta.modified() else { return false };
+        let mut b = self.lock();
+        let unchanged = matches!(
+            b.seen.get(path),
+            Some(Seen::Present { len, modified: Some(m), utf8: true, .. }) if *len == meta.len() && *m == modified
+        );
+        if unchanged {
+            b.epoch += 1;
+            let epoch = b.epoch;
+            b.noted.insert(path.to_path_buf(), epoch);
+            #[cfg(unix)]
+            b.identities.insert(path.to_path_buf(), fsx::identity(path, meta));
+        }
+        unchanged
     }
 
     /// Notes a file that was read without telling every view what it holds,

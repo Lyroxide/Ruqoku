@@ -261,11 +261,18 @@ pub struct BodyFile {
 pub(crate) enum BodyData {
     Document(Document),
     Notation { text: String, invalid_utf8: bool },
+    /// A file for a search, not validated again: it held UTF-8 when it was
+    /// last seen with this size and time.
+    Utf8Bytes(Vec<u8>),
 }
 
 impl BodyData {
     fn from_file(bytes: Vec<u8>) -> BodyData {
-        match String::from_utf8(bytes) {
+        Self::from_validated(String::from_utf8(bytes))
+    }
+
+    fn from_validated(text: Result<String, std::string::FromUtf8Error>) -> BodyData {
+        match text {
             Ok(text) => Self::Notation { text, invalid_utf8: false },
             Err(e) => Self::Notation { text: import::decode(e.as_bytes()).0, invalid_utf8: true },
         }
@@ -275,6 +282,7 @@ impl BodyData {
         match self {
             Self::Document(doc) => Body { doc, invalid_utf8: false },
             Self::Notation { text, invalid_utf8 } => Body { doc: notation::read_document(&text), invalid_utf8 },
+            Self::Utf8Bytes(bytes) => Self::from_file(bytes).parse(),
         }
     }
 }
@@ -292,34 +300,63 @@ impl BodyFile {
     }
 
     pub(crate) fn contents(&self) -> Result<BodyData, ReadError> {
-        let read = if let Some((id, current)) = &self.current {
-            loop {
-                let files = current.read().unwrap_or_else(|e| e.into_inner()).clone();
-                let loc = files.get(id).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-                let path = loc.primary();
-                let read = read_item(&self.dir, &path, &self.queue);
-                // A move may have landed between resolving the name and opening it.
-                let now = current.read().unwrap_or_else(|e| e.into_inner());
-                if !Arc::ptr_eq(&files, &now) {
-                    continue;
-                }
-                let read = read?;
-                if matches!(read, Read::File(None)) && !loc.directory {
-                    return Err(io::Error::new(io::ErrorKind::NotFound, path.display().to_string()).into());
-                }
-                read.note(&path, &self.seen);
-                break read;
-            }
-        } else {
-            let read = read_item(&self.dir, &self.path, &self.queue)?;
-            read.note(&self.path, &self.seen);
-            read
+        self.contents_noted(Self::noted)
+    }
+
+    /// Reads the body for a search, which shows nothing that a save could go
+    /// over: a file whose size and time are as they were last seen is not
+    /// hashed or validated again.
+    pub(crate) fn contents_for_search(&self) -> Result<BodyData, ReadError> {
+        self.contents_noted(|f, path, read| match read {
+            Read::File(Some((bytes, meta))) if f.seen.note_unchanged(path, &meta) => BodyData::Utf8Bytes(bytes),
+            read => f.noted(path, read),
+        })
+    }
+
+    fn contents_noted(&self, noted: impl Fn(&Self, &Path, Read) -> BodyData) -> Result<BodyData, ReadError> {
+        let Some((id, current)) = &self.current else {
+            return Ok(noted(self, &self.path, read_item(&self.dir, &self.path, &self.queue)?));
         };
-        Ok(match read {
+        loop {
+            let files = current.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let loc = files.get(id).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let path = loc.primary();
+            let read = read_item(&self.dir, &path, &self.queue);
+            // A move may have landed between resolving the name and opening it.
+            // The guard stays until the file is noted, or a move could still
+            // land first and the note go to a name another file now has.
+            let now = current.read().unwrap_or_else(|e| e.into_inner());
+            if !Arc::ptr_eq(&files, &now) {
+                continue;
+            }
+            let read = read?;
+            if matches!(read, Read::File(None)) && !loc.directory {
+                return Err(io::Error::new(io::ErrorKind::NotFound, path.display().to_string()).into());
+            }
+            return Ok(noted(self, &path, read));
+        }
+    }
+
+    /// Notes what was read from disk and validates it once, for the note and
+    /// for the text.
+    fn noted(&self, path: &Path, read: Read) -> BodyData {
+        match read {
             Read::Pending(Content::Text { doc, .. }) => BodyData::Document(doc),
             Read::Pending(c) => BodyData::from_file(c.bytes()),
-            Read::File(file) => BodyData::from_file(file.map(|(bytes, _)| bytes).unwrap_or_default()),
-        })
+            Read::File(None) => {
+                self.seen.note_read(path, None);
+                BodyData::from_file(Vec::new())
+            }
+            Read::File(Some((bytes, meta))) => {
+                let text = String::from_utf8(bytes);
+                let (bytes, utf8) = match &text {
+                    Ok(text) => (text.as_bytes(), true),
+                    Err(e) => (e.as_bytes(), false),
+                };
+                self.seen.note_validated(path, bytes, &meta, utf8);
+                BodyData::from_validated(text)
+            }
+        }
     }
 
     /// The path when this request was made. Reads resolve the current path.
@@ -447,7 +484,7 @@ fn read_item(dir: &Path, path: &Path, queue: &Weak<SaveQueue>) -> Result<Read, R
         return Ok(Read::Pending(c));
     }
     let source = read_path(queue, path);
-    if fsx::redirected_in(dir, &source) {
+    if source != path && fsx::redirected_in(dir, &source) {
         return Err(ReadError::Redirected);
     }
     let mut file = fsx::read_with_meta(&source);

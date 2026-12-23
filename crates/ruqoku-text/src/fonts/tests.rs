@@ -143,6 +143,27 @@ fn latin_only_font(bytes: &[u8], family_name: &str) -> Vec<u8> {
     b.build()
 }
 
+/// Builds a copy of a bundled TTF with a Microsoft symbol `cmap`, which keeps
+/// `'A'` to `'Z'` in the private use area as Wingdings does.
+fn symbol_font(bytes: &[u8]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::{Cmap, CmapSubtable, EncodingRecord, PlatformId};
+    let fref = FontRef::new(bytes).unwrap();
+    let a = fref.cmap().unwrap().map_codepoint('A' as u32).unwrap().to_u32() as i32;
+    let map = CmapSubtable::format_4(
+        0,
+        vec![0xF05A, 0xFFFF],
+        vec![0xF041, 0xFFFF],
+        vec![(a - 0xF041) as i16, 1],
+        vec![0, 0],
+        Vec::new(),
+    );
+    let mut b = FontBuilder::new();
+    b.add_table(&Cmap::new(vec![EncodingRecord::new(PlatformId::Windows, 0, map)])).unwrap();
+    b.copy_missing_tables(fref);
+    b.build()
+}
+
 /// Builds a synthetic TrueType variable font (`fvar` + `HVAR`) from a bundled static TTF,
 /// with the axis, instances and advance deltas of [`wght_variation_tables`].
 fn synthetic_variable_ttf(base_bytes: &[u8], family_name: &str) -> Vec<u8> {
@@ -393,7 +414,7 @@ fn rename_gives_private_name_and_keeps_glyphs() {
 #[test]
 fn a_latin_face_leaves_japanese_to_the_next_one() {
     let dir = assets_dir().unwrap().join("fonts/noto-sans-jp");
-    let latin = latin_face(&std::fs::read(dir.join("NotoSansJP-Regular.otf")).unwrap()).unwrap();
+    let latin = latin_face(&dir.join("NotoSansJP-Regular.otf")).unwrap();
     assert_eq!(family_name_in(&latin), LATIN_FAMILY);
     let font = FontRef::new(&latin).unwrap();
     let map = font.cmap().unwrap();
@@ -465,6 +486,22 @@ fn validation_reports_refusals_warnings_and_notes() {
     assert!(v.is_variable);
     assert_eq!(v.issues(), [FontIssue::VariableFont]);
     assert_eq!(FontIssue::VariableFont.severity(), IssueSeverity::Note);
+}
+
+/// A character is covered when the font has a glyph for it, also where the
+/// charmap answers for one it doesn't list.
+#[test]
+fn coverage_agrees_with_the_charmap() {
+    let base = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");
+    let latin = latin_only_font(&base, "Latin Only");
+    for (bytes, covered) in [(symbol_font(&base), "AZ\u{F041}"), (latin, "A"), (base, "Aあ漢ｱ")] {
+        let key = face::ContentKey::of(&bytes, 0, None);
+        let face = Face::parse(&bytes, None, key, bundled("test")).unwrap().into_face(FaceId(0));
+        for c in '\0'..=char::MAX {
+            assert_eq!(face.covers_char(c), face.glyph_for(c).is_some(), "U+{:04X}", c as u32);
+        }
+        assert!(covered.chars().all(|c| face.covers_char(c)) && !face.covers_char('\u{E123}'));
+    }
 }
 
 #[test]
@@ -915,7 +952,8 @@ fn unusable_files_are_reported() {
 #[test]
 fn the_interface_face_takes_its_line_box_from_the_ideographic_em_box() {
     let before = bundled_file("noto-sans-jp", "NotoSansJP-Regular.otf");
-    let after = with_typo_line_metrics(before.clone());
+    let path = assets_dir().unwrap().join("fonts/noto-sans-jp/NotoSansJP-Regular.otf");
+    let after = with_typo_line_metrics(&path).unwrap();
     let os2 = |b: &[u8]| FontRef::new(b).unwrap().os2().unwrap().fs_selection();
     assert!(!os2(&before).contains(read_fonts::tables::os2::SelectionFlags::USE_TYPO_METRICS));
     assert!(os2(&after).contains(read_fonts::tables::os2::SelectionFlags::USE_TYPO_METRICS));
@@ -924,6 +962,9 @@ fn the_interface_face_takes_its_line_box_from_the_ideographic_em_box() {
     // The box the flag selects is centred where the kanji are: 880 above
     // the baseline and 120 below, its middle at 380.
     assert_eq!((os2.s_typo_ascender(), os2.s_typo_descender(), os2.s_typo_line_gap()), (880, -120, 0));
-    let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-    assert_eq!((after.len(), changed), (before.len(), 1), "only the flag's byte changes");
+    let differ = |tag: &[u8; 4]| {
+        let table = |font: &[u8]| FontRef::new(font).unwrap().table_data(Tag::new(tag)).unwrap().as_bytes().to_vec();
+        table(&before).iter().zip(table(&after)).filter(|(a, b)| *a != b).count()
+    };
+    assert_eq!((after.len(), differ(b"OS/2")), (before.len(), 1), "only the flag's byte changes");
 }

@@ -38,8 +38,16 @@ impl LineCache {
     /// Takes in an edit of an open document: only the paragraphs it brought
     /// are read, where the lines are of the text it was made in.
     pub(super) fn edited(&mut self, id: &ItemId, delta: &Delta) {
-        let known = self.known.get_mut(id).filter(|k| !k.stale && k.version == Some(delta.from));
-        let Some(known) = known else { return self.changed(id) };
+        let Some(known) = self.known.get_mut(id) else { return self.changed(id) };
+        if !known.stale && known.version == Some(delta.to) {
+            if let Some(changed) = self.reading.get_mut(id) {
+                *changed = true;
+            }
+            return;
+        }
+        if known.stale || known.version != Some(delta.from) {
+            return self.changed(id);
+        }
         if !Arc::make_mut(&mut known.lines).follow(delta.changes()) {
             return self.changed(id);
         }
@@ -53,6 +61,34 @@ impl LineCache {
         self.known.remove(id);
         self.changed(id);
     }
+
+    /// Seeds freshly loaded lines for an open document at `version`.
+    pub(super) fn seed_open(&mut self, id: &ItemId, lines: Arc<Lines>, version: u64) {
+        self.known.insert(id.clone(), Known { lines, version: Some(version), stale: false });
+        if let Some(changed) = self.reading.get_mut(id) {
+            *changed = true;
+        }
+    }
+
+    /// Claims a closed document for a shared background read (such as manuscript
+    /// counting) so `read_lines` does not read the same file a second time.
+    pub(super) fn begin_disk_read(&mut self, id: &ItemId) -> bool {
+        if self.known.get(id).is_some_and(|k| !k.stale) || self.reading.contains_key(id) {
+            return false;
+        }
+        self.reading.insert(id.clone(), false);
+        true
+    }
+
+    /// Completes a background read started by [`Self::begin_disk_read`].
+    pub(super) fn finish_disk_read(&mut self, id: ItemId, lines: Option<Lines>, keep: bool) {
+        let changed = self.reading.remove(&id).unwrap_or(true);
+        if !keep {
+            return;
+        }
+        let lines = Arc::new(lines.unwrap_or_default());
+        self.known.insert(id, Known { lines, version: None, stale: changed });
+    }
 }
 
 impl ProjectModel {
@@ -64,13 +100,24 @@ impl ProjectModel {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let cache = &mut self.appearances.lines;
-            let known = cache.known.get(id);
             if let Some(doc) = self.docs.get(id) {
                 let doc = doc.read(cx);
                 let version = doc.buffer().version();
-                if let Some(k) = known.filter(|k| !k.stale && k.version == Some(version)) {
-                    out.push(Some(k.lines.clone()));
-                    continue;
+                if let Some(k) = cache.known.get_mut(id) {
+                    if !k.stale && k.version == Some(version) {
+                        out.push(Some(k.lines.clone()));
+                        continue;
+                    }
+                    if !k.stale
+                        && let Some(delta) = doc.last_delta()
+                        && k.version == Some(delta.from)
+                        && version == delta.to
+                        && Arc::make_mut(&mut k.lines).follow(delta.changes())
+                    {
+                        k.version = Some(version);
+                        out.push(Some(k.lines.clone()));
+                        continue;
+                    }
                 }
                 let lines = Arc::new(Lines::of(doc.doc()));
                 let now = Known { lines: lines.clone(), version: Some(version), stale: false };
@@ -78,6 +125,7 @@ impl ProjectModel {
                 out.push(Some(lines));
                 continue;
             }
+            let known = cache.known.get(id);
             if known.is_none_or(|k| k.stale) && !cache.reading.contains_key(id) && !self.loading.contains_key(id) {
                 unread.push(id.clone());
             }
@@ -150,5 +198,41 @@ mod tests {
         b.redo();
         cache.edited(&id, &b.take_delta().unwrap());
         assert!(skipped.is_some() && cache.known[&id].stale, "an edit missed has them made again");
+    }
+
+    #[test]
+    fn late_edited_event_after_delta_already_applied_does_not_mark_stale() {
+        let id = ItemId::parse("a").unwrap();
+        let mut b = Buffer::new(Document::from_plain("一\n二\n三"), false, Sequence::new());
+        let known = Known { lines: Arc::new(Lines::of(b.doc())), version: Some(b.version()), stale: false };
+        let mut cache = LineCache { known: HashMap::from([(id.clone(), known)]), ..LineCache::default() };
+        let at = Pos::new(0, 0);
+        b.replace(StepKind::Command, at..at, &[Paragraph::new("あ")], InsertMode::Typed, Selection::caret(at));
+        let delta = b.take_delta().unwrap();
+        // Applied once (e.g. from lines_of reading last_delta before the event arrived).
+        cache.edited(&id, &delta);
+        // Applying the same delta again when the delayed event arrives must stay fresh.
+        cache.edited(&id, &delta);
+        assert!(!cache.known[&id].stale);
+        assert_eq!(cache.known[&id].version, Some(delta.to));
+        assert_eq!(*cache.known[&id].lines, Lines::of(b.doc()));
+    }
+
+    #[test]
+    fn shared_disk_read_and_open_seed_keep_staleness_exact() {
+        let id = ItemId::parse("a").unwrap();
+        let mut cache = LineCache::default();
+        assert!(cache.begin_disk_read(&id));
+        assert!(!cache.begin_disk_read(&id), "already claimed");
+        // A change while reading marks the finished disk read stale.
+        cache.changed(&id);
+        let doc = Document::from_plain("｜漢字《かんじ》\n\n𠮷野e\u{0301}");
+        cache.finish_disk_read(id.clone(), Some(Lines::of(&doc)), true);
+        assert!(cache.known[&id].stale);
+        assert_eq!(*cache.known[&id].lines, Lines::of(&doc));
+        // Seeding an open document replaces it as fresh at version 0.
+        cache.seed_open(&id, Arc::new(Lines::of(&doc)), 0);
+        assert!(!cache.known[&id].stale);
+        assert_eq!(cache.known[&id].version, Some(0));
     }
 }

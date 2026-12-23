@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
 
+use ruqoku_core::band::Lines;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::collections::{
     self, CollectionKind, CollectionRef, EvalData, EvalNeeds, RECENTLY_EDITED_LIMIT, Subject,
@@ -861,7 +862,7 @@ impl ProjectModel {
     /// is told by [`ProjectEvent::Loaded`].
     pub fn load_docs(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<(ItemId, DocState)> {
         let mut out = Vec::with_capacity(ids.len());
-        let mut to_read: Vec<(ItemId, u64, BodyFile, CommentsFile)> = Vec::new();
+        let mut to_read = Vec::new();
         for id in ids {
             if let Some(m) = self.docs.get(id) {
                 out.push((id.clone(), DocState::Ready(m.clone())));
@@ -871,19 +872,22 @@ impl ProjectModel {
                 self.next_load += 1;
                 let token = self.next_load;
                 self.loading.insert(id.clone(), token);
-                to_read.push((id.clone(), token, self.project.body_file(id), self.project.comments_file(id)));
+                to_read.push(DocFiles {
+                    id: id.clone(),
+                    token,
+                    body: self.project.body_file(id),
+                    comments: self.project.comments_file(id),
+                    checks: self.config_for(id, cx).checks,
+                    in_manuscript: self.project.in_manuscript(id),
+                });
             }
             out.push((id.clone(), DocState::Loading));
         }
         if to_read.len() == 1 {
-            let (item, token, file, cfile) = to_read.pop().unwrap();
-            let read = cx.background_spawn(async move {
-                let body = file.read()?;
-                let comments = cfile.read().unwrap_or_default();
-                Ok::<_, ReadError>((body, comments))
-            });
+            let files = to_read.pop().unwrap();
+            let read = cx.background_spawn(async move { files.read() });
             cx.spawn(async move |this, cx| {
-                let r = read.await;
+                let (item, token, r) = read.await;
                 let _ = this.update(cx, |this, cx| {
                     let repairs = this.project.repairs().len();
                     let Some(error) = this.take_loaded(&item, token, r, cx) else { return };
@@ -895,15 +899,7 @@ impl ProjectModel {
             })
             .detach();
         } else if to_read.len() > 1 {
-            let read = cx.background_spawn(async move {
-                par_map(
-                    to_read,
-                    |(id, token, file, cfile): (ItemId, u64, BodyFile, CommentsFile)| {
-                        let r = file.read().map(|b| (b, cfile.read().unwrap_or_default()));
-                        (id, token, r)
-                    },
-                )
-            });
+            let read = cx.background_spawn(async move { par_map(to_read, DocFiles::read) });
             cx.spawn(async move |this, cx| {
                 let results = read.await;
                 let _ = this.update(cx, |this, cx| {
@@ -933,7 +929,7 @@ impl ProjectModel {
         &mut self,
         item: &ItemId,
         token: u64,
-        r: Result<(Body, Vec<Comment>), ReadError>,
+        r: Result<LoadedDoc, ReadError>,
         cx: &mut Context<Self>,
     ) -> Option<Option<String>> {
         if self.loading.get(item).copied() != Some(token) {
@@ -941,9 +937,9 @@ impl ProjectModel {
         }
         self.loading.remove(item);
         Some(match r {
-            Ok((body, comments)) => {
+            Ok(LoadedDoc { body, comments, reckoned }) => {
                 if !self.docs.contains_key(item) {
-                    self.insert_doc(item, body.doc, body.invalid_utf8, comments, cx);
+                    self.insert_doc(item, body.doc, body.invalid_utf8, comments, Some(reckoned), cx);
                 }
                 None
             }
@@ -957,15 +953,30 @@ impl ProjectModel {
         doc: Document,
         invalid_utf8: bool,
         comments: Vec<Comment>,
+        reckoned: Option<Reckoned>,
         cx: &mut Context<Self>,
     ) -> Entity<DocModel> {
         self.project.body_loaded(id, invalid_utf8);
         let config = self.config_for(id, cx);
         let title = self.title_of(id, cx);
         let sequence = self.project.sequence().clone();
+        let checks = config.checks.clone();
         let model = cx.new(|_| DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence).with_comments(comments));
         let locked = self.project.is_locked(id);
         model.update(cx, |m, cx| m.set_locked(locked, cx));
+        let version = model.read(cx).buffer().version();
+        if let Some(Reckoned { counts, warnings, lines }) = reckoned {
+            if counts.version == Some(version) {
+                self.counts.open.insert(id.clone(), counts);
+            }
+            // The checks may be others by now.
+            if let Some(w) = warnings.filter(|w| w.version == version && w.checks == checks) {
+                self.counts.warnings.insert(id.clone(), w);
+            }
+            if let Some(lines) = lines {
+                self.seed_open_lines(id, lines, version);
+            }
+        }
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, model, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
@@ -1354,7 +1365,7 @@ impl ProjectModel {
                         // The load this replaces would have read the notes;
                         // without them the next note saved would drop the rest.
                         let comments = self.project.comments_file(id).read().unwrap_or_default();
-                        self.insert_doc(id, doc.clone(), false, comments, cx);
+                        self.insert_doc(id, doc.clone(), false, comments, None, cx);
                         self.body_changed(id, cx);
                         cx.emit(ProjectEvent::Loaded(id.clone(), None));
                     }
@@ -1623,18 +1634,19 @@ impl ProjectModel {
 
     fn count_on_disk(&mut self, cx: &mut Context<Self>) {
         let ids = self.project.manuscript_documents();
-        self.count_files(ids, cx);
+        self.count_files(ids, true, cx);
     }
 
     /// Counts documents that are not open in the background, beyond the
     /// manuscript: the inspector's counts with descendants.
     pub fn ensure_counted(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let ids = ids.iter().filter(|id| self.project.is_document(id)).cloned().collect();
-        self.count_files(ids, cx);
+        self.count_files(ids, false, cx);
     }
 
-    fn count_files(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        let mut files: Vec<(ItemId, BodyFile)> = Vec::new();
+    /// With `seed_lines` the lines the band asks for come from the same read.
+    fn count_files(&mut self, ids: Vec<ItemId>, seed_lines: bool, cx: &mut Context<Self>) {
+        let mut files: Vec<(ItemId, BodyFile, bool)> = Vec::new();
         for id in ids {
             if self.docs.contains_key(&id)
                 || self.loading.contains_key(&id)
@@ -1643,17 +1655,22 @@ impl ProjectModel {
             {
                 continue;
             }
+            let want_lines = seed_lines && self.begin_disk_lines_read(&id);
             let file = self.project.body_file(&id);
-            files.push((id, file));
+            files.push((id, file, want_lines));
         }
         if files.is_empty() {
             return;
         }
-        self.counts.reading.extend(files.iter().map(|(id, _)| id.clone()));
+        self.counts.reading.extend(files.iter().map(|(id, _, _)| id.clone()));
         let read = cx.background_spawn(async move {
-            let count_one = |(id, f): (ItemId, BodyFile)| {
-                let r = f.read().map(|b| (count::count_document(&b.doc), b.invalid_utf8));
-                (id, r)
+            let count_one = |(id, f, want_lines): (ItemId, BodyFile, bool)| {
+                let r = f.read().map(|b| {
+                    let counts = count::count_document(&b.doc);
+                    let lines = want_lines.then(|| Lines::of(&b.doc));
+                    (counts, lines, b.invalid_utf8)
+                });
+                (id, want_lines, r)
             };
             if files.len() < 8 {
                 return files.into_iter().map(count_one).collect::<Vec<_>>();
@@ -1667,21 +1684,31 @@ impl ProjectModel {
         .detach();
     }
 
-    fn counted(&mut self, counted: Vec<(ItemId, Result<(Counts, bool), ReadError>)>, cx: &mut Context<Self>) {
+    fn counted(
+        &mut self,
+        counted: Vec<(ItemId, bool, Result<(Counts, Option<Lines>, bool), ReadError>)>,
+        cx: &mut Context<Self>,
+    ) {
         let repairs = self.project.repairs().len();
-        for (id, r) in counted {
+        let mut seeded_lines = false;
+        for (id, want_lines, r) in counted {
             self.counts.reading.remove(&id);
-            let c = match r {
-                Ok((c, invalid_utf8)) => {
+            let (c, lines) = match r {
+                Ok((c, lines, invalid_utf8)) => {
                     self.project.body_loaded(&id, invalid_utf8);
-                    c
+                    (c, lines)
                 }
                 Err(e) => {
                     tracing::warn!(item = %id, error = %e, "could not read a document to count it");
-                    Counts::default()
+                    (Counts::default(), None)
                 }
             };
-            self.counts.disk.insert(id, c);
+            self.counts.disk.insert(id.clone(), c);
+            if want_lines {
+                let keep = self.project.is_document(&id) && !self.docs.contains_key(&id);
+                self.finish_disk_lines_read(id, lines, keep);
+                seeded_lines = true;
+            }
         }
         self.counts.manuscript_stats = None;
         self.eval_gen += 1;
@@ -1692,6 +1719,9 @@ impl ProjectModel {
             cx.emit(ProjectEvent::Repaired);
         }
         cx.emit(ProjectEvent::Counted);
+        if seeded_lines {
+            cx.notify();
+        }
     }
 
     /// A document's counts: an open one's as it is now, recounting only
@@ -2307,6 +2337,46 @@ impl ExportText {
 pub enum ExportComments {
     Open(Result<Vec<Comment>, String>),
     File(CommentsFile),
+}
+
+/// A document to be read in the background.
+struct DocFiles {
+    id: ItemId,
+    token: u64,
+    body: BodyFile,
+    comments: CommentsFile,
+    checks: warnings::Checks,
+    in_manuscript: bool,
+}
+
+struct LoadedDoc {
+    body: Body,
+    comments: Vec<Comment>,
+    reckoned: Reckoned,
+}
+
+/// What the views ask of a document first, worked out where it was read
+/// rather than while it is being shown.
+struct Reckoned {
+    counts: OpenCounts,
+    warnings: Option<OpenWarnings>,
+    lines: Option<Arc<Lines>>,
+}
+
+impl DocFiles {
+    fn read(self) -> (ItemId, u64, Result<LoadedDoc, ReadError>) {
+        let DocFiles { id, token, body, comments, checks, in_manuscript } = self;
+        let loaded = body.read().map(|body| {
+            let comments = comments.read().unwrap_or_default();
+            let mut counts = OpenCounts::default();
+            counts.recount(&body.doc, 0);
+            let warnings =
+                (checks != warnings::Checks::default()).then(|| OpenWarnings::from_doc(&body.doc, &checks, 0));
+            let lines = in_manuscript.then(|| Arc::new(Lines::of(&body.doc)));
+            LoadedDoc { body, comments, reckoned: Reckoned { counts, warnings, lines } }
+        });
+        (id, token, loaded)
+    }
 }
 
 #[derive(Default)]

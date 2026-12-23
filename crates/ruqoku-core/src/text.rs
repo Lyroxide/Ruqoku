@@ -101,20 +101,37 @@ static WORDS: LazyLock<WordSegmenterBorrowed<'static>> = LazyLock::new(|| WordSe
 /// extended grapheme clusters whenever adjacent to another simple character.
 /// Excludes Control/CR/LF, Combining Marks (incl. U+3099/309A, U+FF9E/FF9F),
 /// Variation Selectors, ZWJ/ZWNJ, Regional Indicators, Hangul Jamo,
-/// Extended_Pictographic (incl. U+3030, U+303D), and Indic conjuncts.
+/// Extended_Pictographic (incl. U+00A9, U+00AE, U+3030, U+303D and some of
+/// the geometric shapes), and Indic conjuncts.
 #[inline]
 pub(crate) fn is_simple_grapheme(c: char) -> bool {
-    let u = c as u32;
-    (0x0020..=0x007E).contains(&u)
-        || (0x2010..=0x2027).contains(&u)
-        || (0x2030..=0x203B).contains(&u)
-        || (0x3000..=0x3029).contains(&u)
-        || (0x3031..=0x303C).contains(&u)
-        || (0x303E..=0x3098).contains(&u)
-        || (0x309B..=0x30FF).contains(&u)
-        || (0x4E00..=0x9FFF).contains(&u)
-        || (0xFF01..=0xFF60).contains(&u)
-        || (0xFF61..=0xFF9D).contains(&u)
+    // The commonest in Japanese prose first.
+    matches!(
+        c as u32,
+        0x4E00..=0x9FFF
+            | 0x3041..=0x3098
+            | 0x309B..=0x30FF
+            | 0x0020..=0x007E
+            | 0x3000..=0x3029
+            | 0x3031..=0x303C
+            | 0x303E..=0x3040
+            | 0x3400..=0x4DBF
+            | 0xFF01..=0xFF9D
+            | 0x2010..=0x2027
+            | 0x2030..=0x203B
+            | 0x2500..=0x25A9
+            | 0x25AC..=0x25B5
+            | 0x25B7..=0x25BF
+            | 0x25C1..=0x25FA
+            | 0x25FF
+            | 0x00A1..=0x00A8
+            | 0x00AA..=0x00AC
+            | 0x00AF..=0x024F
+            | 0x0370..=0x03FF
+            | 0x2150..=0x218F
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FFFF
+    )
 }
 
 /// Finds a guaranteed grapheme boundary at or before `off` (typically O(1)
@@ -268,10 +285,11 @@ pub fn is_boundary(s: &str, off: usize) -> bool {
 
 /// Kanji: script Han, plus 〆 and ヶ.
 pub fn is_kanji(c: char) -> bool {
-    if c == '〆' || c == 'ヶ' {
-        return true;
+    match c as u32 {
+        0x3006 | 0x30F6 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF => true,
+        0..0x2E80 | 0x3040..=0x33FF | 0xFF00..=0xFFEF => false,
+        _ => CodePointMapData::<Script>::new().get(c) == Script::Han,
     }
-    CodePointMapData::<Script>::new().get(c) == Script::Han
 }
 
 pub fn is_hiragana(c: char) -> bool {
@@ -307,11 +325,14 @@ pub fn is_whitespace_cluster(g: &str) -> bool {
 
 /// Emoji presentation, used to route a cluster to the framework's colour emoji path.
 pub fn is_emoji_cluster(g: &str) -> bool {
-    let mut chars = g.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = g.chars().next() else { return false };
     if first.is_ascii() {
         // Keycaps such as "1\u{FE0F}\u{20E3}" are emoji; plain digits are not.
-        return g.contains('\u{20E3}');
+        return g.len() > 1 && g.contains('\u{20E3}');
+    }
+    // No kana, common kanji or fullwidth form is an emoji.
+    if matches!(first as u32, 0x3040..=0x31FF | 0x3400..=0x9FFF | 0xFF00..=0xFFEF) {
+        return false;
     }
     if EmojiPresentation::for_char(first) {
         return true;
@@ -495,7 +516,9 @@ pub fn is_hanging(c: char) -> bool {
 }
 
 pub fn utf16_len(s: &str) -> usize {
-    s.chars().map(char::len_utf16).sum()
+    // A character for each byte that begins one, and a surrogate for each
+    // that begins four.
+    s.bytes().map(|b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0)).sum()
 }
 
 /// Converts a UTF-16 offset within `s` to a byte offset, clamping to char boundaries.
@@ -641,6 +664,48 @@ mod tests {
             assert_eq!(prev_boundary(mixed, off), prev, "prev {off}");
             assert_eq!(next_boundary(mixed, off), next, "next {off}");
             assert_eq!(is_boundary(mixed, off), at(off).is_ok(), "is_boundary {off}");
+        }
+    }
+
+    #[test]
+    fn simple_characters_are_clusters_of_their_own() {
+        let icu = |s: &str| GRAPHEMES.segment_str(s).count() - 1;
+        for c in ('\0'..=char::MAX).filter(|&c| is_simple_grapheme(c)) {
+            assert_eq!(icu(&format!("あ{c}{c}あ")), 4, "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn fast_emoji_and_kanji_match_icu4x() {
+        let script = CodePointMapData::<Script>::new();
+        let emoji = CodePointSetData::new::<Emoji>();
+        for u in (0u32..=0xFFFF).chain([0x1F600, 0x20000, 0x2231E, 0x2F800, 0xE0100]) {
+            let Some(c) = char::from_u32(u) else { continue };
+            let expected_kanji = c == '〆' || c == 'ヶ' || script.get(c) == Script::Han;
+            assert_eq!(is_kanji(c), expected_kanji, "is_kanji U+{u:04X} ({c:?})");
+            let mut buf = [0u8; 4];
+            let s = c.encode_utf8(&mut buf);
+            let expected_emoji = EmojiPresentation::for_char(c);
+            assert_eq!(is_emoji_cluster(s), expected_emoji, "is_emoji_cluster U+{u:04X} ({c:?})");
+            if emoji.contains(c) && !c.is_ascii() {
+                let with_vs16 = format!("{c}\u{FE0F}");
+                assert!(is_emoji_cluster(&with_vs16), "VS16 emoji U+{u:04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn utf16_len_matches_encode_utf16() {
+        let cases = [
+            "",
+            "hello world 123",
+            "café naïve résumé — ß",
+            "｜漢字《かんじ》と《《強調》》と、。！？",
+            "😀👍🏽𠮷野家𢌞e\u{0301}か\u{3099}",
+            "\u{0000}\u{007F}\u{0080}\u{07FF}\u{0800}\u{FFFF}\u{10000}\u{10FFFF}",
+        ];
+        for s in cases {
+            assert_eq!(utf16_len(s), s.encode_utf16().count(), "mismatch on {s:?}");
         }
     }
 }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{AppContext, Context, Task};
 use ruqoku_core::appearances::Cast;
+use ruqoku_core::band::Lines;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::Document;
 use ruqoku_core::names::NameIndex;
@@ -100,6 +101,18 @@ impl ProjectModel {
         let (tx, rx) = async_channel::bounded(1);
         self.appearances.waiting.push(tx);
         Some(rx)
+    }
+
+    pub(super) fn seed_open_lines(&mut self, id: &ItemId, lines: Arc<Lines>, version: u64) {
+        self.appearances.lines.seed_open(id, lines, version);
+    }
+
+    pub(super) fn begin_disk_lines_read(&mut self, id: &ItemId) -> bool {
+        self.appearances.lines.begin_disk_read(id)
+    }
+
+    pub(super) fn finish_disk_lines_read(&mut self, id: ItemId, lines: Option<Lines>, keep: bool) {
+        self.appearances.lines.finish_disk_read(id, lines, keep);
     }
 
     /// The text of a document is another one.

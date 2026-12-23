@@ -25,7 +25,7 @@ use ruqoku_core::settings::Tcy;
 use ruqoku_core::text::{self, Strictness};
 
 use crate::fonts::{Face, FaceId, FontRegistry};
-use crate::shaping::{Dir, SGlyph, ShapeCache};
+use crate::shaping::{Dir, SGlyph, ShapeCache, Shaper};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -215,9 +215,21 @@ impl Engine {
         self.layout_paragraph(para, style, false)
     }
 
+    /// [`ParagraphLayout::extent`] of the paragraph, without placing its
+    /// glyphs: for rows out of view, measured on another thread.
+    pub fn measure_extent(&self, para: &Paragraph, style: &Style) -> f32 {
+        self.broken(Shaper::passing(&self.cache), para, style, false).ends.len().max(1) as f32 * style.pitch
+    }
+
     pub(crate) fn layout_paragraph(&self, para: &Paragraph, style: &Style, grid: bool) -> ParagraphLayout {
+        let b = self.broken(Shaper::new(&self.cache), para, style, grid);
+        position(para, &b.base, &b.rubies, &b.units, &b.ends, style, &b.faces)
+    }
+
+    /// Shapes the paragraph and breaks it into lines.
+    fn broken(&self, mut shaper: Shaper, para: &Paragraph, style: &Style, grid: bool) -> Broken {
         let faces: Vec<Arc<Face>> = style.chain.iter().map(|&f| self.fonts.face(f)).collect();
-        let mut base = self.shape_text(&para.text, style.size, style, &faces, style.tcy, &para.spans);
+        let mut base = self.shape_text(&mut shaper, &para.text, style.size, style, &faces, style.tcy, &para.spans);
         if grid {
             // A manuscript cell holds one grapheme, or one combined group of digits.
             for g in &mut base.glyphs {
@@ -238,17 +250,25 @@ impl Engine {
             .iter()
             .enumerate()
             .filter_map(|(i, s)| match &s.kind {
-                SpanKind::Ruby(r) => Some((i, self.shape_text(r, ruby_size, style, &faces, Tcy::Off, &[]))),
+                SpanKind::Ruby(r) => Some((i, self.shape_text(&mut shaper, r, ruby_size, style, &faces, Tcy::Off, &[]))),
                 _ => None,
             })
             .collect();
         let units = measure(para, &base, &rubies, style, grid);
-        let breaks = break_lines(&para.text, &base, &units, style);
-        position(para, &base, &rubies, &units, &breaks, style, &faces)
+        let ends = break_lines(&para.text, &base, &units, style);
+        Broken { faces, base, rubies, units, ends }
     }
 
+    #[allow(clippy::too_many_arguments, reason = "the base and the readings of a paragraph differ in most of them")]
     fn shape_text(
-        &self, s: &str, size: f32, style: &Style, faces: &[Arc<Face>], tcy: Tcy, spans: &[Span],
+        &self,
+        shaper: &mut Shaper,
+        s: &str,
+        size: f32,
+        style: &Style,
+        faces: &[Arc<Face>],
+        tcy: Tcy,
+        spans: &[Span],
     ) -> Shaped {
         let bounds = text::grapheme_boundaries(s);
         let n = bounds.len() - 1;
@@ -259,18 +279,24 @@ impl Engine {
         for i in 0..n {
             let g = &s[bounds[i]..bounds[i + 1]];
             let c = g.chars().next().unwrap();
+            let single = g.len() == c.len_utf8();
             let k = if c == '\t' {
                 CK::Tab
             } else if text::is_emoji_cluster(g) {
                 CK::Emoji
             } else {
-                match faces.iter().position(|f| f.covers(g)) {
+                let covered = if single && !crate::fonts::is_ignorable(c) {
+                    faces.iter().position(|f| f.covers_char(c))
+                } else {
+                    faces.iter().position(|f| f.covers(g))
+                };
+                match covered {
                     None => CK::Tofu,
                     Some(fi) => {
                         let orient = if !vertical {
                             Orient::Upright
                         } else {
-                            let v = vo.get(c);
+                            let v = if is_upright_letter(c) { VerticalOrientation::Upright } else { vo.get(c) };
                             if v == VerticalOrientation::Rotated {
                                 Orient::Sideways
                             } else if v == VerticalOrientation::TransformedRotated {
@@ -301,7 +327,6 @@ impl Engine {
         let mut adv = vec![0f32; n];
         let mut glyphs: Vec<RelGlyph> = Vec::with_capacity(n);
         let em = size;
-        let mut cache = self.cache.lock().unwrap();
         let mut i = 0;
         while i < n {
             match kinds[i] {
@@ -329,7 +354,7 @@ impl Engine {
                 }
                 CK::Tcy { group } => {
                     let r = tcy_groups[group as usize].clone();
-                    shape_tcy(&mut cache, s, &bounds, r.clone(), size, faces, &mut adv, &mut glyphs);
+                    shape_tcy(shaper, s, &bounds, r.clone(), size, faces, &mut adv, &mut glyphs);
                     i = r.end;
                 }
                 CK::Text { face, orient } => {
@@ -337,13 +362,12 @@ impl Engine {
                     let f = &faces[face as usize];
                     let dir = if vertical && orient == Orient::Upright { Dir::Ttb } else { Dir::Ltr };
                     let run_text = &s[bounds[i]..bounds[j]];
-                    let shaped = cache.shape(f, dir, run_text);
+                    let shaped = shaper.shape(f, dir, run_text);
                     place_run(f, dir, vertical, size, &shaped, &bounds, i, j, &mut adv, &mut glyphs);
                     i = j;
                 }
             }
         }
-        drop(cache);
         Shaped { bounds, kinds, adv, glyphs, tcy_groups }
     }
 }
@@ -353,7 +377,7 @@ impl Engine {
     reason = "the caller's shaping buffers and parameters; a struct would exist only for this call"
 )]
 fn shape_tcy(
-    cache: &mut ShapeCache,
+    shaper: &mut Shaper,
     s: &str,
     bounds: &[usize],
     r: Range<usize>,
@@ -365,7 +389,7 @@ fn shape_tcy(
     const TCY_CELL_FILL_RATIO: f32 = 0.95;
     let t = &s[bounds[r.start]..bounds[r.end]];
     let f = faces.iter().find(|f| f.covers(t)).unwrap_or(&faces[0]);
-    let shaped = cache.shape(f, Dir::Ltr, t);
+    let shaped = shaper.shape(f, Dir::Ltr, t);
     let s0 = size / f.upem;
     let natural: f32 = shaped.iter().map(|g| g.x_advance).sum::<f32>() * s0;
     let max_tcy_width = size * TCY_CELL_FILL_RATIO;
@@ -479,6 +503,34 @@ fn place_run(
 ) {
     let s = size / f.upem;
     let base = bounds[first];
+    let len = end - first;
+    // Fast path for the 1:1 non-ligature case (99%+ of Japanese runs): avoids
+    // 5 temporary Vec allocations, binary searches and sorting per run.
+    let one_to_one =
+        shaped.len() == len && shaped.iter().enumerate().all(|(k, g)| g.cluster as usize == bounds[first + k] - base);
+    if one_to_one {
+        let baseline = f.baseline_in_em() * size;
+        let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
+        for (k, g) in shaped.iter().enumerate() {
+            let a = if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
+            adv[first + k] = a * s;
+            let (d_inline, d_block, kind) = match (vertical, dir) {
+                (false, _) => (g.x_offset * s, baseline - g.y_offset * s, GlyphKind::Upright),
+                (true, Dir::Ttb) => (-g.y_offset * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
+                (true, Dir::Ltr) => (g.x_offset * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
+            };
+            out.push(RelGlyph {
+                cluster: (first + k) as u32,
+                kind,
+                face: f.id,
+                glyph: g.glyph,
+                size,
+                d_inline,
+                d_block,
+            });
+        }
+        return;
+    }
     let cluster_of = |c: u32| -> usize {
         let abs = base + c as usize;
         let k = bounds[first..=end].partition_point(|&b| b <= abs);
@@ -591,6 +643,17 @@ struct FittedRuby {
     compress: f32,
     truncated: bool,
     advance: f32,
+}
+
+/// A paragraph with its lines broken and its glyphs not yet placed.
+struct Broken {
+    faces: Vec<Arc<Face>>,
+    base: Shaped,
+    /// Each reading with its span.
+    rubies: Vec<(usize, Shaped)>,
+    units: Vec<Unit>,
+    /// The unit each line ends before.
+    ends: Vec<usize>,
 }
 
 fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style, grid: bool) -> Vec<Unit> {
@@ -823,21 +886,44 @@ fn line_segmenter(s: Strictness) -> LineSegmenterBorrowed<'static> {
     }
 }
 
+/// Kana and kanji that a line may break beside whatever the strictness: not
+/// small kana, nor a mark that belongs to the letter before it.
+fn breaks_beside_letters(c: char) -> bool {
+    match c {
+        'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' => false,
+        'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' => false,
+        'あ'..='ゔ' | 'ア'..='ヴ' | '㐀'..='䶿' | '一'..='鿿' => true,
+        _ => false,
+    }
+}
+
+fn breaks_after(c: char) -> bool {
+    breaks_beside_letters(c) || matches!(c, '。' | '、' | '」' | '』' | '）')
+}
+
+fn breaks_before(c: char) -> bool {
+    breaks_beside_letters(c) || matches!(c, '「' | '『' | '（')
+}
+
+/// Kana and kanji, which stand upright in vertical text.
+fn is_upright_letter(c: char) -> bool {
+    matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '一'..='鿿')
+}
+
 fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usize> {
     let n = units.len();
     if n == 0 {
         return vec![0];
     }
-    let icu: Vec<usize> = line_segmenter(style.strictness).segment_str(s).collect();
+    // Only a break the two characters beside it don't settle takes going
+    // through the whole paragraph.
+    let icu_cell: std::cell::OnceCell<Vec<usize>> = std::cell::OnceCell::new();
     let byte_at = |u: usize| base.bounds[units[u].clusters.start];
     let allowed = |k: usize| -> bool {
         if k == 0 || k >= n {
             return true;
         }
         let b = byte_at(k);
-        if icu.binary_search(&b).is_err() {
-            return false;
-        }
         let prev = s[..b].chars().next_back();
         let next = s[b..].chars().next();
         if let Some(nc) = next
@@ -849,14 +935,17 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
             if text::is_line_end_prohibited(pc) {
                 return false;
             }
-            if let Some(nc) = next
-                && text::is_inseparable(pc)
-                && text::is_inseparable(nc)
-            {
-                return false;
+            if let Some(nc) = next {
+                if text::is_inseparable(pc) && text::is_inseparable(nc) {
+                    return false;
+                }
+                if breaks_after(pc) && breaks_before(nc) {
+                    return true;
+                }
             }
         }
-        true
+        let icu = icu_cell.get_or_init(|| line_segmenter(style.strictness).segment_str(s).collect());
+        icu.binary_search(&b).is_ok()
     };
     let first_char = |u: usize| -> Option<char> { s[byte_at(u)..].chars().next() };
     let span_of = |u: usize| match units.get(u).map(|x| &x.kind) {
@@ -1055,27 +1144,38 @@ fn position(
         }
     }
     glyphs.extend(ruby_glyphs);
+    let mut cached_mark: Option<(ExplicitMark, Option<(FaceId, u32, f32, f32, f32)>)> = None;
     for sp in &para.spans {
         let SpanKind::Emphasis(mark) = &sp.kind else { continue };
         let m = match mark {
             Mark::Standard => style.standard_mark,
             Mark::Explicit(e) => *e,
         };
-        let ch = m.char();
-        let Some((face, gid)) = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))) else { continue };
-        let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
-        // A sesame's teardrop is as heavy as a stroke of the text at
-        // the ruby's size, so it is set a fifth smaller, about the same centre.
-        let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
-            ruby_size * 0.8
-        } else {
-            ruby_size
+        let resolved = match cached_mark {
+            Some((cm, v)) if cm == m => v,
+            _ => {
+                let ch = m.char();
+                let v = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))).map(|(face, gid)| {
+                    let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
+                    // A sesame's teardrop is as heavy as a stroke of the text at
+                    // the ruby's size, so it is set a fifth smaller, about the same centre.
+                    let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
+                        ruby_size * 0.8
+                    } else {
+                        ruby_size
+                    };
+                    let s = mark_size / face.upem;
+                    let (icx, icy) = match ext {
+                        Some(e) => (e.x_bearing + e.width / 2.0, e.y_bearing - e.height / 2.0),
+                        None => (face.h_advance(gid) / 2.0, face.upem * 0.38),
+                    };
+                    (face.id, gid, mark_size, icx * s, icy * s)
+                });
+                cached_mark = Some((m, v));
+                v
+            }
         };
-        let s = mark_size / face.upem;
-        let (icx, icy) = match ext {
-            Some(e) => (e.x_bearing + e.width / 2.0, e.y_bearing - e.height / 2.0),
-            None => (face.h_advance(gid) / 2.0, face.upem * 0.38),
-        };
+        let Some((face_id, gid, mark_size, icx_s, icy_s)) = resolved else { continue };
         let a = base.bounds.partition_point(|&b| b < sp.start);
         let b = base.bounds.partition_point(|&b| b < sp.end).min(n);
         #[allow(clippy::needless_range_loop, reason = "`c` indexes the cluster bounds as well as the boxes")]
@@ -1088,14 +1188,14 @@ fn position(
             let p_inline = (bx.inline0 + bx.inline1 - ls) / 2.0;
             let p_block = em_start - ruby_size / 2.0;
             let (inline, block) = if style.vertical() {
-                (p_inline + icy * s, p_block + icx * s)
+                (p_inline + icy_s, p_block + icx_s)
             } else {
-                (p_inline - icx * s, p_block + icy * s)
+                (p_inline - icx_s, p_block + icy_s)
             };
             glyphs.push(PGlyph {
                 kind: GlyphKind::Upright,
                 layer: Layer::Mark,
-                face: face.id,
+                face: face_id,
                 glyph: gid,
                 size: mark_size,
                 inline,
@@ -1708,5 +1808,54 @@ mod tests {
         assert_eq!(warm.lines, cold.lines);
         assert_eq!(warm.clusters, cold.clusters);
         assert_eq!(warm.glyphs, cold.glyphs);
+    }
+
+    #[test]
+    fn letters_taken_as_upright_are() {
+        let vo = CodePointMapData::<VerticalOrientation>::new();
+        for c in ('\0'..=char::MAX).filter(|&c| is_upright_letter(c)) {
+            let v = vo.get(c);
+            assert!(!matches!(v, VerticalOrientation::Rotated | VerticalOrientation::TransformedRotated), "{c}: {v:?}");
+        }
+    }
+
+    /// Breaking lines asks the segmenter only where the two characters don't
+    /// settle it. Where they do, it has to say the same.
+    #[test]
+    fn breaks_between_letters_agree_with_the_segmenter() {
+        let kana = ('ぁ'..='ヿ').filter(|&c| breaks_beside_letters(c));
+        let kanji = ('㐀'..='鿿').step_by(13).filter(|&c| breaks_beside_letters(c));
+        let letters: Vec<char> = kana.chain(kanji).collect();
+        assert!(letters.len() > 2000);
+        for strictness in [Strictness::Strict, Strictness::Normal, Strictness::Loose] {
+            let seg = line_segmenter(strictness);
+            for c in &letters {
+                let s = format!("漢{c}あ{c}ア{c}「{c}『{c}（{c}。{c}、{c}」{c}』{c}）{c}{c}");
+                let breaks: Vec<usize> = seg.segment_str(&s).collect();
+                for ((_, a), (at, b)) in s.char_indices().zip(s.char_indices().skip(1)) {
+                    if breaks_after(a) && breaks_before(b) {
+                        assert!(breaks.contains(&at), "{strictness:?}: {a}{b}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn measure_extent_matches_layout_extent() {
+        let e = engine();
+        let cases = [
+            "",
+            "吾輩は猫である。",
+            "｜漢字《かんじ》と《《強調》》と😀👍🏽と𠮷野とe\u{0301}と123。",
+            &"吾輩は｜猫《ねこ》である。《《名前》》はまだ無い。どこで生まれたかとんと見当がつかぬ。".repeat(25),
+        ];
+        for mode in MODES {
+            let st = style(&e, mode, 12.0);
+            for raw in cases {
+                let p = notation::read_paragraph(raw);
+                assert_eq!(e.measure_extent(&p, &st), e.layout(&p, &st).extent(), "mode={mode:?}");
+            }
+        }
     }
 }

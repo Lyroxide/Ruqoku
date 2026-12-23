@@ -80,7 +80,7 @@ pub(crate) struct Row {
     pub layout: Option<Arc<ParagraphLayout>>,
     measured: Option<f32>,
     chars: u32,
-    names: Option<FoundNames>,
+    names: Option<Box<FoundNames>>,
 }
 
 struct FoundNames {
@@ -125,30 +125,41 @@ impl Rows {
     pub fn new<'a>(sources: impl IntoIterator<Item = (&'a str, &'a Document)>, est: Estimate) -> Rows {
         let mut rows = Vec::new();
         let mut first = Vec::new();
+        let mut values = Vec::new();
         for (title, doc) in sources {
             first.push(rows.len());
-            rows.push(Row::new(Arc::new(Paragraph::new(title))));
+            let head = Row::new(Arc::new(Paragraph::new(title)));
+            values.push(est.heading(&head.para));
+            rows.push(head);
             rows.reserve(doc.len());
-            rows.extend(doc.paragraphs().iter().map(|p| Row::new(p.clone())));
+            values.reserve(doc.len());
+            for p in doc.paragraphs() {
+                let r = Row::new(p.clone());
+                values.push(est.para(r.chars));
+                rows.push(r);
+            }
         }
         first.push(rows.len());
-        let mut r = Rows { rows, ext: Extents::default(), first, est, held: Vec::new() };
-        r.ext = Extents::from_values(r.rows.iter().enumerate().map(|(i, row)| r.estimate(i, row)));
-        r
-    }
-
-    fn estimate(&self, i: usize, row: &Row) -> f32 {
-        if self.first.binary_search(&i).is_ok() { self.est.heading(&row.para) } else { self.est.para(row.chars) }
+        Rows { rows, ext: Extents::from_values(values), first, est, held: Vec::new() }
     }
 
     pub fn invalidate(&mut self, est: Estimate) {
         self.est = est;
         self.held.clear();
-        for r in &mut self.rows {
+        let mut values = Vec::with_capacity(self.rows.len());
+        let mut next_src = 0usize;
+        let headings = &self.first[..self.first.len().saturating_sub(1)];
+        for (i, r) in self.rows.iter_mut().enumerate() {
             r.layout = None;
             r.measured = None;
+            if headings.get(next_src) == Some(&i) {
+                values.push(est.heading(&r.para));
+                next_src += 1;
+            } else {
+                values.push(est.para(r.chars));
+            }
         }
-        self.ext = Extents::from_values(self.rows.iter().enumerate().map(|(i, row)| self.estimate(i, row)));
+        self.ext = Extents::from_values(values);
     }
 
     pub fn sources(&self) -> usize {
@@ -216,11 +227,11 @@ impl Rows {
     }
 
     pub fn names(&self, row: usize, stamp: u64) -> Option<Arc<[NameMatch]>> {
-        self.rows[row].names.as_ref().filter(|f| f.index_stamp == stamp).map(|f| f.names.clone())
+        self.rows[row].names.as_deref().filter(|f| f.index_stamp == stamp).map(|f| f.names.clone())
     }
 
     pub fn set_names(&mut self, row: usize, stamp: u64, found: Arc<[NameMatch]>) {
-        self.rows[row].names = Some(FoundNames { index_stamp: stamp, names: found });
+        self.rows[row].names = Some(Box::new(FoundNames { index_stamp: stamp, names: found }));
     }
 
     pub fn start(&self, row: usize) -> f32 {
@@ -253,7 +264,11 @@ impl Rows {
     }
 
     pub fn next_unlaid(&self, from: usize) -> Option<usize> {
-        (from..self.rows.len()).find(|&i| self.rows[i].layout.is_none() && self.rows[i].measured.is_none())
+        (from..self.rows.len()).find(|&i| self.is_unlaid(i))
+    }
+
+    pub fn is_unlaid(&self, row: usize) -> bool {
+        self.rows[row].layout.is_none() && self.rows[row].measured.is_none()
     }
 
     pub fn set_title(&mut self, src: usize, title: &str) {

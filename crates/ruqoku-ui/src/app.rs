@@ -1,7 +1,7 @@
 mod windows;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui_kit::{
@@ -21,6 +21,7 @@ use ruqoku_core::settings::AppSettings;
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::{EditorConfig, Translate, Typeface};
 use ruqoku_text::FontRegistry;
+use ruqoku_text::fonts::MappedFile;
 
 use crate::actions::*;
 use crate::fonts_ui;
@@ -988,45 +989,36 @@ const INTERFACE_FAMILIES: [&str; 5] = ["biz-udgothic", "noto-sans-jp", "noto-ser
 /// The face whose Latin the interface's gothic takes, as it lies in the fonts' folder.
 const LATIN_SOURCE: &str = "noto-sans-jp/NotoSansJP-Regular.otf";
 
-/// Gives the framework the files of [`Typeface`]'s faces as they are, under
-/// their own family names; the editor registers the same files under private
-/// names of its own.
+/// The files of [`Typeface`]'s faces, mapped for as long as the process runs:
+/// the framework keeps every font it is given that long.
+static INTERFACE_FACES: LazyLock<Vec<MappedFile>> = LazyLock::new(|| {
+    let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return Vec::new() };
+    let families = ruqoku_text::fonts::BUNDLED.iter().filter(|family| INTERFACE_FAMILIES.contains(&family.id));
+    let paths = families.flat_map(|family| family.files.iter().map(|(_, file)| dir.join(family.id).join(file)));
+    // Their line box is the kanji's own, so Japanese sits level with the
+    // icons and Latin beside it rather than a pixel low.
+    let whole = paths.filter_map(|path| ruqoku_text::fonts::with_typo_line_metrics(&path).ok());
+    whole.chain(ruqoku_text::fonts::latin_face(&dir.join(LATIN_SOURCE))).collect()
+});
+
+/// Gives the framework [`INTERFACE_FACES`] under their own family names; the
+/// editor registers the same files under private names of its own.
 fn register_interface_faces(cx: &mut App) {
-    let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return };
-    let paths: Vec<PathBuf> = ruqoku_text::fonts::BUNDLED
-        .iter()
-        .filter(|family| INTERFACE_FAMILIES.contains(&family.id))
-        .flat_map(|family| family.files.iter().map(|(_, file)| dir.join(family.id).join(file)))
-        .collect();
-    let data: Vec<std::borrow::Cow<'static, [u8]>> = std::thread::scope(|s| {
-        let handles: Vec<_> = paths
-            .into_iter()
-            .map(|p| {
-                s.spawn(move || {
-                    // Its line box is the kanji's own, so Japanese sits level with the
-                    // icons and Latin beside it rather than a pixel low.
-                    let whole = ruqoku_text::fonts::with_typo_line_metrics(std::fs::read(&p).ok()?);
-                    let latin = p.ends_with(LATIN_SOURCE).then(|| ruqoku_text::fonts::latin_face(&whole)).flatten();
-                    Some([Some(whole), latin])
-                })
-            })
-            .collect();
-        let faces = handles.into_iter().filter_map(|h| h.join().ok().flatten());
-        faces.flatten().flatten().map(std::borrow::Cow::Owned).collect()
-    });
+    let data = INTERFACE_FACES.iter().map(|face| std::borrow::Cow::Borrowed(&**face)).collect();
     if let Err(e) = cx.text_system().add_fonts(data) {
         tracing::error!(error = %e, "the interface's Japanese faces were not registered");
     }
     #[cfg(target_os = "linux")]
     {
-        let path = dir.join("..").join(ruqoku_text::fonts::EMOJI_FILE);
+        let Some(path) = ruqoku_text::fonts::assets_dir().map(|d| d.join(ruqoku_text::fonts::EMOJI_FILE)) else { return };
         cx.defer(move |cx| {
             if cx.text_system().all_font_names().iter().any(|name| name == "Noto Color Emoji") {
                 return;
             }
-            let read = cx.background_spawn(async move { std::fs::read(path) });
+            let read = cx.background_spawn(async move { MappedFile::open(&path) });
             cx.spawn(async move |cx| match read.await {
-                Ok(bytes) => {
+                Ok(font) => {
+                    let bytes: &'static [u8] = Box::leak(Box::new(font));
                     let _ = cx.update(|cx| {
                         if let Err(e) = cx.text_system().add_fonts(vec![bytes.into()]) {
                             tracing::warn!(error = %e, "could not register the fallback emoji font");

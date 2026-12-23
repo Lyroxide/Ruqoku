@@ -48,9 +48,47 @@ pub enum CountBasis {
 }
 
 fn count_str(s: &str) -> (usize, usize) {
-    let mut ns = 0;
-    let mut all = 0;
-    for c in s.chars() {
+    let bytes = s.as_bytes();
+    let mut ns = 0usize;
+    let mut all = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if (0xE4..=0xE9).contains(&b0) {
+            // U+4000..=U+9FFF (CJK Ext A, Yijing, CJK Unified Ideographs): all simple non-whitespace.
+            all += 1;
+            ns += 1;
+            i += 3;
+            continue;
+        }
+        if b0 == 0xE3 {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            if b1 == 0x81 || b1 == 0x83 || (b1 == 0x82 && b2 != 0x99 && b2 != 0x9A) {
+                // Hiragana/Katakana excluding combining dakuten/handakuten (U+3099/U+309A).
+                all += 1;
+                ns += 1;
+                i += 3;
+                continue;
+            }
+            if b1 == 0x80 && b2 <= 0xA9 {
+                all += 1;
+                if b2 != 0x80 {
+                    // U+3000 is FULLWIDTH_SPACE; U+3001..=U+3029 are non-whitespace punctuation/brackets.
+                    ns += 1;
+                }
+                i += 3;
+                continue;
+            }
+        } else if (0x20..=0x7E).contains(&b0) {
+            all += 1;
+            if b0 != b' ' {
+                ns += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let c = s[i..].chars().next().unwrap();
         if !text::is_simple_grapheme(c) {
             return count_str_slow(s);
         }
@@ -58,6 +96,7 @@ fn count_str(s: &str) -> (usize, usize) {
         if !text::is_space(c) {
             ns += 1;
         }
+        i += c.len_utf8();
     }
     (ns, all)
 }
@@ -182,5 +221,26 @@ mod tests {
         let c = count_document(&d);
         assert_eq!(c.paper_lines, 21);
         assert_eq!(c.paper_pages(), 2);
+    }
+
+    #[test]
+    fn fast_count_agrees_with_icu4x_across_scripts_and_marks() {
+        let samples = [
+            "",
+            "   　\t",
+            "　東京の空に、雲が浮かんでいる。",
+            "─○×éüäö□●ⅠⅡⅢα𢌞𠮷",
+            "｜漢字《かんじ》と《《傍点》》のテスト",
+            "か\u{3099}き\u{309A}e\u{0301}葛\u{E0100}👍🏽🇯🇵1\u{FE0F}\u{20E3}",
+            "abc 123\u{3000}ＡＢＣ！？…―",
+            "〰\u{3030}〽\u{303D}▪\u{25AA}▶\u{25B6}",
+        ];
+        for s in samples {
+            assert_eq!(count_str(s), count_str_slow(s), "sample {s:?}");
+            let doc = read_document(s);
+            for p in doc.paragraphs() {
+                assert_eq!(count_str(&p.text), count_str_slow(&p.text), "parsed {s:?}");
+            }
+        }
     }
 }

@@ -21,7 +21,7 @@ use ruqoku_core::doc::ParaKey;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::text;
 
-use super::{DocPos, EditorView};
+use super::EditorView;
 
 /// The characters in a run. AccessKit's per-run lists hold `u8`s, and a
 /// paragraph's last run keeps one more place for its line break.
@@ -37,7 +37,6 @@ pub(super) struct ParaText {
     starts: Vec<usize>,
     /// At least one, so that an empty paragraph has a place for the caret.
     runs: Vec<Run>,
-    bytes: usize,
 }
 
 struct Run {
@@ -89,7 +88,7 @@ impl ParaText {
             })
             .collect();
         runs.shrink_to_fit();
-        ParaText { starts, runs, bytes: s.len() }
+        ParaText { starts, runs }
     }
 
     fn len(&self) -> usize {
@@ -110,22 +109,21 @@ impl ParaText {
     }
 }
 
-/// The paragraphs of every document shown, kept from frame to frame.
+/// The paragraphs of the exposed window around the caret, kept from frame to frame.
 #[derive(Default)]
 pub(super) struct Cache {
     seen: Vec<(EntityId, u64)>,
+    window: Range<usize>,
     paras: Rc<[Rc<ParaText>]>,
-    /// The index in `paras` of each document's first paragraph.
-    first: Vec<usize>,
     keys: HashMap<ParaKey, Rc<ParaText>>,
 }
 
 /// What the editor gives assistive technology in one frame.
 pub(super) struct Exposed {
     paras: Rc<[Rc<ParaText>]>,
-    window: Range<usize>,
+    ends_text: bool,
     /// The anchor and the focus as (paragraph, character), the paragraph
-    /// counted in `window`.
+    /// counted in the exposed window.
     anchor: (usize, usize),
     focus: (usize, usize),
     label: SharedString,
@@ -135,49 +133,64 @@ pub(super) struct Exposed {
 
 impl EditorView {
     pub(super) fn exposed(&mut self, cx: &App) -> Option<Exposed> {
-        let seen: Vec<(EntityId, u64)> =
-            self.sources.iter().map(|s| (s.model.entity_id(), s.model.read(cx).buffer().version())).collect();
-        if self.a11y.seen != seen {
+        let mut seen = Vec::with_capacity(self.sources.len());
+        let mut first = Vec::with_capacity(self.sources.len());
+        let mut byte_lens = Vec::new();
+        for s in &self.sources {
+            let m = s.model.read(cx);
+            seen.push((s.model.entity_id(), m.buffer().version()));
+            first.push(byte_lens.len());
+            byte_lens.extend(m.doc().paragraphs().iter().map(|p| p.text.len()));
+        }
+        let total = byte_lens.len();
+        if total == 0 {
+            return None;
+        }
+        let anchor_pos = self.clamp(self.sel.anchor, cx);
+        let focus_pos = self.clamp(self.sel.head, cx);
+        let anchor_flat = first[anchor_pos.src] + anchor_pos.pos.para;
+        let focus_flat = first[focus_pos.src] + focus_pos.pos.para;
+        let window = window_lens(&byte_lens, focus_flat);
+        if self.a11y.seen != seen || self.a11y.window != window {
             let mut old = std::mem::take(&mut self.a11y.keys);
-            let (mut paras, mut first, mut keys) = (Vec::new(), Vec::new(), HashMap::new());
-            for s in &self.sources {
-                first.push(paras.len());
-                for p in s.model.read(cx).doc().paragraphs() {
+            let mut paras = Vec::with_capacity(window.len());
+            let mut keys = HashMap::with_capacity(window.len());
+            for (src, s) in self.sources.iter().enumerate() {
+                let start = first[src];
+                let doc = s.model.read(cx).doc();
+                let end = start + doc.len();
+                let lo = window.start.max(start);
+                let hi = window.end.min(end);
+                if lo >= hi {
+                    continue;
+                }
+                for p in &doc.paragraphs()[lo - start..hi - start] {
                     let key = ParaKey::new(p);
                     let text = old.remove(&key).unwrap_or_else(|| Rc::new(ParaText::new(&p.text)));
                     keys.insert(key, text.clone());
                     paras.push(text);
                 }
             }
-            self.a11y = Cache { seen, paras: paras.into(), first, keys };
+            self.a11y = Cache { seen, window: window.clone(), paras: paras.into(), keys };
         }
         let c = &self.a11y;
-        if c.paras.is_empty() {
-            return None;
-        }
-        let flat = |p: DocPos| {
-            let p = self.clamp(p, cx);
-            let i = c.first[p.src] + p.pos.para;
-            (i, c.paras[i].index(p.pos.off))
-        };
-        let (anchor, focus) = (flat(self.sel.anchor), flat(self.sel.head));
-        let window = window(&c.paras, focus.0);
-        let local = |(i, ch): (usize, usize)| {
-            if i < window.start {
+        let local = |flat: usize, off: usize| {
+            if flat < window.start {
                 (0, 0)
-            } else if i >= window.end {
-                (window.len() - 1, c.paras[window.end - 1].len())
+            } else if flat >= window.end {
+                let last = c.paras.len() - 1;
+                (last, c.paras[last].len())
             } else {
-                (i - window.start, ch)
+                let idx = flat - window.start;
+                (idx, c.paras[idx].index(off))
             }
         };
-        let src = self.clamp(self.sel.head, cx).src;
-        let model = self.sources[src].model.read(cx);
+        let model = self.sources[focus_pos.src].model.read(cx);
         Some(Exposed {
             paras: c.paras.clone(),
-            anchor: local(anchor),
-            focus: local(focus),
-            window,
+            ends_text: window.end == total,
+            anchor: local(anchor_flat, anchor_pos.pos.off),
+            focus: local(focus_flat, focus_pos.pos.off),
             label: SharedString::from(model.title().to_string()),
             vertical: self.mode == WritingMode::Vertical,
             read_only: !model.buffer().is_editable(),
@@ -187,22 +200,22 @@ impl EditorView {
 
 /// The paragraphs to give: all of them, or as many around paragraph `at` as
 /// fit in [`LIMIT`] bytes.
-fn window(paras: &[Rc<ParaText>], at: usize) -> Range<usize> {
-    let mut bytes: usize = paras.iter().map(|p| p.bytes + 1).sum();
+fn window_lens(byte_lens: &[usize], at: usize) -> Range<usize> {
+    let mut bytes: usize = byte_lens.iter().map(|&b| b + 1).sum();
     if bytes <= LIMIT {
-        return 0..paras.len();
+        return 0..byte_lens.len();
     }
     let (mut lo, mut hi) = (at, at + 1);
-    bytes = paras[at].bytes + 1;
+    bytes = byte_lens[at] + 1;
     loop {
         let mut grew = false;
-        if hi < paras.len() && bytes + paras[hi].bytes < LIMIT {
-            bytes += paras[hi].bytes + 1;
+        if hi < byte_lens.len() && bytes + byte_lens[hi] < LIMIT {
+            bytes += byte_lens[hi] + 1;
             hi += 1;
             grew = true;
         }
-        if lo > 0 && bytes + paras[lo - 1].bytes < LIMIT {
-            bytes += paras[lo - 1].bytes + 1;
+        if lo > 0 && bytes + byte_lens[lo - 1] < LIMIT {
+            bytes += byte_lens[lo - 1] + 1;
             lo -= 1;
             grew = true;
         }
@@ -214,16 +227,16 @@ fn window(paras: &[Rc<ParaText>], at: usize) -> Range<usize> {
 
 impl Exposed {
     pub(super) fn push(&self, builder: &mut A11ySubtreeBuilder) {
-        let paras = &self.paras[self.window.clone()];
+        let paras = &self.paras;
         let mut first = Vec::with_capacity(paras.len());
         let mut count = 0;
-        for p in paras {
+        for p in paras.iter() {
             first.push(count);
             count += p.runs.len();
         }
         let ids: Vec<NodeId> = (0..count).map(|k| builder.synthetic_node_id(("text-run", k))).collect();
         let direction = if self.vertical { TextDirection::TopToBottom } else { TextDirection::LeftToRight };
-        let ends_text = self.window.end == self.paras.len();
+        let ends_text = self.ends_text;
         for (i, p) in paras.iter().enumerate() {
             let breaks = i + 1 < paras.len() || !ends_text;
             for (j, run) in p.runs.iter().enumerate() {
@@ -329,15 +342,15 @@ mod tests {
 
     #[test]
     fn a_large_text_gives_the_paragraphs_around_the_caret() {
-        let para = Rc::new(ParaText::new(&"あ".repeat(1000)));
-        let paras: Vec<Rc<ParaText>> = (0..1000).map(|_| para.clone()).collect();
-        let w = window(&paras, 500);
+        let byte_len = "あ".repeat(1000).len();
+        let lens = vec![byte_len; 1000];
+        let w = window_lens(&lens, 500);
         assert!(w.contains(&500));
-        let bytes: usize = paras[w.clone()].iter().map(|p| p.bytes + 1).sum();
+        let bytes: usize = lens[w.clone()].iter().map(|&b| b + 1).sum();
         assert!(bytes <= LIMIT, "{bytes}");
         assert!(w.len() >= 340, "{w:?}");
-        assert_eq!(window(&paras, 0).start, 0);
-        assert_eq!(window(&paras, 999).end, 1000);
-        assert_eq!(window(&paras[..10], 3), 0..10);
+        assert_eq!(window_lens(&lens, 0).start, 0);
+        assert_eq!(window_lens(&lens, 999).end, 1000);
+        assert_eq!(window_lens(&lens[..10], 3), 0..10);
     }
 }

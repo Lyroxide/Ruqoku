@@ -256,6 +256,12 @@ impl Place for Scrolled<'_> {
     fn lift(&self) -> f32 {
         self.geom.lift
     }
+
+    fn block_range(&self, cull: Bounds<Pixels>) -> Option<(f32, f32)> {
+        let (_, b0) = self.geom.unmap(cull.origin, self.scroll);
+        let (_, b1) = self.geom.unmap(point(cull.right(), cull.bottom()), self.scroll);
+        Some((b0.min(b1), b0.max(b1)))
+    }
 }
 
 #[cfg(test)]
