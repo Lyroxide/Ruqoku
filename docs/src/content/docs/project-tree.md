@@ -94,7 +94,7 @@ Right-click a row or a tab and choose **Item icon…**. Click a symbol, such as 
 
 ## Find an item by its title
 
-Click **Filter by title** at the top of the panel, then type in the field that opens. The panel keeps the items in this folder whose titles contain what you type, and the folders that hold them. Hiragana and katakana match each other, as do full-width and half-width letters. If nothing matches, the panel says **No titles match**. To find an item in any folder, use [Quick open](../panes/).
+Click **Filter by title** at the top of the panel, then type in the field that opens. The panel keeps the items in this folder whose titles contain what you type, and the folders that hold them. Hiragana and katakana match each other, as do full-width and half-width letters. Items the filter hides are no longer selected, so a command never reaches one you can't see. Clearing the filter goes back to the item you were on. If nothing matches, the panel says **No titles match**. To find an item in any folder, use [Quick open](../panes/).
 
 Press **Enter** or **Down** to move from the field to the rows. Press **Esc** to clear the field. Press **Esc** again in the empty field to close it and go back to the rows. Clicking the filter button again clears and closes the field.
 

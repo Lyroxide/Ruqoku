@@ -263,13 +263,9 @@ impl TreeView {
                 }
                 // What has gone to another folder would stay chosen unseen.
                 let here = |id: &ItemId| p.root_of(id).as_ref() == Some(&this.root);
-                let before = this.selection.len();
-                this.selection.retain(here);
                 this.cursor = this.cursor.take().filter(here);
                 this.anchor = this.anchor.take().filter(here);
-                if this.selection.len() != before {
-                    cx.emit(TreeEvent::SelectionChanged);
-                }
+                this.keep_to_rows(cx);
                 cx.notify()
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| this.on_project_event(ev, cx)),
@@ -412,6 +408,7 @@ impl TreeView {
                     self.selection.iter().any(|s| *s == id || p.members(std::slice::from_ref(s)).contains(&id));
                 if !inside {
                     self.select_only(&id, cx);
+                    self.keep_to_rows(cx);
                 }
                 self.scroll_to(&id, cx);
             }
@@ -502,14 +499,50 @@ impl TreeView {
         self.filter_text = text;
         self.rows_at = None;
         if was && !self.filtering() {
+            for id in self.selection.clone() {
+                self.unfold(&id, cx);
+            }
             if let Some(c) = self.cursor.clone() {
                 self.reveal(&c, cx);
                 self.scroll_to(&c, cx);
+                if self.selection.is_empty() {
+                    self.select_only(&c, cx);
+                }
             }
         } else {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.keep_to_rows(cx);
         }
         cx.notify();
+    }
+
+    /// Leaves chosen only what the list shows, as a command would take the rest with it unseen.
+    /// The keys go to a row that is still chosen. With none left they stay with the item they
+    /// were on, which is chosen again when the filter is cleared.
+    fn keep_to_rows(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.rows(cx);
+        let shown: HashSet<&ItemId> = self.rows.iter().map(|(r, _)| r).collect();
+        let before = self.selection.len();
+        self.selection.retain(|id| shown.contains(id));
+        if let Some(first) = self.selection.first() {
+            for at in [&mut self.cursor, &mut self.anchor] {
+                if !at.as_ref().is_some_and(|id| shown.contains(id)) {
+                    *at = Some(first.clone());
+                }
+            }
+        }
+        if self.selection.len() != before {
+            cx.emit(TreeEvent::SelectionChanged);
+        }
+    }
+
+    /// The row the keys are on, unless the filter hides it.
+    fn cursor_row(&mut self, cx: &App) -> Option<ItemId> {
+        let c = self.cursor.clone()?;
+        (!self.filtering() || self.rows(cx).iter().any(|(r, _)| *r == c)).then_some(c)
     }
 
     pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -561,6 +594,17 @@ impl TreeView {
         cx.notify();
     }
 
+    /// The folder `id` was closed. It is chosen itself when all that was chosen went out of
+    /// sight in it.
+    fn closed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.expansion_changed(cx);
+        let chosen = !self.selection.is_empty();
+        self.keep_to_rows(cx);
+        if chosen && self.selection.is_empty() {
+            self.select_only(id, cx);
+        }
+    }
+
     fn scroll_to(&mut self, id: &ItemId, cx: &App) {
         // The folder itself is the panel's heading, over the list.
         if let Some(i) = self.rows(cx).iter().skip(1).position(|(r, _)| r == id) {
@@ -578,6 +622,7 @@ impl TreeView {
     pub fn select_and_show(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         self.reveal(id, cx);
         self.select_only(id, cx);
+        self.keep_to_rows(cx);
         self.scroll_to(id, cx);
     }
 
@@ -686,6 +731,7 @@ impl TreeView {
         self.selection = ids.iter().filter(|id| p.root_of(id).as_ref() == Some(&self.root)).cloned().collect();
         self.cursor = self.selection.first().cloned();
         self.anchor = self.cursor.clone();
+        self.keep_to_rows(cx);
         if let Some(f) = self.cursor.clone() {
             self.scroll_to(&f, cx);
         }
@@ -781,7 +827,7 @@ impl TreeView {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
-            InputEvent::Blur => this.commit_rename(false, window, cx),
+            InputEvent::Blur => this.finish_rename(window, cx),
             _ => {}
         })];
         input.update(cx, |s, cx| {
@@ -807,7 +853,8 @@ impl TreeView {
     }
 
     /// Ends a rename under way as leaving its field does. The list takes the
-    /// keys if the field had them, as no shortcut would work from there.
+    /// keys if the field has them still, as when the window goes to the
+    /// background: no shortcut would work from there.
     pub(crate) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.renaming else { return };
         let had_keys = r.input.read(cx).focus_handle(cx).is_focused(window);
@@ -911,7 +958,7 @@ impl TreeView {
     }
 
     fn nudge(&mut self, nudge: Nudge, cx: &mut Context<Self>) {
-        if let Some(s) = self.cursor.clone() {
+        if let Some(s) = self.cursor_row(cx) {
             self.nudge_item(&s, nudge, cx);
         }
     }
@@ -1319,9 +1366,9 @@ impl TreeView {
     }
 
     fn collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.cursor.clone() else { return };
+        let Some(s) = self.cursor_row(cx) else { return };
         if !self.filtering() && s != self.root && self.expanded.remove(&s) {
-            self.expansion_changed(cx);
+            self.closed(&s, cx);
         } else if let Some(p) = self.project.read(cx).project().item(&s).and_then(|i| i.parent.clone()) {
             self.select_only(&p, cx);
             self.scroll_to(&p, cx);
@@ -1329,7 +1376,7 @@ impl TreeView {
     }
 
     fn open(&mut self, _: &TreeOpen, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.cursor.clone() else { return };
+        let Some(s) = self.cursor_row(cx) else { return };
         if self.project.read(cx).project().opens_in_pane(&s) {
             cx.emit(TreeEvent::Open { item: s, focus: true });
         } else {
@@ -1338,10 +1385,12 @@ impl TreeView {
     }
 
     fn toggle_expanded(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        if !self.expanded.remove(id) {
+        if self.expanded.remove(id) {
+            self.closed(id, cx);
+        } else {
             self.expanded.insert(id.clone());
+            self.expansion_changed(cx);
         }
-        self.expansion_changed(cx);
     }
 
     pub(crate) fn set_meta(&mut self, ids: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {

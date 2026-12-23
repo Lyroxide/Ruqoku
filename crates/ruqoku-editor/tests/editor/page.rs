@@ -827,6 +827,43 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut Te
     }
 }
 
+/// Nothing scrolls along a line, so all that is written in one has to be in the view.
+#[gpui::test]
+fn the_caret_stays_in_view_after_a_stop_that_ends_a_full_line(cx: &mut TestAppContext) {
+    setup(cx);
+    settings(cx, |s| {
+        for mode in MODES {
+            let a = s.appearance_mut(mode);
+            (a.size, a.letter_spacing) = (20.0, 0.0);
+        }
+    });
+    // One character and a stop, then two and a stop, and so on.
+    let lines: Vec<String> = (1..=30).map(|n| "あ".repeat(n) + "。").collect();
+    let m = model(cx, &lines.join("\n"), plain_assists());
+    for mode in MODES {
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        for (zoom, step) in [1.0, 2.0, 3.0].into_iter().flat_map(|zoom| (0..10).map(move |step| (zoom, step))) {
+            let len = 260.0 + 20.0 * step as f32;
+            let small = match mode {
+                WritingMode::Horizontal => size(px(len), px(SIZE.1)),
+                WritingMode::Vertical => size(px(SIZE.0), px(len)),
+            };
+            cx.simulate_window_resize(ed.window, small);
+            ed.view.update(cx, |v, cx| v.set_zoom(zoom, cx));
+            ed.with(cx, frame);
+            let line = text_box(&ed, cx, mode);
+            let full = ((line.i1 - line.i0) / (20.0 * zoom)).round() as usize;
+            let end = "あ".len() * full + "。".len();
+            ed.view.update(cx, |v, cx| v.jump_to(at(full - 1, end), cx));
+            ed.with(cx, frame);
+            let c = ed.page(cx).caret.expect("the caret's line in view");
+            let c = LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()));
+            assert!(c.i0 >= 0.0 && c.i1 <= len, "{mode:?} at {zoom}: {c:?} in {len}");
+            assert!(zoom > 1.0 || c.i0 > line.i1, "{mode:?} in {len}: type of the usual size has room to hang");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_scroll_given_with_a_change_of_type_is_where_the_page_goes(cx: &mut TestAppContext) {
     setup(cx);

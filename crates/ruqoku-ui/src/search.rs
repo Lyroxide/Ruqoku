@@ -18,7 +18,7 @@ use gpui_kit::{
 use ruqoku_core::collections::{self, CollectionKind};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, PageTextCache, display_title};
+use ruqoku_core::project::{ItemId, PageTextCache, Project, display_title};
 use ruqoku_core::search::{
     BATCH, Field, Hit, ItemResult, Matcher, PARALLEL, Query, QueryOptions, TextSource, candidates, encode_breaks,
     search_batch_limited,
@@ -176,6 +176,22 @@ pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) ->
     TextSource::new(m.project(), id, fields, || m.open_doc(id).map(|d| d.read(cx).doc().clone()))
 }
 
+/// The texts a search of the project looks in, by which a pane that goes
+/// through the results knows whether a match in its own text is one of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TextScope {
+    /// Whether texts are looked in at all, beside titles, memos and the rest.
+    texts: bool,
+    /// The top-level folders left out.
+    skip: HashSet<ItemId>,
+}
+
+impl TextScope {
+    pub(crate) fn holds(&self, id: &ItemId, p: &Project) -> bool {
+        self.texts && p.root_of(id).is_some_and(|root| !self.skip.contains(&root))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SearchEvent {
     Reveal(ItemId),
@@ -266,6 +282,7 @@ impl Rows {
 struct Request {
     query: Query,
     fields: Vec<Field>,
+    skip: HashSet<ItemId>,
     matcher: Matcher,
     pages: Arc<PageTextCache>,
 }
@@ -403,6 +420,12 @@ impl SearchPanel {
     /// The query the results are of.
     pub fn searched(&self) -> Option<&Query> {
         self.searched.as_ref().map(|r| &r.query)
+    }
+
+    /// The texts the results are from. With nothing searched there are none.
+    pub(crate) fn text_scope(&self) -> TextScope {
+        let of = |r: &Arc<Request>| TextScope { texts: r.fields.contains(&Field::Text), skip: r.skip.clone() };
+        self.searched.as_ref().map(of).unwrap_or_default()
     }
 
     /// How the words are looked for, as the switches in the panel stand.
@@ -550,7 +573,13 @@ impl SearchPanel {
             self.revision = p.revision();
         }
         self.task = None;
-        let request = Arc::new(Request { query, fields: self.fields.clone(), matcher, pages: self.pages.clone() });
+        let request = Arc::new(Request {
+            query,
+            fields: self.fields.clone(),
+            skip: self.skip.clone(),
+            matcher,
+            pages: self.pages.clone(),
+        });
         self.pending = Some(request.clone());
         self.dirty.clear();
         self.updating = None;
@@ -750,7 +779,8 @@ impl SearchPanel {
     /// result. `from` is the document the pane shows; when it is not a
     /// result (a folder opened in the Continuous view shows its children),
     /// or stayed there while a memo was shown, the steps go on from the
-    /// current result.
+    /// current result. Before any result was gone to, one of that document
+    /// comes first if it isn't in the text, where the pane has looked.
     pub fn next_item(&mut self, from: Option<&ItemId>, forward: bool, cx: &mut Context<Self>) -> Option<(ItemId, Hit)> {
         let n = self.results.len();
         if n == 0 {
@@ -760,7 +790,9 @@ impl SearchPanel {
         let stayed = self.stayed.take();
         let from = from.filter(|id| current.is_none() || stayed.as_ref() != Some(*id));
         let at = from.and_then(|id| self.results.iter().position(|r| r.id == *id)).or(current);
+        let in_text = |i: usize| self.results[i].hits.iter().any(|h| h.field == Field::Text);
         let i = match (at, forward) {
+            (Some(a), _) if current.is_none() && !in_text(a) => a,
             (Some(a), true) => (a + 1) % n,
             (Some(a), false) => (a + n - 1) % n,
             (None, true) => 0,

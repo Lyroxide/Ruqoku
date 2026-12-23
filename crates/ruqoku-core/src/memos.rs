@@ -165,6 +165,9 @@ pub struct Deleted {
     pub text: String,
     /// What [`forget`] returned for it.
     pub entry: Option<(usize, OutMemo)>,
+    /// It was asked back and isn't there yet, so that these are its only
+    /// words.
+    pub wanted: bool,
 }
 
 /// The memos deleted last. Those of an item are in the order they had on it,
@@ -185,9 +188,9 @@ impl Deletions {
             at = at.min(i);
         }
         self.made += 1;
-        self.list.insert(at, Deleted { key: self.made, memo, text, entry });
+        self.list.insert(at, Deleted { key: self.made, memo, text, entry, wanted: false });
         if self.list.len() > KEPT
-            && let Some(oldest) = self.list.iter().map(|d| d.key).min()
+            && let Some(oldest) = self.list.iter().filter(|d| !d.wanted).map(|d| d.key).min()
         {
             self.list.retain(|d| d.key != oldest);
         }
@@ -196,6 +199,19 @@ impl Deletions {
 
     pub fn get(&self, key: u64) -> Option<&Deleted> {
         self.list.iter().find(|d| d.key == key)
+    }
+
+    /// Notes that a memo is to go back, and returns it. It is kept until it
+    /// is there.
+    pub fn want(&mut self, key: u64) -> Option<&Deleted> {
+        let gone = self.list.iter_mut().find(|d| d.key == key)?;
+        gone.wanted = true;
+        Some(gone)
+    }
+
+    /// The memos that were asked back and aren't there yet.
+    pub fn wanted(&self) -> impl Iterator<Item = &Deleted> {
+        self.list.iter().filter(|d| d.wanted)
     }
 
     /// Lets go of a memo that is on its item again, as the `index`th.
@@ -298,6 +314,23 @@ mod tests {
         }
         assert_eq!(deleted.get(first), None);
         assert!(deleted.get(first + 2).is_some());
+    }
+
+    #[test]
+    fn a_memo_asked_back_is_kept_until_it_is_there() {
+        let item = ItemId::generate();
+        let mut deleted = Deletions::default();
+        let first = deleted.add(MemoRef::new(item.clone(), 0), "A".into(), None);
+        assert_eq!(deleted.wanted().count(), 0);
+        assert_eq!(deleted.want(first).map(|d| d.text.as_str()), Some("A"));
+        for _ in 0..=KEPT {
+            deleted.add(MemoRef::new(item.clone(), 0), String::new(), None);
+        }
+        assert_eq!(deleted.wanted().map(|d| d.key).collect::<Vec<_>>(), [first]);
+        assert_eq!(deleted.get(first + 1), None, "the others make way");
+        deleted.restored(first, 0).unwrap();
+        assert_eq!(deleted.wanted().count(), 0);
+        assert_eq!(deleted.want(first), None);
     }
 
     #[test]

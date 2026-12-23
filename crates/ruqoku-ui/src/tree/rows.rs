@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::input::Escape;
+use gpui_kit::component::input::{self as text_input, Escape};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
@@ -207,6 +207,7 @@ impl TreeView {
                     let icon = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
                     twist
                         .id(SharedString::from(format!("tw-{id}")))
+                        .debug_selector(|| format!("tw-{id}"))
                         .child(Icon::new(icon).with_size(px(14.0)).text_color(on.faint))
                         .when(!filtering, |d| {
                             d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -223,6 +224,7 @@ impl TreeView {
                 Some(r) => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
+                    .on_action(|_: &text_input::Enter, _, _| {})
                     .child(Styled::h(widgets::input(&r.input), scale::SEGMENT).aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 None => {
@@ -456,6 +458,7 @@ impl TreeView {
             Some(r) if r.item == id => div()
                 .flex_1()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
+                .on_action(|_: &text_input::Enter, _, _| {})
                 .child(widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
                 .into_any_element(),
             _ => {

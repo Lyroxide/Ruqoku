@@ -846,6 +846,58 @@ fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// Work in the tree is undone in the tree. Once it was worked in, the menus
+/// mean no text that had the keyboard before it.
+#[gpui::test]
+fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    read_aloud(cx, &win);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let (doc, tree) = (win.doc(cx, 0), win.tree(cx));
+    let before = text(cx, &doc);
+    win.type_text(cx, "雨");
+    let written = text(cx, &doc);
+    assert_ne!(written, before);
+    let seal = say(cx, "menu.app");
+    let undo_from_the_menu = |cx: &mut TestAppContext| {
+        // Backwards, as from the tree no text lies on that way.
+        for _ in 0..200 {
+            if focused_is(cx, win.window, &seal) {
+                break;
+            }
+            win.with(cx, |w, cx| {
+                w.focus_prev(cx);
+                frame(w, cx);
+            });
+        }
+        assert!(focused_is(cx, win.window, &seal));
+        win.press(cx, "enter");
+        win.settle(cx);
+        win.press(cx, "down down right enter"); // Edit, which starts with Undo.
+        win.settle(cx);
+    };
+
+    tree.update(cx, |t, cx| t.select_only(&f.b, cx));
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.settle(cx);
+    win.type_text(cx, "C");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    undo_from_the_menu(cx);
+    assert_eq!(text(cx, &doc), written, "the tree was worked in last");
+    win.press(cx, "escape escape");
+    win.settle(cx);
+
+    // The way over the tree alone changes nothing.
+    win.focus_pane(cx, 0);
+    undo_from_the_menu(cx);
+    assert_eq!(text(cx, &doc), before, "undone in the text");
+    win.close(cx);
+}
+
 /// A menu isn't drawn where its element has gone from under it. It would keep
 /// the keyboard unseen, and be there again when the element came back.
 #[gpui::test]

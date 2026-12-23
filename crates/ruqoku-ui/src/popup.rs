@@ -773,7 +773,6 @@ impl DropdownMenu for Button {
 }
 
 /// What a button keeps of its menu from frame to frame.
-#[derive(Default)]
 struct Under {
     menu: Option<Entity<PopupMenu>>,
     open: bool,
@@ -781,11 +780,37 @@ struct Under {
     /// would keep the keyboard on something that is gone.
     before: Option<WeakFocusHandle>,
     /// The text that had it last. The keyboard goes from there over other
-    /// buttons to this one, and what is chosen is still meant for the text.
+    /// buttons to this one, and what is chosen is still meant for the text,
+    /// unless something else with an undo of its own was worked in since.
     text: Option<WeakFocusHandle>,
+    _keys: Subscription,
 }
 
 impl Under {
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let handle = window.window_handle();
+        // Tab goes over what lies on the way to the button. Any other key is
+        // meant for what has the keyboard.
+        let keys = cx.observe_keystrokes(move |under, ev, window, cx| {
+            if under.open || ev.keystroke.key == "tab" || window.window_handle() != handle {
+                return;
+            }
+            let elsewhere = |focus: &FocusHandle| under.text.as_ref().is_some_and(|text| text != focus);
+            let Some(focus) = window.focused(cx).filter(elsewhere) else { return };
+            if Self::has_own_undo(&focus, window, cx) {
+                under.before = Some(focus.downgrade());
+                under.text = None;
+            }
+        });
+        Self { menu: None, open: false, before: None, text: None, _keys: keys }
+    }
+
+    /// Whether `focus` is in a field, a tree or a board.
+    fn has_own_undo(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+        let own: [&dyn Action; 4] = [&text_input::Undo, &TreeUndo, &CardsUndo, &OutlineUndo];
+        own.iter().any(|undo| window.is_action_available_in(*undo, focus, cx))
+    }
+
     /// Notes what has the keyboard while the menu isn't open.
     fn look(this: &Entity<Self>, window: &Window, cx: &mut App) {
         if this.read(cx).open {
@@ -797,10 +822,13 @@ impl Under {
         let left = this.read(cx).before.as_ref().and_then(WeakFocusHandle::upgrade);
         let is_text = |focus: &&FocusHandle| window.is_action_available_in(&ed::Copy, focus, cx);
         let text = [&now, &left].into_iter().flatten().find(is_text);
+        // The mouse only gives the keyboard to what it was pressed on.
+        let pressed = now.as_ref().filter(|_| now != left && !window.last_input_was_keyboard());
+        let elsewhere = pressed.is_some_and(|focus| Self::has_own_undo(focus, window, cx));
         let (before, text) = (now.as_ref().map(FocusHandle::downgrade), text.map(FocusHandle::downgrade));
         this.update(cx, |under, _| {
             under.before = before;
-            under.text = text.or(under.text.take());
+            under.text = if elsewhere { None } else { text.or(under.text.take()) };
         });
     }
 
@@ -809,10 +837,8 @@ impl Under {
     /// or a board, which have an undo of their own.
     fn targets(&self, window: &Window, cx: &App) -> (Option<FocusHandle>, Option<FocusHandle>) {
         let before = self.before.as_ref().and_then(WeakFocusHandle::upgrade);
-        let own: [&dyn Action; 4] = [&text_input::Undo, &TreeUndo, &CardsUndo, &OutlineUndo];
-        let apart = |focus: &FocusHandle| own.iter().any(|undo| window.is_action_available_in(*undo, focus, cx));
         let text = self.text.as_ref().and_then(WeakFocusHandle::upgrade);
-        let text = text.filter(|_| !before.as_ref().is_some_and(apart));
+        let text = text.filter(|_| !before.as_ref().is_some_and(|focus| Self::has_own_undo(focus, window, cx)));
         (before, text)
     }
 }
@@ -827,7 +853,7 @@ pub struct Dropdown {
 
 impl RenderOnce for Dropdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let shown = window.use_keyed_state(self.id.clone(), cx, |_, _| Under::default());
+        let shown = window.use_keyed_state(self.id.clone(), cx, |window, cx| Under::new(window, cx));
         Under::look(&shown, window, cx);
         // A press here that closes another menu gives the keyboard back
         // first, with no frame before this one opens.

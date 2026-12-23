@@ -1,5 +1,6 @@
 pub(crate) mod band;
 mod conflicts;
+pub(crate) mod deferred;
 mod detached;
 mod documents;
 mod find;
@@ -16,6 +17,7 @@ mod transfer;
 mod writing;
 
 pub(crate) use spine::SPINE;
+use deferred::Deferred;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -24,8 +26,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    MouseUpEvent, Render, Subscription, Task, Window,
+    App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, FutureExt,
+    IntoElement, MouseUpEvent, Render, Subscription, Task, Window,
 };
 
 use ruqoku_core::collections::{CollectionRef, Subject};
@@ -34,7 +36,7 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::backup::Schedule;
 use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, WritingMode, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
-use ruqoku_core::save_queue::{Failure, SaveQueue};
+use ruqoku_core::save_queue::{Failure, SaveQueue, WriteError};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
 use ruqoku_core::recovery::RecoveredText;
 use ruqoku_core::timestamp::Timestamp;
@@ -77,6 +79,10 @@ pub enum WorkspaceEvent {
 }
 
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
+
+/// How long closing waits for what is still being read, and then for the
+/// writes, before it asks. A drive that went away may never answer.
+const LAST_WAIT: Duration = Duration::from_secs(5);
 
 /// The edge of the details held, with the width the panel was drawn at if it
 /// is open.
@@ -179,7 +185,8 @@ pub struct Workspace {
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
-    snapshot_batch: Task<()>,
+    /// Documents that are being read to take a snapshot of.
+    snapshots: Deferred,
     web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
     templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
     import: Option<PendingImport>,
@@ -392,7 +399,7 @@ impl Workspace {
             compare_focus: cx.focus_handle(),
             finder: None,
             snapshot_prompt: None,
-            snapshot_batch: Task::ready(()),
+            snapshots: Deferred::default(),
             web_prompt: None,
             templates: None,
             import: None,
@@ -1957,13 +1964,29 @@ impl Workspace {
     /// These can start during the last flush, or after another book's Quit
     /// prompt opens, before there's a submission for the save queue to report.
     pub(crate) fn has_deferred_writes(&self, cx: &App) -> bool {
-        !self.snapshot_batch.is_ready()
-            || self.window_save.as_ref().is_some_and(|task| !task.is_ready())
-            || self.inspector.read(cx).is_importing()
-            || self.is_restoring()
+        self.window_save.as_ref().is_some_and(|task| !task.is_ready())
+            || self.deferred(cx).iter().any(|d| d.under_way().next().is_some())
+    }
+
+    /// What reaches the save queue only once a file is read: snapshots of
+    /// closed documents, pictures dropped on a memo, and deleted memos on
+    /// their way back.
+    fn deferred<'a>(&'a self, cx: &'a App) -> [&'a Deferred; 3] {
+        [&self.snapshots, self.inspector.read(cx).imports(), &self.slips.restoring]
+    }
+
+    /// What closing would lose without a write of it having failed.
+    fn not_ready(&self, cx: &App) -> Vec<Failure> {
+        let reading = self.deferred(cx).into_iter().flat_map(Deferred::under_way);
+        let unread = reading.map(|path| Failure { path: path.to_owned(), error: WriteError::NotRead });
+        let memos = self.not_restored(cx).into_iter();
+        unread.chain(memos.map(|(_, path)| Failure { path, error: WriteError::NotRestored })).collect()
     }
 
     pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<(), Vec<Failure>>> {
+        for (memo, _) in self.not_restored(cx) {
+            self.undo_memo(memo, window, cx);
+        }
         self.window_save = None;
         self.commit_compositions(window, cx);
         // A capture would write after the last flush.
@@ -1974,24 +1997,27 @@ impl Workspace {
         self.state.window = Some(placement::state_of(window));
         self.remember_export(cx);
         self.save_state(cx);
-        // Closed episodes are read in the background before their snapshots
-        // reach the queue, and so are pictures dropped on a memo and the notes
-        // a deleted memo goes back to. Include them in the last flush and the
-        // backup.
-        let snapshots = std::mem::replace(&mut self.snapshot_batch, Task::ready(()));
-        let pictures = self.inspector.update(cx, |i, _| i.take_imports());
-        let memos = self.take_restoring();
+        // Include what is still being read in the last flush and the backup.
+        let reading: Vec<_> = self.deferred(cx).into_iter().flat_map(Deferred::waits).collect();
         let queue = self.queue(cx);
         let project = self.project.clone();
         // After this update, so that the session has counted the compositions committed above.
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |ws, cx| {
             let history = project.update(cx, |p, cx| p.finish_history(cx));
-            for reading in [Some(snapshots), pictures, memos].into_iter().flatten() {
-                reading.await;
-            }
-            let flush = cx.background_spawn(async move { queue.flush(Duration::from_secs(5)) });
+            let read = async move {
+                for over in reading {
+                    let _ = over.recv().await;
+                }
+            };
+            let _ = read.with_timeout(LAST_WAIT, cx.background_executor()).await;
+            let flush = cx.background_spawn(async move { queue.flush(LAST_WAIT) });
             history.await;
-            flush.await
+            let saved = flush.await;
+            let lost = ws.update(cx, |ws, cx| ws.not_ready(cx)).unwrap_or_default();
+            if lost.is_empty() {
+                return saved;
+            }
+            Err(saved.err().into_iter().flatten().chain(lost).collect())
         })
     }
 

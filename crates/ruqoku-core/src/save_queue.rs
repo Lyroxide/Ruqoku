@@ -150,6 +150,12 @@ pub enum WriteError {
     FolderRemoved,
     #[error("the write did not finish in time")]
     TimedOut,
+    /// There is nothing to write yet: what it needs is still being read.
+    #[error("it could not be read in time")]
+    NotRead,
+    /// A deleted memo was asked back, and is still only in memory.
+    #[error("the memo could not be put back")]
+    NotRestored,
     #[error("the file was changed outside Ruqoku")]
     Conflict,
     #[error("{message}")]
@@ -170,6 +176,8 @@ impl WriteError {
             WriteError::Redirected => lang.t("io.redirected"),
             WriteError::FolderRemoved => lang.t("io.folder_removed"),
             WriteError::TimedOut => lang.t("io.timed_out"),
+            WriteError::NotRead => lang.t("io.not_read"),
+            WriteError::NotRestored => lang.t("memo.not_restored"),
             WriteError::Conflict => lang.t("io.conflict"),
             WriteError::Io { message, .. } => message.clone(),
         }
@@ -1022,6 +1030,12 @@ impl SaveQueue {
         self.shared.state().generation
     }
 
+    /// Announces a write whose content is still being read. A decision made
+    /// before it, such as to close without saving, doesn't cover it.
+    pub fn expect_write(&self) {
+        self.shared.state().generation += 1;
+    }
+
     /// The current revision, only while nothing is pending or held.
     pub fn saved_revision(&self) -> Option<ProjectRevision> {
         let state = self.shared.state();
@@ -1571,6 +1585,19 @@ mod tests {
         q.text_changed(&p, Folder::Existing, notation::read_document("一二"), vec![]);
         wait_until("the write never landed", || q.status() == SaveStatus::Saved);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "一二\n");
+    }
+
+    #[test]
+    fn an_expected_write_outdates_a_decision_but_leaves_the_book_saved() {
+        let d = TempDir::new().unwrap();
+        let q = SaveQueue::with(fast(), Box::new(fsx::Real));
+        q.write_now(&d.path().join("text.txt"), Folder::Existing, b"one".to_vec());
+        q.flush(Duration::from_secs(5)).unwrap();
+        let (decided, saved) = (q.submission_generation(), q.saved_revision());
+        q.expect_write();
+        assert_ne!(q.submission_generation(), decided);
+        assert_eq!(q.status(), SaveStatus::Saved);
+        assert!(saved.is_some() && q.saved_revision() == saved, "nothing in it changed yet");
     }
 
     #[test]

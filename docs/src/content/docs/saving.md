@@ -41,6 +41,7 @@ When a file can't be written, the band shows **Not saved:** followed by the reas
 | **its folder was removed** | The project folder or a document's folder was moved, renamed or deleted while the project was open, or its drive was disconnected. Put the folder back or reconnect the drive. |
 | **the folder is a link, which is not followed** | A document's folder in the project is a symbolic link or a junction. Ruqoku never writes through one. Replace it with an ordinary folder. |
 | **the write did not finish in time** | The disk was slow to answer, as a network drive can be. This reason appears only after **Ctrl+S** or when you close the project. Wait a moment and press **Ctrl+S** again. |
+| **it could not be read in time** | A picture you dropped on a memo, or a document or memo that Ruqoku has to read first, did not arrive within 5 seconds of closing. Reconnect its drive, then choose **Retry**. |
 
 ### Keep a copy while saving fails
 
@@ -55,7 +56,7 @@ A copy of a document holds its text in the notation that [The project folder](..
 
 Ruqoku saves everything before it closes a project or quits. If a file still can't be written, it asks what to do. The message **Some changes could not be saved** lists each file and its reason.
 
-- **Save a copy…** saves a copy, as above, and keeps the project open.
+- **Save a copy…** saves a copy, as above, and keeps the project open. When every file was written and only something Ruqoku still had to read is missing, this button is **Retry**.
 - **Close without saving** gives up the changes that could not be saved and closes.
 - **Cancel** keeps the project open.
 

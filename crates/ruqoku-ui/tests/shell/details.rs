@@ -4,6 +4,7 @@ use super::*;
 use gpui_kit::{EntityInputHandler, ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
 use ruqoku_core::memos::{self, MemoRef};
 use ruqoku_core::project::{CustomFieldType, CustomValue};
+use ruqoku_core::save_queue::{Failure, WriteError};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_ui::inspector::Inspector;
 
@@ -381,6 +382,26 @@ fn undo_stays_until_a_deleted_memo_is_back(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// Until it is on its item again, a memo asked back is nowhere but in this
+/// window.
+#[gpui::test]
+fn closing_tells_of_a_memo_that_could_not_go_back_and_tries_again(cx: &mut TestAppContext) {
+    let (f, win) = with_deleted_memos(cx);
+    let notes = win.project(cx).read_with(cx, |m, _| m.project().content_path(&f.a, TextKind::Notes));
+    fs::create_dir_all(&notes).unwrap();
+    undo_deletion(cx, &win, 1);
+    let saved = win.with(cx, |w, cx| win.ws.update(cx, |ws, cx| ws.prepare_close(w, cx)));
+    let lost = cx.foreground_executor().block_test(saved).unwrap_err();
+    assert_eq!(lost, [Failure { path: notes.clone(), error: WriteError::NotRestored }]);
+    let failed = cx.update(|cx| cx.t("memo.not_restored"));
+    assert_eq!(win.notice_texts(cx).iter().filter(|text| **text == failed).count(), 1, "it says so once");
+
+    fs::remove_dir(&notes).unwrap();
+    let p = saved_to_close(cx, &f, &win);
+    assert_eq!(p.plain_file(&f.a, TextKind::Notes).read().unwrap(), "一枚目");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn a_memo_on_its_way_back_is_waited_for_when_the_window_closes(cx: &mut TestAppContext) {
     let (f, win) = with_deleted_memos(cx);
@@ -425,10 +446,9 @@ fn pictures_dropped_on_a_memo_are_waited_for_when_the_window_closes(cx: &mut Tes
     win.close(cx);
 }
 
-/// The documents to merge are read in the background, while a memo of one can
-/// be written on.
-#[gpui::test]
-fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContext) {
+/// A begins to be merged with B while the caret is after the 石段 on its memo.
+/// Nothing of either is read yet.
+fn merging(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
@@ -442,9 +462,53 @@ fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContex
     win.press(cx, "end");
     let both = vec![f.a.clone(), f.b.clone()];
     win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::Merge, both)));
+    (f, win)
+}
+
+/// The documents to merge are read in the background, while a memo of one can
+/// be written on.
+#[gpui::test]
+fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContext) {
+    let (f, win) = merging(cx);
     win.type_text(cx, "は百十八段");
     win.settle(cx);
     assert_eq!(notes_of(cx, &win, &f.a), "石段は百十八段\n\n踊り場");
+    win.close(cx);
+}
+
+/// The merge settles what an input method still composes, and the memo tells
+/// of its text once more after that.
+#[gpui::test]
+fn a_merge_keeps_both_memos_while_one_is_being_composed(cx: &mut TestAppContext) {
+    let (f, win) = merging(cx);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    win.with(cx, |w, cx| {
+        input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "は", None, w, cx));
+    });
+    assert!(input.read_with(cx, |s, _| s.is_composing()));
+    win.settle(cx);
+    assert_eq!(notes_of(cx, &win, &f.a), "石段は\n\n踊り場");
+    win.project(cx).update(cx, |m, cx| m.undo_tree(false, cx)).unwrap().unwrap();
+    win.settle(cx);
+    assert_eq!(notes_of(cx, &win, &f.a), "石段は");
+    assert_eq!(notes_of(cx, &win, &f.b), "踊り場");
+    win.close(cx);
+}
+
+/// Whenever the notes were read, the last of them count.
+#[gpui::test]
+fn a_merge_joins_the_notes_as_they_are_by_then(cx: &mut TestAppContext) {
+    let (f, win) = merging(cx);
+    let project = win.project(cx);
+    let mut last = 0;
+    while !project.read_with(cx, |m, _| m.project().in_trash(&f.b)) {
+        last += 1;
+        assert!(last < 10_000, "the merge is never made");
+        project.update(cx, |m, cx| m.save_plain(&f.b, TextKind::Notes, &format!("踊り場{last}"), cx));
+        cx.executor().tick();
+    }
+    win.settle(cx);
+    assert_eq!(notes_of(cx, &win, &f.a), format!("石段\n\n踊り場{last}"));
     win.close(cx);
 }
 

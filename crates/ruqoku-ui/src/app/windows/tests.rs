@@ -2,7 +2,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{EntityInputHandler, TestAppContext, px, size};
+use gpui_kit::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use ruqoku_core::fsx::write_atomic;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::backup::{BackupSettings, Schedule, Source};
@@ -47,6 +47,11 @@ fn setup(cx: &mut TestAppContext) -> Books {
         install(cx);
     });
     Books { temp, one, two }
+}
+
+fn wait(cx: &mut TestAppContext, seconds: u64) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
 }
 
 fn main_for(path: &Path, cx: &mut TestAppContext) -> Main {
@@ -116,6 +121,44 @@ impl Main {
                 });
             })
             .unwrap();
+    }
+
+    /// Begins to read a picture for a memo. It is read once what is returned
+    /// is dropped.
+    fn import(&self, picture: &str, cx: &mut TestAppContext) -> async_channel::Sender<()> {
+        let (reading, read) = async_channel::bounded::<()>(1);
+        self.with(cx, |app, _, cx| {
+            let inspector = app.workspace().unwrap().read(cx).inspector().clone();
+            let task = cx.spawn(async move |_, _| {
+                let _ = read.recv().await;
+            });
+            inspector.update(cx, |i, cx| i.import(picture.into(), task, cx));
+        });
+        reading
+    }
+
+    fn is_reading(&self, cx: &mut TestAppContext) -> bool {
+        self.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).has_deferred_writes(cx))
+    }
+
+    /// Presses `keys` in a field of the open settings, at the end of what it
+    /// holds.
+    fn press_in(&self, row: &'static str, keys: &str, cx: &mut TestAppContext) {
+        let mut window = VisualTestContext::from_window(self.handle, cx);
+        window.update(|w, _| w.activate_window());
+        window.run_until_parked();
+        window.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        let row = window.debug_bounds(row).expect("the row is drawn");
+        window.simulate_click(point(row.right() - px(60.0), row.center().y), Modifiers::default());
+        window.simulate_keystrokes(keys);
+    }
+
+    fn close_book(&self, cx: &mut TestAppContext) {
+        self.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
+        cx.run_until_parked();
     }
 
     fn request_quit(&self, cx: &mut TestAppContext) {
@@ -475,10 +518,6 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
         cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
         RecentList::load_from(&recent).projects.remove(0).details.expect("what its cover says").last_line
     };
-    let wait = |cx: &mut TestAppContext, seconds: u64| {
-        cx.executor().advance_clock(Duration::from_secs(seconds));
-        cx.run_until_parked();
-    };
     cx.update(|cx| open_external(books.one.clone(), cx));
     cx.run_until_parked();
     let one = main_for(&books.one, cx);
@@ -517,6 +556,137 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
     assert_eq!(quoted(cx), "霧が出た。");
     writable(true);
     one.request_quit(cx);
+}
+
+/// A title that can't be saved may yet be thrown away, like a line.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_list_of_books_hears_of_a_title_once_it_is_saved(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let books = setup(cx);
+    let recent = books.temp.path().join("recent.json");
+    let listed = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
+        RecentList::load_from(&recent).projects.remove(0).title
+    };
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let queue = one.queue(cx);
+    one.with(cx, |app, w, cx| app.open_project_settings(&OpenProjectSettings, w, cx));
+    cx.run_until_parked();
+    one.press_in("row-ptitle", "x enter", cx);
+    queue.flush(Duration::from_secs(5)).unwrap();
+    wait(cx, 2);
+    assert_eq!(listed(cx), "Book 1x");
+
+    let writable = |on: bool| {
+        let mode = if on { 0o755 } else { 0o555 };
+        fs::set_permissions(&books.one, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(false);
+    if write_atomic(&books.one.join("probe"), b"").is_ok() {
+        return writable(true);
+    }
+    one.press_in("row-ptitle", "y enter", cx);
+    queue.flush(Duration::from_secs(5)).unwrap_err();
+    wait(cx, 2);
+    assert_eq!(listed(cx), "Book 1x", "it isn't saved yet");
+    one.close_book(cx);
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+    wait(cx, 60);
+    assert_eq!(listed(cx), "Book 1x");
+    writable(true);
+    one.request_quit(cx);
+}
+
+/// Nothing holds the settings back while the book is being saved to close.
+#[gpui_kit::test]
+fn what_is_typed_in_the_settings_while_a_book_closes_is_saved(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    one.with(cx, |app, w, cx| app.open_project_settings(&OpenProjectSettings, w, cx));
+    cx.run_until_parked();
+    let reading = one.import("plan.png", cx);
+    one.close_book(cx);
+    one.press_in("row-author", "m o r i", cx);
+    drop(reading);
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+    let p = Project::open_unlocked(&books.one, Lang::En).unwrap();
+    assert_eq!(p.manifest().author, "mori");
+    one.request_quit(cx);
+}
+
+/// A drive that went away may never answer.
+#[gpui_kit::test]
+fn a_book_with_a_picture_that_is_never_read_can_still_be_closed(cx: &mut TestAppContext) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    let reading = one.import("plan.png", cx);
+    one.close_book(cx);
+    assert!(!cx.has_pending_prompt(), "it may yet be read");
+    wait(cx, 6);
+    let (_, detail) = cx.pending_prompt().expect("a decision is asked for");
+    assert!(detail.contains("plan.png"), "{detail}");
+    cx.simulate_prompt_answer("Retry");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "it waits again");
+    wait(cx, 6);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(one.is_reading(cx), "the picture can still arrive");
+    one.close_book(cx);
+    drop(reading);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+
+    one.with(cx, |app, w, cx| app.open_path(&books.one, w, cx));
+    cx.run_until_parked();
+    let _reading = one.import("plan.png", cx);
+    one.close_book(cx);
+    wait(cx, 6);
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
+    one.request_quit(cx);
+}
+
+#[gpui_kit::test]
+fn quit_gives_up_a_picture_only_when_every_book_agrees(cx: &mut TestAppContext) {
+    let (books, one, two) = open_pair(cx);
+    let _first = one.import("first.png", cx);
+    let b = books.two.join(".ruqoku/offline/second");
+    two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
+    two.request_quit(cx);
+    wait(cx, 6);
+    assert!(cx.pending_prompt().unwrap().1.contains("first.png"));
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("Book 2"));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(one.is_reading(cx));
+
+    two.request_quit(cx);
+    wait(cx, 6);
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    let _second = one.import("second.png", cx);
+    cx.simulate_prompt_answer("Close without saving");
+    wait(cx, 6);
+    let (_, detail) = cx.pending_prompt().expect("the earlier decision doesn't cover the new picture");
+    assert!(detail.contains("second.png"), "{detail}");
+    cx.simulate_prompt_answer("Close without saving");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
 }
 
 #[gpui_kit::test]

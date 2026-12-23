@@ -1421,6 +1421,28 @@ fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
     assert_eq!(notes(&reopen(&p), &a), "石段は百十八段", "undoing it doesn't bring older notes back");
 }
 
+/// Files can be slow to read, and lag behind what is on the screen.
+#[test]
+fn a_merge_joins_the_texts_it_is_given_without_reading_a_file() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "あ");
+    let b = written(&mut p, "B", "い");
+    p.save_plain(&b, TextKind::Notes, "踊り場");
+    flush(&p);
+    let plan = p.merge_plan(&[a.clone(), b.clone()]).unwrap();
+    let texts = |body, synopsis: &str, notes: &str| DocumentTexts {
+        body: doc(body),
+        synopsis: synopsis.into(),
+        notes: notes.into(),
+    };
+    assert!(matches!(p.merge_with(&plan, vec![texts("あ", "", "")]), Err(StoreError::Changed)));
+    let given = vec![texts("あ", "", "石段"), texts("い", "二人が会う", "踊り場は六十四段目")];
+    p.merge_with(&plan, given).unwrap();
+    let q = reopen(&p);
+    assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "二人が会う");
+    assert_eq!(q.plain_file(&a, TextKind::Notes).read().unwrap(), "石段\n\n踊り場は六十四段目");
+}
+
 #[test]
 fn snapshots_restore_and_prune() {
     let (_dir, mut p) = new_project(Template::Blank);

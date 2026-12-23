@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use async_channel::Receiver;
 use gpui_kit::{Empty, EntityId, EntityInputHandler, ExternalPaths, PathPromptOptions, WeakEntity};
 use ruqoku_core::images::ImageError;
 use ruqoku_core::memos::{MemoRef, SEPARATOR, encode, parse};
@@ -12,6 +13,7 @@ use ruqoku_editor::Typeface;
 
 use super::paper::{self, CarriedMemo, Lift, MemoAct, Picture};
 use super::*;
+use crate::workspace::deferred::Deferred;
 
 /// How many lines a memo shows on its card before it scrolls.
 pub(crate) const CARD_LINES: usize = 12;
@@ -49,8 +51,8 @@ pub(super) struct Memos {
     /// Items one of whose deleted memos is on its way back. The others stay
     /// read until it is there.
     awaited: HashSet<ItemId>,
-    /// Pictures that are being read for memos. Closing waits for them.
-    imports: Option<Task<()>>,
+    /// Pictures that are being read for memos.
+    imports: Deferred,
     /// The memos that are out, and whether each is tucked into the band.
     out: HashMap<MemoRef, bool>,
     pictures: HashMap<AssetName, Picture>,
@@ -466,12 +468,18 @@ impl Inspector {
 
     pub(crate) fn attach(&mut self, at: &MemoRef, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(memo) = self.memos.at_mut(at) else { return };
-        memo.importing += 1;
+        memo.importing += paths.len();
         // Its number may change while the pictures are read; its field doesn't.
         let key = memo.id();
-        let import = cx.spawn(async move |this, cx| {
-            for path in paths {
-                let result = cx.background_spawn(async move { NewImage::from_file(&path, false) }).await;
+        // One after another, so that they are pinned in the order they came.
+        let mut before = None::<Receiver<()>>;
+        for path in paths {
+            let (file, earlier) = (path.clone(), before.take());
+            let import = cx.spawn(async move |this, cx| {
+                if let Some(earlier) = earlier {
+                    let _ = earlier.recv().await;
+                }
+                let result = cx.background_spawn(async move { NewImage::from_file(&file, false) }).await;
                 let _ = this.update(cx, |this, cx| {
                     let Some(at) = this.memos.find(key) else { return };
                     match result.and_then(|image| this.project.read(cx).project().store_memo_image(image)) {
@@ -484,35 +492,26 @@ impl Inspector {
                         }
                         Err(e) => this.notices.update(cx, |n, cx| n.error(e.message(cx.lang()), cx)),
                     }
+                    if let Some(memo) = this.memos.at_mut(&at) {
+                        memo.importing -= 1;
+                        this.prune_memos(cx);
+                    }
                 });
-            }
-            let _ = this.update(cx, |this, cx| {
-                if let Some(at) = this.memos.find(key)
-                    && let Some(memo) = this.memos.at_mut(&at)
-                {
-                    memo.importing -= 1;
-                    this.prune_memos(cx);
-                }
             });
-        });
-        let before = self.memos.imports.take();
-        self.memos.imports = Some(cx.spawn(async move |_, _| {
-            if let Some(before) = before {
-                before.await;
-            }
-            import.await;
-        }));
+            before = Some(self.import(path, import, cx));
+        }
     }
 
-    /// Whether pictures are still being read for memos.
-    pub(crate) fn is_importing(&self) -> bool {
-        self.memos.imports.as_ref().is_some_and(|task| !task.is_ready())
+    /// Holds the task that reads the picture at `path` and pins it to a memo.
+    /// What is returned closes when it is over.
+    pub(crate) fn import(&mut self, path: PathBuf, task: Task<()>, cx: &mut Context<Self>) -> Receiver<()> {
+        self.project.read(cx).queue().expect_write();
+        self.memos.imports.add(path, task, cx)
     }
 
-    /// The pictures being read for memos. Each has gone to the save queue by
-    /// the time the task is done.
-    pub(crate) fn take_imports(&mut self) -> Option<Task<()>> {
-        self.memos.imports.take()
+    /// The pictures that are being read for memos.
+    pub(crate) fn imports(&self) -> &Deferred {
+        &self.memos.imports
     }
 
     pub(crate) fn detach_image(&mut self, at: &MemoRef, i: usize, cx: &mut Context<Self>) {

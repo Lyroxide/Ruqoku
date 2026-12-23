@@ -10,6 +10,7 @@ mod zoom;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,13 +21,14 @@ use gpui_kit::{
 
 use ruqoku_core::i18n;
 use ruqoku_core::memos::{self, Deletions, MemoRef, OutMemo, OwnSize, Spot};
-use ruqoku_core::project::{ItemId, WritingMode};
+use ruqoku_core::project::{ItemId, TextKind, WritingMode};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{PageBox, Translate};
 
 use self::place::{Desk, Laid, PICTURE, PICTURE_GAP, Page, Rect, SOURCE, STRIP, Want};
 use self::zoom::Zoom;
 use super::Workspace;
+use super::deferred::Deferred;
 use crate::inspector::{CarriedMemo, MemoAct, Written};
 use crate::notices::{NoticeAction, NoticeKind};
 
@@ -134,8 +136,8 @@ pub(super) struct Slips {
     zoom: Option<(Entity<Zoom>, Subscription)>,
     deleted: Deletions,
     /// Deleted memos that wait for the others of their item to be read, to go
-    /// back among them. Closing waits for them.
-    restoring: Option<Task<()>>,
+    /// back among them.
+    pub(super) restoring: Deferred,
 }
 
 /// How far the writing on a memo and its pictures reach across the lines,
@@ -252,23 +254,22 @@ impl Workspace {
     /// Brings back the memo a notice said was deleted, once the others of its
     /// item are read. Until it is among them it can still be asked for.
     pub(super) fn undo_memo(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gone) = self.slips.deleted.get(key) else { return };
+        let Some(gone) = self.slips.deleted.want(key) else { return };
         let (at, text) = (gone.memo.clone(), gone.text.clone());
         if self.project.read(cx).project().item(&at.item).is_none() {
             return;
         }
         if let Some(read) = self.inspector.update(cx, |i, cx| i.read_memos(&at.item, window, cx)) {
-            let before = self.slips.restoring.take();
-            self.slips.restoring = Some(cx.spawn_in(window, async move |ws, cx| {
+            let work = cx.spawn_in(window, async move |ws, cx| {
                 let read = read.await;
                 let _ = ws.update_in(cx, |ws, window, cx| match read {
                     true => ws.undo_memo(key, window, cx),
                     false => ws.offer_undo(key, cx),
                 });
-                if let Some(before) = before {
-                    before.await;
-                }
-            }));
+            });
+            let notes = self.project.read(cx).project().content_path(&at.item, TextKind::Notes);
+            self.queue(cx).expect_write();
+            self.slips.restoring.add(notes, work, cx);
             return;
         }
         let Some(index) = self.inspector.update(cx, |i, cx| i.insert_memo(&at, &text, window, cx)) else { return };
@@ -285,21 +286,23 @@ impl Workspace {
         if self.project.read(cx).project().item(&gone.memo.item).is_none() {
             return;
         }
-        let action = Some(NoticeAction::UndoMemo(key));
+        let (text, action) = (cx.t("memo.not_restored"), Some(NoticeAction::UndoMemo(key)));
         self.notices.update(cx, |n, cx| {
-            n.post_with(cx.t("memo.not_restored"), Vec::new(), NoticeKind::Error, true, action, cx);
+            // Closing tries again while this still stands.
+            if !n.list().iter().any(|n| n.text == text && n.action == action) {
+                n.post_with(text, Vec::new(), NoticeKind::Error, true, action, cx);
+            }
         });
     }
 
-    /// Whether a deleted memo is on its way back to its item.
-    pub(super) fn is_restoring(&self) -> bool {
-        self.slips.restoring.as_ref().is_some_and(|task| !task.is_ready())
-    }
-
-    /// The deleted memos on their way back. Each is with the save queue by
-    /// the time the task is done, or has turned out not to go back.
-    pub(super) fn take_restoring(&mut self) -> Option<Task<()>> {
-        self.slips.restoring.take()
+    /// The deleted memos that were asked back and could not go, each with the
+    /// file of the notes it goes among.
+    pub(super) fn not_restored(&self, cx: &App) -> Vec<(u64, PathBuf)> {
+        let p = self.project.read(cx).project();
+        let gone = self.slips.deleted.wanted().filter(|d| !d.text.is_empty() && p.item(&d.memo.item).is_some());
+        gone.map(|d| (d.key, p.content_path(&d.memo.item, TextKind::Notes)))
+            .filter(|(_, notes)| !self.slips.restoring.under_way().any(|reads| reads == notes))
+            .collect()
     }
 
     fn enlarge(&mut self, at: &MemoRef, n: usize, window: &mut Window, cx: &mut Context<Self>) {

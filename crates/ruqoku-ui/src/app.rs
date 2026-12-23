@@ -223,11 +223,14 @@ impl RuqokuApp {
     /// after it is saved, since the app may never get to close it.
     fn remember_soon(&mut self, ws: &Entity<Workspace>, cx: &mut Context<Self>) {
         let saved = ws.read(cx).queue(cx).saved_revision();
-        if self.remembering.is_some() || saved.is_none() || saved == self.remembered {
-            return;
+        if self.remembering.is_none() && saved.is_some() && saved != self.remembered {
+            self.remember_after(REMEMBER, cx);
         }
+    }
+
+    fn remember_after(&mut self, wait: Duration, cx: &mut Context<Self>) {
         self.remembering = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REMEMBER).await;
+            cx.background_executor().timer(wait).await;
             while let Ok(false) = this.update(cx, |app, cx| app.remember_saved(cx)) {
                 cx.background_executor().timer(UNSAVED).await;
             }
@@ -463,13 +466,22 @@ impl RuqokuApp {
         }
     }
 
+    /// Takes in what is typed in the settings and the book's windows and not
+    /// saved yet. Both can still be typed in while a close is under way.
+    fn commit_typed(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            page.update(cx, |p, cx| p.commit_pending(window, cx));
+        }
+        if let Some(ws) = self.workspace() {
+            ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
+        }
+    }
+
     fn flush_then(&mut self, then: Close, window: &mut Window, cx: &mut Context<Self>) {
         if self.task.is_some() {
             return;
         }
-        if let Some(page) = self.settings.clone() {
-            page.update(cx, |p, cx| p.commit_pending(window, cx));
-        }
+        self.commit_typed(window, cx);
         let Some(ws) = self.workspace().cloned() else { return self.approve(then, false, window, cx) };
         self.task = Some(ProjectTask::Saving(then));
         let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
@@ -490,7 +502,7 @@ impl RuqokuApp {
         cx: &mut Context<Self>,
     ) {
         let Some(ProjectTask::Saving(then)) = self.task.take() else { return };
-        ws.update(cx, |w, cx| w.commit_compositions(window, cx));
+        self.commit_typed(window, cx);
         let queue = ws.read(cx).queue(cx);
         // A failed write can mask a separate conflict on the band.
         // Discarding the failed write must never discard that conflict.
@@ -583,9 +595,7 @@ impl RuqokuApp {
                 cx.notify();
                 // The main window was busy, but an editor on another screen
                 // could still have started a composition during the backup.
-                if let Some(ws) = app.workspace() {
-                    ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
-                }
+                app.commit_typed(window, cx);
                 match decision {
                     Decision::Close if revision.is_some() && queue.saved_revision() == revision => {
                         app.restore_focus(window, cx);
@@ -613,8 +623,10 @@ impl RuqokuApp {
             .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
             .collect::<Vec<_>>()
             .join("\n");
+        // Of what wasn't read there is nothing to copy yet.
+        let copy = !ws.read(cx).queue(cx).failing_paths().is_empty();
         let answers = [
-            PromptButton::new(lang.t("quit.save_copy")),
+            PromptButton::new(lang.t(if copy { "quit.save_copy" } else { "backup.retry" })),
             PromptButton::new(lang.t("quit.discard")),
             PromptButton::cancel(lang.t("common.cancel")),
         ];
@@ -630,11 +642,12 @@ impl RuqokuApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 let Some(ProjectTask::Saving(then)) = app.task.take() else { return };
                 match answer {
-                    Some(0) => ws.update(cx, |w, cx| w.save_copy_elsewhere(window, cx)),
+                    Some(0) if copy => ws.update(cx, |w, cx| w.save_copy_elsewhere(window, cx)),
+                    Some(0) => app.flush_then(then, window, cx),
                     Some(1) => {
                         // A newer edit in another window wasn't part of
                         // the warning, even if it was to the same file.
-                        ws.update(cx, |w, cx| w.commit_compositions(window, cx));
+                        app.commit_typed(window, cx);
                         if queue.submission_generation() == generation && queue.conflicts().is_empty() {
                             app.approve(then, true, window, cx);
                         } else {
@@ -662,17 +675,18 @@ impl RuqokuApp {
     }
 
     fn still_ready(&self, approval: Approval, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(page) = &self.settings {
-            page.update(cx, |p, cx| p.commit_pending(window, cx));
-        }
+        self.commit_typed(window, cx);
         let Some(ws) = self.workspace() else { return true };
-        ws.update(cx, |ws, cx| ws.commit_compositions(window, cx));
-        if ws.read(cx).has_deferred_writes(cx) {
+        let queue = ws.read(cx).queue(cx);
+        if queue.submission_generation() != approval.generation {
             return false;
         }
-        let queue = ws.read(cx).queue(cx);
-        queue.submission_generation() == approval.generation
-            && if approval.discard { queue.conflicts().is_empty() } else { queue.status() == SaveStatus::Saved }
+        // The warning told of what was still being read. Waiting for it again
+        // would only bring the warning back.
+        match approval.discard {
+            true => queue.conflicts().is_empty(),
+            false => queue.status() == SaveStatus::Saved && !ws.read(cx).has_deferred_writes(cx),
+        }
     }
 
     fn finish_close(&mut self, show_start: bool, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -788,10 +802,7 @@ impl RuqokuApp {
                 }
                 SettingsEvent::ProjectRenamed => {
                     this.sync_project(window, cx);
-                    if let Some(ws) = this.workspace() {
-                        let (root, title) = (ws.read(cx).root(cx), ws.read(cx).title(cx));
-                        menus::update_recent(cx, |recent| recent.update_count(&root, &title, None));
-                    }
+                    this.remember_after(UNSAVED, cx);
                 }
                 SettingsEvent::Notice(msg, is_error) => {
                     if let Some(ws) = this.workspace().cloned() {

@@ -241,7 +241,7 @@ Head notes stand in the margin over the lines they belong to.
 | Setting | What it does | Default |
 |---|---|---|
 | **Line-breaking strictness** | How strictly lines avoid starting with certain characters. Closing brackets, 、。 and iteration marks such as 々 never start a line. **Strict** also keeps small kana such as っ and ゃ and the long vowel mark ー from starting a line. **Normal** allows them, and **Loose** breaks lines in more places still. | **Strict** |
-| **Hanging punctuation** | Lets 、。，． hang past the end of a full line instead of moving to the next one. | On |
+| **Hanging punctuation** | Lets 、。，． hang past the end of a full line instead of moving to the next one. In type so large that they would not fit in the window, they move to the next line all the same. | On |
 | **Horizontal-in-vertical** | In vertical writing, sets a short run of half-width digits, or of ! and ?, across one column. **Off**, **2 digits** or **Up to 3 digits**. | **2 digits** |
 | **Standard emphasis mark (vertical)** | The mark that standard emphasis shows in vertical writing, out of ten marks. | **Filled sesame** ﹅ |
 | **Standard emphasis mark (horizontal)** | The mark that standard emphasis shows in horizontal writing. | **Filled dot** • |

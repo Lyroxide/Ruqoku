@@ -319,6 +319,7 @@ io.malformed_comments: {en: "Could not read comments.toml to check for illustrat
 io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
 io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}
 io.conflict: {en: "the file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されています"}
+io.not_read: {en: "it could not be read in time", ja: "時間内に読み込めませんでした"}
 save.copy_elsewhere: {en: "Save a copy elsewhere…", ja: "別の場所にコピーを保存…"}
 save.copy_saved: {en: "A copy was saved to {path}", ja: "コピーを{path}に保存しました"}
 save.copy_failed: {en: "Could not save the copy: {error}", ja: "コピーを保存できませんでした：{error}"}

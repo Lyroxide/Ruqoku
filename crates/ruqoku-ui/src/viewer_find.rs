@@ -38,6 +38,8 @@ pub(crate) struct FindBar {
     pending_hit: Option<(usize, Range<usize>)>,
     /// The project search stands at a memo, which isn't in this text.
     at_memo: bool,
+    /// The project search doesn't look in this text.
+    left_out: bool,
     beside: bool,
     pub matches: Vec<Range<usize>>,
     pub current: Option<usize>,
@@ -76,6 +78,7 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
                 linked: None,
                 pending_hit: None,
                 at_memo: false,
+                left_out: false,
                 beside: false,
                 matches: Vec::new(),
                 current: None,
@@ -143,26 +146,33 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         bar.linked = Some(query.clone());
         bar.pending_hit = hit.map(|hit| (hit.para, hit.range.clone()));
         bar.at_memo = false;
+        bar.left_out = false;
         bar.current = None;
         bar.matches.clear();
         self.search(cx);
         cx.notify();
     }
 
-    /// The project search this bar goes on with looks for something else now.
-    fn follow_search(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    /// The project search this bar goes on with looks for something else now,
+    /// or somewhere else: `left_out` says whether it passes this text over.
+    fn follow_search(&mut self, query: &Query, left_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         let linked = self.find_mut().as_ref().and_then(|b| b.linked.as_ref());
         if linked.is_some_and(|q| q != query) {
             self.link(query, None, window, cx);
+        }
+        if let Some(bar) = self.find_mut() {
+            bar.at_memo &= bar.left_out == left_out;
+            bar.left_out = left_out;
         }
     }
 
     /// The project search went to a memo and this text stays: the next step
     /// goes on from the memo.
-    fn find_from_memo(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    fn find_from_memo(&mut self, query: &Query, left_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.link(query, None, window, cx);
         if let Some(bar) = self.find_mut() {
             bar.at_memo = true;
+            bar.left_out = left_out;
         }
     }
 
@@ -184,7 +194,8 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         crate::search::remember(&project, &bar.input, false, cx);
         let n = bar.matches.len();
         let at_end = |i: usize| if forward { i + 1 == n } else { i == 0 };
-        let past = std::mem::take(&mut bar.at_memo) || n == 0 || bar.current.is_some_and(at_end);
+        let elsewhere = std::mem::take(&mut bar.at_memo) || bar.left_out;
+        let past = elsewhere || n == 0 || bar.current.is_some_and(at_end);
         if bar.linked.is_some() && past {
             cx.emit(FindBeyond::Step { forward });
             return;

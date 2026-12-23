@@ -148,6 +148,13 @@ impl EditorView {
                 (None, chars * cell, margin, pad)
             }
         };
+        // Nothing scrolls along a line, so punctuation hangs past its end only where the view
+        // has room for it and for the caret after it. A line as long as the writer fixed it is
+        // divided the same way in any view.
+        let along = if self.mode == WritingMode::Horizontal { width } else { height };
+        let past = page.map_or((along - line_length) / 2.0, |p| along - p.start - p.length);
+        let fixed = look.is_none() && !ap.fit;
+        let hanging = s.hanging && (fixed || past >= cell + s.caret_width / 2.0);
         let family = look.and_then(|l| l.family.as_ref()).unwrap_or(&ap.font);
         let style = Style {
             mode: self.mode,
@@ -157,7 +164,7 @@ impl EditorView {
             letter_spacing: ap.letter_spacing,
             line_length,
             strictness: s.strictness,
-            hanging: s.hanging,
+            hanging,
             tcy: s.tcy,
             standard_mark: s.standard_mark(self.mode),
         };

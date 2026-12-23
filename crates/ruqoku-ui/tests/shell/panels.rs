@@ -3,6 +3,7 @@
 use super::details::wide;
 use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent};
+use ruqoku_core::search::Field;
 use ruqoku_ui::actions::{ToggleInspector, ToggleLockPane};
 use ruqoku_ui::search::SearchPanel;
 
@@ -146,6 +147,82 @@ fn f3_looks_for_what_the_panel_looks_for_now(cx: &mut TestAppContext) {
     win.settle(cx);
     let words = pane.read_with(cx, |p, cx| p.find_text(cx));
     assert_eq!(words.as_deref(), Some("と"), "a bar with words of its own keeps them");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_passes_over_a_text_the_panel_looks_in_no_more(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫と猫", "犬");
+    write_notes(&f, &f.b, "猫の名前");
+    let win = wide(cx, &f);
+    let note = win.project(cx).update(cx, |m, cx| {
+        let research = m.project().manifest().research.clone();
+        m.command(cx, |p| p.create_item(ItemKind::Text, "猫", Place::LastIn(research))).unwrap()
+    });
+    let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
+    look_for(cx, &win, "猫");
+    let first = ((0, 0), (0, 3));
+    assert_eq!((win.items(cx), selected(cx, &pane)), (vec![Some(f.a.clone())], first));
+
+    win.click_on(cx, "search-field-search.field.text");
+    win.settle(cx);
+    find_next(cx, &win, 0);
+    assert!(win.shown(cx, "slip-0"), "the memo is next");
+    assert_eq!((win.items(cx), selected(cx, &pane)), (vec![Some(f.a.clone())], first), "not the second match here");
+
+    win.click_on(cx, "search-field-search.field.text");
+    win.settle(cx);
+    find_next(cx, &win, 0);
+    assert_eq!(selected(cx, &pane), ((0, 6), (0, 9)), "which counts again with the texts");
+
+    win.click_on(cx, "search-root-0");
+    win.settle(cx);
+    assert_eq!(search.read_with(cx, |s, _| s.results().len()), 1, "the manuscript is left out");
+    find_next(cx, &win, 0);
+    assert_eq!(win.items(cx), [Some(note)], "nor is there a match in a folder that isn't searched");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_goes_first_to_what_else_was_found_in_the_scene_shown(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫", "犬");
+    write_notes(&f, &f.a, "猫の餌");
+    write_notes(&f, &f.b, "猫の名前");
+    let win = wide(cx, &f);
+    let search = search_panel(cx, &win);
+    look_for(cx, &win, "猫");
+    let next = |cx: &mut TestAppContext| {
+        search.update(cx, |s, cx| s.next_item(Some(&f.a), true, cx)).map(|(id, hit)| (id, hit.field))
+    };
+    assert_eq!(next(cx), Some((f.b.clone(), Field::Notes)), "past the matches in its text is the next item");
+    win.click_on(cx, "search-field-search.field.text");
+    win.settle(cx);
+    assert_eq!(next(cx), Some((f.a.clone(), Field::Notes)), "with the texts left out its own memo comes first");
+    assert_eq!(next(cx), Some((f.b.clone(), Field::Notes)));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn f3_passes_over_a_saved_page_the_panel_looks_in_no_more(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let c = add_scene(&f, "下人", "鳥");
+    let win = open(cx, &f.root);
+    let _web = fake_web(cx);
+    let page = win.add_page(cx, PAGE);
+    look_for(cx, &win, "下人");
+    assert_eq!(win.items(cx), [Some(c.clone())], "found by its title");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(page)]);
+    win.click_on(cx, "search-field-search.field.text");
+    win.settle(cx);
+    find_next(cx, &win, 0);
+    assert_eq!(win.items(cx), [Some(c)], "not the second match in the page");
     win.close(cx);
 }
 

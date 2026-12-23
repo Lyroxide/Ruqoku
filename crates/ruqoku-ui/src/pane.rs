@@ -1331,9 +1331,10 @@ impl Pane {
         let Some(title) = self.project.read(cx).project().item(&id).map(|it| it.title.clone()) else { return };
         let placeholder = cx.t("item.untitled");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
-        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_title(true, window, cx),
-            InputEvent::Blur => this.commit_title(false, window, cx),
+            // It has the keys still when the window goes to the background.
+            InputEvent::Blur => this.commit_title(input.read(cx).focus_handle(cx).is_focused(window), window, cx),
             _ => {}
         });
         input.update(cx, |s, cx| {
@@ -1380,9 +1381,10 @@ impl Pane {
         let current = p.item(&id).and_then(|it| it.target).map(|t| t.chars().to_string()).unwrap_or_default();
         let placeholder = cx.t("target.chars_placeholder");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(current));
-        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_target(true, window, cx),
-            InputEvent::Blur => this.commit_target(false, window, cx),
+            // It has the keys still when the window goes to the background.
+            InputEvent::Blur => this.commit_target(input.read(cx).focus_handle(cx).is_focused(window), window, cx),
             _ => {}
         });
         input.update(cx, |s, cx| {

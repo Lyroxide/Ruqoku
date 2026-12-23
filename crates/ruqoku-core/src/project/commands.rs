@@ -222,6 +222,15 @@ pub enum ValueKind {
     Keyword,
 }
 
+/// What is written on a document now, wherever that is: on the screen, on its
+/// way to the disk, or in its files.
+#[derive(Clone, Debug)]
+pub struct DocumentTexts {
+    pub body: Document,
+    pub synopsis: String,
+    pub notes: String,
+}
+
 /// One item's part in a replace in project: its title, as the writer saw it
 /// and after, and each text it changes, as (kind, text seen, text after).
 #[derive(Clone, Debug)]
@@ -1256,18 +1265,18 @@ impl Project {
     /// empty of children, go to the trash with their texts unchanged. An
     /// automatic snapshot of every document is taken first.
     ///
-    /// `bodies` are the documents' texts now, in the order of `plan`.
-    /// Synopses and notes are read here: while the bodies were being read,
-    /// the writer may have gone on with a memo that lies on the page.
-    pub fn merge(&mut self, plan: &[ItemId], bodies: Vec<Document>) -> Result<Outcome, StoreError> {
-        if self.merge_plan(plan)? != plan || bodies.len() != plan.len() {
+    /// `texts` are the documents' texts now, in the order of `plan`. No file
+    /// is read here.
+    pub fn merge_with(&mut self, plan: &[ItemId], texts: Vec<DocumentTexts>) -> Result<Outcome, StoreError> {
+        if self.merge_plan(plan)? != plan || texts.len() != plan.len() {
             return Err(StoreError::Changed);
         }
-        let read = |kind| -> Result<Vec<String>, StoreError> {
-            let texts = plan.iter().map(|id| self.plain_file(id, kind).read());
-            texts.collect::<Result<_, _>>().map_err(|_| StoreError::TextUnavailable)
-        };
-        let (synopses, notes) = (read(TextKind::Synopsis)?, read(TextKind::Notes)?);
+        let (mut bodies, mut synopses, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+        for t in texts {
+            bodies.push(t.body);
+            synopses.push(t.synopsis);
+            notes.push(t.notes);
+        }
         let survivor = plan[0].clone();
         let ((), changed) = self.transact(|p| {
             let mut keywords = p.items[&survivor].keywords.clone();
@@ -1308,6 +1317,18 @@ impl Project {
         }
         let items = changed.items.iter().map(|(i, _)| i.clone()).collect();
         Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts }))
+    }
+
+    /// [`Self::merge_with`] with the synopses and notes that are in the queue
+    /// or on disk.
+    #[cfg(test)]
+    pub fn merge(&mut self, plan: &[ItemId], bodies: Vec<Document>) -> Result<Outcome, StoreError> {
+        let mut texts = Vec::new();
+        for (id, body) in plan.iter().zip(bodies) {
+            let read = |kind| self.plain_file(id, kind).read().map_err(|_| StoreError::TextUnavailable);
+            texts.push(DocumentTexts { body, synopsis: read(TextKind::Synopsis)?, notes: read(TextKind::Notes)? });
+        }
+        self.merge_with(plan, texts)
     }
 
     /// Adds a label, status or keyword with a fresh ID and returns the ID.

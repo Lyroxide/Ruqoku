@@ -239,8 +239,9 @@ impl Workspace {
             }
             SearchEvent::LookInText(words) => self.search_in(false, Some(words.clone()), None, window, cx),
             SearchEvent::Searched(query) => {
+                let texts = self.search.read(cx).text_scope();
                 for pane in self.panes() {
-                    pane.update(cx, |p, cx| p.follow_search(query, window, cx));
+                    pane.update(cx, |p, cx| p.follow_search(query, &texts, window, cx));
                 }
             }
             SearchEvent::ResultsChanged(items) => {
@@ -282,8 +283,9 @@ impl Workspace {
                     pdf.update(cx, |v, cx| v.show_match(query, hit, window, cx));
                 }
             } else {
+                let texts = self.search.read(cx).text_scope();
                 pane.update(cx, |p, cx| {
-                    p.find_linked(query, window, cx);
+                    p.find_linked(query, &texts, window, cx);
                     if let Some(r) = text_range(hit) {
                         p.select_in(item, r, cx);
                     }
@@ -319,7 +321,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        pane.update(cx, |p, cx| p.find_from_memo(query, window, cx));
+        let texts = self.search.read(cx).text_scope();
+        pane.update(cx, |p, cx| p.find_from_memo(query, &texts, window, cx));
         let shown = pane.read(cx).item().cloned();
         self.search.update(cx, |s, _| s.stay_at(shown));
         self.show_memo_match(item, hit.para, hit.range.clone(), window, cx);

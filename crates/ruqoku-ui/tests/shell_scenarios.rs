@@ -1423,6 +1423,48 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
     assert_eq!(title(cx, &doc), "A");
     win.press(cx, "ctrl-shift-z");
     assert_eq!(title(cx, &doc), "序章");
+
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_only(&f.b, cx));
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "終章");
+    win.press(cx, "enter");
+    assert_eq!(tree_titles(cx, &win), ["序章", "終章"]);
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "one that isn't open is only renamed");
+    win.press(cx, "ctrl-z");
+    assert_eq!(tree_titles(cx, &win), ["序章", "B"], "the list has the keys again");
+    win.close(cx);
+}
+
+/// GPUI tells a window going to the background as a blur too. What was typed
+/// is kept then, and the keys aren't left on a field that is gone.
+#[gpui::test]
+fn a_rename_ends_as_the_window_goes_to_the_background(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let away_and_back = |cx: &mut TestAppContext| {
+        gpui_kit::VisualTestContext::from_window(win.window, cx).deactivate_window();
+        win.settle(cx);
+        win.with(cx, |w, _| w.activate_window());
+        win.settle(cx);
+    };
+    let (tree, pane) = (win.tree(cx), win.pane(cx, 0));
+    tree.update(cx, |t, cx| t.select_only(&f.b, cx));
+    win.focus_tree(cx);
+    win.press(cx, "f2");
+    win.type_text(cx, "終章");
+    away_and_back(cx);
+    assert_eq!(tree_titles(cx, &win), ["A", "終章"]);
+    win.press(cx, "ctrl-z");
+    assert_eq!(tree_titles(cx, &win), ["A", "B"], "the list has the keys");
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.edit_title(w, cx)));
+    win.settle(cx);
+    win.type_text(cx, "序章");
+    away_and_back(cx);
+    assert_eq!(tree_titles(cx, &win), ["序章", "B"]);
+    assert!(win.editor_focused(cx, 0), "the text has the keys");
     win.close(cx);
 }
 

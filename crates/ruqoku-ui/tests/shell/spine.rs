@@ -210,6 +210,16 @@ fn a_folder_is_renamed_on_its_tab_and_the_books_own_are_not(cx: &mut TestAppCont
     assert!(!win.shown(cx, "spine-rename"));
     assert_eq!(n.title(cx, 3), before, "Escape leaves the name as it was");
 
+    win.press(cx, "f2");
+    win.type_text(cx, "結末");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).deactivate_window();
+    win.settle(cx);
+    win.with(cx, |w, _| w.activate_window());
+    win.settle(cx);
+    assert_eq!(n.title(cx, 3), "結末", "kept as the window goes to the background");
+    win.press(cx, "ctrl-z");
+    assert_eq!(n.title(cx, 3), before, "the keys are on the tab");
+
     // Up goes to the manuscript's tab, and down to the research's at the end.
     win.press(cx, "up f2");
     assert!(!win.shown(cx, "spine-rename"));
@@ -465,6 +475,71 @@ fn only_what_the_list_shows_stays_chosen_after_a_restore(cx: &mut TestAppContext
     win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
     win.settle(cx);
     assert_eq!(in_trash(cx), chosen, "what the list doesn't show stays where it is");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn what_the_filter_hides_is_chosen_no_more(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::TreeTrash;
+    let (f, win) = start(cx);
+    let (tree, project) = (win.tree(cx), win.project(cx));
+    let filter = |cx: &mut TestAppContext, words: &str| {
+        win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter(words, w, cx)));
+        win.settle(cx);
+    };
+    let chosen = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
+    let trash = |cx: &mut TestAppContext| {
+        win.focus_tree(cx);
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
+        win.settle(cx);
+        let ids = [f.a.clone(), f.b.clone()];
+        project.read_with(cx, |m, _| ids.map(|id| m.project().in_trash(&id)))
+    };
+    tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
+    filter(cx, "A");
+    assert!(win.shown(cx, row(&f.a)) && !win.shown(cx, row(&f.b)));
+    assert_eq!(chosen(cx), [f.a.clone()]);
+
+    filter(cx, "zzz");
+    assert!(chosen(cx).is_empty());
+    assert_eq!(trash(cx), [false, false], "nothing the list shows is chosen");
+    filter(cx, "");
+    assert_eq!(chosen(cx), [f.a.clone()], "what the keys are on is chosen again");
+
+    tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
+    filter(cx, "A");
+    assert_eq!(trash(cx), [true, false], "what the list doesn't show stays where it is");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn what_a_closed_folder_hides_is_chosen_no_more(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let (tree, project) = (win.tree(cx), win.project(cx));
+    let manuscript = parent(cx, &win, &f.b).unwrap();
+    let folder = project
+        .update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Folder, "F", Place::LastIn(manuscript))))
+        .unwrap();
+    let inside = Place::LastIn(folder.clone());
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), inside))).unwrap();
+    let chosen = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
+    let chevron = leak(format!("tw-{folder}"));
+
+    tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
+    win.settle(cx);
+    assert!(win.shown(cx, row(&f.b)));
+    win.click_on(cx, chevron);
+    win.settle(cx);
+    assert!(!win.shown(cx, row(&f.b)));
+    assert_eq!(chosen(cx), [f.a.clone()]);
+
+    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.b), cx));
+    win.settle(cx);
+    assert!(win.shown(cx, row(&f.b)), "the folder opens for it");
+    win.click_on(cx, chevron);
+    win.settle(cx);
+    assert!(!win.shown(cx, row(&f.b)));
+    assert_eq!(chosen(cx), [folder], "with nothing else chosen the folder is");
     win.close(cx);
 }
 

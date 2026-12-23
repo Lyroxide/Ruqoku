@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, Weak};
 
 pub use commands::{
-    CardLinkChange, DropAt, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
+    CardLinkChange, DocumentTexts, DropAt, MetaChange, Nudge, Outcome, Place, Replacement, StoreError, Text, ValueKind,
     title_from_selection,
 };
 pub use custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomScalar, CustomValue};

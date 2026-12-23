@@ -272,7 +272,7 @@ impl Workspace {
         let subs = vec![cx.subscribe_in(&input, window, |ws: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => ws.end_rename(true, true, window, cx),
-            InputEvent::Blur => ws.end_rename(true, false, window, cx),
+            InputEvent::Blur => ws.finish_folder_rename(window, cx),
             _ => {}
         })];
         input.update(cx, |s, cx| {
@@ -296,7 +296,8 @@ impl Workspace {
     }
 
     /// Ends a rename under way as leaving its field does. The tab takes the
-    /// keys if the field had them, as no shortcut would work from there.
+    /// keys if the field has them still, as when the window goes to the
+    /// background: no shortcut would work from there.
     pub(super) fn finish_folder_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.spine.renaming else { return };
         let had_keys = r.input.read(cx).focus_handle(cx).is_focused(window);

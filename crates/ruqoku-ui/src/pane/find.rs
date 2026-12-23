@@ -16,7 +16,7 @@ use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent, Viewer};
 use crate::scale::TypeScale;
-use crate::search::{HistoryField, history_input, remember, selection_query, track_history};
+use crate::search::{HistoryField, TextScope, history_input, remember, selection_query, track_history};
 use crate::theme::chrome;
 use crate::viewer_find::{BAR_COUNT, BAR_GAP, FindTarget, bar_field, bar_field_box};
 use crate::widgets::{self, IconButton, Named};
@@ -32,6 +32,8 @@ pub(super) struct FindBar {
     within: bool,
     scope: Option<Range<DocPos>>,
     linked: bool,
+    /// The texts the project search looks in, while `linked`.
+    texts: TextScope,
     /// The project search stands at a memo, which isn't in this text.
     at_memo: bool,
     origin: Option<DocPos>,
@@ -72,6 +74,7 @@ impl FindBar {
             within: false,
             scope: None,
             linked: false,
+            texts: TextScope::default(),
             at_memo: false,
             origin: None,
             error: None,
@@ -207,13 +210,21 @@ impl Pane {
     }
 
     /// Shows a project search's query here: its matches are
-    /// highlighted, and F3 goes on past the last match into the next item.
-    pub fn find_linked(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    /// highlighted, and F3 goes on past the last match into the next item, or
+    /// straight away from a text that isn't one of `texts`.
+    pub(crate) fn find_linked(
+        &mut self,
+        query: &Query,
+        texts: &TextScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.find.is_none() {
             self.find = Some(FindBar::new(&self.project, window, cx));
         }
         let Some(bar) = &mut self.find else { return };
         bar.linked = true;
+        bar.texts = texts.clone();
         bar.at_memo = false;
         bar.opts = query.opts;
         bar.within = false;
@@ -223,17 +234,30 @@ impl Pane {
         self.find_changed(false, false, cx);
     }
 
-    /// The project's search looks for `query` now. A bar that goes through its
-    /// results goes on with that; one with words of its own keeps them.
-    pub(crate) fn follow_search(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the project search passes over the text of the item shown.
+    fn left_out(&self, texts: &TextScope, cx: &App) -> bool {
+        !self.item().is_some_and(|id| texts.holds(id, self.project.read(cx).project()))
+    }
+
+    /// The project's search looks for `query` now, in `texts`. A bar that goes
+    /// through its results goes on with that; one with words of its own keeps
+    /// them.
+    pub(crate) fn follow_search(
+        &mut self,
+        query: &Query,
+        texts: &TextScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let left_out = self.left_out(texts, cx);
         match self.viewer().cloned() {
-            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.follow_search(query, window, cx)),
-            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.follow_search(query, window, cx)),
+            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.follow_search(query, left_out, window, cx)),
+            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.follow_search(query, left_out, window, cx)),
             Some(Viewer::Image(_)) => {}
             None => {
-                let other = |b: &FindBar| b.linked && (b.applied != query.text || b.opts != query.opts);
-                if self.find.as_ref().is_some_and(other) {
-                    self.find_linked(query, window, cx);
+                let same = |b: &FindBar| b.applied == query.text && b.opts == query.opts && b.texts == *texts;
+                if self.find.as_ref().is_some_and(|b| b.linked && !same(b)) {
+                    self.find_linked(query, texts, window, cx);
                 }
             }
         }
@@ -241,12 +265,19 @@ impl Pane {
 
     /// The project's search went to a memo and the text shown stays. Its words
     /// are marked here, and the next step goes on from the memo.
-    pub(crate) fn find_from_memo(&mut self, query: &Query, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn find_from_memo(
+        &mut self,
+        query: &Query,
+        texts: &TextScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let left_out = self.left_out(texts, cx);
         match self.viewer().cloned() {
-            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.find_from_memo(query, window, cx)),
-            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.find_from_memo(query, window, cx)),
+            Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.find_from_memo(query, left_out, window, cx)),
+            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.find_from_memo(query, left_out, window, cx)),
             None if self.editor().is_some() => {
-                self.find_linked(query, window, cx);
+                self.find_linked(query, texts, window, cx);
                 if let Some(bar) = &mut self.find {
                     bar.at_memo = true;
                 }
@@ -303,13 +334,13 @@ impl Pane {
     /// Enter, Shift+Enter, F3 and Shift+F3: the next or previous
     /// match, round past the end. With no query, the bar opens instead.
     /// From project search, past the last match goes on into the next item,
-    /// and from a memo straight away.
+    /// and from a memo, or before a text it doesn't look in, straight away.
     pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.find else { return self.open_find(false, window, cx) };
         if bar.query.read(cx).value().is_empty() {
             return self.open_find(false, window, cx);
         }
-        let linked = bar.linked;
+        let (linked, texts) = (bar.linked, bar.texts.clone());
         let at_memo = std::mem::take(&mut bar.at_memo);
         remember(&self.project, &bar.query, false, cx);
         if linked && at_memo {
@@ -321,7 +352,14 @@ impl Pane {
             }
             return;
         };
-        match e.update(cx, |e, cx| e.next_match(forward, cx)) {
+        let project = self.project.clone();
+        let next = e.update(cx, |e, cx| {
+            let (i, round) = e.next_match(forward, cx)?;
+            let src = e.matches(cx)[i].start.src;
+            let found = texts.holds(e.source(src).read(cx).item(), project.read(cx).project());
+            Some((i, round || !found))
+        });
+        match next {
             Some((_, true)) | None if linked => cx.emit(PaneEvent::FindBeyond { forward }),
             Some((i, _)) => {
                 e.update(cx, |e, cx| e.select_match(i, cx));
