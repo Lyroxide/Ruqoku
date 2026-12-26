@@ -335,18 +335,8 @@ pub fn on_insert(
         }
     }
 
-    if cfg.indent
-        && para_was_empty
-        && !first.is_whitespace()
-        && !cfg.is_suppressing(first)
-        && st.declined != Some(ins.para)
-    {
-        w.apply(
-            Op::replace_text(Pos::new(ins.para, 0)..Pos::new(ins.para, 0), "\u{3000}"),
-            &mut [(&mut caret, true)],
-            &mut st.pending,
-        );
-        added_indent = Some(ins.para);
+    if para_was_empty {
+        added_indent = indent_started(&mut w, ins.para, first, &mut caret, &mut st, cfg);
     }
 
     Plan {
@@ -358,6 +348,60 @@ pub fn on_insert(
         state: st,
         added_indent,
     }
+}
+
+/// Event: a name chosen from the list, which may carry ruby.
+pub fn on_insert_name(
+    doc: &Document,
+    sel: Selection,
+    name: &Paragraph,
+    state: &AssistState,
+    cfg: &AssistConfig,
+) -> Plan {
+    let mut st = state.clone();
+    let mut caret = sel.start();
+    let para = caret.para;
+    let mut w = Work::new(doc, para..sel.end().para + 1);
+    w.apply(
+        Op { range: sel.range(), frag: vec![name.clone()], mode: InsertMode::Paste },
+        &mut [(&mut caret, true)],
+        &mut [],
+    );
+    let event = std::mem::take(&mut w.changes);
+    for change in &event {
+        st.map_through(change);
+    }
+    let after_event = Selection::caret(caret);
+    let para_was_empty = sel.is_empty() && doc.para(para).is_empty();
+    let first = name.text.chars().next().filter(|_| para_was_empty);
+    let added_indent = first.and_then(|first| indent_started(&mut w, para, first, &mut caret, &mut st, cfg));
+    Plan {
+        event_kind: StepKind::Paste,
+        event,
+        after_event,
+        assists: w.changes,
+        after: Selection::caret(caret),
+        state: st,
+        added_indent,
+    }
+}
+
+/// Indents the empty paragraph `para` that text beginning with `first` has
+/// just started, and returns it, unless it is to start at the edge.
+fn indent_started(
+    w: &mut Work,
+    para: usize,
+    first: char,
+    caret: &mut Pos,
+    st: &mut AssistState,
+    cfg: &AssistConfig,
+) -> Option<usize> {
+    if !cfg.indent || first.is_whitespace() || cfg.is_suppressing(first) || st.declined == Some(para) {
+        return None;
+    }
+    let start = Pos::new(para, 0);
+    w.apply(Op::replace_text(start..start, "\u{3000}"), &mut [(caret, true)], &mut st.pending);
+    Some(para)
 }
 
 fn erase_indent(w: &mut Work, at: Pos, len: usize, tracked: &mut [&mut Pos], pending: &mut [Pending]) {
@@ -543,14 +587,19 @@ pub fn on_paragraph_break(doc: &Document, sel: Selection, state: &AssistState, c
     }
 }
 
-/// Event: the caret left paragraph `left` by an arrow key, a click or a pane
-/// change. `sel` is the selection after the move.
+/// Event: the caret left paragraph `left` by an arrow key or a click. `sel`
+/// is the selection after the move.
 pub fn on_caret_leave(doc: &Document, left: usize, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
+    let mut plan = on_blur(doc, left, sel, state, cfg);
+    plan.state.declined = None;
+    plan
+}
+
+/// Event: the keyboard went elsewhere, such as to another pane or a list to
+/// choose a name from, with the caret still in paragraph `left`.
+pub fn on_blur(doc: &Document, left: usize, sel: Selection, state: &AssistState, cfg: &AssistConfig) -> Plan {
     let mut st = state.clone();
     st.pending.clear();
-    if st.declined == Some(left) {
-        st.declined = None;
-    }
     let need_erase =
         cfg.indent && st.provisional == Some(left) && left < doc.len() && doc.para(left).text == "\u{3000}";
     if st.provisional == Some(left) {
@@ -634,6 +683,11 @@ mod tests {
         }
         fn ime(&mut self, s: &str) -> &mut Self {
             let p = on_insert(self.buf.doc(), self.sel, s, true, self.buf.assist_state(), &self.cfg);
+            self.run(p)
+        }
+        fn name(&mut self) -> &mut Self {
+            let name = Paragraph::with_spans("小夜", vec![Span::new(0, 6, crate::doc::SpanKind::Ruby("さよ".into()))]);
+            let p = on_insert_name(self.buf.doc(), self.sel, &name, self.buf.assist_state(), &self.cfg);
             self.run(p)
         }
         fn enter(&mut self) -> &mut Self {
@@ -757,6 +811,33 @@ mod tests {
         let mut e = Ed::new("␣雨。▮");
         e.enter().bs().bs();
         assert_eq!(e.show(), "␣雨。▮");
+    }
+
+    #[test]
+    fn an_inserted_name_starts_a_paragraph_as_typing_would() {
+        let named = |s: &str| {
+            let mut e = Ed::new(s);
+            e.name();
+            e
+        };
+        assert_eq!(named("▮").doc().para(0).text, "\u{3000}小夜");
+        assert_eq!(named("▮").sel.head, Pos::new(0, 9), "the caret is after the name");
+        assert_eq!(named("␣▮").doc().para(0).text, "\u{3000}小夜");
+        assert_eq!(named("彼と▮").doc().para(0).text, "彼と小夜");
+        assert_eq!(named("▮").doc().para(0).spans[0].range(), 3..9, "the ruby stays on the name");
+
+        let mut e = named("▮");
+        e.undo_once();
+        assert_eq!(e.doc().para(0).text, "小夜", "the indent is its own step");
+        e.undo_once();
+        assert_eq!(e.doc().para(0).text, "");
+
+        let mut e = Ed::new("␣雨。▮");
+        e.enter().bs().name();
+        assert_eq!(e.doc().para(1).text, "小夜", "an indent taken out stays out");
+        let mut e = Ed::new("▮");
+        e.cfg.indent = false;
+        assert_eq!(e.name().doc().para(0).text, "小夜");
     }
 
     #[test]

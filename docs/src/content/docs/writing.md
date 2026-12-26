@@ -197,7 +197,7 @@ A Japanese paragraph starts with a full-width space, unless it starts with an op
 
 - **Enter** starts the new paragraph with a full-width space, unless the text that moves to it already starts with a space or an opening bracket.
 - Typing an opening bracket from **Bracket pairs** at the start of a paragraph removes the space, so `「` starts at the edge.
-- Typing into an empty paragraph puts the space before the first character, unless that character is a space or an opening bracket.
+- Typing into an empty paragraph, or inserting a name there with **Ctrl+J**, puts the space before the first character, unless that character is a space or an opening bracket.
 - A paragraph that holds only the space the assist added becomes truly blank when the caret leaves it. Pressing **Enter** several times leaves blank lines, not lines with a lone space.
 - **Backspace** right after the space deletes it. The assist doesn't put it back while you stay in that paragraph.
 

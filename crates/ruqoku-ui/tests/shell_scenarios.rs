@@ -3302,21 +3302,21 @@ fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext)
     assert_eq!(rows(cx).len(), 1);
     win.press(cx, "enter");
     assert!(finder(cx).is_none() && win.editor_focused(cx, 0));
-    assert_eq!(written(cx), "｜蒼穹《そうきゅう》", "the first time in the document, with its ruby");
+    assert_eq!(written(cx), "　｜蒼穹《そうきゅう》", "the first time in the document, with its ruby");
 
     win.type_text(cx, "と");
     win.press(cx, "ctrl-j");
     win.type_text(cx, "そう");
     win.press(cx, "enter");
-    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "later, without");
+    assert_eq!(written(cx), "　｜蒼穹《そうきゅう》と蒼穹", "later, without");
 
     win.press(cx, "shift-left");
     win.press(cx, "ctrl-j");
     win.type_text(cx, "そら");
     win.press(cx, "down enter");
-    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼宙", "over the selection, and a name without the switch has no ruby");
+    assert_eq!(written(cx), "　｜蒼穹《そうきゅう》と蒼宙", "over the selection, and a name without the switch has no ruby");
     win.press(cx, "ctrl-z");
-    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "one step undoes it");
+    assert_eq!(written(cx), "　｜蒼穹《そうきゅう》と蒼穹", "one step undoes it");
 
     win.press(cx, "ctrl-j");
     let input = finder(cx).expect("the names").read_with(cx, |f, _| f.input().clone());
@@ -3326,7 +3326,7 @@ fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext)
     assert_eq!(rows(cx).len(), 1, "part of a name finds it too");
     win.press(cx, "escape");
     assert!(finder(cx).is_none() && win.editor_focused(cx, 0));
-    assert_eq!(written(cx), "｜蒼穹《そうきゅう》と蒼穹", "Escape writes nothing");
+    assert_eq!(written(cx), "　｜蒼穹《そうきゅう》と蒼穹", "Escape writes nothing");
     win.close(cx);
 }
 
@@ -3492,14 +3492,14 @@ fn the_names_listed_to_insert_follow_the_pages_while_open(cx: &mut TestAppContex
     alias(cx, Vec::new());
     assert_eq!(labels(cx), ["蒼穹", "宙"], "a name taken away leaves the open list");
     win.press(cx, "enter");
-    assert_eq!(written(cx), "宙", "the name highlighted is the one written");
+    assert_eq!(written(cx), "　宙", "the name highlighted is the one written");
 
     win.press(cx, "ctrl-j");
     alias(cx, sky());
     win.type_text(cx, "そら");
     assert_eq!(labels(cx), ["空", "宙"], "a name added while the list is open is found");
     win.press(cx, "enter");
-    assert_eq!(written(cx), "宙空");
+    assert_eq!(written(cx), "　宙空");
     win.close(cx);
 }
 
@@ -3602,6 +3602,35 @@ fn clicking_a_name_folder_creates_the_page_in_that_root(cx: &mut TestAppContext)
     win.open_item(cx, &page);
     let doc = win.doc(cx, 0);
     assert!(text(cx, &doc).starts_with("プロフィール"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_name_that_starts_a_paragraph_is_indented_as_typing_it_would_be(cx: &mut TestAppContext) {
+    use ruqoku_core::project::PageNames;
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "　「はい」", "四五");
+    let (_, pages) = name_pages(&f, &["小夜"]);
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let names = PageNames { reading: Some("さよ".into()), ruby: true, ..PageNames::default() };
+    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let last = |cx: &mut TestAppContext| {
+        doc.read_with(cx, |m, _| notation::write_paragraph(m.doc().paragraphs().last().unwrap()))
+    };
+
+    win.press(cx, "ctrl-end enter ctrl-j enter");
+    assert_eq!(last(cx), "　｜小夜《さよ》");
+    win.type_text(cx, "は");
+    assert_eq!(last(cx), "　｜小夜《さよ》は", "the caret is after the name");
+
+    win.press(cx, "enter backspace ctrl-j enter");
+    assert_eq!(last(cx), "小夜", "an indent the writer took out stays out");
     win.close(cx);
 }
 

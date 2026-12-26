@@ -152,7 +152,9 @@ Press **Ctrl+J** in the text (**Command+J** on macOS), or choose **Edit > Insert
 
 Type the reading in kana, or part of the name. The list narrows as you type, while your input method is still composing too, so you don't need to convert the reading. Hiragana and katakana match each other, and so do full-width and half-width forms. Names whose reading starts with what you typed come first, in the order of their readings, and then names that contain it. Choose one with **Up** and **Down** and press **Enter**.
 
-The name goes in at the caret and replaces any selection. **Ctrl+Z** takes it out again in one step. **Esc** closes the list and leaves the text as it was. When the name's **《》** button is on, the name comes with its reading as ruby where the project's rule calls for it. Inserting a name works like pasting, so it doesn't indent a new paragraph.
+The name goes in at the caret and replaces any selection. **Ctrl+Z** takes it out again. **Esc** closes the list and leaves the text as it was. When the name's **《》** button is on, the name comes with its reading as ruby where the project's rule calls for it.
+
+A name that starts a paragraph is indented as if you had typed it. The indent is its own undo step, so the first **Ctrl+Z** takes back only the indent and the second takes out the name. See **Paragraph indentation** in [Writing Japanese](../writing/).
 
 When the project has no names yet, Ruqoku says how to mark a folder instead of opening the list.
 

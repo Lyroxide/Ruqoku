@@ -853,7 +853,9 @@ impl EditorView {
             return;
         }
         let local = self.sel_in(src).unwrap_or(Selection::caret(Pos::new(para, 0)));
-        let plan = assists::on_caret_leave(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
+        let caret_stays = (self.sel.head.src, self.sel.head.pos.para) == (src, para);
+        let event = if caret_stays { assists::on_blur } else { assists::on_caret_leave };
+        let plan = event(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
         self.edit_doc(src, cx, |b| b.run(plan, local));
     }
 

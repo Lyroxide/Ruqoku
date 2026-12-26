@@ -140,16 +140,17 @@ impl EditorView {
         Some((src, before, e))
     }
 
-    /// Writes `name` at the caret, over the selection, as one step: with
-    /// its ruby where `rule` calls for it there. Nothing is written while
-    /// text is composed or where the document takes no edits.
+    /// Writes `name` at the caret, over the selection: with its ruby where
+    /// `rule` calls for it there, and the indent where it starts a paragraph.
+    /// Nothing is written while text is composed or where the document takes
+    /// no edits.
     pub fn insert_name(&mut self, name: &Name, rule: RubyRule, cx: &mut Context<Self>) {
         if self.composing.is_some() {
             return;
         }
         let at = self.sel.start();
         let written = name_ruby::written(&self.names, self.doc(at.src, cx), at.pos, name, rule);
-        self.replace_selection(StepKind::Paste, &[written], InsertMode::Paste, cx);
+        self.assisted(cx, |d, sel, st, cfg| assists::on_insert_name(d, sel, &written, st, cfg));
     }
 
     fn delete_selection(&mut self, kind: StepKind, cx: &mut Context<Self>) {
