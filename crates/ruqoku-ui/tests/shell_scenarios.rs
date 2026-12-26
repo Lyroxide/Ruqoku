@@ -2167,6 +2167,85 @@ fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// What has the keyboard, as the accessibility tree names it.
+fn keyboard_at(cx: &mut TestAppContext, win: &Win) -> String {
+    let tree = win.a11y(cx);
+    let (_, rest) = tree.split_once("\"gpui_focus\": \"").expect("something has the keyboard");
+    rest.split('"').next().unwrap().to_string()
+}
+
+fn in_the_kits_root(cx: &mut TestAppContext, win: &Win) {
+    win.with(cx, |w, cx| {
+        w.replace_root(cx, |w, cx| gpui_kit::base::Root::new(win.ws.clone(), w, cx));
+    });
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+}
+
+/// Tab as far as the control called `last` and Shift+Tab the same way back.
+fn tab_there_and_back(cx: &mut TestAppContext, win: &Win, passing: &[&str], last: &str) {
+    use details::focused_is;
+    let mut there = vec![keyboard_at(cx, win)];
+    let mut passed = Vec::new();
+    while !focused_is(cx, win.window, last) {
+        win.press(cx, "tab");
+        passed.extend(passing.iter().copied().filter(|label| focused_is(cx, win.window, label)));
+        let at = keyboard_at(cx, win);
+        assert!(!there.contains(&at), "Tab comes round before {last}, past {passed:?}");
+        there.push(at);
+    }
+    assert_eq!(passed, passing, "on the way to {last}");
+    let mut back = vec![keyboard_at(cx, win)];
+    while back.len() < there.len() {
+        win.press(cx, "shift-tab");
+        back.push(keyboard_at(cx, win));
+    }
+    back.reverse();
+    assert_eq!(back, there, "Shift+Tab goes back the same way");
+}
+
+#[gpui::test]
+fn tab_goes_straight_between_the_search_and_replacement_fields_of_the_find_bar(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "猫と猫", "犬");
+    let win = open(cx, &f.root);
+    in_the_kits_root(cx, &win);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    let doc = win.doc(cx, 0);
+    win.press(cx, "ctrl-h");
+    win.type_text(cx, "猫");
+    win.press(cx, "tab");
+    win.type_text(cx, "犬");
+    win.press(cx, "enter");
+    assert_eq!(text(cx, &doc), "犬と猫");
+    win.press(cx, "shift-tab");
+    win.type_text(cx, "と");
+    assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some("猫と".to_string()), "back in the search field");
+    win.press(cx, "backspace");
+    let passing = ["Search history", "Match case", "Next match (F3)", "Replace history", "Replace"];
+    tab_there_and_back(cx, &win, &passing, "Replace all");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn tab_goes_straight_between_the_search_and_replacement_fields_of_the_project_search(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    in_the_kits_root(cx, &win);
+    win.press(cx, "ctrl-shift-f");
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    let (query, with) = search.read_with(cx, |s, _| (s.query_input().clone(), s.replace_input().clone()));
+    win.type_text(cx, "一");
+    win.press(cx, "tab");
+    win.type_text(cx, "壱");
+    win.wait(cx, 1000);
+    assert_eq!([&query, &with].map(|f| f.read_with(cx, |f, _| f.value().to_string())), ["一", "壱"]);
+    win.press(cx, "shift-tab");
+    tab_there_and_back(cx, &win, &["Search history", "Replace history", "Replace in project…"], "Match case");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
     setup(cx);

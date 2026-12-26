@@ -62,6 +62,8 @@ Press **Ctrl+H**, or choose **Edit > Replace**. On macOS the shortcut is **Comma
 2. Click **Replace** to replace the selected match and go to the next one. **Enter** in **Replace with** does the same.
 3. Click **Replace all** to replace every match at once. **Ctrl+Enter** in **Replace with** does the same.
 
+**Tab** in the search field goes straight to **Replace with**, and **Shift+Tab** goes back. The options beside the search field come after **Replace with**. It is the same in Project Search.
+
 After **Replace all**, the notice says how many matches were replaced. With **Within selection** on, only matches inside the selection change.
 
 - **Replace all** is one undo step in each document it changes. Press **Ctrl+Z** in a document to undo it there.

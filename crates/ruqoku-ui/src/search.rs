@@ -144,6 +144,46 @@ pub(crate) fn history_input(
     div().capture_action(paste_passage(input, regex)).child(field.small().suffix(widgets::tip(id, menu, tip)))
 }
 
+/// Puts the replacement field right after the search field in the order Tab
+/// goes through `bar`. What is drawn between the two comes after both.
+pub(crate) fn tab_to_replacement<E: InteractiveElement>(
+    bar: E,
+    query: &Entity<InputState>,
+    with: &Entity<InputState>,
+    cx: &App,
+) -> E {
+    // The kit binds the keys to these and exports neither.
+    let (Ok(next), Ok(previous)) = (cx.build_action("root::Tab", None), cx.build_action("root::TabPrev", None)) else {
+        return bar;
+    };
+    let fields = [query, with].map(|field| field.read(cx).focus_handle(cx));
+    let [query, with] = fields.clone();
+    let bar = bar.on_boxed_action(&*next, move |_, window, cx| {
+        if query.is_focused(window) {
+            return with.focus(window, cx);
+        }
+        if with.is_focused(window) {
+            query.focus(window, cx);
+        }
+        window.focus_next(cx);
+        if with.is_focused(window) {
+            window.focus_next(cx);
+        }
+    });
+    let [query, with] = fields;
+    bar.on_boxed_action(&*previous, move |_, window, cx| {
+        if with.is_focused(window) {
+            return query.focus(window, cx);
+        }
+        window.focus_prev(cx);
+        if query.is_focused(window) {
+            with.focus(window, cx);
+        } else if with.is_focused(window) {
+            window.focus_prev(cx);
+        }
+    })
+}
+
 pub(crate) fn paste_passage(
     input: &Entity<InputState>,
     regex: bool,
@@ -1092,6 +1132,7 @@ impl SearchPanel {
         });
         let twist = if replacing { IconName::ChevronDown } else { IconName::ChevronRight };
         div()
+            .map(|d| if replacing { tab_to_replacement(d, &self.query, &self.with, cx) } else { d })
             .flex()
             .items_start()
             .gap(px(2.0))
