@@ -3,6 +3,8 @@ use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::text::kana;
+
 pub(crate) struct Names {
     matcher: AhoCorasick,
 }
@@ -66,9 +68,22 @@ impl Names {
             if !graphemes[start] || !graphemes[end] || start >= end {
                 continue;
             }
-            if (cuts[start] && cuts[end]) || haystack[m.range()].graphemes(true).nth(1).is_some() {
-                ranges.push(start..end);
+            if !cuts[start] || !cuts[end] {
+                let name = &haystack[m.range()];
+                if name.graphemes(true).nth(1).is_none() {
+                    continue;
+                }
+                // The model may join はるくん, but はる must not split はるか.
+                if name.chars().all(kana) {
+                    let honorific = ["さん", "ちゃん", "くん", "さま"]
+                        .iter()
+                        .any(|s| text[end..].starts_with(s) && cuts[end + s.len()]);
+                    if !cuts[start] || !honorific {
+                        continue;
+                    }
+                }
             }
+            ranges.push(start..end);
         }
         ranges
     }

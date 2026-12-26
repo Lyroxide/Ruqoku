@@ -81,7 +81,7 @@ pub(crate) struct Readings {
     kana: String,
 }
 
-fn kana(c: char) -> bool {
+pub(crate) fn kana(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー')
 }
 

@@ -1454,6 +1454,31 @@ fn three_way_groups_and_inflection() {
 }
 
 #[test]
+fn custom_spellings_do_not_cut_into_compounds_or_longer_comparisons() {
+    let settings = Settings { groups: vec![vec!["物".into(), "もの".into()]], ..Settings::default() };
+    let text = "動物。荷物。物語。ものがたり。ものすごい。物を買う。ものを買う。";
+    let r = analyze(book(&[text]), &settings, "").unwrap();
+    assert_eq!(counts(&r, "物"), [1, 1]);
+    assert_eq!(counts(&r, "ものがたり"), [1, 1]);
+    for noun in ["動物", "荷物"] {
+        assert!(r.words.iter().any(|word| word.text == noun && word.hits.len() == 1), "{noun}");
+    }
+    assert!(!r.repeats.iter().any(|repeat| repeat.text == "物" || repeat.text == "もの"));
+}
+
+#[test]
+fn a_kana_name_does_not_hide_a_longer_spelling() {
+    let mut b = book(&["はるか遠く。遥か遠く。はるが来た。はるくんに会った。"]);
+    b.names.push("はる".into());
+    let r = analyze(b, &Settings::default(), "").unwrap();
+    assert_eq!(counts(&r, "はるか"), [1, 1, 0]);
+    let name = r.words.iter().find(|w| w.text == "はる" && w.hidden == Some("name")).unwrap();
+    assert_eq!(name.hits.len(), 2);
+    assert_eq!(name.hits[0].start as usize, "はるか遠く。遥か遠く。".len());
+    assert_eq!(name.hits[1].start as usize, "はるか遠く。遥か遠く。はるが来た。".len());
+}
+
+#[test]
 fn custom_fantasy_words_and_name_protection() {
     let mut b = book(&["霜綴術を使う。霜つづり術を使う。ルネフィアの都。ルネフィアの港。"]);
     b.names = vec!["ルネフィア".into()];

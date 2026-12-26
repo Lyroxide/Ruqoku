@@ -486,9 +486,12 @@ impl Lexicon {
                 && TITLES.contains(&current)
                 && text[..a].ends_with(['老', '新', '前', '副', '元', '現'])
                 && cuts[a - '老'.len_utf8()];
-            // Full modal expressions are distinctive even when the model
-            // attaches the first か to a noun or the final い to けだし.
-            if !matches!(pattern.rule, Rule::Custom | Rule::UserPhrase | Rule::Modal) && !titled {
+            if pattern.rule == Rule::Custom {
+                // A coined spelling can span several tokens, but not cut into a word.
+                if !cuts[a] || !cuts[b] {
+                    continue;
+                }
+            } else if !matches!(pattern.rule, Rule::UserPhrase | Rule::Modal) && !titled {
                 // The segmenter sometimes joins an interjection or preceding
                 // adverb to the next word in a long string of hiragana.
                 let link = pattern.rule == Rule::Completion && cuts[a + 'て'.len_utf8()];
@@ -550,9 +553,7 @@ impl Lexicon {
                 matches.push(Candidate { start: a, end: b, pattern, decision });
             }
         }
-        matches.sort_unstable_by_key(|m| {
-            (m.start, !matches!(m.pattern.rule, Rule::Custom | Rule::UserPhrase), std::cmp::Reverse(m.end))
-        });
+        matches.sort_unstable_by_key(|m| (m.start, m.pattern.rule != Rule::UserPhrase, std::cmp::Reverse(m.end)));
         let mut candidates = matches.into_iter().peekable();
         let mut names = protected.into_iter().peekable();
         let mut pieces = Vec::<Piece>::new();
