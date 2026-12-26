@@ -233,11 +233,17 @@ impl Workspace {
                 SidebarTab::Tree => panel(&self.tree, window),
                 SidebarTab::Collections => panel(&self.collections, window),
                 SidebarTab::Search => panel(&self.search, window),
+                SidebarTab::Proofread => {
+                    let here = self.active_pane().read(cx).caret(cx).map(|(id, _)| id);
+                    self.proofread.update(cx, |p, cx| p.set_current(here, cx));
+                    panel(&self.proofread, window)
+                }
             };
             let name = match tab {
                 SidebarTab::Tree => None,
                 SidebarTab::Collections => Some("collection.title"),
                 SidebarTab::Search => Some("search.title"),
+                SidebarTab::Proofread => Some("proofread.title"),
             };
             let sidebar = div()
                 .size_full()
@@ -460,6 +466,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &FindPrevious, w, cx| ws.find_step(false, w, cx)))
             .on_action(cx.listener(|ws, _: &FindInProject, w, cx| ws.find_in_project(w, cx)))
             .on_action(cx.listener(|ws, _: &ShowCollections, w, cx| ws.show_sidebar(SidebarTab::Collections, w, cx)))
+            .on_action(cx.listener(|ws, _: &ShowProofread, w, cx| ws.show_sidebar(SidebarTab::Proofread, w, cx)))
             // A text field takes these keys first, and hands them on when it
             // does not search itself: Mod+F, and Ctrl+H, or Cmd+Shift+F on macOS.
             .on_action(cx.listener(|ws, _: &text_input::Search, w, cx| ws.find(false, w, cx)))

@@ -241,6 +241,8 @@ To copy a whole scene for a posting site, see [Copying and exporting](../export/
 
 Ruqoku marks possible corrections with a wavy underline. The warnings themselves never change your text and aren't saved or exported.
 
+To compare spellings such as なぜか and 何故か or check for repeated phrases, use [Proofread](../proofreading/). Those results are separate from the warnings.
+
 - Click **3 warnings** beside the save state on the band, or run **Next warning** from the command palette, to move to the next mark and see the suggested change.
 - Press **Ctrl+.** or choose **Edit > Quick fix for warning at caret** to apply just that change.
 - Choose **Edit > Tidy Manuscript** to fix all enabled warnings in the selected paragraphs. Without a selection it checks the whole document, or every document in the Continuous view. Locked and read-only documents stay as they are.

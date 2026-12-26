@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ruqoku-core.workspace = true
+ruqoku-proofread.workspace = true
 ruqoku-text.workspace = true
 ruqoku-editor.workspace = true
 gpui-kit.workspace = true

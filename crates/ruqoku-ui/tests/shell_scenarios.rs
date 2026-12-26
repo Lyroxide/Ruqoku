@@ -64,6 +64,8 @@ mod history;
 mod outside;
 #[path = "shell/panels.rs"]
 mod panels;
+#[path = "shell/proofread.rs"]
+mod proofread;
 #[path = "shell/settings.rs"]
 mod settings;
 #[path = "shell/spine.rs"]

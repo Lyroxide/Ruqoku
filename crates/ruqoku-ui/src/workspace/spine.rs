@@ -39,6 +39,11 @@ const TAB: f32 = 40.0;
 const TITLE: f32 = 58.0;
 const ICON: f32 = 20.0;
 const RECENT: usize = 6;
+const TOOLS: [(SidebarTab, &str, &str, AssetIcon); 3] = [
+    (SidebarTab::Collections, "spine-collections", "collection.title", AssetIcon::Layers),
+    (SidebarTab::Search, "spine-search", "search.title", AssetIcon::Search),
+    (SidebarTab::Proofread, "spine-proofread", "proofread.title", AssetIcon::ListChecks),
+];
 
 pub(super) struct Spine {
     at: Rc<Cell<Bounds<Pixels>>>,
@@ -398,7 +403,7 @@ impl Workspace {
 
         let icons = cx.global::<EditorConfig>().settings().spine_icons;
         let height = window.viewport_size().height.as_f32();
-        let names = ["collection.title", "search.title"].map(|key| lang.t(key));
+        let names = TOOLS.map(|(_, _, key, _)| lang.t(key));
         let stays = |f: &Folder| {
             let id = Some(&f.id);
             f.fixed
@@ -440,7 +445,7 @@ impl Workspace {
             let y = fit.more_top();
             let name = lang.t("spine.more");
             let tab = tab("spine-more".into(), &label, look, c);
-            let tab = if icons {
+            let tab = if height <= s.icon {
                 tab.justify_center().child(Icon::from(AssetIcon::Ellipsis).with_size(px(ICON)))
             } else {
                 tab.pt(px(s.tab.over)).child(set(&name, s.hand).columns(1)).child(
@@ -466,11 +471,7 @@ impl Workspace {
                     }
                 }))
         });
-        let others = [
-            (SidebarTab::Collections, "spine-collections", AssetIcon::Layers),
-            (SidebarTab::Search, "spine-search", AssetIcon::Search),
-        ];
-        let others = others.into_iter().zip(&names).zip(fit.others).map(|(((which, id, icon), name), height)| {
+        let others = TOOLS.into_iter().zip(&names).zip(fit.others).map(|(((which, id, _, icon), name), height)| {
             let look = Look { open: open == Some(which), has_active_document: false, height };
             tab(id.into(), name, look, c)
                 .map(|d| face(d, name, fit.others_as_icons.then_some(icon), height, &s))

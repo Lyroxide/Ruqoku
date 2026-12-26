@@ -36,6 +36,7 @@ exit = "warn"
 
 [workspace.dependencies]
 ruqoku-core = { path = "crates/ruqoku-core" }
+ruqoku-proofread = { path = "crates/ruqoku-proofread" }
 ruqoku-text = { path = "crates/ruqoku-text" }
 ruqoku-editor = { path = "crates/ruqoku-editor" }
 ruqoku-ui = { path = "crates/ruqoku-ui" }

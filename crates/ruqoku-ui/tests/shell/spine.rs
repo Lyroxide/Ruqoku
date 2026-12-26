@@ -227,7 +227,7 @@ fn in_a_low_window_the_last_folders_go_under_one_tab(cx: &mut TestAppContext) {
     let apart = |cx: &mut TestAppContext| {
         let folders: Vec<&'static str> = n.folders.iter().map(tab).filter(|&t| win.shown(cx, t)).collect();
         let more = win.shown(cx, "spine-more").then_some("spine-more");
-        let rest = ["spine-collections", "spine-search", "spine-trash", "spine-settings"];
+        let rest = ["spine-collections", "spine-search", "spine-proofread", "spine-trash", "spine-settings"];
         let parts: Vec<&'static str> =
             std::iter::once("spine-title").chain(folders).chain(more).chain(rest).collect();
         for pair in parts.windows(2) {

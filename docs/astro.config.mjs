@@ -45,7 +45,7 @@ export default defineConfig({
 				{
 					label: 'Revise',
 					translations: { ja: '推敲する' },
-					items: ['snapshots', 'search'],
+					items: ['snapshots', 'search', 'proofreading'],
 				},
 				{
 					label: 'Share',

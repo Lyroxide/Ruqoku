@@ -64,7 +64,7 @@ Under the title is a tab for each top-level folder. The sample has three of them
 - **資料** (Research): reference material that stays out of the story, such as **鷺坂の調査メモ** (Sagisaka survey notes).
 - **ごみ箱** (Trash): deleted items, kept until you empty the trash.
 
-Under the folders are **Collections** and **Search**, and at the foot is a button for **Settings**. Click a tab to open its panel beside the spine, and click it again to close it.
+Under the folders are **Collections**, **Search**, and [Proofread](../proofreading/). The **Settings** button is at the foot. Click a tab to open its panel beside the spine, and click it again to close it.
 
 Try navigating between scenes:
 

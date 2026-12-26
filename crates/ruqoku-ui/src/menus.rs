@@ -132,6 +132,7 @@ const VIEW_ITEMS: &[Entry] = &[
     Entry::Separator,
     cmd("cmd.toggle_tree", || Box::new(ToggleTree)),
     cmd("cmd.show_collections", || Box::new(ShowCollections)),
+    cmd("cmd.show_proofread", || Box::new(ShowProofread)),
     cmd("cmd.toggle_inspector", || Box::new(ToggleInspector)),
     Entry::Separator,
     cmd("cmd.split_right", || Box::new(SplitRight)),

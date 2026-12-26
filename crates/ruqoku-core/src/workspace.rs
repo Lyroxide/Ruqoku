@@ -172,6 +172,7 @@ pub enum SidebarTab {
     Tree,
     Collections,
     Search,
+    Proofread,
 }
 
 pub type SavedLayouts = BTreeMap<String, SavedLayout>;

@@ -47,7 +47,7 @@ const CHAPTERS: &[Chapter] = &[
         pages: pages!["writing", "project-tree", "views", "panes", "focus-mode"],
     },
     Chapter { key: "guide.plan", icon: Lucide::LayoutGrid, pages: pages!["planning", "research", "names", "targets"] },
-    Chapter { key: "guide.revise", icon: Lucide::ListChecks, pages: pages!["snapshots", "search"] },
+    Chapter { key: "guide.revise", icon: Lucide::ListChecks, pages: pages!["snapshots", "search", "proofreading"] },
     Chapter { key: "guide.share", icon: Lucide::ArrowRightLeft, pages: pages!["import", "export"] },
     Chapter { key: "guide.work", icon: Lucide::Folder, pages: pages!["saving", "project-files", "privacy"] },
     Chapter {

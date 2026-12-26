@@ -800,6 +800,7 @@ cmd.new_document: {en: "New document", ja: "新規文書"}
 cmd.new_folder: {en: "New folder", ja: "新規フォルダ"}
 cmd.toggle_tree: {en: "Show or hide the panel beside the spine", ja: "背の隣のパネルの表示を切り替え"}
 cmd.show_collections: {en: "Show collections", ja: "コレクションを表示"}
+cmd.show_proofread: {en: "Proofread", ja: "推敲"}
 cmd.next_warning: {en: "Next warning", ja: "次の警告へ"}
 cmd.dismiss_notices: {en: "Dismiss notices", ja: "通知を閉じる"}
 cmd.copy_for_posting: {en: "Copy for posting…", ja: "投稿用にコピー…"}
@@ -1436,6 +1437,79 @@ find.replace_all: {en: "Replace all", ja: "すべて置換"}
 find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
 find.no_text: {en: "There is no text to look in here", ja: "ここには検索する本文がありません"}
+proofread.title: {en: "Proofread", ja: "推敲"}
+proofread.scan: {en: "Scan", ja: "調べる"}
+proofread.scanning: {en: "Scanning…", ja: "調べています…"}
+proofread.rescan: {en: "Scan again", ja: "もう一度調べる"}
+proofread.filtering: {en: "Filtering…", ja: "絞り込み中…"}
+proofread.options: {en: "Scan options", ja: "推敲の設定"}
+proofread.no_documents: {en: "No document to scan", ja: "調べる文書がありません"}
+proofread.stale: {en: "The draft changed. Scan again to update the results.", ja: "原稿が変わりました。もう一度調べてください。"}
+proofread.unreadable: {en: "Could not read “{title}”. Scan stopped.", ja: "「{title}」を読み込めないため、推敲を中止しました。"}
+proofread.failed: {en: "Could not finish the scan.", ja: "最後まで調べられませんでした。"}
+proofread.spelling: {en: "Spelling variants", ja: "表記ゆれ"}
+proofread.nearby: {en: "Nearby repeats", ja: "近くの繰り返し"}
+proofread.endings: {en: "Sentence endings", ja: "文末の連続"}
+proofread.habits: {en: "Crutch words", ja: "口癖"}
+proofread.words: {en: "Word frequency", ja: "単語の頻度"}
+proofread.terms: {en: "Recurring terms", ja: "繰り返し使う用語"}
+proofread.quotes: {en: "Quotation marks", ja: "かぎ括弧"}
+proofread.documents: {en: "By document", ja: "文書別"}
+proofread.all: {en: "All", ja: "すべて"}
+proofread.narration: {en: "Narration", ja: "地の文"}
+proofread.dialogue: {en: "Dialogue", ja: "会話文"}
+proofread.kanji: {en: "Kanji", ja: "漢字率"}
+proofread.summary: {en: "{n} sentences · {share} dialogue", ja: "{n}文　会話文の割合 {share}"}
+proofread.summary.one: {en: "{n} sentence · {share} dialogue", ja: "{n}文　会話文の割合 {share}"}
+proofread.document_totals: {en: "{n} characters · {ratio} kanji", ja: "{n}字　漢字率 {ratio}"}
+proofread.document_totals.one: {en: "{n} character · {ratio} kanji", ja: "{n}字　漢字率 {ratio}"}
+proofread.kanji_share: {en: "{ratio} kanji", ja: "漢字表記 {ratio}"}
+proofread.voice_split: {en: "Different in dialogue", ja: "地の文と会話文で使い分け"}
+proofread.uncertain: {en: "Uncertain", ja: "判定保留"}
+proofread.from_pack: {en: "Spelling pack", ja: "追加辞書"}
+proofread.all_spellings: {en: "Include consistent spellings", ja: "表記が統一された語も含める"}
+proofread.phrases_only: {en: "Phrases only", ja: "言い回しだけを表示"}
+proofread.as_written: {en: "Count each spelling separately", ja: "表記ごとに数える"}
+proofread.singles: {en: "Include words used once", ja: "1回だけ使った語も含める"}
+proofread.show_hidden: {en: "Show hidden words", ja: "非表示の語も含める"}
+proofread.ignore: {en: "Add to ignored words", ja: "無視する語に追加"}
+proofread.previous: {en: "Previous occurrence", ja: "前の箇所"}
+proofread.next: {en: "Next occurrence", ja: "次の箇所"}
+proofread.location: {en: "{title} · ¶{paragraph} · {voice}", ja: "{title}　第{paragraph}段落　{voice}"}
+proofread.unmatched: {en: "Unpaired quotes", ja: "対応する括弧なし"}
+proofread.continued: {en: "Continued dialogue", ja: "複数段落の会話文"}
+proofread.dash: {en: "Dialogue after a dash", ja: "ダッシュで始まる会話文"}
+proofread.ending: {en: "〜{ending}", ja: "〜{ending}"}
+proofread.past: {en: "Past tense", ja: "過去形"}
+proofread.distance: {en: "Across {n} characters", ja: "{n}字の範囲"}
+proofread.distance.one: {en: "Within {n} character", ja: "{n}字の範囲"}
+proofread.phrase: {en: "Phrase", ja: "言い回し"}
+proofread.rate: {en: "{rate} per 10,000 characters", ja: "1万字あたり{rate}回"}
+proofread.name: {en: "Name", ja: "固有名詞"}
+proofread.common: {en: "Common word", ja: "一般的な語"}
+proofread.ignored: {en: "Ignored", ja: "無視する語"}
+proofread.window: {en: "Window (characters)", ja: "調べる範囲（文字数）"}
+proofread.min_repeats: {en: "Minimum repeats", ja: "繰り返しの最少回数"}
+proofread.ending_run: {en: "Matching endings in a row", ja: "同じ文末の連続回数"}
+proofread.infer_continuations: {en: "Detect continued dialogue", ja: "複数段落にわたる会話を判定"}
+proofread.extra_quotes: {en: "Include dialogue in 『』 and 《》", ja: "『』と《》の会話も含める"}
+proofread.ignored_words: {en: "Ignored words", ja: "無視する語"}
+proofread.tracked_phrases: {en: "Tracked phrases", ja: "調べる言い回し"}
+proofread.protected_names: {en: "Protected names", ja: "保護する固有名詞"}
+proofread.spelling_groups: {en: "Spelling groups", ja: "表記ゆれのグループ"}
+proofread.list_hint: {en: "One entry per line", ja: "1行に1件"}
+proofread.group_example: {en: "One group per line, e.g. 時計 / とけい", ja: "1行に1組（例：時計 / とけい）"}
+proofread.invalid_numbers: {en: "Use 20 to 5,000 characters and 2 to 20 repeats or endings.", ja: "文字数は20〜5,000、繰り返しと文末の回数は2〜20で指定してください。"}
+proofread.invalid_groups: {en: "Each group needs at least two spellings separated by /. Use each spelling only once.", ja: "1組に2つ以上の表記を / で区切り、同じ表記は一度だけ使ってください。"}
+proofread.add_pack: {en: "Add spelling pack…", ja: "表記ゆれ辞書を追加…"}
+proofread.loading_pack: {en: "Loading pack…", ja: "辞書を読み込み中…"}
+proofread.remove_pack: {en: "Remove spelling pack", ja: "表記ゆれ辞書を外す"}
+proofread.pack_count: {en: "{n} groups", ja: "{n}組"}
+proofread.pack_count.one: {en: "{n} group", ja: "{n}組"}
+proofread.pack_unreadable: {en: "Could not read the spelling pack.", ja: "表記ゆれ辞書を読み込めませんでした。"}
+proofread.pack_invalid: {en: "The pack needs UTF-8 text with tab-separated spellings on each line.", ja: "各行の表記をタブで区切ったUTF-8の辞書を選んでください。"}
+proofread.pack_too_large: {en: "The spelling pack exceeds 32 MiB.", ja: "辞書が32 MiBを超えています。"}
+
 search.scope_text: {en: "Shown text", ja: "表示中の本文"}
 search.scope_project: {en: "Whole project", ja: "プロジェクト全体"}
 search.title: {en: "Search", ja: "検索"}

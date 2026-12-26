@@ -7,12 +7,14 @@ Ruqoku counts the characters of your story as you write. You can give a document
 
 ## How Ruqoku counts characters
 
-Every character you see counts once, even one made of several code points, such as an emoji or a kana with a combining sound mark. The rules are the same everywhere in the app:
+Every character you see counts once, even one made of several code points, such as an emoji or a kana with a combining sound mark. Targets and writing statistics use these rules:
 
 - Line breaks between paragraphs never count.
 - Ruby counts its base text only. In `｜鷺坂《さぎさか》` the count is 2, for 鷺坂. The reading and the notation marks don't count.
 - Emphasis doesn't change the count. 余白 with emphasis dots is 2 characters.
 - By default, spaces, full-width spaces and tabs don’t count. Turn on **Settings > Project > Include spaces in character count** to count each as one character, including paragraph indents.
+
+[Proofread](../proofreading/) counts only letters and digits. Its count leaves out punctuation and spaces, even when you include spaces in your target.
 
 ### What the manuscript count includes
 

@@ -8,6 +8,7 @@ mod focus_mode;
 mod layouts;
 mod links;
 mod names;
+mod proofread;
 mod render;
 mod slips;
 mod spine;
@@ -163,6 +164,7 @@ pub struct Workspace {
     collections: Entity<CollectionsPanel>,
     collection_form: Entity<CollectionForm>,
     search: Entity<SearchPanel>,
+    proofread: Entity<proofread::Panel>,
     sidebar: SidebarTab,
     replace: Option<PendingReplace>,
     ruby_review: Option<names::RubyReview>,
@@ -243,6 +245,7 @@ impl Workspace {
         let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), cx));
         let collection_form = cx.new(|cx| CollectionForm::new(collections.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
+        let proofread = cx.new(|cx| proofread::Panel::new(project.clone(), window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
         let mut backup_warning = None;
@@ -251,6 +254,7 @@ impl Workspace {
             cx.subscribe_in(&tree, window, Self::on_tree_event),
             cx.subscribe_in(&collections, window, Self::on_collections_event),
             cx.subscribe_in(&search, window, Self::on_search_event),
+            cx.subscribe_in(&proofread, window, Self::on_proofread),
             cx.on_focus_in(&tree_focus, window, |ws: &mut Self, window, cx| {
                 if ws.inspect_source != InspectSource::Tree {
                     ws.inspect_source = InspectSource::Tree;
@@ -380,6 +384,7 @@ impl Workspace {
             collections,
             collection_form,
             search,
+            proofread,
             sidebar: SidebarTab::Tree,
             replace: None,
             ruby_review: None,
@@ -1707,6 +1712,7 @@ impl Workspace {
     fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
         let pane_or_sidebar = self.active_pane().read(cx).pane_focused(window, cx)
             || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.proofread.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.collections.read(cx).focus_handle(cx).contains_focused(window, cx);
         !pane_or_sidebar && self.focus.contains_focused(window, cx)
     }

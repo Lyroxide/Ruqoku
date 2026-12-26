@@ -6629,6 +6629,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "ruqoku-core",
  "ruqoku-editor",
+ "ruqoku-proofread",
  "ruqoku-text",
  "tempfile",
  "tracing",

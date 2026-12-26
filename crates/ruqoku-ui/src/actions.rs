@@ -24,6 +24,7 @@ gpui_kit::actions!(
         NewFolder,
         ToggleTree,
         ShowCollections,
+        ShowProofread,
         ToggleInspector,
         ToggleContinuous,
         ViewCards,

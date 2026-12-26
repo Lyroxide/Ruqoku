@@ -1,0 +1,278 @@
+use super::*;
+
+fn story(cx: &mut TestAppContext, a: &str, b: &str) -> (Fixture, Win) {
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, a, b);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    (f, win)
+}
+
+#[gpui::test]
+fn proofread_sees_the_draft_and_selects_visible_text_without_the_notation(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "｜春《はる》の朝。\n\n｜《鈴》を見た。なぜか寒い。", "雨。");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.type_text(cx, "何故か足が止まった。");
+    let view = win.pane(cx, 0);
+    let doc = win.doc(cx, 0);
+    let before = doc.read_with(cx, |m, _| m.doc().clone());
+    let line = &before.para(2).text;
+    assert!(line.contains("《鈴》"));
+    assert!(!fs::read_to_string(text_path(&f, &f.a)).unwrap().contains("何故か"));
+    win.choose_finder(cx, FinderKind::Commands, "Proofread");
+    assert!(win.shown(cx, "proofread-scan"));
+    assert!(!win.shown(cx, "proofread-ready"), "the panel waits for Scan");
+    win.press(cx, "enter enter enter");
+    let start = line.find("なぜか").unwrap();
+    assert_eq!(selected(cx, &view), ((2, start), (2, start + "なぜか".len())));
+    assert!(!win.editor_focused(cx, 0));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleInspector), cx));
+    win.press(cx, "down");
+    let end = line.find("何故か").unwrap();
+    assert_eq!(selected(cx, &view), ((2, end), (2, end + "何故か".len())));
+    win.click_on(cx, "proofread-form-2");
+    assert!(win.shown(cx, "proofread-hit-0"));
+    assert!(!win.shown(cx, "proofread-hit-1"));
+    win.click_on(cx, "proofread-hit-0");
+    assert!(win.editor_focused(cx, 0));
+    assert_eq!(doc.read_with(cx, |m, _| m.doc().clone()), before, "previewing never rewrites a draft");
+    win.type_text(cx, "なぜか");
+    assert_eq!(text(cx, &doc), before.plain_text().replace("何故か", "なぜか"));
+    assert!(win.shown(cx, "proofread-problem"));
+    assert!(!win.shown(cx, "proofread-ready"), "an edit retires the old hits");
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-topic-spelling");
+    assert!(win.shown(cx, "proofread-empty"), "the spellings now match");
+    win.click_on(cx, "proofread-all_spellings");
+    assert!(win.shown(cx, "proofread-row-0"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn manuscript_scan_uses_export_order_and_opens_a_closed_folder_body_in_an_unlocked_pane(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let ms = p.manifest().manuscript.clone();
+    let folder = p.create_item(ItemKind::Folder, "C", Place::LastIn(ms)).unwrap();
+    let notes = p.create_item(ItemKind::Text, "Notes", Place::LastIn(p.manifest().research.clone())).unwrap();
+    p.set_meta(std::slice::from_ref(&f.b), MetaChange::IncludeInExport(false)).unwrap();
+    for (id, text) in [
+        (&f.a, "なぜか胸が痛んだ。"),
+        (&f.b, "なぜか胸が痛んだ。"),
+        (&folder, "朝。\n「何故か眠い。」"),
+        (&notes, "何故か足が止まった。"),
+    ] {
+        p.save_text(id, notation::read_document(text), vec![]);
+    }
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
+    win.click_on(cx, "spine-proofread");
+    win.click_on(cx, "proofread-scope-1");
+    win.click_on(cx, "proofread-scan");
+    assert!(win.project(cx).read_with(cx, |m, _| m.open_doc(&folder).is_none()), "scanning doesn't open editors");
+    win.click_on(cx, "proofread-topic-documents");
+    assert!(win.shown(cx, "proofread-doc-1"));
+    assert!(!win.shown(cx, "proofread-doc-2"));
+    win.click_on(cx, "proofread-doc-1");
+    win.click_on(cx, "proofread-topic-spelling");
+    assert!(win.shown(cx, "proofread-empty"), "only one form in C");
+    win.press(cx, "escape escape");
+    win.click_on(cx, "proofread-topic-spelling");
+    win.click_on(cx, "proofread-row-0");
+    assert!(!win.shown(cx, "proofread-hit-2"), "no results from excluded B or research");
+    win.press(cx, "down");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(folder)]);
+    let pane = win.pane(cx, 1);
+    assert_eq!(selected(cx, &pane), ((1, "「".len()), (1, "「何故か".len())));
+    assert!(!win.editor_focused(cx, 1));
+    win.press(cx, "enter");
+    assert!(win.editor_focused(cx, 1));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_closed_file_that_changed_after_the_scan_never_gets_the_old_selection(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか静かだった。", "月夜のことだ。何故か静かだった。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter enter enter");
+    assert!(win.shown(cx, "proofread-hit-1"));
+    fs::write(text_path(&f, &f.b), "雪。").unwrap();
+    win.click_on(cx, "proofread-hit-1");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    assert!(!win.shown(cx, "proofread-hit-1"));
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert_eq!(win.caret(cx, 0), (0, 0));
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "雪。");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn finishing_a_jump_cannot_take_focus_from_newer_input(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか静かだった。", "月夜のことだ。何故か静かだった。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter enter enter");
+    click_unparked(cx, win.window, "proofread-hit-1");
+    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_loading()));
+    win.press(cx, "secondary-shift-p");
+    win.settle(cx);
+    win.type_text(cx, "proof");
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.finder().unwrap().read(cx).query(cx)), "proof");
+    win.press(cx, "escape");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "月夜のことだ。何故か静かだった。");
+    assert_eq!(win.caret(cx, 0), (0, 0));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_failed_read_does_not_turn_into_a_partial_manuscript_report(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか静かだった。何故か胸が痛む。", "雪。");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let path = text_path(&f, &f.b);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter");
+    assert!(!win.shown(cx, "proofread-ready"));
+    assert!(win.a11y(cx).contains("Could not read “B”"));
+    win.press(cx, "left enter");
+    assert!(win.shown(cx, "proofread-ready"), "A alone can still be scanned");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn proofread_filters_the_same_scan_by_voice_and_ignores_a_habit_without_editing(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "ふと窓を見た。ふと立ち止まった。\n「ふと、何かが見えた。」", "雨。");
+    let doc = win.doc(cx, 0);
+    let before = text(cx, &doc);
+    win.click_on(cx, "spine-proofread");
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-dialogue");
+    win.click_on(cx, "proofread-topic-habits");
+    assert!(win.shown(cx, "proofread-empty"), "only one in dialogue");
+    win.click_on(cx, "proofread-singles");
+    win.click_on(cx, "proofread-row-0");
+    assert_eq!(win.caret(cx, 0), (1, "「ふと".len()));
+    win.press(cx, "escape escape");
+    win.click_on(cx, "proofread-narration");
+    win.click_on(cx, "proofread-topic-habits");
+    win.click_on(cx, "proofread-singles");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-1"));
+    assert!(!win.shown(cx, "proofread-hit-2"));
+    win.click_on(cx, "proofread-ignore");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.click_on(cx, "proofread-show_hidden");
+    assert!(win.shown(cx, "proofread-row-0"));
+    assert_eq!(text(cx, &doc), before);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn ignoring_a_group_applies_across_voices_and_can_be_revealed_after_rescanning(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか眠い。なぜか寒い。\n「何故か胸が痛んだ。何故か足が止まった。」", "雪。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    win.click_on(cx, "proofread-dialogue");
+    win.click_on(cx, "proofread-topic-habits");
+    win.click_on(cx, "proofread-row-0");
+    win.click_on(cx, "proofread-ignore");
+    win.press(cx, "escape");
+    win.click_on(cx, "proofread-narration");
+    win.click_on(cx, "proofread-topic-habits");
+    assert!(win.shown(cx, "proofread-empty"), "ignoring 何故か in grouped mode also ignores なぜか");
+    win.press(cx, "escape escape enter");
+    win.click_on(cx, "proofread-topic-nearby");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.click_on(cx, "proofread-show_hidden");
+    assert!(win.shown(cx, "proofread-row-1"), "the two hidden repeats survived the scan");
+    win.press(cx, "escape home enter");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-3"), "all four spellings remain comparable");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_project_name_index_protects_aliases_and_refreshes_only_when_applicable(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Alias, PageNames};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "ルネフィア。ルネフィア。", "雪。");
+    let (_, cast) = name_pages(&f, &["アーシャ"]);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    win.click_on(cx, "proofread-topic-words");
+    assert!(win.shown(cx, "proofread-row-0"));
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "別の章")).unwrap());
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-row-0"), "an unrelated rename does not invalidate the text");
+    let names = PageNames {
+        aliases: vec![Alias { text: "ルネフィア".into(), ..Alias::default() }],
+        ..PageNames::default()
+    };
+    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&cast, MetaChange::Names(names))).unwrap());
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-topic-words");
+    assert!(win.shown(cx, "proofread-empty"), "the new alias is protected");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn switch_to_dialogue_from_the_keyboard(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか眠い。「何故か寒い。」", "雪。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    // The shell fixture mounts Workspace without the app's Tab binding.
+    win.with(cx, |w, cx| {
+        for _ in 0..3 {
+            w.focus_next(cx);
+        }
+    });
+    win.press(cx, "down down enter");
+    win.click_on(cx, "proofread-topic-spelling");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.click_on(cx, "proofread-all_spellings");
+    win.click_on(cx, "proofread-row-0");
+    assert_eq!(win.caret(cx, 0), (0, "なぜか眠い。「何故か".len()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_local_spelling_pack_is_opt_in_and_removable(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "さくら。桜。", "雨。");
+    let pack = f._dir.path().join("spring.ruqpack");
+    win.click_on(cx, "spine-proofread");
+    for (line, valid) in [("さくら", false), ("さくら\t桜\n", true)] {
+        fs::write(&pack, line).unwrap();
+        win.click_on(cx, "proofread-add-pack");
+        let path = pack.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        win.settle(cx);
+        assert_eq!(win.shown(cx, "proofread-pack-problem"), !valid);
+        assert_eq!(win.shown(cx, "proofread-remove-pack"), valid);
+    }
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-topic-spelling");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-1"));
+    win.press(cx, "escape escape escape");
+    win.click_on(cx, "proofread-remove-pack");
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-topic-spelling");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.close(cx);
+}

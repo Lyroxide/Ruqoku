@@ -1,0 +1,52 @@
+---
+title: Proofread
+description: Compare spellings, find repeated words and sentence endings, and check narration and dialogue separately.
+---
+
+Use **Proofread** to compare passages where you wrote なぜか with those where you wrote 何故か. Ruqoku checks the text on your computer and never rewrites it.
+
+## Scan the text
+
+1. Click **Proofread** on the spine or choose **View > Proofread**. You can also run **Proofread** from the command palette.
+2. Choose **Document** for the document at the caret, even in [Continuous view](../views/). Choose **Manuscript** for the text of documents and folders included in [export](../export/), in tree order.
+3. Click **Scan**. The scan includes edits that Ruqoku hasn't saved yet. Ruby readings help distinguish words, but only the base text counts.
+
+**Manuscript** leaves out Research and Trash. If the scan covers several documents, choose **By document** to see the results for just one.
+
+## Compare spellings in context
+
+1. Open **Spelling variants**. At first, the list shows only groups with more than one spelling in the text.
+2. Choose a group, then a spelling. For example, choose 何故か to see just those passages. Uses that Ruqoku can't classify appear separately and don't count toward either spelling.
+3. Click a passage to select the words in the editor. Once you edit the text, click **Scan** again to see fresh results.
+
+With the keyboard in the results, use **Up** and **Down** to move and **Enter** to open a row. In the list of passages, **Up** and **Down** select the words on the page. Press **Enter** to move to the editor or **Esc** to go back.
+
+## Check narration and dialogue separately
+
+In the summary, choose **Narration** or **Dialogue**. A phrase that looks frequent in the whole manuscript may belong to one speaker. Choose **All** to compare the two again.
+
+The summary counts letters and digits, without spaces or punctuation. The kanji percentage shows what share of those characters are kanji. In a spelling group, it shows how often you used a form with kanji. If you wrote なぜか twice and 何故か once, one in three uses contains kanji.
+
+Ruqoku treats paired 「」 as dialogue. Check **Quotation marks** for unmatched brackets and places where Ruqoku inferred continued speech. This list covers both narration and dialogue.
+
+If you use 『』 or 《》 for speech, turn on **Include dialogue in 『』 and 《》** before scanning. The brackets must enclose a whole paragraph with sentence punctuation, as in `『待って！』`. A book title in the middle of a sentence stays in the narration.
+
+## Find repetitions
+
+Before scanning, you can change the distance between repeats, the minimum number of uses, and the number of matching endings in a row.
+
+- **Nearby repeats** checks narration and dialogue separately in each document. By default, each use must start within 600 characters of the previous one. The result shows the whole stretch from the first use to the end of the last. A single kanji needs at least three uses.
+- **Sentence endings** finds runs of three matching endings by default. For example, every sentence in `起きた。窓を開けた。外を見た。` ends in た.
+- **Crutch words** counts expressions such as ふと and なんとなく. To check an expression of your own, add it to **Tracked phrases** before scanning.
+- **Word frequency** groups forms of the same word. By default, it hides single occurrences, common words such as particles, and recognized names.
+- **Recurring terms** helps find compounds such as place names that Ruqoku may have split into several words.
+
+## Use your own lists
+
+Before scanning, choose a list and enter one item per line. Add words to **Ignored words** to hide them from the frequency list without removing them from spelling comparisons. Add names under **Protected names** to keep them together. Ruqoku already uses the project's [names and aliases](../names/).
+
+In **Spelling groups**, separate the spellings on each line with `/`, for example `時計 / とけい`. Use each spelling in only one group.
+
+For a longer list, click **Add spelling pack…** and choose a local `.ruqpack` file. Use UTF-8 text up to 32 MiB. Put 2 to 64 distinct spellings on each line, separated by tabs instead of slashes.
+
+Ruqoku keeps the scan options, lists, and pack only while the project is open.

@@ -199,12 +199,13 @@ impl Workspace {
             self.state.tree_visible = true;
             self.save_state(cx);
         }
-        if self.sidebar != tab {
+        if self.sidebar != tab || tab == SidebarTab::Proofread {
             self.sidebar = tab;
             match tab {
                 SidebarTab::Tree => self.tree.read(cx).focus_handle(cx).focus(window, cx),
                 SidebarTab::Collections => self.collections.read(cx).focus_handle(cx).focus(window, cx),
                 SidebarTab::Search => self.search.update(cx, |s, cx| s.open(None, false, window, cx)),
+                SidebarTab::Proofread => self.proofread.read(cx).focus_handle(cx).focus(window, cx),
             }
         }
         cx.notify();

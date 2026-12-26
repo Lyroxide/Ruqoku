@@ -1,5 +1,7 @@
 use ruqoku_editor::Typeface;
 
+use super::TOOLS;
+
 pub(super) const LOW: f32 = 800.0;
 const FOOT: f32 = 66.0;
 pub(super) const ARROW: f32 = 14.0;
@@ -52,7 +54,7 @@ pub(super) struct Wanted {
     pub icons: bool,
     pub title: String,
     pub folders: Vec<Folder>,
-    pub others: [String; 2],
+    pub others: [String; TOOLS.len()],
     pub more: String,
 }
 
@@ -98,7 +100,7 @@ impl Spacing {
                 top,
                 bottom,
                 gap,
-                tab: Padding { over: 11.0, under: 10.0 },
+                tab: Padding { over: 8.0, under: 8.0 },
                 hand: Hand::tab(16.0, 0.08),
                 icon: 40.0,
                 rule: 8.0,
@@ -160,7 +162,7 @@ pub(super) struct Fit {
     pub title: Title,
     pub folders: Vec<Option<f32>>,
     pub more: Option<f32>,
-    pub others: [f32; 2],
+    pub others: [f32; TOOLS.len()],
     pub others_as_icons: bool,
 }
 
@@ -260,7 +262,7 @@ struct Tabs {
     spacing: Spacing,
     folders: Vec<Option<f32>>,
     more: Option<f32>,
-    others: [f32; 2],
+    others: [f32; TOOLS.len()],
     others_as_icons: bool,
 }
 
@@ -336,6 +338,9 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
             tabs.shorten(over, tab);
         }
     }
+    if tabs.more.is_some() && tabs.room(w.height) < start {
+        tabs.more = Some(s.icon);
+    }
     let room = tabs.room(w.height).max(0.0).floor();
     let title = whole(&w.title, room, m).unwrap_or_else(|| {
         let main = split(&w.title).map_or(w.title.as_str(), |(main, _)| main);
@@ -347,6 +352,8 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
 
 #[cfg(test)]
 mod tests {
+    use ruqoku_core::i18n::Lang;
+
     use super::*;
 
     struct Square;
@@ -368,8 +375,8 @@ mod tests {
             icons: false,
             title: title.into(),
             folders: (0..folders).map(folder).collect(),
-            others: ["コレクション".into(), "検索".into()],
-            more: "ほか".into(),
+            others: TOOLS.map(|(_, _, key, _)| Lang::Ja.t(key)),
+            more: Lang::Ja.t("spine.more"),
         }
     }
 
@@ -394,6 +401,20 @@ mod tests {
         assert_eq!(f.title.main.hand.face, Typeface::SerifBold);
         assert!(f.folders.iter().all(Option::is_some) && f.more.is_none() && !f.others_as_icons);
         assert_eq!(f.spacing, Spacing::of(Level::Open, false));
+    }
+
+    #[test]
+    fn a_short_spine_keeps_the_tools_and_the_open_folder_in_either_language() {
+        for lang in Lang::ALL {
+            let mut w = wanted(430.0, "鷺坂の白地図", 12);
+            w.folders[2].stays = true;
+            w.others = TOOLS.map(|(_, _, key, _)| lang.t(key));
+            w.more = lang.t("spine.more");
+            let f = fit(&w, &mut Square);
+            assert!(f.folders[2].is_some() && f.more.is_some());
+            assert!(f.others_as_icons && f.others.iter().all(|&h| h == f.spacing.icon));
+            assert!(f.title.height() >= 14.0 && used(&f) <= w.height, "{lang:?}: {} used", used(&f));
+        }
     }
 
     #[test]
