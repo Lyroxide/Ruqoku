@@ -25,6 +25,7 @@ A few defaults are new: a line spacing of 2.2, ruled lines between the lines of 
 - **Trash and undo.** Ruqoku asks again if something else goes into the trash before you confirm deleting its contents for good. **Undo** in a notice takes back only the change the notice is about.
 - **Command palette.** **Rename**, **Move to trash** and the other commands for items act on the document you are writing in, or on what is selected where the keyboard is. They used to act on whatever was last selected in the tree, even with the tree closed.
 - **Insert name.** A name inserted with **Ctrl+J** at the start of a paragraph is indented like one you type.
+- **Quick open.** Top-level folders such as **Research** are in the list. Choosing one opens its panel, even when it is empty.
 - **Inspector.** The **Snapshots**, **Comments** and **Related** commands give what they open the keyboard, so you can use it without a mouse.
 - **Export and Copy for posting.** The **Document** scope is the document in the pane, without the items under it.
 - **Speed on Linux.** The window opens sooner and Ruqoku takes up less memory, because it no longer starts an OpenGL driver that it doesn't draw with.

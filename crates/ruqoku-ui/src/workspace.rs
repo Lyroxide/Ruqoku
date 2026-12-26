@@ -1825,6 +1825,7 @@ impl Workspace {
                     ws.open_in(i, item, true, window, cx);
                     ws.activate_pane(i, window, cx);
                 }
+                FinderEvent::Reveal(folder) => ws.reveal_in_tree(folder, window, cx),
                 FinderEvent::Search(words) => ws.search_in(SearchScope::Project, Some(words.clone()), None, window, cx),
                 FinderEvent::Run("ruqoku::RevealInTree") => {
                     if let Some(id) = &reveal {

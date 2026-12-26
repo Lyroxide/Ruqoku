@@ -11,7 +11,7 @@ The command palette holds every command. Press **Ctrl+Shift+P**, type part of a 
 
 Other keys that help you move around:
 
-- **Ctrl+P** opens **Quick open**, which finds a document by its title. Its last row searches the text for what you typed.
+- **Ctrl+P** opens **Quick open**, which finds a document or a folder by its title. Its last row searches the text for what you typed.
 - **Tab** and **Shift+Tab** move between the controls of the start screen, Settings, the toolbar, the spine, the band, the inspector and dialogs. In a dialog they stay inside it until you close it.
 - In **Settings**, the arrow keys go from one choice to the next in a row such as **Automatic**, **Light** and **Dark**.
 - In the editor, **Tab** types instead of moving the focus. What it types is set in **Settings > Writing > Tab inserts**. **Nothing** makes it type nothing.

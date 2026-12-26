@@ -58,6 +58,8 @@ pub enum FinderEvent {
         item: ItemId,
         other_pane: bool,
     },
+    /// Turn the tree to a top-level folder.
+    Reveal(ItemId),
     Search(String),
     /// Run a command by its action name.
     Run(&'static str),
@@ -74,6 +76,7 @@ pub enum FinderEvent {
 #[derive(Clone, PartialEq)]
 enum Target {
     Item(ItemId),
+    Root(ItemId),
     Search(String),
     Command(&'static str),
     Layout(String),
@@ -345,6 +348,7 @@ impl Finder {
         let Some((i, _)) = self.shown.get(index) else { return };
         match &self.entries[*i].target {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
+            Target::Root(id) => cx.emit(FinderEvent::Reveal(id.clone())),
             Target::Search(words) => cx.emit(FinderEvent::Search(words.clone())),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Layout(name) => cx.emit(FinderEvent::Layout(name.clone())),
@@ -460,7 +464,10 @@ impl Finder {
         };
         let drawn = |icon: AssetIcon| Some((ItemIcon::Drawn(icon), ink.muted));
         let (icon, tint): (ItemIcon, Hsla) = match &e.target {
-            Target::Item(id) | Target::Chosen(id) | Target::Link(LinkTarget::Document(id)) => of(id)?,
+            Target::Item(id)
+            | Target::Root(id)
+            | Target::Chosen(id)
+            | Target::Link(LinkTarget::Document(id)) => of(id)?,
             Target::Name(name) => of(&name.page)?,
             Target::Link(_) => drawn(AssetIcon::Sprout)?,
             Target::Search(_) => drawn(AssetIcon::Search)?,
@@ -725,9 +732,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
         }
         for id in p.subtree(&root) {
             let Some(it) = p.item(&id) else { continue };
-            if !p.is_document(&id) && !it.kind.is_reference() {
-                continue;
-            }
+            let target = if id == root { Target::Root(id.clone()) } else { Target::Item(id.clone()) };
             let label = display_title(it, lang);
             let mut path = p.path_titles(&id, lang);
             path.pop();
@@ -737,7 +742,7 @@ fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Ent
                 detail: path.join(" › "),
                 keys: None,
                 label,
-                target: Target::Item(id),
+                target,
             });
         }
     }

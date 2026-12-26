@@ -1281,7 +1281,47 @@ fn quick_open_sends_words_no_title_has_to_the_search(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+#[gpui::test]
+fn quick_open_goes_to_a_top_level_folder_even_an_empty_one(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let research = win.project(cx).read_with(cx, |m, _| m.project().manifest().research.clone());
+    win.open_item(cx, &f.a);
+    win.ws(cx, |ws, w, cx| ws.show_sidebar(SidebarTab::Search, w, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "ctrl-p");
+    let finder = win.ws.read_with(cx, |ws, _| ws.finder().unwrap().clone());
+    let titles = finder.read_with(cx, |f, _| f.rows().iter().map(|r| r[0].to_string()).collect::<Vec<_>>());
+    assert_eq!(titles, ["原稿", "A", "B", "資料"], "each folder comes before what is in it, and no trash");
 
+    win.type_text(cx, "資料");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone())], "the draft stays open");
+    assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
+    win.press(cx, "secondary-n");
+    win.settle(cx);
+    let made = win.project(cx).read_with(cx, |m, _| m.project().children(&research).len());
+    assert_eq!(made, 1, "a new document goes into the folder");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn quick_open_in_a_panes_window_turns_the_tree_to_a_top_level_folder(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let research = win.project(cx).read_with(cx, |m, _| m.project().manifest().research.clone());
+    win.open_item(cx, &f.a);
+    let (window, pane) = win.open_window(cx, &f.b);
+    let child = Win { window, ws: win.ws.clone() };
+    child.with(cx, |w, _| w.activate_window());
+    child.settle(cx);
+    child.press(cx, "ctrl-p");
+    child.type_text(cx, "資料");
+    child.press(cx, "enter");
+    child.settle(cx);
+    assert_eq!(win.tree(cx).read_with(cx, |t, _| t.root().clone()), research);
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()), "the pane keeps its document");
+    win.close(cx);
+}
 
 #[gpui::test]
 fn quick_open_in_the_next_pane(cx: &mut TestAppContext) {
