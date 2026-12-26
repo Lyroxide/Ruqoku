@@ -8,6 +8,18 @@ use std::collections::HashMap;
 /// The report retains each document so hits can be checked against the live text.
 /// An empty pack selects just the bundled rules.
 pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, String> {
+    analyze_cancellable(book, settings, pack, || false)
+}
+
+/// Check for cancellation between documents and passages. Never publish a partial report.
+pub fn analyze_cancellable(
+    book: Book,
+    settings: &Settings,
+    pack: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Report, String> {
+    let checkpoint = || if cancelled() { Err("Scan cancelled") } else { Ok(()) };
+    checkpoint()?;
     settings.validate()?;
     if book.scenes.is_empty() {
         return Err("No documents to analyze".into());
@@ -26,17 +38,21 @@ pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, St
     let mut terms = Terms::default();
     let mut readings = Vec::with_capacity(book.scenes.len());
     for doc in book.scenes {
+        checkpoint()?;
         readings.push(text::Readings::from_document(&doc, !pack.is_empty())?);
         report.scenes.push(Scene { doc, ..Scene::default() });
     }
     // A later chapter can supply an explicit label or corroborate a split noun.
     let labels = lexicon.labels(&report.scenes);
+    checkpoint()?;
     let shared = lexicon.shared_joins(&report.scenes, &readings);
     for (id, (scene, hints)) in report.scenes.iter_mut().zip(&readings).enumerate() {
+        checkpoint()?;
         lexicon.learn_joins(scene, hints, &shared);
         let mut endings = Endings::new(settings.ending_run);
         let mut nearby = Nearby::new(settings);
         let marks = text::visit(id, &scene.doc, settings.infer_continuations, settings.extra_quotes, |part| {
+            checkpoint()?;
             let base = (scene.narration.letters + scene.dialogue.letters) as u32;
             let counts = if part.quoted { &mut scene.dialogue } else { &mut scene.narration };
             counts.measure(part.text, &mut positions);
@@ -90,7 +106,8 @@ pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, St
                 };
                 report.words[idx].hits.push(part.hit(id, piece.start, piece.end));
             }
-        });
+            Ok(())
+        })?;
         scene.unmatched_quotes = marks.unmatched.len();
         scene.unmatched_marks = marks.unmatched;
         scene.continued_marks = marks.continued;
@@ -100,7 +117,9 @@ pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, St
         report.narration.add(scene.narration);
         report.dialogue.add(scene.dialogue);
     }
+    checkpoint()?;
     report.pack_groups = lexicon.add_pack(pack, &report.words, &report.scenes, &readings)?;
+    checkpoint()?;
     report.terms = terms.finish(&mut lexicon.groups);
     report.spellings = lexicon.groups;
     report.spellings.retain(|g| !g.uncertain.is_empty() || g.forms.iter().any(|f| !f.hits.is_empty()));

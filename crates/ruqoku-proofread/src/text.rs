@@ -336,8 +336,8 @@ pub(crate) fn visit(
     doc: &Document,
     infer: bool,
     extra_quotes: bool,
-    mut emit: impl FnMut(Part<'_>),
-) -> Marks {
+    mut emit: impl FnMut(Part<'_>) -> Result<(), &'static str>,
+) -> Result<Marks, &'static str> {
     let mut quotes = Vec::new();
     let mut stack = Vec::new();
     let mut marks = Marks::default();
@@ -447,7 +447,7 @@ pub(crate) fn visit(
                         }),
                     after_question: !quoted
                         && line[..offset].strip_suffix(['」', '』', '》']).is_some_and(|s| s.ends_with(['？', '?'])),
-                });
+                })?;
             }
             let Some(boundary) = next else { break };
             offset = boundary.end as usize;
@@ -455,7 +455,7 @@ pub(crate) fn visit(
             stream += 1;
         }
     }
-    marks
+    Ok(marks)
 }
 
 #[cfg(test)]
@@ -468,7 +468,9 @@ mod tests {
         let bad =
             visit(0, &Document::from_plain("風。「一\n『二』「三」」四。「五\n六"), true, false, |p| {
                 parts.push((p.quoted, p.text.to_owned()));
-            });
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(bad.unmatched.len(), 1);
         assert_eq!(
             parts.iter().map(|(q, s)| (*q, s.as_str())).collect::<Vec<_>>(),

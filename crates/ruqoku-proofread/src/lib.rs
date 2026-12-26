@@ -12,7 +12,7 @@ mod nearby;
 mod terms;
 mod text;
 
-pub use engine::analyze;
+pub use engine::{analyze, analyze_cancellable};
 pub use text::Counts;
 use text::Part;
 
@@ -57,7 +57,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if !(20..=5000).contains(&self.window)
             || !(2..=20).contains(&self.min_repeats)
             || !(2..=20).contains(&self.ending_run)
@@ -157,6 +157,12 @@ pub struct Spelling {
 pub struct Form {
     pub text: String,
     pub hits: Vec<Hit>,
+}
+
+impl Form {
+    pub fn has_kanji(&self) -> bool {
+        self.text.contains(text::han)
+    }
 }
 
 impl Spelling {

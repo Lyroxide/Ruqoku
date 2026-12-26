@@ -1,6 +1,6 @@
 use ruqoku_core::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::notation::read_document;
-use ruqoku_proofread::{Book, Hit, Report, Settings, analyze, validate_pack};
+use ruqoku_proofread::{Book, Hit, Report, Settings, analyze, analyze_cancellable, validate_pack};
 
 fn book(texts: &[&str]) -> Book {
     Book { scenes: texts.iter().map(|s| read_document(s)).collect(), ..Book::default() }
@@ -53,6 +53,17 @@ fn live_spans_and_literal_brackets_keep_the_editors_paragraph_and_byte_offsets()
     let hit = r.spellings.iter().find(|g| g.label == "なぜか").unwrap().forms[1].hits[0];
     assert_eq!((hit.scene, hit.paragraph, hit.start as usize), (1, 2, prefix.len()));
     assert_eq!(&doc.para(2).text[hit.start as usize..hit.end as usize], "何故か");
+}
+
+#[test]
+fn cancelling_in_a_long_document_does_not_return_partial_results() {
+    let checks = std::cell::Cell::new(0);
+    let draft = book(&[&"なぜか足が止まった。\n".repeat(100)]);
+    let result = analyze_cancellable(draft, &Settings::default(), "", || {
+        checks.set(checks.get() + 1);
+        checks.get() >= 20
+    });
+    assert_eq!(result.unwrap_err(), "Scan cancelled");
 }
 
 #[test]
