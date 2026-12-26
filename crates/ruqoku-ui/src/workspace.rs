@@ -245,7 +245,7 @@ impl Workspace {
         let collections = cx.new(|cx| CollectionsPanel::new(project.clone(), notices.clone(), cx));
         let collection_form = cx.new(|cx| CollectionForm::new(collections.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(project.clone(), window, cx));
-        let proofread = cx.new(|cx| proofread::Panel::new(project.clone(), window, cx));
+        let proofread = cx.new(|cx| proofread::Panel::new(project.clone(), state.last_proofread.as_ref(), window, cx));
         let tree_focus = tree.read(cx).focus_handle(cx);
         let collections_focus = collections.read(cx).focus_handle(cx);
         let mut backup_warning = None;

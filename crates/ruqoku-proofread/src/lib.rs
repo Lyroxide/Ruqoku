@@ -13,6 +13,7 @@ mod terms;
 mod text;
 
 pub use engine::{analyze, analyze_cancellable};
+pub use ruqoku_core::proofread::{Settings, SettingsError};
 pub use text::Counts;
 use text::Part;
 
@@ -25,53 +26,6 @@ pub fn validate_pack(pack: &str) -> Result<usize, String> {
 pub struct Book {
     pub names: Vec<String>,
     pub scenes: Vec<Document>,
-}
-
-#[derive(Clone)]
-pub struct Settings {
-    pub window: u32,
-    pub min_repeats: usize,
-    pub ending_run: usize,
-    pub infer_continuations: bool,
-    pub extra_quotes: bool,
-    pub ignore: Vec<String>,
-    pub names: Vec<String>,
-    pub phrases: Vec<String>,
-    pub groups: Vec<Vec<String>>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            window: 600,
-            min_repeats: 2,
-            ending_run: 3,
-            infer_continuations: true,
-            extra_quotes: false,
-            ignore: Vec::new(),
-            names: Vec::new(),
-            phrases: Vec::new(),
-            groups: Vec::new(),
-        }
-    }
-}
-
-impl Settings {
-    pub fn validate(&self) -> Result<(), String> {
-        if !(20..=5000).contains(&self.window)
-            || !(2..=20).contains(&self.min_repeats)
-            || !(2..=20).contains(&self.ending_run)
-        {
-            return Err("Window must be 20-5000; repetition and ending thresholds must be 2-20".into());
-        }
-        let mut used = std::collections::HashSet::new();
-        for group in &self.groups {
-            if group.len() < 2 || group.iter().any(|s| s.trim().is_empty() || !used.insert(s.trim())) {
-                return Err("Each custom group needs at least two distinct, non-overlapping spellings".into());
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Default)]

@@ -98,6 +98,7 @@ impl Row {
 }
 
 pub(super) struct Index {
+    pub(super) ignored: HashSet<String>,
     spelling: Vec<Row>,
     nearby: Vec<Row>,
     endings: Vec<Row>,
@@ -109,7 +110,7 @@ pub(super) struct Index {
 
 impl Index {
     pub(super) fn new(report: &Report, filter: Filter, ignore: &[String]) -> Self {
-        let ignored: HashSet<_> = ignore.iter().map(String::as_str).collect();
+        let ignored: HashSet<_> = ignore.iter().cloned().collect();
         let habits = words(report, filter, &ignored, true);
         let words = words(report, filter, &ignored, false);
         let mut terms = Vec::new();
@@ -166,7 +167,7 @@ impl Index {
                 quotes.push(Row { label: String::new(), hits, detail: Detail::Quote(kind) });
             }
         }
-        Self { spelling: spellings(report, filter), nearby, endings, habits, words, terms, quotes }
+        Self { ignored, spelling: spellings(report, filter), nearby, endings, habits, words, terms, quotes }
     }
 
     pub(super) fn rows(&self, topic: Topic) -> &[Row] {
@@ -195,7 +196,7 @@ fn by_frequency(rows: &mut [Row]) {
     });
 }
 
-fn words(report: &Report, filter: Filter, ignored: &HashSet<&str>, habits: bool) -> Vec<Row> {
+fn words(report: &Report, filter: Filter, ignored: &HashSet<String>, habits: bool) -> Vec<Row> {
     let mut groups = HashMap::<_, Vec<Form>>::new();
     for word in &report.words {
         if habits && !word.style {

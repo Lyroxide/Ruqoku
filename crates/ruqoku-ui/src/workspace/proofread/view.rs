@@ -214,16 +214,24 @@ impl Panel {
         } = r.page
         {
             let word = r.index.rows(topic)[row].label.clone();
+            let (icon, tip) = if r.index.ignored.contains(&word) {
+                (AssetIcon::Eye, "proofread.restore")
+            } else {
+                (AssetIcon::EyeOff, "proofread.ignore")
+            };
             let filter = r.filter;
             head = head.child(
                 widgets::mini_icon("proofread-ignore")
                     .debug_selector(|| "proofread-ignore".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
-                        this.options.ignore(&word, window, cx);
+                        this.options.toggle_ignore(&word, window, cx);
+                        if let Ok(settings) = this.options.settings(cx) {
+                            cx.emit(Request::Remember(settings));
+                        }
                         this.refilter(filter, Page::Rows(topic), cx);
                     }))
-                    .icon_tip(AssetIcon::EyeOff, cx.t("proofread.ignore")),
+                    .icon_tip(icon, cx.t(tip)),
             );
         }
         let mut body = div()
@@ -238,6 +246,8 @@ impl Panel {
             Page::Overview => {
                 let overview = div()
                     .id("proofread-overview")
+                    .role(Role::ListBox)
+                    .aria_label(title)
                     .size_full()
                     .overflow_y_scroll()
                     .px_2()

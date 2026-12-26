@@ -49,4 +49,6 @@ In **Spelling groups**, separate the spellings on each line with `/`, for exampl
 
 For a longer list, click **Add spelling pack…** and choose a local `.ruqpack` file. Use UTF-8 text up to 32 MiB. Put 2 to 64 distinct spellings on each line, separated by tabs instead of slashes.
 
-Ruqoku keeps the scan options, lists, and pack only while the project is open.
+You can also ignore a word from its list of passages. To bring it back, turn on **Show hidden words**, open the word, and choose **Remove from ignored words**.
+
+Ruqoku remembers the options and lists you use for a scan, including words you ignore or restore, in the project's [workspace file](../project-files/). It doesn't save the results, the spelling pack, or the pack's location. Choose the pack again when you reopen the project.

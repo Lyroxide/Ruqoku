@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use ruqoku_core::i18n::format_int;
 use ruqoku_editor::Translate;
-use ruqoku_proofread::{Settings, validate_pack};
+use ruqoku_proofread::{Settings, SettingsError, validate_pack};
 
 use super::Panel;
 use crate::scale::TypeScale;
@@ -37,8 +37,8 @@ impl List {
         }
     }
 
-    fn editor(self, window: &mut Window, cx: &mut Context<Panel>) -> ListEditor {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
+    fn editor(self, text: String, window: &mut Window, cx: &mut Context<Panel>) -> ListEditor {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).default_value(text));
         let key = if self == Self::Groups { "proofread.group_example" } else { "proofread.list_hint" };
         let placeholder = widgets::placeholder(&input, key, window, cx);
         ListEditor { input, _placeholder: placeholder }
@@ -62,9 +62,19 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Panel>) -> Self {
-        let defaults = Settings::default();
+    pub(super) fn new(defaults: &Settings, window: &mut Window, cx: &mut Context<Panel>) -> Self {
         let selected = List::Ignored;
+        let lists = [
+            (List::Ignored, defaults.ignore.join("\n")),
+            (List::Phrases, defaults.phrases.join("\n")),
+            (List::Names, defaults.names.join("\n")),
+            (List::Groups, defaults.groups.iter().map(|group| group.join(" / ")).collect::<Vec<_>>().join("\n")),
+        ];
+        let editors = lists
+            .into_iter()
+            .filter(|(list, text)| *list == selected || !text.is_empty())
+            .map(|(list, text)| (list, list.editor(text, window, cx)))
+            .collect();
         Self {
             window: cx.new(|cx| InputState::new(window, cx).default_value(defaults.window.to_string())),
             repeats: cx.new(|cx| InputState::new(window, cx).default_value(defaults.min_repeats.to_string())),
@@ -72,7 +82,7 @@ impl Options {
             infer_continuations: defaults.infer_continuations,
             extra_quotes: defaults.extra_quotes,
             selected,
-            editors: HashMap::from([(selected, selected.editor(window, cx))]),
+            editors,
             pack: PackState::Empty,
         }
     }
@@ -89,22 +99,26 @@ impl Options {
             extra_quotes: self.extra_quotes,
             ..Settings::default()
         };
-        settings.validate().map_err(|_| "proofread.invalid_numbers")?;
         for (list, editor) in &self.editors {
             set_list(&mut settings, *list, &editor.input.read(cx).value());
         }
-        settings.validate().map_err(|_| "proofread.invalid_groups")?;
+        settings.validate().map_err(|e| match e {
+            SettingsError::Threshold => "proofread.invalid_numbers",
+            SettingsError::SpellingGroup => "proofread.invalid_groups",
+        })?;
         Ok(settings)
     }
 
-    pub(super) fn ignore(&self, word: &str, window: &mut Window, cx: &mut Context<Panel>) {
+    pub(super) fn toggle_ignore(&self, word: &str, window: &mut Window, cx: &mut Context<Panel>) {
         let ignored = &self.editors[&List::Ignored].input;
         let text = ignored.read(cx).value();
-        if lines(&text).any(|s| s == word) {
-            return;
-        }
-        let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        ignored.update(cx, |input, cx| input.replace_all(format!("{text}{separator}{word}"), window, cx));
+        let next = if lines(&text).any(|s| s == word) {
+            text.lines().filter(|line| line.trim() != word).collect::<Vec<_>>().join("\n")
+        } else {
+            let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            format!("{text}{separator}{word}")
+        };
+        ignored.update(cx, |input, cx| input.replace_all(next, window, cx));
     }
 
     pub(super) fn ignored(&self, cx: &App) -> Vec<String> {
@@ -251,9 +265,10 @@ impl Panel {
 
     pub(super) fn render_options(&self, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let o = &self.options;
-        let number = |key, input: &Entity<InputState>| {
+        let number = |key: &'static str, input: &Entity<InputState>| {
             let label = cx.t(key);
             let control = div()
+                .debug_selector(move || key.replace('.', "-"))
                 .w(px(68.))
                 .on_action(widgets::keep_enter_in_field)
                 .child(widgets::input(input).aria_label(label.clone()));
@@ -269,7 +284,7 @@ impl Panel {
             cx,
             |panel, list, window, cx| {
                 let o = &mut panel.options;
-                o.editors.entry(list).or_insert_with(|| list.editor(window, cx));
+                o.editors.entry(list).or_insert_with(|| list.editor(String::new(), window, cx));
                 o.selected = list;
                 cx.notify();
             },

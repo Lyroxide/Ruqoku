@@ -20,7 +20,7 @@ pub fn analyze_cancellable(
 ) -> Result<Report, String> {
     let checkpoint = || if cancelled() { Err("Scan cancelled") } else { Ok(()) };
     checkpoint()?;
-    settings.validate()?;
+    settings.validate().map_err(|e| e.to_string())?;
     if book.scenes.is_empty() {
         return Err("No documents to analyze".into());
     }

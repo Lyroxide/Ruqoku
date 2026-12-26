@@ -42,6 +42,7 @@ pub mod order;
 pub mod outline;
 pub mod pdf;
 pub mod project;
+pub mod proofread;
 pub mod recent;
 pub mod recovery;
 pub mod rqbn;

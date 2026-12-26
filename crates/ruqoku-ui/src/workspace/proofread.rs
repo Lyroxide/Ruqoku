@@ -122,6 +122,7 @@ impl Review {
 
 pub(super) enum Request {
     Scan,
+    Remember(Settings),
     Visit { hit: Hit, edit: bool },
     Leave,
 }
@@ -147,7 +148,12 @@ impl Focusable for Panel {
 }
 
 impl Panel {
-    pub(super) fn new(project: Entity<ProjectModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        project: Entity<ProjectModel>,
+        saved: Option<&Settings>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subs = [
             cx.subscribe(&project, |this: &mut Self, _, event: &ProjectEvent, cx| {
                 if let ProjectEvent::TextChanged(id) = event {
@@ -182,7 +188,7 @@ impl Panel {
             focus: cx.focus_handle().tab_stop(true),
             here: None,
             scope: Scope::Document,
-            options: Options::new(window, cx),
+            options: Options::new(saved.unwrap_or(&Settings::default()), window, cx),
             pass: Pass::Setup(None),
             setup_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
@@ -215,6 +221,7 @@ impl Panel {
         if self.options.loading() || matches!(self.pass, Pass::Running { .. }) {
             return;
         }
+        self.setup_scroll.scroll_to_item(0);
         let settings = match self.options.settings(cx) {
             Ok(s) => s,
             Err(key) => {
@@ -247,6 +254,7 @@ impl Panel {
         let names = model.names().clone();
         let sources = Sources { items, revision: p.revision(), names: names.stamp() };
         let pack = self.options.pack();
+        cx.emit(Request::Remember(settings.clone()));
         // Leaving Running drops the receiver, including when the writer edits during a scan.
         let (send, receive) = async_channel::bounded(1);
         cx.background_spawn(async move {
@@ -292,15 +300,14 @@ impl Panel {
         let report = r.report.clone();
         let ignored = self.options.ignored(cx);
         let work = cx.background_spawn(async move { Index::new(&report, filter, &ignored) });
-        r.pending_jump = None;
+        r.filter = filter;
+        r.open(page, 0, &self.scroll);
         r.filtering = Some(cx.spawn(async move |panel, cx| {
             let index = work.await;
             let _ = panel.update(cx, |panel, cx| {
                 let Pass::Ready(r) = &mut panel.pass else { return };
                 r.index = index;
-                r.filter = filter;
                 r.filtering = None;
-                r.open(page, 0, &panel.scroll);
                 cx.notify();
             });
         }));
@@ -309,7 +316,6 @@ impl Panel {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         if let Pass::Ready(r) = &mut self.pass {
-            r.filtering = None;
             match r.page {
                 Page::Overview if r.filter.scene.is_some() => {
                     let filter = Filter { scene: None, ..r.filter };
@@ -390,7 +396,7 @@ impl Panel {
                 let at = r.cursor;
                 self.choose(at, true, window, cx);
             }
-            (Pass::Ready(r), "up" | "down" | "home" | "end") if r.len() > 0 => {
+            (Pass::Ready(r), "up" | "down" | "home" | "end") if r.filtering.is_none() && r.len() > 0 => {
                 let last = r.len() - 1;
                 let at = match event.keystroke.key.as_str() {
                     "home" => 0,
@@ -459,6 +465,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match *request {
+            Request::Remember(ref settings) => {
+                let saved = (settings != &Settings::default()).then_some(settings);
+                if self.state.last_proofread.as_ref() != saved {
+                    self.state.last_proofread = saved.cloned();
+                    self.save_state(cx);
+                }
+            }
             Request::Scan => {
                 self.commit_compositions(window, cx);
                 panel.read(cx).focus_handle(cx).focus(window, cx);

@@ -1473,6 +1473,7 @@ proofread.as_written: {en: "Count each spelling separately", ja: "表記ごと�
 proofread.singles: {en: "Include words used once", ja: "1回だけ使った語も含める"}
 proofread.show_hidden: {en: "Show hidden words", ja: "非表示の語も含める"}
 proofread.ignore: {en: "Add to ignored words", ja: "無視する語に追加"}
+proofread.restore: {en: "Remove from ignored words", ja: "無視する語から削除"}
 proofread.previous: {en: "Previous occurrence", ja: "前の箇所"}
 proofread.next: {en: "Next occurrence", ja: "次の箇所"}
 proofread.location: {en: "{title} · ¶{paragraph} · {voice}", ja: "{title}　第{paragraph}段落　{voice}"}

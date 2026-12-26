@@ -264,6 +264,8 @@ pub struct WorkspaceState {
     pub last_profile: Option<Profile>,
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub last_export: Option<export::Preferences>,
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub last_proofread: Option<crate::proofread::Settings>,
     /// What the import dialog was last set to in this project. One
     /// with a value this version does not know reads as none.
     #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
@@ -361,6 +363,7 @@ impl Default for WorkspaceState {
             detached: Vec::new(),
             last_profile: None,
             last_export: None,
+            last_proofread: None,
             last_import: None,
             inspector_visible: false,
             inspector_width: 336.0,
@@ -695,6 +698,22 @@ mod tests {
         assert_eq!((s.tree_width, s.last_import), (300.0, None));
         let s: WorkspaceState = serde_json::from_str(r#"{"last_import": {"source": "narou"}}"#).unwrap();
         assert_eq!(s.last_import, Some(import::Choice { source: import::Source::Narou, ..import::Choice::default() }));
+    }
+
+    #[test]
+    fn proofread_settings_default_individually_and_do_not_displace_the_layout() {
+        let old = String::from_utf8(WorkspaceState::default().to_bytes()).unwrap();
+        assert!(!old.contains("proofread"));
+        let saved: WorkspaceState =
+            serde_json::from_str(r#"{"last_proofread":{"ignore":["ふと"],"groups":[["時計","とけい"]]}}"#).unwrap();
+        let back: WorkspaceState = serde_json::from_slice(&saved.to_bytes()).unwrap();
+        let options = back.last_proofread.unwrap();
+        assert_eq!(options.window, 600);
+        assert_eq!(options.ignore, ["ふと"]);
+        assert_eq!(options.groups, [["時計", "とけい"]]);
+        let other: WorkspaceState =
+            serde_json::from_str(r#"{"tree_width":300,"last_proofread":{"groups":true}}"#).unwrap();
+        assert_eq!((other.tree_width, other.last_proofread), (300.0, None));
     }
 
     #[test]

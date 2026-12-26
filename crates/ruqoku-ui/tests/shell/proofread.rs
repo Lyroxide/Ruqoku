@@ -276,3 +276,94 @@ fn a_local_spelling_pack_is_opt_in_and_removable(cx: &mut TestAppContext) {
     assert!(win.shown(cx, "proofread-empty"));
     win.close(cx);
 }
+
+#[gpui::test]
+fn project_options_and_ignores_survive_reopen_but_local_packs_and_results_do_not(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "ふと立ち止まった。ふと考えた。さくら。桜。", "雪。");
+    let pack = f._dir.path().join("spring.ruqpack");
+    fs::write(&pack, "さくら\t桜\n").unwrap();
+    win.click_on(cx, "spine-proofread");
+    win.click_on(cx, "proofread-add-pack");
+    cx.simulate_path_prompt_response(move |_| Some(vec![pack]));
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-remove-pack"));
+    win.click_on(cx, "proofread-ending_run");
+    win.press(cx, "secondary-a");
+    win.type_text(cx, "1");
+    win.click_on(cx, "proofread-scan");
+    assert!(win.shown(cx, "proofread-problem"), "one sentence cannot make a run");
+    win.click_on(cx, "proofread-ending_run");
+    win.press(cx, "secondary-a");
+    win.type_text(cx, "2");
+    win.click_on(cx, "proofread-scan");
+    win.click_on(cx, "proofread-topic-habits");
+    win.click_on(cx, "proofread-row-0");
+    win.click_on(cx, "proofread-ignore");
+    win.close(cx);
+
+    let path = WorkspaceState::path_in(&f.root);
+    let stored = fs::read_to_string(&path).unwrap();
+    assert!(!stored.contains("spring.ruqpack") && !stored.contains("さくら") && !stored.contains("立ち止まった"));
+    let options = WorkspaceState::load(&path).last_proofread.unwrap();
+    assert_eq!(options.ignore, ["ふと"]);
+    assert_eq!(options.ending_run, 2);
+    let win = open(cx, &f.root);
+    win.click_on(cx, "spine-proofread");
+    assert!(win.shown(cx, "proofread-add-pack") && !win.shown(cx, "proofread-ready"));
+    win.press(cx, "enter");
+    win.click_on(cx, "proofread-topic-endings");
+    assert!(win.shown(cx, "proofread-row-0"), "the threshold of two was restored");
+    win.press(cx, "escape");
+    win.click_on(cx, "proofread-topic-habits");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.click_on(cx, "proofread-show_hidden");
+    win.click_on(cx, "proofread-row-0");
+    win.click_on(cx, "proofread-ignore");
+    win.click_on(cx, "proofread-show_hidden");
+    assert!(win.shown(cx, "proofread-row-0"));
+    win.close(cx);
+    assert!(WorkspaceState::load(&path).last_proofread.unwrap().ignore.is_empty());
+}
+
+#[gpui::test]
+fn in_continuous_view_document_scope_follows_the_caret_and_hits_keep_the_view(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか暗い。", "庭から、何故か光が射した。なぜか暖かい。");
+    let manuscript = win.manuscript(cx);
+    win.open_item(cx, &manuscript);
+    win.ws(cx, |ws, w, cx| ws.open_in(0, &f.a, false, w, cx));
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter enter");
+    assert!(win.shown(cx, "proofread-empty"));
+    win.focus_pane(cx, 0);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    assert!(win.shown(cx, "proofread-scan"));
+    win.click_on(cx, "proofread-scan");
+    win.press(cx, "enter enter");
+    assert_eq!(win.caret(cx, 0), (0, "庭から、何故か".len()));
+    assert_eq!(win.continuous(cx, 0), [manuscript]);
+    assert_eq!(win.sources(cx, 0), 2);
+    assert!(win.shown(cx, "proofread-hit-1") && !win.shown(cx, "proofread-hit-2"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_scan_commits_the_current_composition_before_taking_its_snapshot(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    let (_f, win) = story(cx, "なぜか静かだった。", "雪。");
+    win.click_on(cx, "spine-proofread");
+    win.focus_pane(cx, 0);
+    win.press(cx, "end");
+    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
+    win.with(cx, |w, cx| {
+        editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "何故か寒い。", None, w, cx))
+    });
+    assert!(editor.read_with(cx, |e, _| e.is_composing()));
+    win.click_on(cx, "proofread-scan");
+    assert!(!editor.read_with(cx, |e, _| e.is_composing()));
+    win.press(cx, "enter enter end");
+    assert_eq!(win.caret(cx, 0), (0, "なぜか静かだった。何故か".len()));
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "なぜか静かだった。何故か寒い。");
+    win.close(cx);
+}

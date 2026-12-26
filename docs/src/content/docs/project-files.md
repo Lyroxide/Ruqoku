@@ -144,7 +144,7 @@ Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to 
 | `data/history/` | One writing history file per month. |
 | `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
 | `originals/` | Text files that weren't valid UTF-8, as they were before Ruqoku rewrote them. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
-| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector and import and export settings, and which memos lie on the page or are tucked into the band. The memos' own text stays in `notes.txt`. |
+| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector, import and export settings, [proofreading options and lists](../proofreading/), and which memos lie on the page or are tucked into the band. The memos' own text stays in `notes.txt`. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
 | `files.json` and `cache/` | Local file information for detecting renames and cached thumbnails. |
 
