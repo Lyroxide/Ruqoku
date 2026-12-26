@@ -504,6 +504,17 @@ fn check(
 }
 
 impl Workspace {
+    /// Goes to the panel, and scans again if the text changed after the last
+    /// scan or could not be scanned.
+    pub(super) fn show_proofread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sidebar(SidebarTab::Proofread, window, cx);
+        self.proofread.update(cx, |panel, cx| {
+            if matches!(panel.pass, Pass::Setup(Some(_))) {
+                cx.emit(Request::Scan);
+            }
+        });
+    }
+
     pub(super) fn on_proofread(
         &mut self,
         panel: &Entity<Panel>,

@@ -337,8 +337,7 @@ pub(crate) fn item_icon_color(p: &Project, item: &Item, c: &Chrome) -> Option<Hs
 
 /// The first live keyboard shortcut bound to `cmd_id`, if any.
 pub fn shortcut(cx: &App, cmd_id: &str) -> Option<Keys> {
-    let keymap = cx.try_global::<ActiveKeymap>()?.keymap();
-    keymap.bindings_for(cmd_id).next().map(|b| b.keys.clone())
+    cx.try_global::<ActiveKeymap>()?.keymap().shown(cmd_id).cloned()
 }
 
 /// The platform whose names keys are shown in.

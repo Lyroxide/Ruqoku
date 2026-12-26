@@ -329,18 +329,18 @@ fn keys_are_added_reassigned_and_removed() {
     );
     let w = Scope::Workspace;
 
-    let f7 = keys("f7", pc);
-    assert!(k.rivals(split, w, &f7).is_empty());
-    let k = Keymap::new(pc, &k.adding(split, w, &f7));
-    assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f7"]);
+    let f12 = keys("f12", pc);
+    assert!(k.rivals(split, w, &f12).is_empty());
+    let k = Keymap::new(pc, &k.adding(split, w, &f12));
+    assert_eq!(bound(&k, split.id, w), ["ctrl-\\", "f12"]);
 
-    let rivals: Vec<&str> = k.rivals(close, w, &f7).iter().map(|b| b.command.id).collect();
+    let rivals: Vec<&str> = k.rivals(close, w, &f12).iter().map(|b| b.command.id).collect();
     assert_eq!(rivals, [split.id]);
-    let k = Keymap::new(pc, &k.adding(close, w, &f7));
+    let k = Keymap::new(pc, &k.adding(close, w, &f12));
     assert_eq!(bound(&k, split.id, w), ["ctrl-\\"]);
-    assert_eq!(bound(&k, close.id, w), ["ctrl-w", "f7"]);
-    assert!(k.rivals(close, w, &f7).is_empty());
-    assert_eq!(Keymap::new(pc, &k.adding(close, w, &f7)).keys_of(close, w), k.keys_of(close, w));
+    assert_eq!(bound(&k, close.id, w), ["ctrl-w", "f12"]);
+    assert!(k.rivals(close, w, &f12).is_empty());
+    assert_eq!(Keymap::new(pc, &k.adding(close, w, &f12)).keys_of(close, w), k.keys_of(close, w));
 
     let o = Overrides::parse("[workspace]\n\"ruqoku::SplitDown\" = [\"f8 a\", \"f8 b\", \"f9\"]\n").unwrap();
     let k = Keymap::new(pc, &o);

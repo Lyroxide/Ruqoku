@@ -140,7 +140,10 @@ impl Panel {
             .child(scan)
             .when_some(problem, |d, problem| {
                 let message = match problem {
-                    Problem::Changed => cx.t("proofread.stale"),
+                    Problem::Changed => match widgets::shortcut_label(cx, "ruqoku::ShowProofread") {
+                        Some(key) => cx.t_args("proofread.stale_key", &[("key", &key)]),
+                        None => cx.t("proofread.stale"),
+                    },
                     Problem::Document(id, key) => cx.t_args(key, &[("title", &self.title(id, cx))]),
                     Problem::Message(key) => cx.t(key),
                 };

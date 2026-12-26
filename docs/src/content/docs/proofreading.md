@@ -7,7 +7,7 @@ Use **Proofread** to compare passages where you wrote なぜか with those where
 
 ## Scan the text
 
-1. Click **Proofread** on the spine or choose **View > Proofread**. You can also run **Proofread** from the command palette.
+1. Press **F7**, click **Proofread** on the spine or choose **View > Proofread**.
 2. Choose **Document** for the document at the caret, even in [Continuous view](../views/). Choose **Manuscript** for the text of documents and folders included in [export](../export/), in tree order.
 3. Click **Scan**. The scan includes edits that Ruqoku hasn't saved yet. Ruby readings help distinguish words, but only the base text counts.
 
@@ -21,7 +21,7 @@ If a document contains a NUL character or its text and ruby exceed 64 MiB, Ruqok
 
 1. Open **Spelling variants**. At first, the list shows only groups with more than one spelling in the text.
 2. Choose a group, then a spelling. For example, choose 何故か to see just those passages. Uses that Ruqoku can't classify appear separately and don't count toward either spelling.
-3. Click a passage to select the words in the editor. Once you edit the text, click **Scan** again to see fresh results.
+3. Click a passage to select the words in the editor. Once you edit the text, the results go away. Press **F7** to scan the same text again.
 
 Choose **Same context** to find pairs such as `その朝なぜか胸が痛んだ` and `その朝何故か胸が痛んだ`. Ruqoku compares up to three characters on each side, including punctuation. At least five of them must be letters or digits. It never pairs dialogue with narration. The group totals stay the same. Choose **All** in the group to read the other passages.
 

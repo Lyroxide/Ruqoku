@@ -697,7 +697,9 @@ impl Workspace {
                     return cx.emit(WorkspaceEvent::OpenEditorSettings);
                 }
                 PaneEvent::Trace(_) | PaneEvent::TakeMemo(_) | PaneEvent::NoteOpened { .. }
-                | PaneEvent::Reveal(_) | PaneEvent::ShowCollections => window.activate_window(),
+                | PaneEvent::Reveal(_) | PaneEvent::ShowCollections | PaneEvent::ShowProofread => {
+                    window.activate_window()
+                }
                 PaneEvent::Looked | PaneEvent::Traced(_) => {}
                 // Only project-wide settings and explicit tree selections
                 // cross windows. Focus and navigation stay local.
@@ -760,6 +762,7 @@ impl Workspace {
             PaneEvent::SelectInTree(id) => self.tree.update(cx, |t, cx| t.select_and_show(id, cx)),
             PaneEvent::Reveal(id) => self.reveal_in_tree(id, window, cx),
             PaneEvent::ShowCollections => self.show_sidebar(SidebarTab::Collections, window, cx),
+            PaneEvent::ShowProofread => self.show_proofread(window, cx),
             PaneEvent::OpenAlone(id) => {
                 pane.update(cx, |p, cx| {
                     p.open(id, window, cx);

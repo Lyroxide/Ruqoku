@@ -66,6 +66,7 @@ These work anywhere in a project window. They are grouped by the menu that holds
 |---|---|
 | Toggle vertical / horizontal | **Ctrl+Shift+T** |
 | Show or hide the panel beside the spine | **Ctrl+Shift+L** |
+| Proofread, and scan again after an edit | **F7** |
 | Show or hide the inspector | **Ctrl+Shift+I** |
 | Switch between the editor and the continuous view | **Ctrl+1** |
 | Cards view | **Ctrl+2** |

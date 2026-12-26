@@ -123,7 +123,6 @@ fn opening_a_changed_file_outside_proofread_also_retires_the_old_report(cx: &mut
     assert!(win.shown(cx, "proofread-ready"));
     fs::write(text_path(&f, &f.b), "雪。").unwrap();
     win.open_item(cx, &f.b);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowProofread), cx));
     win.settle(cx);
     assert!(win.shown(cx, "proofread-problem"));
     assert!(!win.shown(cx, "proofread-ready"));
@@ -525,5 +524,89 @@ fn a_scan_commits_the_current_composition_before_taking_its_snapshot(cx: &mut Te
     assert_eq!(win.caret(cx, 0), (0, "なぜか静かだった。何故か".len()));
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "なぜか静かだった。何故か寒い。");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn after_an_edit_the_shortcut_the_panel_shows_scans_again_from_the_manuscript(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか寒い。何故か眠い。", "雨。");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let doc = win.doc(cx, 0);
+    win.press(cx, "f7");
+    assert!(win.shown(cx, "proofread-scan") && !win.shown(cx, "proofread-ready"), "the first press only opens the panel");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "f7");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready") && !win.editor_focused(cx, 0), "results still current are gone back to");
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "end");
+    win.type_text(cx, "雪。");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    assert!(win.a11y(cx).contains("Press F7 to scan again"));
+    win.press(cx, "f7");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+    win.press(cx, "enter enter");
+    assert!(win.shown(cx, "proofread-hit-0"), "and the keyboard is in the results");
+    assert_eq!(text(cx, &doc), "なぜか寒い。何故か眠い。雪。");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_shortcut_scans_again_from_a_panes_own_window(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか寒い。何故か眠い。", "雨。");
+    win.press(cx, "f7 enter");
+    win.settle(cx);
+    let (window, _) = win.open_window(cx, &f.a);
+    let child = Win { window, ws: win.ws.clone() };
+    child.with(cx, |w, _| w.activate_window());
+    child.settle(cx);
+    child.type_text(cx, "雪。");
+    child.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    child.press(cx, "f7");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(win.window), "where the results are");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_shortcut_scans_again_after_a_scan_that_could_not_read_the_text(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか寒い。\0", "雨。");
+    win.press(cx, "f7 enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "end backspace f7");
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_panel_does_not_name_a_key_the_writer_gave_to_another_command(cx: &mut TestAppContext) {
+    use ruqoku_core::keymap::{Keymap, Overrides};
+    use ruqoku_editor::keymap;
+    let (_f, win) = story(cx, "なぜか寒い。何故か眠い。", "雨。");
+    cx.update(|cx| {
+        let o = Overrides::parse("[workspace]\n\"ruqoku::SplitRight\" = [\"f7\"]\n").unwrap();
+        keymap::install(Keymap::new(keymap::platform(cx), &o), cx);
+    });
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    win.settle(cx);
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "雪。");
+    win.settle(cx);
+    let tree = win.a11y(cx);
+    assert!(tree.contains("Scan again to update the results") && !tree.contains("Press F7"));
     win.close(cx);
 }

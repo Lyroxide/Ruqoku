@@ -584,6 +584,9 @@ impl Render for PaneWindow {
             .on_action(cx.listener(|this, _: &Find, w, cx| this.find(false, w, cx)))
             .on_action(cx.listener(|this, _: &Replace, w, cx| this.find(true, w, cx)))
             .on_action(cx.listener(|this, _: &FindInProject, w, cx| this.search_project(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowProofread, _, cx| {
+                this.pane.update(cx, |_, cx| cx.emit(PaneEvent::ShowProofread))
+            }))
             .on_action(cx.listener(|this, _: &text_input::Search, w, cx| this.find(false, w, cx)))
             .on_action(cx.listener(|this, _: &text_input::Replace, w, cx| match keymap::platform(cx) {
                 Platform::Mac => this.search_project(w, cx),

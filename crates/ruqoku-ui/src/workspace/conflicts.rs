@@ -22,7 +22,7 @@ use ruqoku_editor::keymap::context::CHOOSER;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{ConflictCompare, Workspace};
-use crate::actions::ChooserCancel;
+use crate::actions::{ChooserCancel, ShowProofread};
 use crate::diff_view::{DiffView, Labels};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
@@ -388,5 +388,8 @@ fn dialog_panel(id: &'static str, title: String, focus: &FocusHandle, c: &Chrome
         .key_context(CHOOSER)
         .track_focus(focus)
         .capture_action(tab_leaves_the_text)
+        // F7 steps through the changes from the texts. From a button it must not
+        // open Proofread behind the dialog.
+        .on_action(|_: &ShowProofread, _, _| {})
         .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&keep, window, cx))
 }

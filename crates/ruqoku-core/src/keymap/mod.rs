@@ -301,6 +301,15 @@ impl Keymap {
         self.bindings.iter().filter(move |b| b.command.id == id)
     }
 
+    /// The keys to show for a command, the first that run it. A default whose
+    /// keys the user gave to another command in the same scope does not.
+    pub fn shown<'a>(&'a self, id: &'a str) -> Option<&'a Keys> {
+        let taken = |b: &Binding| {
+            !b.user && self.bindings.iter().any(|other| other.user && other.scope == b.scope && other.keys == b.keys)
+        };
+        self.bindings_for(id).find(|b| !taken(b)).map(|b| &b.keys)
+    }
+
     /// The bindings that `keys` in `scope` would compete with. A
     /// sequence that begins with the other also competes, since the shorter
     /// one would wait for the rest.

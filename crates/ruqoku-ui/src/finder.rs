@@ -758,7 +758,7 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
         .filter(|c| c.palette)
         .map(|c| {
             let label = lang.t(c.label);
-            let keys = keymap.and_then(|k| k.bindings_for(c.id).next().map(|b| b.keys.clone()));
+            let keys = keymap.and_then(|k| k.shown(c.id).cloned());
             Entry {
                 search: Some(format!("{label} {}", other.t(c.label))),
                 note: String::new(),

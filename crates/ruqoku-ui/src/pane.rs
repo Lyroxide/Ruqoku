@@ -80,6 +80,7 @@ pub enum PaneEvent {
     /// Show an item in the panel, which opens for it.
     Reveal(ItemId),
     ShowCollections,
+    ShowProofread,
     OpenAlone(ItemId),
     /// Open `item` in another pane without taking focus.
     OpenInOther(ItemId),

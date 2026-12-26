@@ -264,7 +264,7 @@ pub static COMMANDS: &[Command] = &[
     shown("ruqoku::NewFolder", "cmd.new_folder", W, &[(W, Any, "secondary-shift-n")]),
     shown("ruqoku::ToggleTree", "cmd.toggle_tree", W, &[(W, Any, "secondary-shift-l")]),
     shown("ruqoku::ShowCollections", "cmd.show_collections", W, &[]),
-    shown("ruqoku::ShowProofread", "cmd.show_proofread", W, &[]),
+    shown("ruqoku::ShowProofread", "cmd.show_proofread", W, &[(W, Any, "f7")]),
     shown("ruqoku::ToggleInspector", "cmd.toggle_inspector", W, &[(W, Any, "secondary-shift-i")]),
     shown("ruqoku::ToggleContinuous", "cmd.toggle_continuous", W, &[(W, Any, "secondary-1")]),
     shown("ruqoku::ViewCards", "cmd.view_cards", W, &[(W, Any, "secondary-2")]),

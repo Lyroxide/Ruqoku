@@ -5213,26 +5213,26 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     assert!(!closed.get(), "Esc went to the recording, not to the page");
     assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
     record(cx, Recording::Add(row(split)));
-    sw.press(cx, "f7");
-    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
+    sw.press(cx, "f12");
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f12"]);
     in_project(cx);
-    win.press(cx, "f7");
+    win.press(cx, "f12");
     assert_eq!(win.panes(cx).len(), 2);
 
     in_settings(cx);
     record(cx, Recording::Add(row(close)));
-    sw.press(cx, "f7");
+    sw.press(cx, "f12");
     assert_eq!(editor.read_with(cx, |e, _| e.conflict().map(|c| c.rivals.clone())), Some(vec![row(split)]));
     editor.update(cx, |e, cx| e.cancel(cx));
     assert_eq!(keys_of(cx, close), ["ctrl-w"]);
-    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f7"]);
+    assert_eq!(keys_of(cx, split), ["ctrl-\\", "f12"]);
     record(cx, Recording::Add(row(close)));
-    sw.press(cx, "f7");
+    sw.press(cx, "f12");
     editor.update(cx, |e, cx| e.reassign(cx));
     assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
-    assert_eq!(keys_of(cx, close), ["ctrl-w", "f7"]);
+    assert_eq!(keys_of(cx, close), ["ctrl-w", "f12"]);
     in_project(cx);
-    win.press(cx, "f7");
+    win.press(cx, "f12");
     assert_eq!(win.panes(cx).len(), 1);
 
     queue.flush(Duration::from_secs(5)).unwrap();
@@ -5242,7 +5242,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     let saved_keys = |c| k.keys_of(c, Scope::Workspace).iter().map(Keys::to_string).collect::<Vec<_>>();
     assert_eq!(
         (saved_keys(split), saved_keys(close)),
-        (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into(), "f7".into()])
+        (vec!["ctrl-\\".to_string()], vec!["ctrl-w".into(), "f12".into()])
     );
 
     in_settings(cx);
@@ -5262,9 +5262,9 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     query(cx, "");
 
     record(cx, Recording::Add(row(close)));
-    sw.press(cx, "f7");
+    sw.press(cx, "f12");
     assert_eq!(editor.read_with(cx, |e, _| e.recording()), None);
-    assert_eq!(keys_of(cx, close), ["ctrl-w", "f7"]);
+    assert_eq!(keys_of(cx, close), ["ctrl-w", "f12"]);
     assert!(editor.read_with(cx, |e, _| e.conflict().is_none()));
 
     record(cx, Recording::Add(row(split)));
@@ -5272,12 +5272,12 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     editor.update(cx, |e, cx| e.reassign(cx));
     assert_eq!(
         (keys_of(cx, split), keys_of(cx, close)),
-        (vec!["ctrl-\\".to_string(), "ctrl-w".into()], vec!["f7".into()])
+        (vec!["ctrl-\\".to_string(), "ctrl-w".into()], vec!["f12".into()])
     );
     editor.update(cx, |e, cx| e.reset(row(close), cx));
     let conflict = editor.read_with(cx, |e, _| e.conflict().map(|c| (c.row, c.rivals.clone())));
     assert_eq!(conflict, Some((row(close), vec![row(split)])), "shown under the row whose reset was clicked");
-    assert_eq!(keys_of(cx, close), ["f7"], "nothing changes before the choice");
+    assert_eq!(keys_of(cx, close), ["f12"], "nothing changes before the choice");
     editor.update(cx, |e, cx| e.cancel(cx));
     assert_eq!(keys_of(cx, split), ["ctrl-\\", "ctrl-w"]);
     editor.update(cx, |e, cx| e.reset(row(close), cx));
@@ -7733,6 +7733,10 @@ fn f7_steps_through_the_changes_in_a_dialog(cx: &mut TestAppContext) {
     assert_eq!(at(cx).0, Some(0), "past the last change, round to the first");
     win.press(cx, "shift-f7");
     assert_eq!(at(cx).0, Some(2), "before the first, round to the last");
+
+    win.tab_from_button(cx);
+    win.press(cx, "f7 escape");
+    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "a button of the dialog keeps the keyboard");
     win.close(cx);
 }
 
