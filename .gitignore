@@ -1,6 +1,8 @@
 IDEA.md
 references/
 /target
+# Optional, user-provided spelling packs.
+*.ruqpack
 # Bundled fonts are downloaded by scripts/fetch-fonts.sh; their licences stay tracked.
 assets/fonts/*/*.otf
 assets/fonts/*/*.ttf

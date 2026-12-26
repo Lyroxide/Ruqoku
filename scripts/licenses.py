@@ -149,15 +149,20 @@ def write(path, packages):
         "",
         "Ruqoku is free software under the GNU General Public License, version 3",
         "or later (LICENSE). It is built from the following open-source crates,",
-        "whose licences are reproduced below, along with notices for the PDF",
-        "reader's fonts and character maps. The fonts in assets/fonts are under",
-        "the SIL Open Font License 1.1; each font's licence is in its folder.",
+        "whose licences are reproduced below, along with notices for the Japanese",
+        "word segmenter model and the PDF reader's fonts and character maps.",
+        "The fonts in assets/fonts are under the SIL Open Font License 1.1;",
+        "each font's licence is in its folder.",
         "",
         "Crates and their licences:",
         "",
     ]
     for p in packages:
         lines.append(f"  {p['name']} {p['version']}  {licence_of(p)}")
+    model = ROOT / "crates/ruqoku-proofread/data/segmenter"
+    lines += ["", rule, "Vaporetto BCCWJ short-unit model (bccwj-suw_c1.0)", rule]
+    for name in ["LICENSE", "LICENSE-MIT"]:
+        lines += ["", (model / name).read_text(encoding="utf-8").strip()]
     for text, users in sorted(groups.values(), key=lambda g: sorted(g[1])[0]):
         lines += ["", rule, "Used by: " + ", ".join(sorted(set(users))), rule, "", text]
     # A crate without a file gets the standard text of the licence it is used under.

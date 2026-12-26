@@ -8,15 +8,19 @@ Open an issue with your Ruqoku version (Help > About Ruqoku), your operating sys
 
 ## Building
 
-See "Build from source" in the [README](README.md). The workspace has five crates:
+See "Build from source" in the [README](README.md). The workspace has six crates:
 
 | Crate | Holds |
 |---|---|
 | `ruqoku-core` | the document model, project storage, search, snapshots; no GUI |
+| `ruqoku-proofread` | Japanese prose analysis on document snapshots; no GUI |
 | `ruqoku-text` | fonts, shaping, segmentation and line breaking; no GUI |
 | `ruqoku-editor` | the editor view, on GPUI |
 | `ruqoku-ui` | the workspace, panes, dialogs and settings |
 | `ruqoku` | the app binary |
+
+The proofreader bundles the [Vaporetto BCCWJ short-unit model](https://github.com/daac-tools/vaporetto-models/releases/download/v0.5.0/bccwj-suw_c1.0.tar.xz).
+Its copyright notice and MIT licence are in [data/segmenter](crates/ruqoku-proofread/data/segmenter/).
 
 A first build compiles GPUI and takes long; later builds only recompile the workspace. Cargo builds GPUI once for each set of features, so stick to these commands, which share builds:
 
