@@ -13,7 +13,7 @@ mod passages;
 mod terms;
 mod text;
 
-pub use engine::{analyze, analyze_cancellable};
+pub use engine::{ScanError, analyze, analyze_cancellable};
 pub use ruqoku_core::proofread::{Settings, SettingsError};
 pub use text::Counts;
 use text::Part;

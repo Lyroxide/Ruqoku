@@ -1,6 +1,6 @@
 use ruqoku_core::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::notation::read_document;
-use ruqoku_proofread::{Book, Hit, Report, Settings, analyze, analyze_cancellable, validate_pack};
+use ruqoku_proofread::{Book, Hit, Report, ScanError, Settings, analyze, analyze_cancellable, validate_pack};
 
 fn book(texts: &[&str]) -> Book {
     Book { scenes: texts.iter().map(|s| read_document(s)).collect(), ..Book::default() }
@@ -63,13 +63,14 @@ fn cancelling_in_a_long_document_does_not_return_partial_results() {
         checks.set(checks.get() + 1);
         checks.get() >= 20
     });
-    assert_eq!(result.unwrap_err(), "Scan cancelled");
+    assert!(matches!(result, Err(ScanError::Cancelled)));
 }
 
 #[test]
 fn rejects_an_incomplete_snapshot_instead_of_returning_partial_results() {
     assert!(analyze(Book::default(), &Settings::default(), "").is_err());
-    assert!(analyze(book(&["雨。", "雪。\0雨。"]), &Settings::default(), "").is_err());
+    let bad = analyze(book(&["雨。", "雪。\0雨。"]), &Settings::default(), "");
+    assert!(matches!(bad, Err(ScanError::Nul(1))));
 }
 
 #[test]

@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 ruqoku-core.workspace = true
 aho-corasick.workspace = true
+thiserror.workspace = true
 unicode-normalization.workspace = true
 unicode-script.workspace = true
 unicode-segmentation.workspace = true

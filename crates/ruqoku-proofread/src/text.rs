@@ -1,4 +1,4 @@
-use crate::{Hit, context::numeral};
+use crate::{Hit, ScanError, context::numeral};
 use ruqoku_core::doc::{Document, SpanKind};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
@@ -108,14 +108,17 @@ fn reading_key(c: char) -> char {
 }
 
 impl Readings {
-    pub fn from_document(doc: &Document, with_pack: bool) -> Result<Self, String> {
+    pub fn from_document(scene: usize, doc: &Document, with_pack: bool) -> Result<Self, ScanError> {
         let mut hints = Self::default();
         // The per-document limit also bounds all paragraph, byte and kana offsets in hits and marks.
         let mut bytes = doc.len() - 1;
-        let mut account = |s: &str| -> Result<(), String> {
+        let mut account = |s: &str| -> Result<(), ScanError> {
             bytes += s.len();
-            if bytes > 64 * 1024 * 1024 || s.contains('\0') {
-                return Err("Expected a document of at most 64 MiB without NUL characters".into());
+            if bytes > 64 * 1024 * 1024 {
+                return Err(ScanError::TooLarge(scene));
+            }
+            if s.contains('\0') {
+                return Err(ScanError::Nul(scene));
             }
             Ok(())
         };
@@ -336,8 +339,8 @@ pub(crate) fn visit(
     doc: &Document,
     infer: bool,
     extra_quotes: bool,
-    mut emit: impl FnMut(Part<'_>) -> Result<(), &'static str>,
-) -> Result<Marks, &'static str> {
+    mut emit: impl FnMut(Part<'_>) -> Result<(), ScanError>,
+) -> Result<Marks, ScanError> {
     let mut quotes = Vec::new();
     let mut stack = Vec::new();
     let mut marks = Marks::default();
@@ -461,6 +464,18 @@ pub(crate) fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_document_limit_includes_paragraph_breaks_and_identifies_the_source() {
+        let line = std::sync::Arc::new(ruqoku_core::doc::Paragraph::new("x".repeat(64 * 1024 - 1)));
+        let mut lines = vec![line; 1024];
+        lines.push(Default::default());
+        let exact = Document::from_arcs(lines.clone());
+        assert!(Readings::from_document(3, &exact, false).is_ok());
+        lines.push(Default::default());
+        let over = Document::from_arcs(lines);
+        assert!(matches!(Readings::from_document(3, &over, false), Err(ScanError::TooLarge(3))));
+    }
 
     #[test]
     fn balanced_only() {

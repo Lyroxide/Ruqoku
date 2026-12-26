@@ -5,9 +5,23 @@ use crate::terms::Terms;
 use crate::{Book, Report, Scene, Settings, Word, text};
 use std::collections::HashMap;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ScanError {
+    #[error("Scan cancelled")]
+    Cancelled,
+    #[error("Document at index {0} contains a NUL character")]
+    Nul(usize),
+    #[error("Document at index {0} exceeds the 64 MiB text limit")]
+    TooLarge(usize),
+    #[error(transparent)]
+    Settings(#[from] crate::SettingsError),
+    #[error("{0}")]
+    InvalidInput(String),
+}
+
 /// The report retains each document so hits can be checked against the live text.
 /// An empty pack selects just the bundled rules.
-pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, String> {
+pub fn analyze(book: Book, settings: &Settings, pack: &str) -> Result<Report, ScanError> {
     analyze_cancellable(book, settings, pack, || false)
 }
 
@@ -17,17 +31,17 @@ pub fn analyze_cancellable(
     settings: &Settings,
     pack: &str,
     cancelled: impl Fn() -> bool,
-) -> Result<Report, String> {
-    let checkpoint = || if cancelled() { Err("Scan cancelled") } else { Ok(()) };
+) -> Result<Report, ScanError> {
+    let checkpoint = || if cancelled() { Err(ScanError::Cancelled) } else { Ok(()) };
     checkpoint()?;
-    settings.validate().map_err(|e| e.to_string())?;
+    settings.validate()?;
     if book.scenes.is_empty() {
-        return Err("No documents to analyze".into());
+        return Err(ScanError::InvalidInput("No documents to analyze".into()));
     }
     if book.scenes.len() > u32::MAX as usize {
-        return Err("Too many documents to analyze".into());
+        return Err(ScanError::InvalidInput("Too many documents to analyze".into()));
     }
-    let mut lexicon = Lexicon::new(&book.names, settings)?;
+    let mut lexicon = Lexicon::new(&book.names, settings).map_err(ScanError::InvalidInput)?;
     let mut report = Report {
         scenes: Vec::with_capacity(book.scenes.len()),
         extra_quotes: settings.extra_quotes,
@@ -41,9 +55,9 @@ pub fn analyze_cancellable(
     let mut positions = Vec::new();
     let mut terms = Terms::default();
     let mut readings = Vec::with_capacity(book.scenes.len());
-    for doc in book.scenes {
+    for (id, doc) in book.scenes.into_iter().enumerate() {
         checkpoint()?;
-        readings.push(text::Readings::from_document(&doc, !pack.is_empty())?);
+        readings.push(text::Readings::from_document(id, &doc, !pack.is_empty())?);
         report.scenes.push(Scene { doc, ..Scene::default() });
     }
     // A later chapter can supply an explicit label or corroborate a split noun.
@@ -122,7 +136,8 @@ pub fn analyze_cancellable(
         report.dialogue.add(scene.dialogue);
     }
     checkpoint()?;
-    report.pack_groups = lexicon.add_pack(pack, &report.words, &report.scenes, &readings)?;
+    report.pack_groups =
+        lexicon.add_pack(pack, &report.words, &report.scenes, &readings).map_err(ScanError::InvalidInput)?;
     checkpoint()?;
     report.terms = terms.finish(&mut lexicon.groups);
     report.spellings = lexicon.groups;
