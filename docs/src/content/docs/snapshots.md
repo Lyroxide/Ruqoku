@@ -59,6 +59,8 @@ The snapshots you take yourself are never deleted by Ruqoku. They stay until you
 
 Choose **Document > Snapshots** or **Project > Snapshots**. The inspector opens on the **Snapshots** tab for the current document. You can also open the inspector with **Ctrl+Shift+I** and click **Snapshots**.
 
+The command also gives the newest snapshot the keyboard. Press **Enter** to show its buttons and **Tab** to move to them, or **Tab** on its own to go to the next snapshot. If the document has no snapshots yet, the caret is in the title field for a new one.
+
 The list shows the newest snapshot first. Each row has:
 
 - the snapshot's name: its title, **Snapshot** if it has none, or the reason for an automatic one

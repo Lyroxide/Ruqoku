@@ -1677,7 +1677,10 @@ impl Workspace {
     fn open_snapshots(&mut self, _: &OpenSnapshots, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
-        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, window, cx));
+        self.inspector.update(cx, |i, cx| {
+            i.set_tab(InspectorTab::Snapshots, window, cx);
+            i.focus_snapshots(window, cx);
+        });
         self.save_state(cx);
         cx.notify();
     }

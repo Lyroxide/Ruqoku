@@ -28,15 +28,35 @@ impl Inspector {
         });
         self.listing = Some(cx.spawn_in(window, async move |this, cx| {
             let list = read.await;
-            let _ = this.update(cx, |this: &mut Inspector, cx| {
+            let _ = this.update_in(cx, |this: &mut Inspector, window, cx| {
                 if this.one() == Some(&id) {
                     this.selected.retain(|s| list.iter().any(|i| i.id == *s));
                     this.snapshots = list;
                     this.snapshots_of = Some(id);
+                    if this.focus.is_focused(window) {
+                        this.focus_snapshots(window, cx);
+                    }
                     cx.notify();
                 }
             });
         }));
+    }
+
+    /// Gives the keyboard to the newest snapshot, or to the title of a new
+    /// one when there is none. While they are being read the inspector holds
+    /// it, and passes it on once they are listed.
+    pub(crate) fn focus_snapshots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.visible_tab(cx) == InspectorTab::Snapshots && self.snapshots_of.as_ref() == self.one();
+        if !listed {
+            self.focus.focus(window, cx);
+        } else if let Some(newest) = self.snapshots.first() {
+            let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+            focus.focus(window, cx);
+            self.focused_snapshot = Some((newest.id.clone(), focus));
+            cx.notify();
+        } else {
+            self.snapshot_title.update(cx, |s, cx| s.focus(window, cx));
+        }
     }
 
     pub(super) fn take_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,6 +376,7 @@ impl Inspector {
             .aria_description(detail)
             .aria_selected(selected)
             .tab_index(0)
+            .when_some(self.focused_snapshot.as_ref().filter(|(id, _)| *id == s.id), |d, (_, f)| d.track_focus(f))
             .flex_none()
             .px(px(9.0))
             .py(px(8.0))

@@ -6675,6 +6675,46 @@ fn close_compare(cx: &mut TestAppContext, win: &Win, view: &Entity<CompareView>)
 }
 
 #[gpui::test]
+fn the_snapshots_command_gives_the_newest_one_the_keyboard(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::InspectorTab;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    win.choose_finder(cx, FinderKind::Commands, "Snapshots");
+    win.type_text(cx, "初稿");
+    win.press(cx, "enter");
+    win.settle(cx);
+    win.flush(cx);
+    let taken = win.project(cx).read_with(cx, |m, _| m.project().snapshots(&f.a).list());
+    assert_eq!(taken.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["初稿"], "with none yet, a title for one");
+
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    for listed in ["already", "by the command"] {
+        if listed == "by the command" {
+            win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+            win.open_item(cx, &f.b);
+            win.open_item(cx, &f.a);
+        }
+        win.focus_pane(cx, 0);
+        win.choose_finder(cx, FinderKind::Commands, "Snapshots");
+        win.settle(cx);
+        win.type_text(cx, "x");
+        assert_eq!(text(cx, &doc), "一二三", "typing doesn't reach the manuscript, listed {listed}");
+        win.press_focused_button(cx);
+        assert_eq!(snapshot_selection(cx, &win), ids(&[&taken[0]]), "Enter chooses the newest, listed {listed}");
+    }
+    let later = notation::read_document(NEWER);
+    win.project(cx).update(cx, |m, cx| m.auto_snapshot(&f.a, &later, Reason::Replace, cx));
+    win.settle(cx);
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    let view = shown_compare(cx, &win).expect("Tab goes on to its buttons");
+    assert_eq!(version_text(cx, &view, Side::Older), "一二三", "a newer snapshot leaves the keyboard where it is");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_click_selects_a_snapshot_and_the_modifier_adds_or_takes_one_out(cx: &mut TestAppContext) {
     let (_f, win, [first, second, third]) = three_snapshots(cx);
     win.click_on(cx, "snap-row-0");
