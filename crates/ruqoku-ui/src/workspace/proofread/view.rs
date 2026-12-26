@@ -200,7 +200,14 @@ impl Panel {
                     }))
                     .icon_tip(icon, cx.t(tip)),
             )
-            .child(div().min_w_0().flex_1().ui_list().truncate().child(title.clone()));
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .ui_list()
+                    .when(!matches!(r.page, Page::Rows(_)), |d| d.truncate())
+                    .child(title.clone()),
+            );
         if setup {
             head = head.child(
                 widgets::mini_icon("proofread-rescan")
@@ -319,7 +326,7 @@ impl Panel {
                     .px_2()
                     .ui_small()
                     .text_color(c.muted)
-                    .child(div().truncate().child(cx.t("count.chars")))
+                    .child(cx.t(if self.columns < 10 { "proofread.chars" } else { "count.chars" }))
                     .child(div().w(px(64.)).text_right().child(cx.t("proofread.kanji"))),
             );
         let voices = [Voice::All, Voice::Narration, Voice::Dialogue];
@@ -508,11 +515,15 @@ impl Panel {
 
     fn location(&self, r: &Review, hit: Hit, cx: &App) -> String {
         let voice = if hit.quoted { Voice::Dialogue } else { Voice::Narration };
+        let paragraph = format_int(hit.paragraph as usize + 1);
+        if self.columns < 15 && (r.sources.items.len() == 1 || r.filter.scene.is_some()) {
+            return cx.t_args("proofread.paragraph", &[("paragraph", &paragraph), ("voice", &cx.t(voice.key()))]);
+        }
         cx.t_args(
             "proofread.location",
             &[
                 ("title", &self.title(&r.sources.items[hit.scene as usize], cx)),
-                ("paragraph", &format_int(hit.paragraph as usize + 1)),
+                ("paragraph", &paragraph),
                 ("voice", &cx.t(voice.key())),
             ],
         )
@@ -540,7 +551,7 @@ impl Panel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().min_w_0().flex_1().truncate().child(title))
+                            .child(div().min_w_0().flex_1().child(title))
                             .child(div().flex_none().ui_body().text_color(ink.muted).child(n))
                             .child(Icon::new(AssetIcon::ChevronRight).with_size(scale::ICON).text_color(ink.muted));
                         (key.replace('.', "-topic-"), name)
@@ -581,7 +592,7 @@ impl Panel {
                         let scene = hit.scene as usize;
                         let para = hit.paragraph as usize;
                         let text = &r.report.scenes[scene].doc.para(para).text;
-                        let (snippet, marked) = excerpt(text, hit.start as usize..hit.end as usize, 5);
+                        let (snippet, marked) = passage(text, hit.start as usize..hit.end as usize, self.columns);
                         let location = self.location(r, hit, cx);
                         let name = format!("{snippet} {location}");
                         content = content
@@ -594,10 +605,16 @@ impl Panel {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
                     .role(Role::ListBoxOption)
-                    .aria_label(name)
+                    .aria_label(name.clone())
                     .aria_selected(selected)
                     .w_full()
-                    .h(px(if r.page == Page::Overview { 38. } else { 54. }))
+                    .map(|d| {
+                        if r.page == Page::Overview {
+                            d.min_h(px(38.)).py_1()
+                        } else {
+                            d.h(px(54.)).tooltip(move |w, cx| widgets::tooltip(name.clone(), cx).build(w, cx))
+                        }
+                    })
                     .flex()
                     .items_center()
                     .px_2()
@@ -613,6 +630,12 @@ impl Panel {
             })
             .collect()
     }
+}
+
+fn passage(text: &str, hit: Range<usize>, columns: usize) -> (String, Range<usize>) {
+    let matched = &text[hit.clone()];
+    let context = columns.saturating_sub(matched.chars().count() + 2) / 2;
+    if context == 0 { (matched.to_owned(), 0..matched.len()) } else { excerpt(text, hit, context) }
 }
 
 impl Row {
@@ -673,5 +696,21 @@ impl Row {
             }
         }
         parts.join("  ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::passage;
+
+    #[test]
+    fn narrow_snippets_show_the_match_before_spending_space_on_context() {
+        let text = "ついさっきまで分かると思っていた。";
+        let start = text.find("分かる").unwrap();
+        for columns in 3..30 {
+            let (snippet, mark) = passage(text, start..start + "分かる".len(), columns);
+            assert_eq!(&snippet[mark], "分かる");
+            assert!(snippet.chars().count() <= columns, "{snippet} in {columns} columns");
+        }
     }
 }

@@ -131,6 +131,7 @@ pub(super) struct Panel {
     project: Entity<ProjectModel>,
     focus: FocusHandle,
     here: Option<ItemId>,
+    columns: usize,
     scope: Scope,
     options: Options,
     pass: Pass,
@@ -156,18 +157,20 @@ impl Panel {
     ) -> Self {
         let subs = [
             cx.subscribe(&project, |this: &mut Self, _, event: &ProjectEvent, cx| {
-                if let ProjectEvent::TextChanged(id) = event {
-                    let affected = match &this.pass {
-                        Pass::Setup(_) => false,
-                        Pass::Running { sources, .. } => sources.items.contains(id),
-                        Pass::Ready(r) => r.sources.items.iter().position(|item| item == id).is_some_and(|scene| {
-                            let doc = this.project.read(cx).open_doc(id);
-                            doc.is_none_or(|m| m.read(cx).doc() != &r.report.scenes[scene].doc)
-                        }),
-                    };
-                    if affected {
-                        this.stale(cx);
-                    }
+                let changed = |r: &Review, id: &ItemId| {
+                    r.sources.items.iter().position(|item| item == id).is_some_and(|scene| {
+                        let doc = this.project.read(cx).open_doc(id);
+                        doc.is_none_or(|m| m.read(cx).doc() != &r.report.scenes[scene].doc)
+                    })
+                };
+                let affected = match (&this.pass, event) {
+                    (Pass::Running { sources, .. }, ProjectEvent::TextChanged(id)) => sources.items.contains(id),
+                    (Pass::Ready(r), ProjectEvent::TextChanged(id) | ProjectEvent::Loaded(id, _)) => changed(r, id),
+                    (Pass::Ready(r), ProjectEvent::BatchLoaded(items)) => items.iter().any(|(id, _)| changed(r, id)),
+                    _ => false,
+                };
+                if affected {
+                    this.stale(cx);
                 }
             }),
             cx.observe(&project, |this: &mut Self, model, cx| {
@@ -187,6 +190,7 @@ impl Panel {
             project,
             focus: cx.focus_handle().tab_stop(true),
             here: None,
+            columns: 0,
             scope: Scope::Document,
             options: Options::new(saved.unwrap_or(&Settings::default()), window, cx),
             pass: Pass::Setup(None),
@@ -196,7 +200,13 @@ impl Panel {
         }
     }
 
-    pub(super) fn set_current(&mut self, here: Option<ItemId>, cx: &mut Context<Self>) {
+    pub(super) fn set_place(&mut self, here: Option<ItemId>, width: f32, cx: &mut Context<Self>) {
+        // The list and the row each have eight pixels of padding on both sides.
+        let columns = ((width - 32.) / crate::scale::LIST.as_f32()) as usize;
+        if self.columns != columns {
+            self.columns = columns;
+            cx.notify();
+        }
         let p = self.project.read(cx).project();
         let here = here.filter(|id| p.is_document(id) && !p.in_trash(id));
         if self.here != here {

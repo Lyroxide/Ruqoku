@@ -235,7 +235,7 @@ impl Workspace {
                 SidebarTab::Search => panel(&self.search, window),
                 SidebarTab::Proofread => {
                     let here = self.active_pane().read(cx).caret(cx).map(|(id, _)| id);
-                    self.proofread.update(cx, |p, cx| p.set_current(here, cx));
+                    self.proofread.update(cx, |p, cx| p.set_place(here, side_width, cx));
                     panel(&self.proofread, window)
                 }
             };

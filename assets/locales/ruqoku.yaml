@@ -1459,6 +1459,7 @@ proofread.all: {en: "All", ja: "すべて"}
 proofread.narration: {en: "Narration", ja: "地の文"}
 proofread.dialogue: {en: "Dialogue", ja: "会話文"}
 proofread.kanji: {en: "Kanji", ja: "漢字率"}
+proofread.chars: {en: "Chars", ja: "文字数"}
 proofread.summary: {en: "{n} sentences · {share} dialogue", ja: "{n}文　会話文の割合 {share}"}
 proofread.summary.one: {en: "{n} sentence · {share} dialogue", ja: "{n}文　会話文の割合 {share}"}
 proofread.document_totals: {en: "{n} characters · {ratio} kanji", ja: "{n}字　漢字率 {ratio}"}
@@ -1477,6 +1478,7 @@ proofread.restore: {en: "Remove from ignored words", ja: "無視する語から�
 proofread.previous: {en: "Previous occurrence", ja: "前の箇所"}
 proofread.next: {en: "Next occurrence", ja: "次の箇所"}
 proofread.location: {en: "{title} · ¶{paragraph} · {voice}", ja: "{title}　第{paragraph}段落　{voice}"}
+proofread.paragraph: {en: "¶{paragraph} · {voice}", ja: "第{paragraph}段落　{voice}"}
 proofread.unmatched: {en: "Unpaired quotes", ja: "対応する括弧なし"}
 proofread.continued: {en: "Continued dialogue", ja: "複数段落の会話文"}
 proofread.dash: {en: "Dialogue after a dash", ja: "ダッシュで始まる会話文"}
@@ -1498,8 +1500,8 @@ proofread.ignored_words: {en: "Ignored words", ja: "無視する語"}
 proofread.tracked_phrases: {en: "Tracked phrases", ja: "調べる言い回し"}
 proofread.protected_names: {en: "Protected names", ja: "保護する固有名詞"}
 proofread.spelling_groups: {en: "Spelling groups", ja: "表記ゆれのグループ"}
-proofread.list_hint: {en: "One entry per line", ja: "1行に1件"}
-proofread.group_example: {en: "One group per line, e.g. 時計 / とけい", ja: "1行に1組（例：時計 / とけい）"}
+proofread.list_hint: {en: "One per line", ja: "1行に1件"}
+proofread.group_example: {en: "時計 / とけい", ja: "時計 / とけい"}
 proofread.invalid_numbers: {en: "Use 20 to 5,000 characters and 2 to 20 repeats or endings.", ja: "文字数は20〜5,000、繰り返しと文末の回数は2〜20で指定してください。"}
 proofread.invalid_groups: {en: "Each group needs at least two spellings separated by /. Use each spelling only once.", ja: "1組に2つ以上の表記を / で区切り、同じ表記は一度だけ使ってください。"}
 proofread.add_pack: {en: "Add spelling pack…", ja: "表記ゆれ辞書を追加…"}

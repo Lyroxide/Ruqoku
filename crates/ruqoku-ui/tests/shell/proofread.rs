@@ -116,6 +116,21 @@ fn a_closed_file_that_changed_after_the_scan_never_gets_the_old_selection(cx: &m
 }
 
 #[gpui::test]
+fn opening_a_changed_file_outside_proofread_also_retires_the_old_report(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか静かだった。", "月夜のことだ。何故か静かだった。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter");
+    assert!(win.shown(cx, "proofread-ready"));
+    fs::write(text_path(&f, &f.b), "雪。").unwrap();
+    win.open_item(cx, &f.b);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowProofread), cx));
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-problem"));
+    assert!(!win.shown(cx, "proofread-ready"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn finishing_a_jump_cannot_take_focus_from_newer_input(cx: &mut TestAppContext) {
     let (_f, win) = story(cx, "なぜか静かだった。", "月夜のことだ。何故か静かだった。");
     win.click_on(cx, "spine-proofread");
