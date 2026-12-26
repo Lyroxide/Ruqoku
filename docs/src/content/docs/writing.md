@@ -311,12 +311,12 @@ When a note is cut short with "…", or folded into a round mark because the mar
 
 ### The Comments tab
 
-Open the **Comments** tab of the inspector, or choose **Document > Comments**, to see the document's notes in reading order.
+Open the **Comments** tab of the inspector, or choose **Document > Comments**, to see the document's notes in reading order. The command also gives the keyboard to the note at the caret, or else to the first one listed. When none are listed, it goes to the buttons that choose a kind.
 
 - The buttons at the top choose a kind: **Revision notes**, **Foreshadowing**, **Links** or **Illustrations**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
 - Filter revision notes by **All**, **Open** or **Resolved**, and foreshadowing by **All**, **Open** or **Paid off**.
 - The **…** menu of a note edits it, marks it resolved or paid off, turns a revision note into foreshadowing and back, or deletes it. A note keeps whether it was done when its kind changes.
-- Click a note to jump to its phrase in the text.
+- Click a note, or press **Enter** on it, to jump to its phrase in the text.
 
 Under each foreshadowing note are the links that point at it, its payoffs. An open note with none says **No payoff yet**. Click a payoff to open its document in the next pane with the phrase selected, or click **Follow** to see the note and its payoffs side by side.
 

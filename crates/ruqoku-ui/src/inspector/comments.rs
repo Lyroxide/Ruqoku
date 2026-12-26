@@ -6,9 +6,9 @@ use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Focusable, Hsla, MouseButton, ObjectFit,
-    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Window, div, img, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton,
+    ObjectFit, ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Task, Window, div, img, prelude::*, px,
 };
 
 use ruqoku_core::comments::{self, Comment, Kind, Target};
@@ -16,6 +16,7 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{Inspector, InspectorEvent, ink_when_picked, picked, word_button};
@@ -127,6 +128,16 @@ pub(super) struct CommentsState {
     active: Option<String>,
     scroll: ScrollHandle,
     turning: bool,
+    /// Whether the keyboard goes to the notes once they are read.
+    waiting: bool,
+    focused: Option<(Stop, FocusHandle)>,
+}
+
+/// What the **Comments** command can give the keyboard to.
+#[derive(Clone, PartialEq)]
+enum Stop {
+    Note(String),
+    Kind(KindFilter),
 }
 
 impl CommentsState {
@@ -176,6 +187,35 @@ impl Inspector {
         self.comments.scroll = ScrollHandle::new();
     }
 
+    /// Gives the keyboard to the note at the caret, or else to the first one
+    /// listed, or to the kind of note when there is none. While they are being
+    /// read the inspector holds it.
+    pub(crate) fn focus_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.comments.waiting = self.comments.of.as_ref() != self.one();
+        if self.comments.waiting || self.visible_tab(cx) != InspectorTab::Comments {
+            return self.focus.focus(window, cx);
+        }
+        let CommentsState { list, kind, filter, active, scroll, .. } = &self.comments;
+        let listed: Vec<&Comment> = list.iter().filter(|c| kind.holds(c) && filter.holds(c)).collect();
+        let at = listed.iter().position(|c| Some(&c.id) == active.as_ref()).unwrap_or(0);
+        scroll.scroll_to_item(at);
+        let stop = listed.get(at).map_or(Stop::Kind(*kind), |c| Stop::Note(c.id.clone()));
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        focus.focus(window, cx);
+        self.comments.focused = Some((stop, focus));
+        cx.notify();
+    }
+
+    fn pass_keyboard_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.comments.waiting) && self.focus.is_focused(window) {
+            self.focus_comments(window, cx);
+        }
+    }
+
+    fn focus_of(&self, stop: &Stop) -> Option<&FocusHandle> {
+        self.comments.focused.as_ref().filter(|(at, _)| at == stop).map(|(_, focus)| focus)
+    }
+
     pub(super) fn load_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.project.read(cx);
         let p = m.project();
@@ -195,6 +235,7 @@ impl Inspector {
             if self.comments.turning {
                 self.turn_to_active();
             }
+            self.pass_keyboard_on(window, cx);
             cx.notify();
             return;
         }
@@ -202,7 +243,7 @@ impl Inspector {
         let read = cx.background_spawn(async move { file.read() });
         self.comments.reading = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
-            let _ = this.update(cx, |this: &mut Inspector, cx| {
+            let _ = this.update_in(cx, |this: &mut Inspector, window, cx| {
                 if this.one() != Some(&id) {
                     return;
                 }
@@ -213,6 +254,7 @@ impl Inspector {
                         if this.comments.turning {
                             this.turn_to_active();
                         }
+                        this.pass_keyboard_on(window, cx);
                         cx.notify();
                     }
                     Err(e) => this.read_failed(&e, cx),
@@ -476,7 +518,8 @@ impl Inspector {
                 this.comments.scroll = ScrollHandle::new();
                 cx.notify();
             });
-            kinds = kinds.child(kind_chip(which, count, kind == which, lang, cx, press));
+            let focus = self.focus_of(&Stop::Kind(which));
+            kinds = kinds.child(kind_chip(which, count, kind == which, focus, cx, press));
         }
         let names = match kind {
             KindFilter::Revision => Some(("inspector.comments_open", "inspector.comments_resolved")),
@@ -588,6 +631,7 @@ impl Inspector {
             .aria_label(said)
             .aria_selected(active)
             .tab_index(0)
+            .when_some(self.focus_of(&Stop::Note(cm.id.clone())), |d, focus| d.track_focus(focus))
             .mx(px(-6.0))
             .px(px(6.0))
             .pt(px(4.0))
@@ -601,7 +645,7 @@ impl Inspector {
             .border_color(c.border_faint)
             .cursor_pointer()
             .when(active, |d| picked(d, c))
-            .focus_visible(|d| d.border_color(c.accent))
+            .focus_visible(|d| d.border_1().px(px(5.0)).pt(px(3.0)).border_color(c.accent))
             .tooltip(move |w, cx| widgets::tooltip(place.clone(), cx).build(w, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.jump_to_comment(jump_id.clone(), jump_range.clone(), cx);
@@ -857,12 +901,12 @@ fn kind_chip(
     which: KindFilter,
     count: usize,
     chosen: bool,
-    lang: Lang,
+    focus: Option<&FocusHandle>,
     cx: &App,
     press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let c = chrome(cx);
-    let name = lang.t(which.label_key());
+    let name = cx.t(which.label_key());
     let (fill, hover, ink) = match (chosen, c.eink) {
         (true, false) => (c.selected, c.selected_hover, c.selected_ink),
         (true, true) => (c.hover, c.hover, c.fg),
@@ -892,6 +936,7 @@ fn kind_chip(
         .child(div().ui_small().child(format!("{name} {count}")))
         .selected(chosen)
         .toggled(chosen)
+        .when_some(focus, |button, focus| button.track_focus(focus))
         .on_click(press);
     // A button takes its edge away under the pointer, so it has none itself.
     div()

@@ -1645,7 +1645,10 @@ impl Workspace {
     fn open_comments(&mut self, _: &OpenComments, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
-        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Comments, window, cx));
+        self.inspector.update(cx, |i, cx| {
+            i.set_tab(InspectorTab::Comments, window, cx);
+            i.focus_comments(window, cx);
+        });
         self.save_state(cx);
         cx.notify();
     }
@@ -1688,7 +1691,10 @@ impl Workspace {
     fn open_related(&mut self, _: &OpenRelated, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
-        self.inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Related, window, cx));
+        self.inspector.update(cx, |i, cx| {
+            i.set_tab(InspectorTab::Related, window, cx);
+            i.focus_related(window, cx);
+        });
         self.save_state(cx);
         cx.notify();
     }

@@ -18,6 +18,7 @@ use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
 use ruqoku_core::search::Hit;
+use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::comments::{number, quoted};
@@ -249,6 +250,13 @@ pub(super) fn lists_foreshadowing(p: &Project, id: &ItemId) -> bool {
 impl Inspector {
     pub(super) fn reset_related(&mut self) {
         self.related = RelatedState::new(self.related.focus.clone());
+    }
+
+    /// Gives the keyboard to the list, or to the inspector where there is none.
+    pub(crate) fn focus_related(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.visible_tab(cx) == InspectorTab::Related;
+        let focus = if listed { &self.related.focus } else { &self.focus };
+        focus.focus(window, cx);
     }
 
     fn toggle_places(&mut self, doc: &ItemId, page: &ItemId, cast: Arc<Cast>, cx: &mut Context<Self>) {

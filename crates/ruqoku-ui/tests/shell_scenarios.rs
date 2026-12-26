@@ -12726,6 +12726,26 @@ fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_related_command_gives_its_list_the_keyboard(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (girl, _) = school_story(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let before = text(cx, &doc);
+    win.focus_pane(cx, 0);
+    win.choose_finder(cx, FinderKind::Commands, "Related");
+    win.settle(cx);
+    win.type_text(cx, "x");
+    assert_eq!(text(cx, &doc), before, "typing doesn't reach the manuscript");
+    win.press(cx, "down enter");
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a.clone()), Some(girl)], "the arrows and Enter open the first name page");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_project_foreshadowing_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind, sort_comments};
     setup(cx);
@@ -16464,6 +16484,81 @@ fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comme
     p.save_comments(&f.b, &links);
     p.queue().flush(Duration::from_secs(5)).unwrap();
     (setup, links)
+}
+
+#[gpui::test]
+fn the_comments_command_gives_the_note_at_the_caret_or_the_first_one_the_keyboard(cx: &mut TestAppContext) {
+    use details::focused_is;
+    use ruqoku_core::comments::{Comment, Kind};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "夕暮れに古い鍵を拾った。", "四五");
+    let body = notation::read_document("夕暮れに古い鍵を拾った。");
+    let note = |s: &str| Comment::new(&body, phrase("夕暮れに古い鍵を拾った。", s), Kind::REVISION, format!("{s}を直す"));
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    p.save_comments(&f.a, &[note("夕暮れ"), note("鍵")]);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    let doc = win.doc(cx, 0);
+    let pane = win.pane(cx, 0);
+    let at = |s: &str| phrase("夕暮れに古い鍵を拾った。", s);
+    for (caret, s) in [("end", "夕暮れ"), ("home right right right right right right right", "鍵")] {
+        win.focus_pane(cx, 0);
+        win.press(cx, caret);
+        win.choose_finder(cx, FinderKind::Commands, "Comments");
+        win.settle(cx);
+        win.type_text(cx, "x");
+        assert_eq!(text(cx, &doc), "夕暮れに古い鍵を拾った。", "typing doesn't reach the manuscript");
+        win.press_focused_button(cx);
+        assert_eq!(selected(cx, &pane), ((0, at(s).start.off), (0, at(s).end.off)), "Enter goes to the note on {s}");
+    }
+
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.b), cx));
+    cx.run_until_parked();
+    win.choose_finder(cx, FinderKind::Commands, "Comments");
+    win.settle(cx);
+    assert!(focused_is(cx, win.window, "Revision notes (0)"), "with none, the kinds of note to choose from");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_note_edited_in_a_closed_document_does_not_send_the_keyboard_to_the_first_one(cx: &mut TestAppContext) {
+    use details::focused_is;
+    use ruqoku_core::comments::{Comment, Kind};
+    setup(cx);
+    let f = fixture();
+    set_texts(&f, "一二三", "四五");
+    let body = notation::read_document("一二三");
+    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let notes = ["一", "三"].map(|s| Comment::new(&body, phrase("一二三", s), Kind::REVISION, format!("{s}を直す")));
+    p.save_comments(&f.a, &notes);
+    p.queue().flush(Duration::from_secs(5)).unwrap();
+    drop(p);
+    let win = open(cx, &f.root);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&f.a), cx));
+    cx.run_until_parked();
+    win.choose_finder(cx, FinderKind::Commands, "Comments");
+    win.settle(cx);
+    let first = "Revision note P1 “一”: 一を直す";
+    assert!(focused_is(cx, win.window, first), "once the notes are read");
+
+    win.click_on(cx, "comment-menu-1");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note"]);
+    win.settle(cx);
+    win.type_text(cx, "書き直した");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("書き直した"));
+    assert!(!focused_is(cx, win.window, first));
+    win.close(cx);
 }
 
 #[gpui::test]

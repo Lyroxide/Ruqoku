@@ -108,7 +108,7 @@ While the underlines are hidden, resting the pointer on a name shows no card, an
 
 ## See where a name appears
 
-Select a name page and choose **Document > Related**, or open the **Related** tab in the inspector. The command is also in the command palette. The tab lists every document whose text holds the page's title or one of its aliases. The **Manuscript**'s documents come first, in their order, and the rest follow under **Elsewhere**. Each shows how many times it names the page.
+Select a name page and choose **Document > Related**, or open the **Related** tab in the inspector. The command, which is also in the command palette, gives the list the keyboard. The tab lists every document whose text holds the page's title or one of its aliases. The **Manuscript**'s documents come first, in their order, and the rest follow under **Elsewhere**. Each shows how many times it names the page.
 
 The line at the top sums them up, such as **3 times in 2 documents**. A page named nowhere says so, such as **No document names 転校生.** Documents in the **Trash** aren't listed, and the page's own text doesn't count.
 
