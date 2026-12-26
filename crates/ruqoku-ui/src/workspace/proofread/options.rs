@@ -14,7 +14,7 @@ use ruqoku_core::i18n::format_int;
 use ruqoku_editor::Translate;
 use ruqoku_proofread::{Settings, SettingsError, validate_pack};
 
-use super::Panel;
+use super::{Panel, Row};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets::{self, IconButton, Named};
@@ -109,14 +109,14 @@ impl Options {
         Ok(settings)
     }
 
-    pub(super) fn toggle_ignore(&self, word: &str, window: &mut Window, cx: &mut Context<Panel>) {
+    pub(super) fn toggle_ignore(&self, row: &Row, window: &mut Window, cx: &mut Context<Panel>) {
         let ignored = &self.editors[&List::Ignored].input;
         let text = ignored.read(cx).value();
-        let next = if lines(&text).any(|s| s == word) {
-            text.lines().filter(|line| line.trim() != word).collect::<Vec<_>>().join("\n")
-        } else {
+        let next = if row.ignored_by.is_empty() {
             let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-            format!("{text}{separator}{word}")
+            format!("{text}{separator}{}", row.label)
+        } else {
+            text.lines().filter(|line| !row.ignored_by.contains(line.trim())).collect::<Vec<_>>().join("\n")
         };
         ignored.update(cx, |input, cx| input.replace_all(next, window, cx));
     }

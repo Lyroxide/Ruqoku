@@ -1456,6 +1456,7 @@ proofread.terms: {en: "Recurring terms", ja: "繰り返し使う用語"}
 proofread.quotes: {en: "Quotation marks", ja: "かぎ括弧"}
 proofread.documents: {en: "By document", ja: "文書別"}
 proofread.all: {en: "All", ja: "すべて"}
+proofread.both: {en: "All voices", ja: "地の文と会話文"}
 proofread.narration: {en: "Narration", ja: "地の文"}
 proofread.dialogue: {en: "Dialogue", ja: "会話文"}
 proofread.kanji: {en: "Kanji", ja: "漢字率"}
@@ -1468,8 +1469,10 @@ proofread.kanji_share: {en: "{ratio} kanji", ja: "漢字表記 {ratio}"}
 proofread.voice_split: {en: "Different in dialogue", ja: "地の文と会話文で使い分け"}
 proofread.uncertain: {en: "Uncertain", ja: "判定保留"}
 proofread.from_pack: {en: "Spelling pack", ja: "追加辞書"}
-proofread.all_spellings: {en: "Include consistent spellings", ja: "表記が統一された語も含める"}
-proofread.phrases_only: {en: "Phrases only", ja: "言い回しだけを表示"}
+proofread.mixed: {en: "Mixed", ja: "混在"}
+proofread.same_context: {en: "Same context", ja: "前後が同じ"}
+proofread.all_spellings: {en: "All groups", ja: "全グループ"}
+proofread.phrases_only: {en: "Phrases", ja: "言い回し"}
 proofread.as_written: {en: "Count each spelling separately", ja: "表記ごとに数える"}
 proofread.singles: {en: "Include words used once", ja: "1回だけ使った語も含める"}
 proofread.show_hidden: {en: "Show hidden words", ja: "非表示の語も含める"}
@@ -1483,11 +1486,12 @@ proofread.unmatched: {en: "Unpaired quotes", ja: "対応する括弧なし"}
 proofread.continued: {en: "Continued dialogue", ja: "複数段落の会話文"}
 proofread.dash: {en: "Dialogue after a dash", ja: "ダッシュで始まる会話文"}
 proofread.ending: {en: "〜{ending}", ja: "〜{ending}"}
+proofread.other_endings: {en: "Other", ja: "その他"}
 proofread.past: {en: "Past tense", ja: "過去形"}
 proofread.distance: {en: "Across {n} characters", ja: "{n}字の範囲"}
 proofread.distance.one: {en: "Within {n} character", ja: "{n}字の範囲"}
 proofread.phrase: {en: "Phrase", ja: "言い回し"}
-proofread.rate: {en: "{rate} per 10,000 characters", ja: "1万字あたり{rate}回"}
+proofread.rate: {en: "{rate} per 10k", ja: "1万字あたり{rate}回"}
 proofread.name: {en: "Name", ja: "固有名詞"}
 proofread.common: {en: "Common word", ja: "一般的な語"}
 proofread.ignored: {en: "Ignored", ja: "無視する語"}

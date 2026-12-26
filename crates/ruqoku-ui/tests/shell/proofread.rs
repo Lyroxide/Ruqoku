@@ -44,7 +44,7 @@ fn proofread_sees_the_draft_and_selects_visible_text_without_the_notation(cx: &m
     win.click_on(cx, "proofread-scan");
     win.click_on(cx, "proofread-topic-spelling");
     assert!(win.shown(cx, "proofread-empty"), "the spellings now match");
-    win.click_on(cx, "proofread-all_spellings");
+    win.click_on(cx, "proofread-mode-2");
     assert!(win.shown(cx, "proofread-row-0"));
     win.close(cx);
 }
@@ -210,6 +210,11 @@ fn ignoring_a_group_applies_across_voices_and_can_be_revealed_after_rescanning(c
     assert!(win.shown(cx, "proofread-empty"));
     win.click_on(cx, "proofread-show_hidden");
     assert!(win.shown(cx, "proofread-row-1"), "the two hidden repeats survived the scan");
+    win.click_on(cx, "proofread-row-1");
+    assert_eq!(win.caret(cx, 0), (1, "「何故か".len()));
+    win.click_on(cx, "proofread-ignore");
+    win.click_on(cx, "proofread-show_hidden");
+    assert!(win.shown(cx, "proofread-row-1"), "restoring 何故か removed the original group ignore");
     win.press(cx, "escape home enter");
     win.click_on(cx, "proofread-row-0");
     assert!(win.shown(cx, "proofread-hit-3"), "all four spellings remain comparable");
@@ -260,7 +265,7 @@ fn switch_to_dialogue_from_the_keyboard(cx: &mut TestAppContext) {
     win.press(cx, "down down enter");
     win.click_on(cx, "proofread-topic-spelling");
     assert!(win.shown(cx, "proofread-empty"));
-    win.click_on(cx, "proofread-all_spellings");
+    win.click_on(cx, "proofread-mode-2");
     win.click_on(cx, "proofread-row-0");
     assert_eq!(win.caret(cx, 0), (0, "なぜか眠い。「何故か".len()));
     win.close(cx);
@@ -289,6 +294,42 @@ fn a_local_spelling_pack_is_opt_in_and_removable(cx: &mut TestAppContext) {
     win.click_on(cx, "proofread-scan");
     win.click_on(cx, "proofread-topic-spelling");
     assert!(win.shown(cx, "proofread-empty"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn same_context_opens_only_the_matching_passages_without_losing_the_full_group(cx: &mut TestAppContext) {
+    let story_text = "その朝なぜか胸が痛んだ。その朝何故か胸が痛んだ。翌朝なぜか足が止まった。";
+    let (_f, win) = story(cx, story_text, "雪。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter enter");
+    win.click_on(cx, "proofread-mode-1");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-1") && !win.shown(cx, "proofread-hit-2"));
+    win.press(cx, "end");
+    assert_eq!(win.caret(cx, 0), (0, "その朝なぜか胸が痛んだ。その朝何故か".len()));
+    win.press(cx, "escape");
+    win.click_on(cx, "proofread-mode-0");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-2"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_ending_run_can_show_just_the_matching_suffixes(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "歩きました。走った。戻りました。", "雪。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    win.click_on(cx, "proofread-topic-endings");
+    win.click_on(cx, "proofread-row-0");
+    assert!(win.shown(cx, "proofread-hit-2"));
+    win.click_on(cx, "proofread-form-1");
+    assert!(win.shown(cx, "proofread-hit-1") && !win.shown(cx, "proofread-hit-2"));
+    let pane = win.pane(cx, 0);
+    assert_eq!(selected(cx, &pane), ((0, "歩き".len()), (0, "歩きました".len())));
+    win.press(cx, "down");
+    let start = "歩きました。走った。戻り".len();
+    assert_eq!(selected(cx, &pane), ((0, start), (0, start + "ました".len())));
     win.close(cx);
 }
 

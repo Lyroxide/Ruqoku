@@ -12,7 +12,7 @@ use ruqoku_core::i18n::format_int;
 use ruqoku_core::search::excerpt;
 use ruqoku_proofread::Counts;
 
-use super::results::{QuoteKind, Voice};
+use super::results::{QuoteKind, Repeats, Voice};
 use super::*;
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
@@ -220,23 +220,23 @@ impl Panel {
             ..
         } = r.page
         {
-            let word = r.index.rows(topic)[row].label.clone();
-            let (icon, tip) = if r.index.ignored.contains(&word) {
-                (AssetIcon::Eye, "proofread.restore")
-            } else {
+            let (icon, tip) = if r.index.rows(topic)[row].ignored_by.is_empty() {
                 (AssetIcon::EyeOff, "proofread.ignore")
+            } else {
+                (AssetIcon::Eye, "proofread.restore")
             };
-            let filter = r.filter;
             head = head.child(
                 widgets::mini_icon("proofread-ignore")
                     .debug_selector(|| "proofread-ignore".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Pass::Ready(r) = &this.pass else { return };
+                        let Page::Hits { topic, row, .. } = r.page else { return };
                         this.focus.focus(window, cx);
-                        this.options.toggle_ignore(&word, window, cx);
+                        this.options.toggle_ignore(&r.index.rows(topic)[row], window, cx);
                         if let Ok(settings) = this.options.settings(cx) {
                             cx.emit(Request::Remember(settings));
                         }
-                        this.refilter(filter, Page::Rows(topic), cx);
+                        this.refilter(r.filter, Page::Rows(topic), cx);
                     }))
                     .icon_tip(icon, cx.t(tip)),
             );
@@ -299,7 +299,7 @@ impl Panel {
             .aria_label(title)
             .min_h_0()
             .flex_1()
-            .px_2()
+            .px(px(ROW_INSET))
             .py_1()
             .child(list);
         div().size_full().child(body.child(rows))
@@ -388,10 +388,10 @@ impl Panel {
     }
 
     fn filters(&self, topic: Topic, f: Filter, c: &Chrome, cx: &Context<Self>) -> Div {
-        let mut bar =
-            div().flex().items_center().flex_wrap().mx_3().pb_1().border_b_1().border_color(c.border).flex_none();
+        let mut bar = div().flex().items_center().flex_wrap();
         let voice = if topic == Topic::Quotes { Voice::All } else { f.voice };
-        bar = bar.child(div().flex_1().truncate().ui_small().text_color(c.muted).child(cx.t(voice.key())));
+        let label = if voice == Voice::All { "proofread.both" } else { voice.key() };
+        bar = bar.child(div().flex_auto().ui_small().text_color(c.muted).child(cx.t(label)));
         let toggle = |key: &'static str, icon, on, next| {
             widgets::pressed(widgets::mini_icon(key), on, cx)
                 .debug_selector(move || key.replace('.', "-"))
@@ -401,22 +401,6 @@ impl Panel {
                 }))
                 .icon_tip(icon, cx.t(key))
         };
-        if topic == Topic::Spelling {
-            bar = bar.child(toggle(
-                "proofread.all_spellings",
-                AssetIcon::ListChecks,
-                f.all_spellings,
-                Filter { all_spellings: !f.all_spellings, ..f },
-            ));
-        }
-        if topic == Topic::Nearby {
-            bar = bar.child(toggle(
-                "proofread.phrases_only",
-                AssetIcon::ListFilter,
-                f.phrases_only,
-                Filter { phrases_only: !f.phrases_only, ..f },
-            ));
-        }
         if topic == Topic::Words {
             bar = bar.child(toggle(
                 "proofread.as_written",
@@ -437,7 +421,33 @@ impl Panel {
                 Filter { show_hidden: !f.show_hidden, ..f },
             ));
         }
-        bar
+        let controls = div().mx_3().pb_1().border_b_1().border_color(c.border).flex_none().child(bar);
+        let modes = match topic {
+            Topic::Spelling => [
+                (Filter { spellings: Spellings::Mixed, ..f }, "proofread.mixed"),
+                (Filter { spellings: Spellings::SameContext, ..f }, "proofread.same_context"),
+                (Filter { spellings: Spellings::All, ..f }, "proofread.all_spellings"),
+            ],
+            Topic::Nearby => [
+                (Filter { repeats: Repeats::All, ..f }, "proofread.all"),
+                (Filter { repeats: Repeats::Phrases, ..f }, "proofread.phrases_only"),
+                (Filter { repeats: Repeats::Habits, ..f }, "proofread.habits"),
+            ],
+            _ => return controls,
+        };
+        let choices = modes.map(|(filter, key)| (filter, cx.t(key), true));
+        controls.child(div().pt_1().child(widgets::wide_choices(
+            "proofread-mode",
+            choices,
+            f,
+            cx,
+            move |this, next, window, cx| {
+                this.focus.focus(window, cx);
+                if next != f {
+                    this.refilter(next, Page::Rows(topic), cx);
+                }
+            },
+        )))
     }
 
     fn hit_tools(&self, group: &Row, variant: Variant, at: usize, count: usize, c: &Chrome, cx: &Context<Self>) -> Div {
@@ -457,13 +467,26 @@ impl Panel {
                 tools = tools.child(div().ui_small().text_color(c.muted).pb_1().child(details.join("  ")));
             }
         }
-        if let Detail::Spelling { forms, .. } | Detail::Word { forms, .. } = &group.detail {
+        if !group.forms().is_empty() || matches!(group.detail, Detail::Spelling { .. }) {
             let mut choices = Vec::new();
             if !group.hits.is_empty() {
                 choices.push((Variant::All, cx.t("proofread.all")));
             }
-            for (i, form) in forms.iter().enumerate() {
-                choices.push((Variant::Form(i), format!("{} {}", form.text, format_int(form.hits.len()))));
+            if let Detail::Spelling { same_context, .. } = &group.detail
+                && !same_context.is_empty()
+            {
+                choices.push((
+                    Variant::SameContext,
+                    format!("{} {}", cx.t("proofread.same_context"), format_int(same_context.len())),
+                ));
+            }
+            for (i, form) in group.forms().iter().enumerate() {
+                let label = match &group.detail {
+                    Detail::Ending { .. } if form.text == "た" => cx.t("proofread.other_endings"),
+                    Detail::Ending { .. } => cx.t_args("proofread.ending", &[("ending", &form.text)]),
+                    _ => form.text.clone(),
+                };
+                choices.push((Variant::Form(i), format!("{label} {}", format_int(form.hits.len()))));
             }
             if let Detail::Spelling { uncertain, .. } = &group.detail
                 && !uncertain.is_empty()
@@ -617,7 +640,7 @@ impl Panel {
                     })
                     .flex()
                     .items_center()
-                    .px_2()
+                    .px(px(ROW_INSET))
                     .ui_list()
                     .text_color(ink.fg)
                     .rounded(px(widgets::CONTROL_RADIUS))
@@ -654,6 +677,9 @@ impl Row {
 
     fn description(&self, panel: &Panel, r: &Review, cx: &App) -> String {
         let mut parts = Vec::new();
+        if !self.ignored_by.is_empty() {
+            parts.push(cx.t("proofread.ignored"));
+        }
         match &self.detail {
             Detail::Spelling { forms, kanji, uncertain, .. } => {
                 parts.extend(forms.iter().map(|f| format!("{} {}", f.text, format_int(f.hits.len()))));
@@ -670,24 +696,20 @@ impl Row {
                     parts.push(cx.t("proofread.phrase"));
                 }
             }
-            Detail::Ending { past } => {
+            Detail::Ending { past, .. } => {
                 if *past {
                     parts.push(cx.t("proofread.past"));
                 }
                 parts.push(panel.location(r, self.hits[0], cx));
             }
             Detail::Word { hidden, .. } => {
+                if let Some(reason @ ("common" | "name")) = *hidden {
+                    parts.push(cx.t(if reason == "name" { "proofread.name" } else { "proofread.common" }));
+                }
                 let letters = r.counts(r.filter.scene, r.filter.voice).letters;
                 if letters != 0 {
                     let rate = format!("{:.1}", self.hits.len() as f64 * 10000. / letters as f64);
                     parts.push(cx.t_args("proofread.rate", &[("rate", &rate)]));
-                }
-                if let Some(reason) = *hidden {
-                    parts.push(cx.t(match reason {
-                        "name" => "proofread.name",
-                        "common" => "proofread.common",
-                        _ => "proofread.ignored",
-                    }));
                 }
             }
             Detail::Term | Detail::Quote(_) => {

@@ -18,7 +18,9 @@ use super::{SidebarTab, Workspace};
 use crate::pane::Pane;
 use crate::project::{ExportText, ProjectEvent, ProjectModel};
 use options::Options;
-use results::{Detail, Filter, Index, Row, Topic};
+use results::{Detail, Filter, Index, Row, Spellings, Topic};
+
+const ROW_INSET: f32 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -73,6 +75,7 @@ enum Page {
 enum Variant {
     All,
     Form(usize),
+    SameContext,
     Unassigned,
 }
 
@@ -93,7 +96,8 @@ impl Review {
         let Page::Hits { topic, row, variant } = self.page else { return &[] };
         let row = &self.index.rows(topic)[row];
         match (&row.detail, variant) {
-            (Detail::Spelling { forms, .. } | Detail::Word { forms, .. }, Variant::Form(i)) => &forms[i].hits,
+            (_, Variant::Form(i)) => &row.forms()[i].hits,
+            (Detail::Spelling { same_context, .. }, Variant::SameContext) => same_context,
             (Detail::Spelling { uncertain, .. }, Variant::Unassigned) => uncertain,
             _ => &row.hits,
         }
@@ -201,8 +205,7 @@ impl Panel {
     }
 
     pub(super) fn set_place(&mut self, here: Option<ItemId>, width: f32, cx: &mut Context<Self>) {
-        // The list and the row each have eight pixels of padding on both sides.
-        let columns = ((width - 32.) / crate::scale::LIST.as_f32()) as usize;
+        let columns = ((width - 4. * ROW_INSET - 1.) / crate::scale::LIST.as_f32()) as usize;
         if self.columns != columns {
             self.columns = columns;
             cx.notify();
@@ -364,7 +367,9 @@ impl Panel {
             }
             Page::Rows(topic) => {
                 let row = &r.index.rows(topic)[at];
-                let variant = if row.hits.is_empty() {
+                let variant = if topic == Topic::Spelling && r.filter.spellings == Spellings::SameContext {
+                    Variant::SameContext
+                } else if row.hits.is_empty() {
                     Variant::Unassigned
                 } else {
                     row.rare_form().map_or(Variant::All, Variant::Form)

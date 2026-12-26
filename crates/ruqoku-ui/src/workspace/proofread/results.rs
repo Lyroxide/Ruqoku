@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruqoku_proofread::{Form, Hit, Report};
 
@@ -28,14 +28,30 @@ pub(super) enum Voice {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Spellings {
+    #[default]
+    Mixed,
+    SameContext,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Repeats {
+    #[default]
+    All,
+    Phrases,
+    Habits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Filter {
     pub(super) scene: Option<usize>,
     pub(super) voice: Voice,
     pub(super) as_written: bool,
     pub(super) show_hidden: bool,
     pub(super) singles: bool,
-    pub(super) phrases_only: bool,
-    pub(super) all_spellings: bool,
+    pub(super) repeats: Repeats,
+    pub(super) spellings: Spellings,
 }
 
 impl Filter {
@@ -68,10 +84,27 @@ pub(super) enum QuoteKind {
 
 #[derive(Debug)]
 pub(super) enum Detail {
-    Spelling { forms: Vec<Form>, source: &'static str, uncertain: Vec<Hit>, kanji: usize, split_by_voice: bool },
-    Nearby { distance: u32, phrase: bool },
-    Ending { past: bool },
-    Word { hidden: Option<&'static str>, surface: Option<String>, forms: Vec<Form> },
+    Spelling {
+        forms: Vec<Form>,
+        source: &'static str,
+        uncertain: Vec<Hit>,
+        same_context: Vec<Hit>,
+        kanji: usize,
+        split_by_voice: bool,
+    },
+    Nearby {
+        distance: u32,
+        phrase: bool,
+    },
+    Ending {
+        past: bool,
+        forms: Vec<Form>,
+    },
+    Word {
+        hidden: Option<&'static str>,
+        surface: Option<String>,
+        forms: Vec<Form>,
+    },
     Term,
     Quote(QuoteKind),
 }
@@ -81,9 +114,17 @@ pub(super) struct Row {
     pub(super) label: String,
     pub(super) hits: Vec<Hit>,
     pub(super) detail: Detail,
+    pub(super) ignored_by: BTreeSet<String>,
 }
 
 impl Row {
+    pub(super) fn forms(&self) -> &[Form] {
+        match &self.detail {
+            Detail::Spelling { forms, .. } | Detail::Word { forms, .. } | Detail::Ending { forms, .. } => forms,
+            _ => &[],
+        }
+    }
+
     pub(super) fn rare_form(&self) -> Option<usize> {
         let Detail::Spelling { forms, split_by_voice: false, .. } = &self.detail else { return None };
         if forms.len() != 2 || self.hits.len() < 10 {
@@ -98,7 +139,6 @@ impl Row {
 }
 
 pub(super) struct Index {
-    pub(super) ignored: HashSet<String>,
     spelling: Vec<Row>,
     nearby: Vec<Row>,
     endings: Vec<Row>,
@@ -110,42 +150,60 @@ pub(super) struct Index {
 
 impl Index {
     pub(super) fn new(report: &Report, filter: Filter, ignore: &[String]) -> Self {
-        let ignored: HashSet<_> = ignore.iter().cloned().collect();
+        let ignored: HashSet<_> = ignore.iter().map(String::as_str).collect();
         let habits = words(report, filter, &ignored, true);
         let words = words(report, filter, &ignored, false);
         let mut terms = Vec::new();
         for term in &report.terms {
-            if !filter.show_hidden && ignored.contains(term.text.as_str()) {
+            let hidden = ignored.contains(term.text.as_str());
+            if !filter.show_hidden && hidden {
                 continue;
             }
             let hits = filter.hits(&term.hits);
             if !hits.is_empty() {
-                terms.push(Row { label: term.text.clone(), hits, detail: Detail::Term });
+                let ignored_by = hidden.then(|| term.text.clone()).into_iter().collect();
+                terms.push(Row { label: term.text.clone(), hits, detail: Detail::Term, ignored_by });
             }
         }
         by_frequency(&mut terms);
 
-        let hidden_forms: HashSet<_> =
-            report.words.iter().filter(|w| ignored.contains(w.base.as_str())).map(|w| w.text.as_str()).collect();
+        let mut hidden_forms = HashMap::<&str, BTreeSet<String>>::new();
+        for word in ignore {
+            hidden_forms.entry(word).or_default().insert(word.clone());
+        }
+        for word in &report.words {
+            if word.text != word.base && ignored.contains(word.base.as_str()) {
+                hidden_forms.entry(&word.text).or_default().insert(word.base.clone());
+            }
+        }
         // Repeats and ending runs never cross a document or voice boundary.
         let nearby = report
             .repeats
             .iter()
-            .filter(|r| filter.includes(&r.hits[0]) && (!filter.phrases_only || r.phrase))
-            .filter(|r| {
-                filter.show_hidden || !(ignored.contains(r.text.as_str()) || hidden_forms.contains(r.text.as_str()))
+            .filter(|r| filter.includes(&r.hits[0]))
+            .filter(|r| match filter.repeats {
+                Repeats::All => true,
+                Repeats::Phrases => r.phrase,
+                Repeats::Habits => r.style,
             })
+            .filter(|r| filter.show_hidden || !hidden_forms.contains_key(r.text.as_str()))
             .map(|r| Row {
                 label: r.text.clone(),
                 hits: r.hits.clone(),
                 detail: Detail::Nearby { distance: r.distance, phrase: r.phrase },
+                ignored_by: hidden_forms.get(r.text.as_str()).cloned().unwrap_or_default(),
             })
             .collect();
         let mut endings: Vec<_> = report
             .endings
             .iter()
             .filter(|r| filter.includes(&r.hits[0]))
-            .map(|r| Row { label: r.ending.clone(), hits: r.hits.clone(), detail: Detail::Ending { past: r.past } })
+            .map(|r| Row {
+                label: r.ending.clone(),
+                hits: r.hits.clone(),
+                detail: Detail::Ending { past: r.past, forms: report.suffixes(r) },
+                ignored_by: BTreeSet::new(),
+            })
             .collect();
         endings.sort_by_key(|r| (Reverse(r.hits.len()), location(&r.hits[0])));
 
@@ -164,10 +222,15 @@ impl Index {
                 .filter(|h| marks.includes(h))
                 .collect();
             if !hits.is_empty() {
-                quotes.push(Row { label: String::new(), hits, detail: Detail::Quote(kind) });
+                quotes.push(Row {
+                    label: String::new(),
+                    hits,
+                    detail: Detail::Quote(kind),
+                    ignored_by: BTreeSet::new(),
+                });
             }
         }
-        Self { ignored, spelling: spellings(report, filter), nearby, endings, habits, words, terms, quotes }
+        Self { spelling: spellings(report, filter), nearby, endings, habits, words, terms, quotes }
     }
 
     pub(super) fn rows(&self, topic: Topic) -> &[Row] {
@@ -196,8 +259,8 @@ fn by_frequency(rows: &mut [Row]) {
     });
 }
 
-fn words(report: &Report, filter: Filter, ignored: &HashSet<String>, habits: bool) -> Vec<Row> {
-    let mut groups = HashMap::<_, Vec<Form>>::new();
+fn words(report: &Report, filter: Filter, ignored: &HashSet<&str>, habits: bool) -> Vec<Row> {
+    let mut groups = HashMap::<_, (Vec<Form>, BTreeSet<String>)>::new();
     for word in &report.words {
         if habits && !word.style {
             continue;
@@ -215,7 +278,10 @@ fn words(report: &Report, filter: Filter, ignored: &HashSet<String>, habits: boo
             continue;
         }
         let key = if filter.as_written && !habits { &word.text } else { &word.base };
-        let forms = groups.entry((key, hidden)).or_default();
+        let (forms, ignored_by) = groups.entry((key, hidden)).or_default();
+        if hidden == Some("ignored") {
+            ignored_by.extend([&word.text, &word.base].into_iter().filter(|s| ignored.contains(s.as_str())).cloned());
+        }
         if let Some(form) = forms.iter_mut().find(|f| f.text == word.text) {
             form.hits.extend(hits);
             form.hits.sort_unstable_by_key(location);
@@ -224,7 +290,7 @@ fn words(report: &Report, filter: Filter, ignored: &HashSet<String>, habits: boo
         }
     }
     let mut rows = Vec::new();
-    for ((key, hidden), mut forms) in groups {
+    for ((key, hidden), (mut forms, ignored_by)) in groups {
         let (surface, hits) = if forms.len() == 1 {
             let form = forms.pop().unwrap();
             let surface = (key != &form.text && !key.contains('・')).then_some(form.text);
@@ -233,7 +299,7 @@ fn words(report: &Report, filter: Filter, ignored: &HashSet<String>, habits: boo
             (None, combined(&forms))
         };
         if filter.singles || hits.len() > 1 {
-            rows.push(Row { label: key.clone(), hits, detail: Detail::Word { hidden, surface, forms } });
+            rows.push(Row { label: key.clone(), hits, detail: Detail::Word { hidden, surface, forms }, ignored_by });
         }
     }
     by_frequency(&mut rows);
@@ -250,7 +316,7 @@ fn spellings(report: &Report, filter: Filter) -> Vec<Row> {
                 forms.push(Form { text: form.text.clone(), hits });
             }
         }
-        if !filter.all_spellings && forms.len() < 2 {
+        if filter.spellings != Spellings::All && forms.len() < 2 {
             continue;
         }
         let uncertain = filter.hits(&group.uncertain);
@@ -261,6 +327,18 @@ fn spellings(report: &Report, filter: Filter) -> Vec<Row> {
         let kanji = forms.iter().filter(|f| f.has_kanji()).map(|f| f.hits.len()).sum();
         let split_by_voice = forms.len() == 2
             && [false, true].into_iter().all(|quoted| forms.iter().any(|f| f.hits.iter().all(|h| h.quoted == quoted)));
+        let same_context = if filter.spellings == Spellings::SameContext {
+            if split_by_voice {
+                continue;
+            }
+            let shared = report.same_context(&forms);
+            if shared.is_empty() {
+                continue;
+            }
+            shared
+        } else {
+            Vec::new()
+        };
         let source = group.source;
         let peak = forms.iter().map(|f| f.hits.len()).max().unwrap_or(0);
         let dominant_minus_other_hits = peak as i64 - (hits.len() - peak) as i64;
@@ -271,8 +349,8 @@ fn spellings(report: &Report, filter: Filter) -> Vec<Row> {
             Reverse(dominant_minus_other_hits),
             Reverse(hits.len()),
         );
-        let detail = Detail::Spelling { forms, source, uncertain, kanji, split_by_voice };
-        ranked.push((rank, Row { label: group.label.clone(), hits, detail }));
+        let detail = Detail::Spelling { forms, source, uncertain, same_context, kanji, split_by_voice };
+        ranked.push((rank, Row { label: group.label.clone(), hits, detail, ignored_by: BTreeSet::new() }));
     }
     ranked.sort_by_key(|(rank, _)| *rank);
     ranked.into_iter().map(|(_, row)| row).collect()
@@ -304,7 +382,7 @@ mod tests {
         assert_eq!(uncertain.len(), 1);
         let scene = Filter { scene: Some(1), ..Filter::default() };
         assert!(find(&Index::new(&r, scene, &[]), Topic::Spelling, "なぜか").is_none());
-        let show_all = Filter { all_spellings: true, ..scene };
+        let show_all = Filter { spellings: Spellings::All, ..scene };
         let all = Index::new(&r, show_all, &[]);
         let row = find(&all, Topic::Spelling, "なぜか").unwrap();
         assert_eq!(row.hits.len(), 1);
@@ -369,14 +447,52 @@ mod tests {
     }
 
     #[test]
+    fn hidden_rows_carry_the_original_ignore_entries_even_when_the_label_changes() {
+        let r = report(&["なぜか眠い。なぜか寒い。何故か胸が痛んだ。何故か足が止まった。"]);
+        let filter = Filter { show_hidden: true, as_written: true, ..Filter::default() };
+        let key = BTreeSet::from(["なぜか".to_owned()]);
+        let shown = Index::new(&r, filter, &["なぜか".to_owned()]);
+        for topic in [Topic::Nearby, Topic::Words] {
+            assert_eq!(find(&shown, topic, "何故か").unwrap().ignored_by, key);
+        }
+        let grouped = Filter { as_written: false, ..filter };
+        let shown = Index::new(&r, grouped, &["何故か".to_owned()]);
+        let hidden = shown.rows(Topic::Words).iter().find(|row| !row.ignored_by.is_empty()).unwrap();
+        assert_eq!(hidden.label, "なぜか");
+        assert_eq!(hidden.ignored_by, BTreeSet::from(["何故か".to_owned()]));
+    }
+
+    #[test]
     fn phrase_only_keeps_long_expressions_but_not_long_names() {
         let r =
             report(&["カムパネルラの臆病な自尊心と尊大な羞恥心。カムパネルラは尊大な羞恥心も臆病な自尊心も捨てた。"]);
         let index = Index::new(&r, Filter::default(), &[]);
         assert!(find(&index, Topic::Nearby, "カムパネルラ").is_some());
-        let index = Index::new(&r, Filter { phrases_only: true, ..Filter::default() }, &[]);
+        let index = Index::new(&r, Filter { repeats: Repeats::Phrases, ..Filter::default() }, &[]);
         assert!(find(&index, Topic::Nearby, "カムパネルラ").is_none());
         assert_eq!(find(&index, Topic::Nearby, "臆病な自尊心").unwrap().hits.len(), 2);
+    }
+
+    #[test]
+    fn crutch_repeats_exclude_other_clusters() {
+        let r = report(&["ふと、手帳を開いた。ふと窓を見た。青い扉の向こうに星がある。青い扉の向こうに夜がある。"]);
+        let all = Index::new(&r, Filter::default(), &[]);
+        assert!(find(&all, Topic::Nearby, "青い扉の向こう").is_some());
+        let index = Index::new(&r, Filter { repeats: Repeats::Habits, ..Filter::default() }, &[]);
+        assert!(find(&index, Topic::Nearby, "ふと").is_some());
+        assert!(find(&index, Topic::Nearby, "青い扉の向こう").is_none());
+    }
+
+    #[test]
+    fn spelling_context_stays_in_the_selected_documents() {
+        let r = report(&["その朝なぜか胸が痛んだ。何故か足が止まった。", "その朝何故か胸が痛んだ。"]);
+        let filter = Filter { spellings: Spellings::SameContext, ..Filter::default() };
+        let index = Index::new(&r, filter, &[]);
+        assert!(find(&index, Topic::Spelling, "なぜか").is_some());
+        let mixed = Index::new(&r, Filter { scene: Some(0), ..Filter::default() }, &[]);
+        assert!(find(&mixed, Topic::Spelling, "なぜか").is_some());
+        let local = Index::new(&r, Filter { scene: Some(0), ..filter }, &[]);
+        assert!(find(&local, Topic::Spelling, "なぜか").is_none());
     }
 
     #[test]

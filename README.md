@@ -16,6 +16,7 @@ Chapter folders and UTF-8 text files mirror the project tree on disk. Your story
 - **Structure.** Documents of any size in a tree you rearrange by dragging. Read a chapter as one continuous text, plan it on cards (grid, lanes or freeform) or check it in an outline. Up to four panes side by side.
 - **Planning.** A synopsis and notes for each scene, labels, statuses, keywords and fields of your own, and collections that gather scenes without moving them.
 - **Revision.** Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana or match readings.
+- **Proofreading.** Compare spellings such as なぜか and 何故か, find repeated phrases and sentence endings, and check kanji use in narration and dialogue. The scan runs locally and never rewrites your draft.
 - **Progress.** Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode. You can share manuscript progress on Discord.
 - **Research.** Text notes, images, PDFs and web pages saved for offline reading. Search or copy text while you write in the next pane.
 - **Export and posting.** Preview vertical pages and export a PDF, EPUB, DOCX or plain text. Copy or export text for nine Japanese publishing sites, including カクヨム, 小説家になろう and pixiv小説.
