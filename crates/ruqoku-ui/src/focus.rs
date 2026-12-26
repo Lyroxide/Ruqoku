@@ -13,7 +13,6 @@ use ruqoku_editor::{EditorConfig, backdrop::fitted_photo};
 
 use crate::settings_page::AppFiles;
 
-/// The id of the built-in preset with the picture of Mishima Pond.
 const POND: &str = "mishima-pond";
 
 /// The presets, and the folder they are kept in with their images.
@@ -70,8 +69,6 @@ pub fn coloured(preset: &FocusPreset, cx: &App) -> FocusPreset {
     in_colour(preset, cx.global::<EditorConfig>().colors())
 }
 
-/// Whether two presets have the same colours on the same backdrop, however
-/// that lies.
 fn alike(a: &FocusPreset, b: &FocusPreset) -> bool {
     let same_backdrop = match (&a.backdrop, &b.backdrop) {
         (Backdrop::Color(a), Backdrop::Color(b)) => a == b,
@@ -81,9 +78,6 @@ fn alike(a: &FocusPreset, b: &FocusPreset) -> bool {
     same_backdrop && (a.text, a.paper) == (b.text, b.paper)
 }
 
-/// Whether a preset is the built-in one `id` or looks like a copy of it. Its
-/// colours tell, as copies made before the originals went with the theme
-/// don't say what they were copied from.
 fn follows(p: &FocusPreset, id: &str) -> bool {
     !p.recoloured && BUILT_IN.iter().any(|b| b.id == id && alike(b, p))
 }
@@ -108,8 +102,6 @@ fn in_colour(preset: &FocusPreset, c: &Colors) -> FocusPreset {
     FocusPreset { text: seen.text, paper: seen.paper, backdrop, ..preset.clone() }
 }
 
-/// By night there is half as much light on the picture, and the sheet lets
-/// less of it through.
 fn turn_down(p: &mut FocusPreset) {
     if let Backdrop::Image { dim, .. } = &mut p.backdrop {
         *dim = 1.0 - (1.0 - *dim) * 0.5;
@@ -125,10 +117,6 @@ fn on_the_page(p: &mut FocusPreset, c: &Colors) {
     p.backdrop = Backdrop::Color(ground.to_hex());
 }
 
-/// Changes a preset as the writer sees it. One that goes with the theme goes
-/// on doing so until one of its colours or its backdrop is changed; then the
-/// rest stays as it was on the screen. Given back Paper's colours, it follows
-/// the theme again.
 pub(crate) fn change(p: &mut FocusPreset, c: &Colors, f: impl FnOnce(&mut FocusPreset)) {
     let kept = p.clone();
     let seen = in_colour(&kept, c);
@@ -237,7 +225,6 @@ mod tests {
         Colors::new(&Theme::BuiltIn(BuiltIn::Kon), dark, false, None)
     }
 
-    /// What focus mode draws of a preset.
     fn drawn(p: &FocusPreset) -> (u32, u32, u8, Backdrop) {
         (p.text, p.paper, p.paper_opacity, p.backdrop.clone())
     }
@@ -283,7 +270,6 @@ mod tests {
                 let seen = |p: &FocusPreset| drawn(&dressed(p, &side(dark)));
                 assert_eq!(seen(all.resolve(&copy)), seen(all.resolve(id)), "{id} dark={dark}");
             }
-            // A change to anything but its colours is made to the copy as it is kept.
             let mut p = all.resolve(&copy).clone();
             change(&mut p, &side(true), |p| p.paper_width = 30);
             assert_eq!(p, FocusPreset { paper_width: 30, ..all.resolve(&copy).clone() });
@@ -328,7 +314,6 @@ mod tests {
         assert_eq!((dim(&p), p.paper_opacity, p.recoloured), (0.2, 60, false));
         let night = dressed(&p, &side(true));
         assert!((dim(&night) - 0.6).abs() < 1e-6 && night.paper_opacity == 60);
-        // Another picture keeps the light it was chosen in.
         change(&mut p, &side(true), |p| p.backdrop = Backdrop::with_image(Some(&p.backdrop), "lake.jpg".into()));
         assert!((dim(&p) - 0.6).abs() < 1e-6 && p.recoloured);
         assert_eq!(p.paper, night.paper);

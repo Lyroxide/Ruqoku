@@ -1,7 +1,6 @@
 use gpui_kit::{Hsla, Rgba};
 use ruqoku_core::theme::{Color, Colors};
 
-/// A theme's colour as the framework takes one.
 pub fn hsla(c: Color) -> Hsla {
     Rgba { r: c.r, g: c.g, b: c.b, a: c.a }.into()
 }
@@ -12,9 +11,6 @@ pub struct FindColors {
     pub fill: Hsla,
 }
 
-/// What a search found lies on gold, and the one it stands at is the other way
-/// round: on paper a dark amber with light writing, in the dark the full gold
-/// among dimmer ones.
 pub fn find_colors(c: &Colors, current: bool) -> FindColors {
     let (ink, fill) = match (c.eink, c.dark, current) {
         (true, _, true) | (_, true, true) => (c.found_ink, c.found),

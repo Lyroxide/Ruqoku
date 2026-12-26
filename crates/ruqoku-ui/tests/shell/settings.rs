@@ -1,12 +1,9 @@
-//! Settings, the guide and themes.
-
 use super::details::focus_on;
 use super::*;
 use gpui_kit::{Pixels, VisualTestContext, WindowHandle};
 use ruqoku_core::settings::{Accent, BandHeight, InterfaceFont, ThemeChoice};
 use ruqoku_core::theme::OwnTheme;
 
-/// Settings in a window of this size, open at `category`.
 fn settings_at(
     cx: &mut TestAppContext,
     category: Category,
@@ -29,7 +26,6 @@ fn settings_at(
     (dir, page)
 }
 
-/// Another window's settings, over the same files.
 fn another_page(cx: &mut TestAppContext, category: Category) -> WindowHandle<SettingsPage> {
     let page = cx.open_window(size(px(1000.0), px(3200.0)), |w, cx| SettingsPage::new(None, w, cx));
     page.update(cx, |p, w, cx| p.set_category(category, w, cx)).unwrap();
@@ -50,13 +46,11 @@ fn now(cx: &mut TestAppContext) -> AppSettings {
     cx.read_global::<EditorConfig, _>(|c, _| c.settings().clone())
 }
 
-/// The themes worn in the light and in the dark.
 fn worn(cx: &mut TestAppContext) -> [String; 2] {
     let s = now(cx);
     [false, true].map(|dark| s.theme_of(dark).id().to_string())
 }
 
-/// Types `text` into the field that has the keys.
 fn type_in(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     for c in text.chars() {
         cx.update_window(window, |_, w, cx| {
@@ -126,7 +120,6 @@ fn the_look_of_the_window_is_set_and_put_back(cx: &mut TestAppContext) {
     assert_eq!(now(cx).band_height, None, "as tall as the window has room for");
 }
 
-/// The arrow keys choose what is beside, and the keys go along with it.
 #[gpui::test]
 fn the_arrows_go_from_choice_to_choice(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
@@ -160,7 +153,6 @@ fn the_arrows_go_from_choice_to_choice(cx: &mut TestAppContext) {
     }
 }
 
-/// The band's key has the themes at their smallest.
 #[gpui::test]
 fn the_arrows_go_from_theme_to_theme_in_the_bands_key(cx: &mut TestAppContext) {
     setup(cx);
@@ -195,7 +187,6 @@ fn a_theme_is_made_changed_deleted_and_brought_back(cx: &mut TestAppContext) {
     assert!(bounds(cx, window, "look-dialog").is_none(), "Escape closes the dialog and not the page");
     assert!(now(cx).own_themes.is_empty());
 
-    // Until it is given a name, a theme has that of the nearest colour.
     click_in(cx, window, "look-make");
     click_in(cx, window, "look-hue");
     click_in(cx, window, "look-keep");
@@ -224,13 +215,11 @@ fn a_theme_is_made_changed_deleted_and_brought_back(cx: &mut TestAppContext) {
     assert_eq!(worn(cx), ["own1", "own1"], "worn again where it was");
 }
 
-/// Tab goes round in it and never to the page behind.
 #[gpui::test]
 fn the_theme_dialog_keeps_the_keys_and_then_gives_them_back(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
     let window: AnyWindowHandle = page.into();
     let view = page.update(cx, |_, _, cx| cx.entity()).unwrap();
-    // The kit's window root handles Tab, as it does in the app.
     cx.update_window(window, |_, w, cx| {
         w.replace_root(cx, |w, cx| gpui_kit::base::Root::new(view, w, cx));
     })
@@ -241,7 +230,6 @@ fn the_theme_dialog_keeps_the_keys_and_then_gives_them_back(cx: &mut TestAppCont
     let make = cx.update(|cx| cx.t("look.make"));
     focus_on(cx, window, &make);
     let button = with_keys(cx);
-    // A press on a button leaves the keys where they are.
     click_in(cx, window, "look-make");
     let name = with_keys(cx);
     assert!(name.is_some() && name != button, "the name is there to be typed");
@@ -262,7 +250,6 @@ fn the_theme_dialog_keeps_the_keys_and_then_gives_them_back(cx: &mut TestAppCont
     assert!(with_keys(cx) == button, "the button that opened it has the keys again");
 }
 
-/// Two windows can each have a dialog open over the same shelf.
 #[gpui::test]
 fn themes_made_in_two_windows_do_not_replace_each_other(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
@@ -279,8 +266,6 @@ fn themes_made_in_two_windows_do_not_replace_each_other(cx: &mut TestAppContext)
     assert_eq!(shelf(cx), ["own1", "own2"]);
     assert_eq!(worn(cx), ["own2", "own2"]);
 
-    // One that was deleted while it was being changed is there again once it
-    // is saved, and nothing else is taken off for it.
     draw(cx, first);
     click_in(cx, first, "theme-edit-own1");
     click_in(cx, second, "theme-edit-own1");
@@ -294,8 +279,6 @@ fn themes_made_in_two_windows_do_not_replace_each_other(cx: &mut TestAppContext)
     assert_eq!(shelf(cx), ["own3", "own2", "own1"], "and the one deleted comes back beside it");
 }
 
-/// A dialog knows its theme by more than the id, which another window may have
-/// given to a theme of its own by then.
 #[gpui::test]
 fn an_old_dialog_leaves_the_themes_of_another_window_alone(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
@@ -307,7 +290,6 @@ fn an_old_dialog_leaves_the_themes_of_another_window_alone(cx: &mut TestAppConte
     let second: AnyWindowHandle = another_page(cx, Category::Look).into();
     click_in(cx, second, "theme-edit-own1");
     click_in(cx, second, "look-delete");
-    // Settings opened anew no longer know which id was in use.
     let second: AnyWindowHandle = another_page(cx, Category::Look).into();
     click_in(cx, second, "look-make");
     click_in(cx, second, "look-keep");
@@ -318,7 +300,6 @@ fn an_old_dialog_leaves_the_themes_of_another_window_alone(cx: &mut TestAppConte
     assert_eq!(shelf(cx), [made.clone(), ("own2".to_string(), 20)], "both stay");
     assert_eq!(worn(cx), ["own1", "own1"], "and what is worn");
 
-    // Nor does it delete one that has been changed since it opened.
     click_in(cx, first, "theme-edit-own2");
     draw(cx, second);
     click_in(cx, second, "theme-edit-own2");
@@ -380,8 +361,6 @@ fn a_theme_is_read_from_a_line_of_text(cx: &mut TestAppContext) {
     assert_eq!(worn(cx), ["own1", "own1"]);
 }
 
-/// Whatever tab is open, and under a search too: the file stays as it is until
-/// somebody mends it.
 #[gpui::test]
 fn every_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContext) {
     setup(cx);
@@ -412,8 +391,6 @@ fn every_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContext) {
     assert!(bounds(cx, page.into(), "settings-unreadable").is_some());
 }
 
-/// Its settings are changed in the dark, where Paper is dark, and it is still
-/// a copy of Paper in the light.
 #[gpui::test]
 fn a_copy_of_paper_goes_with_the_theme_as_paper_does(cx: &mut TestAppContext) {
     use ruqoku_core::focus::{FocusPreset, PAPER};
@@ -449,8 +426,6 @@ fn a_copy_of_paper_goes_with_the_theme_as_paper_does(cx: &mut TestAppContext) {
     assert_ne!(papers[0], papers[1]);
 }
 
-/// A field nobody typed in here shows what another window made of its
-/// setting, and closing the page doesn't put the old text back.
 #[gpui::test]
 fn a_field_left_alone_follows_another_window(cx: &mut TestAppContext) {
     use ruqoku_core::focus::PAPER;
@@ -472,7 +447,6 @@ fn a_field_left_alone_follows_another_window(cx: &mut TestAppContext) {
         let field = field(cx, page);
         page.update(cx, |_, w, cx| field.update(cx, |s, cx| s.set_value(text.to_string(), w, cx))).unwrap();
     };
-    // As closing the window does.
     let leave = |cx: &mut TestAppContext, page: WindowHandle<SettingsPage>| {
         page.update(cx, |p, w, cx| p.commit_pending(w, cx)).unwrap();
         cx.run_until_parked();
@@ -498,7 +472,6 @@ fn a_field_left_alone_follows_another_window(cx: &mut TestAppContext) {
     assert_eq!(shown(cx, page), "夕暮れ");
 }
 
-/// A menu the shortcuts' own search leaves out is still on the band.
 #[gpui::test]
 fn the_band_leads_to_a_menu_that_a_search_of_the_shortcuts_hid(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Keyboard, 1520.0, 700.0);
@@ -517,8 +490,6 @@ fn the_band_leads_to_a_menu_that_a_search_of_the_shortcuts_hid(cx: &mut TestAppC
     assert_eq!(query.read_with(cx, |s, _| s.value().to_string()), "");
 }
 
-/// A press on a group of strokes brings that group up, and a press on the tab
-/// it is in goes back to the top.
 #[gpui::test]
 fn the_band_leads_down_the_page_and_back(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1520.0, 500.0);
@@ -533,7 +504,6 @@ fn the_band_leads_down_the_page_and_back(cx: &mut TestAppContext) {
     click_in(cx, window, "cat-1-group-3");
     settle(cx);
     assert!(!hidden(cx), "its rows came up");
-    // The tab's name is under its strokes, clear of the groups.
     let tab = bounds(cx, window, "cat-1").unwrap();
     let at = point(tab.center().x, tab.bottom() - px(12.0));
     cx.update_window(window, |_, w, cx| {
@@ -563,7 +533,6 @@ fn a_tab_pressed_during_a_search_opens_at_what_was_found(cx: &mut TestAppContext
     assert!(bounds(cx, window, "row-interface-font").is_some_and(|b| b.top() < px(500.0)), "and brought up here");
 }
 
-/// The keys that change tabs end a search as a click on the tab does.
 #[gpui::test]
 fn a_tab_reached_with_the_keys_during_a_search_opens_at_what_was_found(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::General, 1520.0, 500.0);

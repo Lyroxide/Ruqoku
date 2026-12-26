@@ -195,9 +195,6 @@ impl Paragraph {
         }
         let text = &self.text;
         let len = text.len();
-        // Fast path: spans parsed from canonical notation or shifted by an edit
-        // are almost always already sorted, non-overlapping, boundary-aligned
-        // and merged.
         let mut bounds = text::Boundaries::new(text);
         let mut prev_end = 0;
         let mut prev_emphasis: Option<(Mark, usize)> = None;
@@ -594,7 +591,6 @@ mod tests {
 
     #[test]
     fn ruby_stays_on_characters_written_with_a_mark() {
-        // か and が, each as two code points.
         let p = Paragraph::with_spans("か\u{3099}き\u{3099}", vec![ruby(0, 6, "が"), ruby(6, 12, "ぎ")]);
         assert_eq!(p.spans, vec![ruby(0, 6, "が"), ruby(6, 12, "ぎ")]);
         let p = Paragraph::with_spans("か\u{3099}き\u{3099}", vec![ruby(0, 3, "か"), ruby(6, 12, "ぎ")]);

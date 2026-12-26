@@ -1,7 +1,3 @@
-//! The image viewer: an image item's picture, fitted to the pane or
-//! zoomed and panned, turned in quarter turns for viewing only. Under it
-//! stands what the writer wrote of it, the item's synopsis, with its title.
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
     PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, black, canvas, div, img, point, prelude::*, px, relative,
@@ -25,17 +21,16 @@ use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
+use crate::toolbar::fit::{Part, Ruler};
 use crate::widgets::{self, IconButton, Named};
 
 /// The zoom range, as device pixels per pixel of the picture.
 const ZOOM_RANGE: (f32, f32) = (0.02, 32.0);
 /// What one step of the zoom keys and buttons multiplies the zoom by.
 const ZOOM_STEP: f32 = 1.25;
-/// The space kept around a picture fitted to the pane, in logical pixels.
 const FIT_MARGIN: f32 = 28.0;
-/// The narrowest window whose toolbar has room for the picture's size.
 const ROOMY: f32 = 1180.0;
 
 enum Load {
@@ -115,10 +110,7 @@ pub struct ImageView {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     /// The window's scale factor when last drawn.
     scale_factor: f32,
-    /// Whether the window was wide enough, when last drawn, for the toolbar to
-    /// give the picture's size.
     roomy: bool,
-    /// The item's synopsis, with nothing around it; empty until read.
     description: String,
     dragging: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
@@ -188,7 +180,6 @@ impl ImageView {
         }
     }
 
-    /// What the writer wrote of the picture, as shown under it.
     pub fn description(&self) -> &str {
         &self.description
     }
@@ -410,7 +401,11 @@ impl ImageView {
     /// The picture's controls, which sit in the toolbar with the other
     /// views' controls rather than in a bar of their own; `None` until there
     /// is a picture.
-    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn header_controls(&self, ruler: &Ruler, cx: &mut Context<Self>) -> Option<Part> {
+        const GAP: f32 = 4.0;
+        const LEVEL_WIDTH: f32 = 44.0;
+        const PIXEL_SIZE_WIDTH: f32 = 96.0;
+        const ZOOM_CHOICE_PADDING: f32 = 4.0 * 8.0 + 5.0;
         let Load::Shown(s) = &self.load else { return None };
         let (lang, c) = (cx.lang(), chrome(cx));
         let fit = self.view.zoom == Zoom::Fit;
@@ -418,10 +413,15 @@ impl ImageView {
         let actual = !fit && zoom.is_some_and(|z| (z - 1.0).abs() < 0.001);
         let level = zoom.map(percent).unwrap_or_default();
         let (width, height) = s.reduced_from.unwrap_or(s.size);
+        let choices = ruler.word(&lang.t("image.fit")) + ruler.word(&lang.t("image.actual_size"));
+        let zoom_choice = choices + ZOOM_CHOICE_PADDING;
+        let pixel_size_width = if self.roomy { PIXEL_SIZE_WIDTH } else { 0.0 };
+        let icons = 5.0 * scale::CONTROL.as_f32();
+        let controls_width = icons + LEVEL_WIDTH + zoom_choice + pixel_size_width + 7.0 * GAP;
         let controls = div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(GAP))
             .child(
                 widgets::bar_icon("image-zoom-out")
                     .debug_selector(|| "image-zoom-out".into())
@@ -432,12 +432,10 @@ impl ImageView {
                     }))
                     .icon_key_tip(AssetIcon::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
             )
-            // Where the picture stands, so that a wheel or a pinch between the
-            // two still says it, in an inactive pane too.
             .child(
                 widgets::readout("image-zoom-level", level, false)
                     .flex_none()
-                    .min_w(px(44.0))
+                    .min_w(px(LEVEL_WIDTH))
                     .text_center()
                     .ui_small()
                     .text_color(c.muted),
@@ -509,11 +507,9 @@ impl ImageView {
                     .on_click(cx.listener(|this, _, _, cx| this.open_in_system_viewer(cx)))
                     .icon_tip(AssetIcon::ExternalLink, lang.t("image.open_system")),
             );
-        Some(controls.into_any_element())
+        Some(Part::new(controls_width, controls))
     }
 
-    /// Says that a very large picture is shown smaller than it is, and offers
-    /// the app that can show all of it.
     fn render_reduced(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let Load::Shown(s) = &self.load else { return None };
         let (w, h) = s.reduced_from?;
@@ -562,7 +558,6 @@ impl ImageView {
                 .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
                 .into_any_element(),
         );
-        // The file is there, so another app may know what to do with it.
         if !matches!(error, ImageError::Missing | ImageError::Redirected) {
             ways.push(
                 widgets::button("image-open-system")
@@ -575,8 +570,6 @@ impl ImageView {
         widgets::standstill("image-missing", lang.t("image.not_shown"), why, ways, &c, cx)
     }
 
-    /// The item's title and synopsis, under the picture. An item without a
-    /// synopsis leaves the picture all the room.
     fn render_caption(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         if self.description.is_empty() {
             return None;
@@ -621,8 +614,6 @@ impl ImageView {
     }
 }
 
-/// A sheet of paper lying on the desk: over a soft shadow, or on e-paper
-/// inside a line. Both stand outside the sheet and take none of it.
 pub(crate) fn laid<E: Styled>(sheet: E, c: &Chrome) -> E {
     let shadow = if c.eink {
         BoxShadow::new(px(0.0), px(0.0), c.border).spread_radius(px(1.0))
@@ -678,8 +669,6 @@ impl Render for ImageView {
                         .top(px(top))
                         .w(px(g.shown.0))
                         .h(px(g.shown.1));
-                    // A line round it would show through a picture without a
-                    // ground of its own, so on e-paper it has an edge instead.
                     if c.eink {
                         picture.border_1().border_color(c.border).into_any_element()
                     } else {

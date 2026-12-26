@@ -129,7 +129,6 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
     if !book.author.trim().is_empty() {
         creator = format!("<dc:creator>{}</dc:creator>", xml(&book.author));
     }
-    // The first identifier is the one readers tell books apart by.
     let number = book.number.as_ref().map(|n| format!("\n<dc:identifier>{}</dc:identifier>", xml(n))).unwrap_or_default();
     zip.start_file("EPUB/package.opf", options)?;
     write!(

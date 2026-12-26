@@ -12,7 +12,7 @@ memory. The copy looks for a real GPU through Vulkan alone first, and starts Ope
 there is none. The adapter it ends up with is the one the original picks.
 
 - `src/wgpu_renderer.rs`: `create_context`, which `WgpuRenderer::new` and `recover` call.
-- `src/wgpu_context.rs`: `Accept`, `instance_on`, `new_on_real_gpu` and `tries_vulkan_first`.
+- `src/wgpu_context.rs`: `Accept`, `instance_on` and `new_on_real_gpu`.
 
 When GPUI is updated, Cargo warns that the patch is unused. Copy the change to the new version if
 its `WgpuContext::instance` still asks for `VULKAN | GL`, or else remove this folder and the patch.

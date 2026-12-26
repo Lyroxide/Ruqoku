@@ -1,55 +1,32 @@
-//! The threads that join the notes in the margin to the words they are
-//! about: down from the note, across to the ruled line before its line of
-//! text, and along that all the way to the head of the passage. Notes on one
-//! line share its thread and part in the margin.
-//!
-//! A place is given as (across, along): across the lines the way they are
-//! read, and along a line.
-
 use super::placing::same_line;
 
-/// The space between the notes and the frame, where threads turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zone {
-    /// The edge of the notes that is nearest the text.
     pub edge: f32,
     pub depth: f32,
-    /// How far from the edge the first thread turns, where there is room.
     pub first: f32,
-    /// 1 where the text is past the notes along a line, -1 where it is
-    /// before them.
-    pub towards: f32,
+    pub sign_towards_text: f32,
 }
 
-/// The way from a note, or from a round mark that stands for several, to
-/// its line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lead<K> {
-    /// Where it leaves the note.
     pub over: f32,
     pub from: f32,
-    /// The middle of the ruled line it comes down on.
     pub stem: f32,
-    /// Where along the line each of its passages starts, and what kind of
-    /// note is about it.
     pub ends: Vec<(f32, K)>,
 }
 
-/// A straight piece of thread. One that notes of different kinds share has
-/// no kind.
+pub type AcrossAlong = (f32, f32);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Piece<K> {
-    pub a: (f32, f32),
-    pub b: (f32, f32),
+    pub a: AcrossAlong,
+    pub b: AcrossAlong,
     pub kind: Option<K>,
 }
 
-/// Threads this close would look like one.
 const NEAR: f32 = 4.0;
 
-/// How far along each lead turns towards its line. Neighbours that lean the
-/// same way turn one after the other, so that they pass without crossing.
-/// `leads` come in the order of the text.
 pub fn turns<K>(leads: &[Lead<K>], zone: &Zone) -> Vec<f32> {
     let shared = |a: &Lead<K>, b: &Lead<K>| same_line(Some(a.stem), Some(b.stem));
     let mut levels = vec![0_usize; leads.len()];
@@ -75,7 +52,7 @@ pub fn turns<K>(leads: &[Lead<K>], zone: &Zone) -> Vec<f32> {
         let end = (i + 1..leads.len()).find(|&j| !linked[j]).unwrap_or(leads.len());
         let most = levels[i..end].iter().copied().max().unwrap_or(0).max(1);
         let step = ((zone.depth - first - 4.0) / most as f32).min(6.0);
-        turns.extend(levels[i..end].iter().map(|&n| zone.edge + zone.towards * (first + step * n as f32)));
+        turns.extend(levels[i..end].iter().map(|&n| zone.edge + zone.sign_towards_text * (first + step * n as f32)));
         i = end;
     }
     turns
@@ -87,14 +64,12 @@ fn one_kind<K: Copy + PartialEq>(kinds: impl IntoIterator<Item = K>) -> Option<K
     kinds.all(|k| k == first).then_some(first)
 }
 
-/// The whole way of `lead` to the passage that starts at `end`.
 pub fn way<K: Copy>(lead: &Lead<K>, turn: f32, end: f32, kind: K) -> Vec<Piece<K>> {
     let points = [(lead.over, lead.from), (lead.over, turn), (lead.stem, turn), (lead.stem, end)];
     let kind = Some(kind);
     points.windows(2).filter(|p| p[0] != p[1]).map(|p| Piece { a: p[0], b: p[1], kind }).collect()
 }
 
-/// Everything there is to draw of `leads`, each piece once.
 pub fn pieces<K: Copy + PartialEq>(leads: &[Lead<K>], turns: &[f32], zone: &Zone) -> Vec<Piece<K>> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -109,14 +84,12 @@ pub fn pieces<K: Copy + PartialEq>(leads: &[Lead<K>], turns: &[f32], zone: &Zone
         for side in [-1.0, 1.0] {
             across(&line, side, stem, &mut out);
         }
-        along(&line, stem, zone.towards, &mut out);
+        along(&line, stem, zone.sign_towards_text, &mut out);
         i = end;
     }
     out
 }
 
-/// From the leads on one side of their line to it. The furthest passes over
-/// the others, which join it.
 fn across<K: Copy + PartialEq>(line: &[(&Lead<K>, f32)], side: f32, stem: f32, out: &mut Vec<Piece<K>>) {
     let mut beside: Vec<&(&Lead<K>, f32)> = line.iter().filter(|(l, _)| (l.over - stem) * side > 0.0).collect();
     beside.sort_by(|a, b| ((b.0.over - stem) * side).total_cmp(&((a.0.over - stem) * side)));
@@ -127,8 +100,6 @@ fn across<K: Copy + PartialEq>(line: &[(&Lead<K>, f32)], side: f32, stem: f32, o
     }
 }
 
-/// Along the ruled line, from where the first lead comes down on it to the
-/// last passage.
 fn along<K: Copy + PartialEq>(line: &[(&Lead<K>, f32)], stem: f32, towards: f32, out: &mut Vec<Piece<K>>) {
     let mut stops: Vec<f32> = line.iter().flat_map(|(l, turn)| l.ends.iter().map(|e| e.0).chain([*turn])).collect();
     stops.sort_by(|a, b| (a * towards).total_cmp(&(b * towards)));
@@ -144,23 +115,14 @@ fn along<K: Copy + PartialEq>(line: &[(&Lead<K>, f32)], stem: f32, towards: f32,
     }
 }
 
-/// What is left between two dots on one line.
 const BETWEEN_DOTS: f32 = 1.0;
 
-/// Where along a line the dots at the heads of its passages stand, so that
-/// all of them show. `dots` says where each would stand if it were the only
-/// one and how wide it is, in the order of the text. One that would be under
-/// another stands further back on their thread, and those of one passage
-/// follow each other the way the text is read. None goes back over the notes:
-/// what finds no room before them stands past the head of its passage.
 pub fn apart(dots: &[(f32, f32)], zone: &Zone) -> Vec<f32> {
-    // How far past the notes each is.
-    let mut at: Vec<f32> = dots.iter().map(|d| (d.0 - zone.edge) * zone.towards).collect();
+    let mut at: Vec<f32> = dots.iter().map(|d| (d.0 - zone.edge) * zone.sign_towards_text).collect();
     let mut order: Vec<usize> = (0..dots.len()).collect();
-    if zone.towards > 0.0 {
+    if zone.sign_towards_text > 0.0 {
         order.reverse();
     }
-    // From the furthest. The sort keeps those of one passage as they are.
     order.sort_by(|&a, &b| at[b].total_cmp(&at[a]));
     let step = |a: usize, b: usize| (dots[a].1 + dots[b].1) / 2.0 + BETWEEN_DOTS;
     for w in order.windows(2) {
@@ -172,7 +134,7 @@ pub fn apart(dots: &[(f32, f32)], zone: &Zone) -> Vec<f32> {
     for w in order.windows(2).rev() {
         at[w[0]] = at[w[0]].max(at[w[1]] + step(w[0], w[1]));
     }
-    at.into_iter().map(|v| zone.edge + zone.towards * v).collect()
+    at.into_iter().map(|v| zone.edge + zone.sign_towards_text * v).collect()
 }
 
 #[cfg(test)]
@@ -181,8 +143,8 @@ mod tests {
     use super::super::placing::{self, MARK, TAG};
     use super::*;
 
-    const OVER_COLUMNS: Zone = Zone { edge: 140.0, depth: 30.0, first: 9.0, towards: 1.0 };
-    const BESIDE_LINES: Zone = Zone { edge: 800.0, depth: 42.0, first: 16.0, towards: -1.0 };
+    const OVER_COLUMNS: Zone = Zone { edge: 140.0, depth: 30.0, first: 9.0, sign_towards_text: 1.0 };
+    const BESIDE_LINES: Zone = Zone { edge: 800.0, depth: 42.0, first: 16.0, sign_towards_text: -1.0 };
 
     fn lead(over: f32, stem: f32, ends: &[(f32, char)]) -> Lead<char> {
         Lead { over, from: 60.0, stem, ends: ends.to_vec() }
@@ -223,7 +185,6 @@ mod tests {
         assert_eq!(kind((20.0, t), (60.0, t)), Some('r'));
         assert_eq!(kind((60.0, t), (100.5, t)), Some('r'));
         assert_eq!(kind((140.0, t), (100.5, t)), Some('f'));
-        // Down the line: shared as far as notes of both kinds go.
         assert_eq!(kind((100.5, t), (100.5, 200.0)), None);
         assert_eq!(kind((100.5, 200.0), (100.5, 300.0)), None);
         assert_eq!(kind((100.5, 300.0), (100.5, 400.0)), Some('f'));
@@ -257,7 +218,6 @@ mod tests {
 
     #[test]
     fn dots_of_one_passage_stand_side_by_side_on_their_thread() {
-        // A number is 17 wide, and a dot without one 7.
         let numbers = |places: &[f32]| places.iter().map(|&at| (at, 17.0)).collect::<Vec<_>>();
         let columns = |dots: &[(f32, f32)]| apart(dots, &OVER_COLUMNS);
         assert_eq!(columns(&numbers(&[300.0, 400.0])), [300.0, 400.0], "with room, each where it was");
@@ -271,15 +231,14 @@ mod tests {
     #[test]
     fn dots_never_go_back_over_the_notes() {
         for zone in [OVER_COLUMNS, BESIDE_LINES] {
-            let head = zone.edge + zone.towards * 20.0;
+            let head = zone.edge + zone.sign_towards_text * 20.0;
             let mut into: Vec<f32> =
-                apart(&[(head, 17.0); 4], &zone).iter().map(|v| (v - zone.edge) * zone.towards).collect();
+                apart(&[(head, 17.0); 4], &zone).iter().map(|v| (v - zone.edge) * zone.sign_towards_text).collect();
             into.sort_by(f32::total_cmp);
             assert_eq!(into, [8.5, 26.5, 44.5, 62.5], "{zone:?}");
         }
     }
 
-    /// Whether two straight pieces, along the axes, have a point in common.
     fn meet(p: &Piece<usize>, q: &Piece<usize>) -> bool {
         let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| a0.min(a1).max(b0.min(b1)) <= a0.max(a1).min(b0.max(b1));
         overlap(p.a.0, p.b.0, q.a.0, q.b.0) && overlap(p.a.1, p.b.1, q.a.1, q.b.1)
@@ -302,9 +261,10 @@ mod tests {
                     let wide = if s.folded { MARK } else { TAG };
                     let over = s.pos + wide / 2.0;
                     let over = if (over - stem).abs() < 1.5 { stem } else { over };
-                    let passage = |_: &usize| zone.edge + zone.towards * (zone.depth + 5.0 + dice.below(500) as f32);
+                    let passage =
+                        |_: &usize| zone.edge + zone.sign_towards_text * (zone.depth + 5.0 + dice.below(500) as f32);
                     let ends = s.notes.iter().map(passage).zip(s.notes.iter().copied()).collect();
-                    Some(Lead { over, from: zone.edge - zone.towards * 9.0, stem, ends })
+                    Some(Lead { over, from: zone.edge - zone.sign_towards_text * 9.0, stem, ends })
                 })
                 .collect();
             let turns = turns(&leads, &zone);
@@ -323,7 +283,7 @@ mod tests {
                 }
             }
             for t in &turns {
-                let into = (t - zone.edge) * zone.towards;
+                let into = (t - zone.edge) * zone.sign_towards_text;
                 assert!(into > 0.0 && into < zone.depth, "{seed}: turns at {into} of {}", zone.depth);
             }
         }

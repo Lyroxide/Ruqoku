@@ -1,6 +1,3 @@
-//! Settings ▸ Keyboard: every command with its shortcuts, listed the way the
-//! menus are, and changing them by pressing the new keys.
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -21,7 +18,7 @@ use crate::page::{Body, Stroke, StrokeGroup};
 use crate::scale::{self, TypeScale};
 use crate::settings_page::{AppFiles, GUTTER, SettingsPage};
 use crate::theme::{Chrome, chrome};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, Confirm, IconButton};
 use crate::widgets::Named;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,13 +54,11 @@ impl Conflict {
     }
 }
 
-/// A menu's commands. A command in two menus counts for the first.
 struct Menu {
     title: &'static str,
     commands: Vec<&'static Command>,
 }
 
-/// Every command, by the menu it is in, and at the end those in none.
 fn menus() -> Vec<Menu> {
     let mut left: Vec<&'static Command> = COMMANDS.iter().collect();
     let mut take = |ids: &[&str]| {
@@ -84,10 +79,7 @@ fn menus() -> Vec<Menu> {
 
 pub struct ShortcutEditor {
     menus: Vec<Menu>,
-    /// The page these stand on, which finds each menu by its place.
     body: Body,
-    /// The search of the whole page, under which only what it finds is shown.
-    /// An empty one finds everything.
     page_search: Option<String>,
     query: Entity<InputState>,
     by_keys: Option<Keys>,
@@ -150,7 +142,6 @@ impl ShortcutEditor {
         self.menus.iter().flat_map(|m| self.rows_of(m, cx)).collect()
     }
 
-    /// The rows of `menu` that answer the search.
     fn rows_of(&self, menu: &Menu, cx: &App) -> Vec<Row> {
         let k = active(cx);
         let named = |q: &str, key: &str| Lang::ALL.iter().any(|l| fuzzy::contains(q, &l.t(key)));
@@ -171,13 +162,10 @@ impl ShortcutEditor {
             .collect()
     }
 
-    /// Shows only what the search of the whole page finds, while there is one.
     pub(crate) fn search_within(&mut self, q: Option<&str>) {
         self.page_search = q.map(str::to_string);
     }
 
-    /// Has the menu at `at` listed, for the page to go to: a search of this
-    /// list that leaves it out ends.
     pub(crate) fn uncover(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.page_search = None;
         if self.menus.get(at).is_none_or(|m| !self.rows_of(m, cx).is_empty()) {
@@ -188,7 +176,6 @@ impl ShortcutEditor {
         cx.notify();
     }
 
-    /// A stroke for each menu, for the page's band.
     pub(crate) fn strokes(&self, cx: &App) -> Vec<StrokeGroup> {
         let k = active(cx);
         let stroke = |m: &Menu| Stroke {
@@ -298,8 +285,8 @@ impl ShortcutEditor {
 
     pub fn reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let confirmed =
-            widgets::confirm(&lang.t("shortcuts.reset_all_confirm"), None, "shortcuts.reset_all", window, cx);
+        let question = lang.t("shortcuts.reset_all_confirm");
+        let confirmed = widgets::confirm(Confirm::Proceed, &question, None, "shortcuts.reset_all", window, cx);
         cx.spawn(async move |this, cx| {
             if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| this.apply(Overrides::default(), cx));
@@ -386,8 +373,6 @@ impl ShortcutEditor {
             .into_any_element()
     }
 
-    /// A search of its own by name or by the keys, and the way back to every
-    /// default.
     fn tools(&self, nothing_to_reset: bool, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let by_keys = match &self.by_keys {
@@ -475,7 +460,6 @@ impl Render for ShortcutEditor {
         let searching = self.page_search.is_some();
         let mut col = div().track_focus(&self.focus).flex().flex_col().gap(px(26.0));
         let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
-        // Under a search too it says why no shortcut can be changed.
         if !problems.is_empty() && (!searching || locked_now) {
             let mut lines: Vec<AnyElement> = Vec::new();
             for (n, p) in problems.into_iter().enumerate() {

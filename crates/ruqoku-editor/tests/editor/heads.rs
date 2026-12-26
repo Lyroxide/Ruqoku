@@ -1,5 +1,3 @@
-//! The notes in the margin.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -14,18 +12,15 @@ use ruqoku_editor::colors::hsla;
 
 use super::*;
 
-/// What a note takes across the lines: its kind, and each of its own lines.
 const TAG: f32 = 20.0;
 const LINE: f32 = 25.0;
 const MARK: f32 = 24.0;
-/// How many characters each paragraph of `lines` has.
 const CHARS: usize = 12;
 
 fn lines(cx: &mut TestAppContext, count: usize) -> Entity<DocModel> {
     model(cx, &vec!["あ".repeat(CHARS); count].join("\n"), plain_assists())
 }
 
-/// Adds a note about some characters of a paragraph.
 fn note(
     cx: &mut TestAppContext,
     m: &Entity<DocModel>,
@@ -42,8 +37,6 @@ fn link() -> Target {
     Target::Document(ItemId::parse("elsewhere").unwrap())
 }
 
-/// Whether notes are written out or folded into marks is up to the test, not
-/// to the size of its window.
 fn marks_only(cx: &mut TestAppContext, on: bool) {
     settings(cx, |s| s.head_notes.margin = Some(if on { HeadMargin::Marks } else { HeadMargin::Full }));
 }
@@ -58,8 +51,6 @@ impl Ed {
         self.view.read_with(cx, |v, _| v.head_notes())
     }
 
-    /// The boxes of the next frame that are filled with a colour of the theme
-    /// and that `pick` picks by their size along a line and across it.
     fn filled(
         &self,
         cx: &mut TestAppContext,
@@ -88,18 +79,15 @@ impl Ed {
         })
     }
 
-    /// What has been painted under a name a test can ask for.
     fn named(&self, cx: &mut TestAppContext, name: &'static str) -> Option<Bounds<Pixels>> {
         VisualTestContext::from_window(self.window, cx).debug_bounds(name)
     }
 
-    /// The middle of the ruled line before a paragraph of one line.
     fn rule_before(&self, cx: &mut TestAppContext, mode: WritingMode, para: usize) -> f32 {
         let (above, below) = (self.caret_box(cx, mode, para - 1, 0), self.caret_box(cx, mode, para, 0));
         (above.b1 + below.b0) / 2.0
     }
 
-    /// The middle of some characters of `lines`.
     fn over_words(&self, cx: &mut TestAppContext, para: usize, chars: std::ops::Range<usize>) -> Point<Pixels> {
         let start = para * (CHARS + 1);
         self.text_bounds(cx, start + chars.start..start + chars.end).center()
@@ -140,7 +128,6 @@ fn a_thread_joins_a_note_to_the_head_of_its_passage(cx: &mut TestAppContext) {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let rule = ed.rule_before(cx, mode, 4);
         let words = (ed.caret_box(cx, mode, 4, 9).i0, ed.caret_box(cx, mode, 4, 18).i0);
-        // Away from the note, which would light it.
         ed.select(cx, (0, 0, 0), (0, 0, 0));
         let threads = ed.filled(cx, mode, |c| c.revision.line, |_, across| across <= 1.01);
         assert!(!threads.is_empty(), "{mode:?}");
@@ -206,7 +193,6 @@ fn numbers_at_one_passage_stand_side_by_side(cx: &mut TestAppContext) {
 fn every_note_of_a_text_that_fits_the_view_shows(cx: &mut TestAppContext) {
     setup(cx);
     marks_only(cx, false);
-    // As many lines as the view holds, and more notes than there is room for.
     for (mode, count) in [(WritingMode::Horizontal, 13), (WritingMode::Vertical, 15)] {
         let m = lines(cx, count);
         let ids: Vec<String> = (0..count).map(|para| note(cx, &m, para, 1..3, Kind::REVISION, "短く")).collect();
@@ -319,7 +305,6 @@ fn a_note_that_is_cut_short_opens_a_slip_with_all_of_it(cx: &mut TestAppContext)
         let b = boxed(mode, slip);
         assert!(b.b1 - b.b0 > TAG + (whole - 1) as f32 * LINE, "{mode:?}: room for {whole} lines: {b:?}");
         assert!(slip.contains(&cut.bounds.center()), "{mode:?}: it opens over the note");
-        // Out over the slip, past the note.
         let past = boxed(mode, cut.bounds).b1 + 6.0;
         let on_slip = match mode {
             WritingMode::Vertical => gpui_kit::point(px(-past), slip.center().y),
@@ -401,7 +386,6 @@ fn notes_scroll_with_their_lines_and_stay_where_they_are(cx: &mut TestAppContext
     }
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        // The notes all of which shows, and where they are in the text.
         let whole = |cx: &mut TestAppContext| -> Vec<(HeadNote, f32)> {
             let (notes, scroll) = (ed.notes(cx), ed.scroll(cx));
             let all = |n: &HeadNote| {
@@ -487,7 +471,6 @@ fn notes_stay_while_text_is_composed_beside_them(cx: &mut TestAppContext) {
         assert_eq!(shown(cx), ids, "{mode:?}: while it is composed");
         ed.ime(cx, |ime, cx| ime.commit_text("雨が", cx));
         assert_eq!(shown(cx), ids, "{mode:?}: and after");
-        // Text over the passage itself.
         ed.select(cx, (0, 4, 0), (0, 5, 6));
         ed.ime(cx, |ime, cx| ime.compose_text("か", None, cx));
         ed.notes(cx);

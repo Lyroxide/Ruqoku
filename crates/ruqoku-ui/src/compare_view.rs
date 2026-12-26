@@ -187,7 +187,6 @@ impl CompareView {
         cx.notify();
     }
 
-    /// Reads and compares the versions once more, after that failed.
     pub fn compare_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = Shown::Comparing;
         self.compare_after(Task::ready(()), window, cx);
@@ -419,12 +418,10 @@ impl CompareView {
 
 fn named(s: &SnapshotInfo, lang: Lang) -> String {
     let title = snapshot_title(s, lang);
-    // Some are named by the time they were taken.
     let Some(taken) = s.taken.filter(|t| !title.contains(&lang.format_timestamp(*t))) else { return title };
     lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &lang.format_timestamp_short(taken))])
 }
 
-/// How the newer version's length differs from the older's, in characters.
 fn net_text(lang: Lang, net: i64) -> String {
     match net {
         0 => lang.t("compare.same_length"),
@@ -440,8 +437,6 @@ impl CompareView {
             .icon_tip(IconName::Close, cx.t("compare.close"))
     }
 
-    /// The bar over the comparison: how it is shown and what it comes to, the
-    /// way through the changes, and the ways back to an older text.
     fn render_bar(&self, r: &Ready, bar: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let (lang, c) = (cx.lang(), chrome(cx));
         let changes = r.diff.read(cx).changes();
@@ -449,8 +444,6 @@ impl CompareView {
             Restore::Applied => lang.t("compare.comparing"),
             _ => r.diff.read(cx).status(lang),
         };
-        // The arrows point the way the text runs: a later change is to the
-        // left in vertical writing, and further down in horizontal.
         let (back, on) = match self.mode {
             WritingMode::Horizontal => (IconName::ChevronUp, IconName::ChevronDown),
             WritingMode::Vertical => (IconName::ChevronRight, IconName::ChevronLeft),
@@ -491,8 +484,6 @@ impl CompareView {
             .child(self.close_button(cx))
     }
 
-    /// Against the current text, the older version whole or the current
-    /// change alone. Between two snapshots, either of them whole.
     fn restore_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let whole = |id: &'static str, label: &str, tip: String, side: Side, cx: &mut Context<Self>| {
@@ -555,8 +546,6 @@ impl Render for CompareView {
             .aria_label(what)
             .flex_none()
             .flex()
-            // A pane too narrow for the bar gives it another line rather than
-            // hide a button.
             .flex_wrap()
             .items_center()
             .gap(px(6.0))

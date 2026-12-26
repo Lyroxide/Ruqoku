@@ -1,5 +1,3 @@
-//! Portable file names and stable keys for projects and their items.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;

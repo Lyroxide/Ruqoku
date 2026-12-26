@@ -1,6 +1,4 @@
 #![allow(clippy::print_stdout, reason = "a benchmark reports its timings")]
-//! Makes a book of the longest documents of a stress project the way the export dialog does, and
-//! times each format. RUQOKU_STRESS_PROJECT points to the project made by scripts/stress-project.py.
 
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -41,6 +39,8 @@ fn time<T>(name: &str, runs: usize, mut f: impl FnMut() -> T, size: impl Fn(&T) 
     println!("  {name:<18} p50={:>8.1} ms  max={:>8.1} ms  held={held:>7.1} MB  {size}", times[runs / 2], times[runs - 1]);
 }
 
+const PRINTABLE_CHARS: usize = 120_000;
+
 fn main() -> ExitCode {
     let root = std::env::var_os("RUQOKU_STRESS_PROJECT").map(PathBuf::from).unwrap_or_default();
     let Ok(project) = Project::open_unlocked(&root, Lang::Ja) else {
@@ -51,11 +51,10 @@ fn main() -> ExitCode {
     let chain = fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400);
     let read = |id: &str| std::fs::read_to_string(project.text_path(&ItemId::parse(id).unwrap())).expect("a text");
     let source = notation::read_document(&read("mega_doc_a"));
-    // Later parts of the document use characters no bundled font has, and those can't be printed.
     let mut printable = 0;
     let head = source.paragraphs().iter().take_while(|p| {
         printable += p.text.chars().count();
-        printable <= 120_000
+        printable <= PRINTABLE_CHARS
     });
     let head: Vec<_> = head.collect();
     for chars in [120_000, 1_200_000] {

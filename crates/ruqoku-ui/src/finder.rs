@@ -31,7 +31,6 @@ use crate::widgets::{self, IconButton, ItemIcon, Named};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
-    /// The titles to go to. A `>` typed first turns the list to the commands.
     Items,
     Commands,
     SaveLayout,
@@ -59,7 +58,6 @@ pub enum FinderEvent {
         item: ItemId,
         other_pane: bool,
     },
-    /// Look for these words in the project's text.
     Search(String),
     /// Run a command by its action name.
     Run(&'static str),
@@ -106,8 +104,6 @@ impl Entry {
 
 const ROW: f32 = widgets::LIST_ROW;
 
-/// How far down the window the list hangs, and the most of the window its
-/// rows take, as shares of the window's height.
 const TOP: f32 = 0.11;
 const TALL: f32 = 0.52;
 
@@ -116,8 +112,6 @@ fn rows_shown(rows: usize, tall: f32) -> usize {
     rows.min((tall / ROW).floor().max(3.0) as usize)
 }
 
-/// The list the words typed ask for, and the words without what asks for it.
-/// A Japanese input method writes the sign full width.
 fn asked(kind: FinderKind, typed: &str) -> (FinderKind, &str) {
     match typed.strip_prefix(['>', '＞']) {
         Some(rest) if kind == FinderKind::Items => (FinderKind::Commands, rest.trim_start()),
@@ -125,7 +119,6 @@ fn asked(kind: FinderKind, typed: &str) -> (FinderKind, &str) {
     }
 }
 
-/// The bytes of `label` the characters at `hits` take, neighbours joined.
 fn marks(label: &str, hits: &[usize]) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for (_, (at, c)) in label.char_indices().enumerate().filter(|(k, _)| hits.contains(k)) {
@@ -138,7 +131,6 @@ fn marks(label: &str, hits: &[usize]) -> Vec<Range<usize>> {
     out
 }
 
-/// What a saved layout holds, in a few words.
 fn layout_about(layout: &SavedLayout, lang: Lang) -> String {
     let panes = layout.windows.iter().map(|w| w.layout.count()).sum::<usize>();
     let panes = lang.t_args("layout.panes", &[("n", &i18n::format_int(panes))]);
@@ -151,7 +143,6 @@ fn layout_about(layout: &SavedLayout, lang: Lang) -> String {
 
 pub struct Finder {
     kind: FinderKind,
-    /// The list shown: `kind`, or the commands while a `>` asks for them.
     mode: FinderKind,
     entries: Vec<Entry>,
     shown: Vec<(usize, Vec<usize>)>,
@@ -181,7 +172,6 @@ impl Finder {
         let placeholder = match kind {
             FinderKind::Items => Some("finder.items"),
             FinderKind::Commands => Some("finder.commands"),
-            // The field is named beside it.
             FinderKind::SaveLayout => None,
             FinderKind::ApplyLayout | FinderKind::DeleteLayout => Some("layout.filter"),
             FinderKind::Names => Some("finder.names"),
@@ -327,8 +317,6 @@ impl Finder {
                 self.shown.insert(0, (self.entries.len() - 1, Vec::new()));
             }
         }
-        // The list goes to titles. The same words are looked for in the text
-        // from its last row, which is all there is when no title has them.
         if mode == FinderKind::Items && !name.is_empty() {
             const SEARCH: &str = "ruqoku::FindInProject";
             self.shown.push((self.entries.len(), Vec::new()));
@@ -396,7 +384,6 @@ impl Finder {
                     d.child(div().min_w_0().truncate().ui_small().text_color(ink.muted).child(e.note.clone()))
                 });
             let hint = match &e.target {
-                // Its page's title says something only of an alias.
                 Target::Name(_) if e.detail == e.label || e.detail.is_empty() => String::new(),
                 Target::Name(_) => cx.t_args("finder.alias_of", &[("title", &e.detail)]),
                 _ => e.detail.clone(),
@@ -436,7 +423,6 @@ impl Finder {
                     .child(label)
                     .child(match &e.keys {
                         Some(keys) => widgets::key_caps(keys, platform, &c),
-                        // The nearest folder ends a path, so a long one is cut at its start.
                         None => div()
                             .flex_none()
                             .max_w(px(270.0))
@@ -466,7 +452,6 @@ impl Finder {
         out
     }
 
-    /// What stands before a row's words, an item's in the colour of its label.
     fn icon(&self, e: &Entry, p: &Project, ink: &Chrome) -> Option<Icon> {
         let of = |id: &ItemId| {
             let it = p.item(id)?;
@@ -486,7 +471,6 @@ impl Finder {
         Some(Icon::new(icon).with_size(crate::scale::ICON).flex_none().text_color(tint))
     }
 
-    /// The rows, as many as fit in `tall`.
     fn list(&self, tall: f32, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let list = div().id("finder-list").debug_selector(|| "finder-list".into()).role(Role::ListBox).aria_label(cx.t(
             match self.mode {
@@ -531,7 +515,6 @@ impl Finder {
             .into_any_element()
     }
 
-    /// What the keys do, under the titles.
     fn hints(&self, c: &Chrome, cx: &App) -> Div {
         let platform = widgets::key_platform(cx);
         let hint = |keys: Option<Keys>, does: &str| {
@@ -558,7 +541,6 @@ impl Finder {
             .children(hint(widgets::shortcut(cx, "ruqoku::ChooserConfirmAside"), "finder.hint_aside"))
     }
 
-    /// A list over the page: the field, and under it the rows.
     fn render_list(&self, height: Pixels, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let icon = match self.mode {
             FinderKind::Commands => AssetIcon::Terminal,
@@ -581,7 +563,6 @@ impl Finder {
             .when(self.mode == FinderKind::Items, |d| d.child(self.hints(c, cx)))
     }
 
-    /// The saved layouts, or the name to save this one under, as a dialog.
     fn render_layouts(&self, height: Pixels, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let saving = self.kind == FinderKind::SaveLayout;
         let title = cx.t(match self.kind {
@@ -601,7 +582,6 @@ impl Finder {
             cx.listener(|_, _, _, cx| cx.emit(FinderEvent::Dismissed)),
         );
         let lists = !saving || !self.shown.is_empty();
-        // The header, the field and the footer take what is left.
         let tall = (f32::from(height) - 300.0).min(360.0);
         let list = lists.then(|| div().pt(px(8.0)).child(self.list(tall, c, cx)));
         let replaces = self.shown.get(self.index).is_some_and(|(i, _)| self.entries[*i].target != Target::NewLayout);
@@ -639,8 +619,6 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameInd
         FinderKind::Commands | FinderKind::SaveLayout | FinderKind::ApplyLayout | FinderKind::DeleteLayout => {
             let mut entries = if kind == FinderKind::Commands { command_entries(cx.lang(), cx) } else { Vec::new() };
             let lang = cx.lang();
-            // Among the commands a layout says what choosing it does, and in a
-            // list of its own what it holds.
             let does = match kind {
                 FinderKind::Commands => Some("layout.apply"),
                 FinderKind::SaveLayout => Some("sheet.update"),

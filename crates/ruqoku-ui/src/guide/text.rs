@@ -1,19 +1,13 @@
-//! The guide's text in parts: the sections of a page, and what a search finds
-//! in them.
-
 use std::ops::Range;
 
 use ruqoku_core::fuzzy;
 
-/// The part of a page under one of its headings.
 pub(super) struct Section {
     pub heading: &'static str,
     pub body: &'static str,
-    /// The body as it reads, without its marks.
     pub plain: String,
 }
 
-/// What comes before a page's first section, and its sections.
 pub(super) fn split(page: &'static str) -> (&'static str, Vec<Section>) {
     let mut starts = Vec::new();
     let (mut at, mut code) = (0, false);
@@ -35,7 +29,6 @@ pub(super) fn split(page: &'static str) -> (&'static str, Vec<Section>) {
     (lead.trim(), sections.collect())
 }
 
-/// Markdown as it reads, on one line.
 pub(super) fn plain(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut code = false;
@@ -58,7 +51,6 @@ pub(super) fn plain(markdown: &str) -> String {
     words.join(" ")
 }
 
-/// A line without the mark that makes it a heading, a list's item or a quote.
 fn unmarked(line: &str) -> &str {
     for mark in ["- ", "* ", "> "] {
         if let Some(rest) = line.strip_prefix(mark) {
@@ -72,8 +64,6 @@ fn unmarked(line: &str) -> &str {
     line[digits..].strip_prefix(". ").filter(|_| digits > 0).unwrap_or(line)
 }
 
-/// Adds a line's words to `out`: of a link its text, and nothing of what only
-/// sets a word apart.
 fn inline(line: &str, out: &mut String) {
     let mut code = false;
     let mut chars = line.char_indices();
@@ -100,15 +90,12 @@ fn inline(line: &str, out: &mut String) {
     }
 }
 
-/// Whether every word of `query` is somewhere in `texts`.
 pub(super) fn holds(query: &str, texts: &[&str]) -> bool {
     query.split_whitespace().all(|word| texts.iter().any(|t| fuzzy::contains(word, t)))
 }
 
-/// How many characters are searched for a word at a time.
 const STRETCH: usize = 80;
 
-/// Where the first of `query`'s words that `text` has stands in it, in bytes.
 fn place(query: &str, text: &str) -> Option<Range<usize>> {
     let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
     let find = |word: &str| {
@@ -119,8 +106,6 @@ fn place(query: &str, text: &str) -> Option<Range<usize>> {
         let stretch = |from: usize| &bounds[from..(from + long + 1).min(bounds.len())];
         let holds = |bounds: &[usize]| fuzzy::contains(word, &text[bounds[0]..bounds[bounds.len() - 1]]);
         let bounds = (0..bounds.len()).step_by(STRETCH).map(stretch).find(|bounds| holds(bounds))?;
-        // The shortest beginning of the stretch that has the word ends with
-        // it, and the shortest end of that beginning starts with it.
         let end = *bounds.get(bounds.partition_point(|&e| !fuzzy::contains(word, &text[bounds[0]..e])))?;
         let starts = bounds.partition_point(|&s| s <= end && fuzzy::contains(word, &text[s..end]));
         Some(bounds[starts.checked_sub(1)?]..end)
@@ -128,14 +113,10 @@ fn place(query: &str, text: &str) -> Option<Range<usize>> {
     query.split_whitespace().filter_map(find).min_by_key(|at| at.start)
 }
 
-/// How much of a section is quoted before what was found in it, and after it,
-/// in characters, and how much where only its heading was found.
 const BEFORE: usize = 24;
 const AFTER: usize = 60;
 const START: usize = 70;
 
-/// A piece of `text` round what the search found in it, and where in the piece
-/// that is. The start of the text where it has none of the search's words.
 pub(super) fn quote(query: &str, text: &str) -> (String, Option<Range<usize>>) {
     let forward = |from: usize, n: usize| text[from..].char_indices().nth(n).map_or(text.len(), |(i, _)| from + i);
     let cut = |end: usize| if end < text.len() { "…" } else { "" };

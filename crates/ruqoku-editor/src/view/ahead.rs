@@ -1,6 +1,3 @@
-//! Measures the rows out of view on another thread, so that the length of the
-//! text and the scroll bar settle without taking time from the frames.
-
 use std::sync::Arc;
 
 use gpui_kit::{AppContext, Context, Task};
@@ -11,16 +8,12 @@ use super::EditorView;
 use super::geom::Geom;
 use super::rows::RowRef;
 
-/// How much text is measured for one frame to take in, in bytes.
-const BATCH: usize = 1 << 18;
-/// What a row counts for besides its text: to find it and to take it in costs
-/// a frame something even when it is blank.
-const ROW: usize = 128;
+const BATCH_BYTES: usize = 1 << 18;
+const ROW_OVERHEAD_BYTES: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Ahead {
     measuring: Option<Task<()>>,
-    /// For the next frame to take in.
     measured: Vec<Measured>,
 }
 
@@ -30,43 +23,38 @@ struct Measured {
     extent: f32,
 }
 
-/// What a row is set in.
-enum Set {
+enum MeasuredAs {
     Text,
     Title,
-    /// It has no line to measure.
-    Nothing,
+    NoText,
 }
 
 impl EditorView {
-    /// Takes in the rows measured since the last frame and has the next ones
-    /// measured. True when it needs another frame for that.
     pub(super) fn measure_ahead(&mut self, g: &Geom, engine: &Arc<Engine>, cx: &mut Context<Self>) -> bool {
-        // A frame that goes to the caret has no place to keep.
-        if self.autoscroll.is_none() {
+        if self.keeps_its_place() {
             self.take_measured();
         }
         if self.ahead.measuring.is_some() || !self.ahead.measured.is_empty() {
             return !self.ahead.measured.is_empty();
         }
         let (mut batch, mut bytes) = (Vec::new(), 0);
-        while bytes < BATCH
-            && let Some(row) = self.rows.next_unmeasured()
+        while bytes < BATCH_BYTES
+            && let Some(row) = self.rows.start_measuring_next()
         {
-            bytes += ROW;
+            bytes += ROW_OVERHEAD_BYTES;
             if !self.rows.is_unlaid(row) {
                 continue;
             }
             let para = self.rows.row(row).para.clone();
             bytes += para.text.len();
-            let (set, beside) = match self.rows.locate(row) {
-                RowRef::Para(..) => (Set::Text, 0.0),
+            let (kind, beside) = match self.rows.locate(row) {
+                RowRef::Para(..) => (MeasuredAs::Text, 0.0),
                 RowRef::Heading(src) if g.show_title && !para.text.trim().is_empty() => {
-                    (Set::Title, g.band_before(src) + g.style.pitch)
+                    (MeasuredAs::Title, g.boundary_gap_before(src) + g.style.pitch)
                 }
-                RowRef::Heading(src) => (Set::Nothing, g.band_before(src)),
+                RowRef::Heading(src) => (MeasuredAs::NoText, g.boundary_gap_before(src)),
             };
-            batch.push((set, Measured { row, para, extent: beside }));
+            batch.push((kind, Measured { row, para, extent: beside }));
         }
         if batch.is_empty() {
             self.rows.measuring_done();
@@ -76,11 +64,11 @@ impl EditorView {
         let wanted = Arc::new(());
         let still_wanted = Arc::downgrade(&wanted);
         let measured = cx.background_spawn(async move {
-            let measure = |(set, mut m): (Set, Measured)| {
-                m.extent += match set {
-                    Set::Text => engine.measure_extent(&m.para, &text),
-                    Set::Title => engine.measure_extent(&m.para, &title),
-                    Set::Nothing => 0.0,
+            let measure = |(kind, mut m): (MeasuredAs, Measured)| {
+                m.extent += match kind {
+                    MeasuredAs::Text => engine.measure_extent(&m.para, &text),
+                    MeasuredAs::Title => engine.measure_extent(&m.para, &title),
+                    MeasuredAs::NoText => 0.0,
                 };
                 m
             };
@@ -99,12 +87,10 @@ impl EditorView {
         false
     }
 
-    /// The text in view stays where it is.
     fn take_measured(&mut self) {
         let measured = std::mem::take(&mut self.ahead.measured);
         let anchor = self.anchor_row().filter(|_| !measured.is_empty()).map(|a| (a, self.rows.start(a)));
         for Measured { row, para, extent } in measured {
-            // After an edit it may be another row's, which is measured again.
             if row < self.rows.len() && self.rows.is_unlaid(row) && Arc::ptr_eq(&self.rows.row(row).para, &para) {
                 self.rows.set_measured(row, extent);
                 if !self.comp_rows.contains(&row) {
@@ -142,7 +128,6 @@ mod tests {
         format!("　第{i}夜、こんな｜夢《ゆめ》を見た。{}", "腕組をして枕元に坐っていると、".repeat(i % 7))
     }
 
-    /// Every row is measured, and is as long as it is once it is laid out.
     fn check(window: &WindowHandle<EditorView>, cx: &mut TestAppContext) {
         window
             .update(cx, |v, _, cx| {
@@ -177,7 +162,6 @@ mod tests {
             model.update(cx, |m, cx| {
                 m.edit(cx, |b| b.replace(StepKind::Paste, at..at, &broken, InsertMode::Paste, Selection::caret(at)));
             });
-            // Some while the rows before them are being measured.
             if i % 3 == 0 {
                 cx.run_until_parked();
             }
@@ -207,7 +191,8 @@ mod tests {
             });
             models.into()
         });
-        assert!(models[0].read_with(cx, |m, _| m.doc().paragraphs().iter().map(|p| p.text.len()).sum::<usize>()) > BATCH);
+        let bytes = models[0].read_with(cx, |m, _| m.doc().paragraphs().iter().map(|p| p.text.len()).sum::<usize>());
+        assert!(bytes > BATCH_BYTES);
         let docs = models.clone();
         let window = cx.open_window(size(px(800.0), px(600.0)), move |window, cx| {
             EditorView::with_sources(docs, WritingMode::Vertical, window, cx)
@@ -215,7 +200,6 @@ mod tests {
         cx.run_until_parked();
         check(&window, cx);
 
-        // In the second document, while the first grows and is measured again.
         let (at, new) = (Pos::new(3, 0), PARAGRAPHS / 2);
         window.update(cx, |v, _, cx| v.scroll_to(ScrollPos { src: 1, para: 100, into: 0.5 }, cx)).unwrap();
         cx.run_until_parked();

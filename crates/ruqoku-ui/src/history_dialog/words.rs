@@ -1,5 +1,3 @@
-//! What a bar, a square or a row says about its days.
-
 use gpui_kit::accesskit::Node;
 use gpui_kit::{
     A11ySubtreeBuilder, Anchor, InteractiveElement, IntoElement, ParentElement, Role, Styled, anchored, deferred, div,
@@ -15,8 +13,6 @@ use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
 
-/// What was written on a day, or in a week or month: beside it while it is
-/// pointed at, and as its name for assistive technology.
 pub(super) struct Words {
     when: String,
     much: String,
@@ -59,8 +55,6 @@ impl Words {
         parts.map(String::as_str).collect::<Vec<_>>().join(&lang.t("common.list_sep"))
     }
 
-    /// The words over the place it is drawn in, in reverse on the light paper
-    /// so they stand out from the dialog.
     pub(super) fn tip(self, c: &Chrome) -> impl IntoElement + use<> {
         let (ground, ink) = if c.dark { (c.bg, c.fg) } else { (c.fg, c.bg) };
         let edge = if c.eink { c.fg } else { c.border };
@@ -88,8 +82,6 @@ impl Words {
     }
 }
 
-/// Adds a bar or a square, which is only drawn, to what assistive technology
-/// can go through.
 pub(super) fn push_option(b: &mut A11ySubtreeBuilder, key: usize, name: String) {
     let id = b.synthetic_node_id(key);
     let mut node = Node::new(Role::ListBoxOption);
@@ -101,7 +93,6 @@ fn weekday(day: Day, lang: Lang) -> String {
     lang.t(Weekday::from_time(day.weekday()).key())
 }
 
-/// A day, with its year only when that isn't the current one.
 fn date(day: Day, today: Day, lang: Lang) -> String {
     let month = lang.format_month_short(u8::from(day.month()));
     let date = lang.t_args("history.month_day", &[("month", &month), ("day", &day.day().to_string())]);
@@ -111,13 +102,10 @@ fn date(day: Day, today: Day, lang: Lang) -> String {
     lang.t_args("history.with_year", &[("date", &date), ("year", &day.year().to_string())])
 }
 
-/// A day as the table lists it.
 pub(super) fn row_date(day: Day, today: Day, lang: Lang) -> String {
     lang.t_args("history.day_row", &[("date", &date(day, today, lang)), ("weekday", &weekday(day, lang))])
 }
 
-/// `text`, which says how much `n` is, with a plus sign when that is a gain.
-/// A loss has its sign already.
 pub(super) fn gained(n: i64, text: String) -> String {
     if n > 0 { format!("+{text}") } else { text }
 }

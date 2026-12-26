@@ -87,7 +87,6 @@ pub enum ThemeChoice {
     Dark,
 }
 
-/// An accent chosen over the theme's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accent {
@@ -209,7 +208,6 @@ impl HeadMargin {
     }
 }
 
-/// How tall the band under the text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BandHeight {
@@ -253,7 +251,6 @@ pub enum TreeLabel {
     Tint,
 }
 
-/// What the badge at the end of a row of the side panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeBadge {
@@ -486,13 +483,11 @@ pub struct AppSettings {
     pub theme_dark: Option<String>,
     /// The dark side lies on a page of plain black.
     pub theme_black: bool,
-    /// The themes the writer made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub own_themes: Vec<OwnTheme>,
     pub interface_font: InterfaceFont,
     pub vertical: ModeAppearance,
     pub horizontal: ModeAppearance,
-    /// Draw a line between every two lines of text.
     pub ruled_lines: bool,
     pub head_notes: HeadNotes,
     /// `None`: as tall as the window has room for.
@@ -531,7 +526,6 @@ pub struct AppSettings {
     pub tree_click_scrolls: bool,
     /// How a card shows its item's label colour.
     pub cards_label: CardLabel,
-    /// Which side a row of cards starts on.
     pub cards_direction: GridDirection,
     /// An automatic snapshot before the first edit of each day.
     pub snapshot_daily: bool,
@@ -610,9 +604,7 @@ impl Default for AppSettings {
     }
 }
 
-/// The writer's themes, each under an id of its own, which one written by hand
-/// may lack or share. `worn` are the ids the settings point at.
-fn told_apart(themes: Vec<OwnTheme>, worn: [Option<&str>; 2]) -> Vec<OwnTheme> {
+fn with_distinct_ids(themes: Vec<OwnTheme>, worn: [Option<&str>; 2]) -> Vec<OwnTheme> {
     let mut all: Vec<OwnTheme> = themes.into_iter().map(OwnTheme::clamped).collect();
     for i in 0..all.len() {
         let id = all[i].id.as_str();
@@ -653,9 +645,6 @@ impl AppSettings {
         }
     }
 
-    /// The settings of a file in which some are not valid: each that is, and of
-    /// a table or a list that is not, such as the backups or the writer's
-    /// themes, each entry that is.
     fn readable_part(s: &str) -> AppSettings {
         use toml::{Table, Value};
         let Ok(table) = toml::from_str::<Table>(s) else { return AppSettings::default() };
@@ -671,7 +660,6 @@ impl AppSettings {
                     Value::Array(entries) => entries.retain(|v| valid(&key, Value::Array(vec![v.clone()]))),
                     _ => continue,
                 }
-                // Where none of it is valid, the setting may be of another kind.
                 if !valid(&key, value.clone()) {
                     continue;
                 }
@@ -681,21 +669,20 @@ impl AppSettings {
         kept.try_into().unwrap_or_default()
     }
 
-    /// Settings saved before there were themes hold every value, chosen or
-    /// not. What is still at the default of that time follows the new one, and
-    /// black paper becomes a black page. `palette_light`, which only those
-    /// files have, tells them from later ones, so it isn't kept, nor is
-    /// anything else that only they have.
     fn from_before_themes(mut self, s: &str) -> Self {
         let Ok(table) = toml::from_str::<toml::Table>(s) else { return self };
         let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
-        if named("palette_light").is_none() {
+        let is_before_themes = named("palette_light").is_some();
+        if !is_before_themes {
             return self;
         }
+        const OLD_DEFAULT_ACCENT: Accent = Accent::Red;
+        const OLD_DEFAULT_SPACING: [(WritingMode, f32); 2] =
+            [(WritingMode::Vertical, 1.8), (WritingMode::Horizontal, 2.0)];
         self.rest.clear();
-        self.accent = self.accent.filter(|a| *a != Accent::Red);
+        self.accent = self.accent.filter(|a| *a != OLD_DEFAULT_ACCENT);
         self.theme_black = named("palette_dark") == Some("black");
-        for (mode, was) in [(WritingMode::Vertical, 1.8), (WritingMode::Horizontal, 2.0)] {
+        for (mode, was) in OLD_DEFAULT_SPACING {
             let spacing = &mut self.appearance_mut(mode).line_spacing;
             if (*spacing - was).abs() < 0.01 {
                 *spacing = DEFAULT_LINE_SPACING;
@@ -733,7 +720,7 @@ impl AppSettings {
             backup.keep = backup.keep.clamp(1, BackupSettings::MAX_KEEP);
         }
         let own = std::mem::take(&mut self.own_themes);
-        self.own_themes = told_apart(own, [Some(self.theme_light.as_str()), self.theme_dark.as_deref()]);
+        self.own_themes = with_distinct_ids(own, [Some(self.theme_light.as_str()), self.theme_dark.as_deref()]);
         self.day_start_hour = self.day_start_hour.clamp(DAY_START_HOUR.0, DAY_START_HOUR.1);
         self.reading_speed = self.reading_speed.clamp(READING_SPEED.0, READING_SPEED.1);
         self
@@ -747,7 +734,6 @@ impl AppSettings {
         chosen.or_else(|| find(&self.theme_light)).unwrap_or_default()
     }
 
-    /// Wears a theme on one side.
     pub fn wear(&mut self, id: &str, dark: bool) {
         if dark {
             self.theme_dark = Some(id.to_owned());
@@ -756,7 +742,6 @@ impl AppSettings {
         }
     }
 
-    /// The colours of one side, as they are drawn.
     pub fn colors(&self, dark: bool) -> Colors {
         let accent = self.accent.map(|a| Color::hex(a.rgb()));
         Colors::new(&self.theme_of(dark), dark, self.theme_black, accent)
@@ -888,7 +873,6 @@ mod tests {
         assert_eq!(AppSettings::load_from(&p).0, s);
         assert_eq!((s.reading_speed, s.day_start_hour, s.own_themes[0].hue), (600, 6, 30));
 
-        // A value it can't read costs only its own setting, as before.
         std::fs::write(&p, "lamp = \"oil\"\ntheme = \"sepia\"\nreading_speed = 600\n").unwrap();
         let (s, err) = AppSettings::load_from(&p);
         assert!(err.is_some());
@@ -1064,7 +1048,6 @@ paper = 35
         assert!(err.is_some(), "it is reported all the same");
         assert_eq!((s.language, s.reading_speed), (None, 700));
         let themes: Vec<_> = s.own_themes.iter().map(|t| (t.id.as_str(), t.name.as_str(), t.hue, t.strength)).collect();
-        // Each can be found by its id, and none is worn in place of one that is gone.
         assert_eq!(themes, [("own1", "夜明け", 340, 60), ("own3", "朝焼け", 20, 100), ("own4", "菖蒲", 325, 60)]);
         assert_eq!(s.theme_of(false).id(), "wara");
         assert_eq!(s.clone().sanitized(), s, "and they keep those ids");

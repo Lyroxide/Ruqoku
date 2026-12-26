@@ -124,8 +124,6 @@ impl Main {
             .unwrap();
     }
 
-    /// Begins to read a picture for a memo. It is read once what is returned
-    /// is dropped.
     fn import(&self, picture: &str, cx: &mut TestAppContext) -> async_channel::Sender<()> {
         let (reading, read) = async_channel::bounded::<()>(1);
         self.with(cx, |app, _, cx| {
@@ -142,8 +140,6 @@ impl Main {
         self.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).has_deferred_writes(cx))
     }
 
-    /// Presses `keys` in a field of the open settings, at the end of what it
-    /// holds.
     fn press_in(&self, row: &'static str, keys: &str, cx: &mut TestAppContext) {
         let mut window = VisualTestContext::from_window(self.handle, cx);
         window.update(|w, _| w.activate_window());
@@ -333,8 +329,6 @@ fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut T
     two.request_quit(cx);
 }
 
-/// The start screen says of a book what was true of it when it was closed, and
-/// goes on with it in the same window.
 #[gpui_kit::test]
 fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -383,8 +377,6 @@ fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppConte
     one.request_quit(cx);
 }
 
-/// From a board the cover goes on with the scene before it, but never with one
-/// that has been thrown away.
 #[gpui_kit::test]
 fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -423,8 +415,6 @@ fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext
     one.request_quit(cx);
 }
 
-/// A document can be opened while its file is read, for a copy of it say, and
-/// what is read then is not what it shows.
 #[gpui_kit::test]
 fn a_text_read_for_something_else_is_not_taken_for_what_an_open_document_shows(cx: &mut TestAppContext) {
     use ruqoku_core::notation::read_document;
@@ -440,18 +430,17 @@ fn a_text_read_for_something_else_is_not_taken_for_what_an_open_document_shows(c
         (id.clone(), p.body_file(&id))
     });
     let (_, shown) = file.read_version().unwrap();
-    assert!(model.update(cx, |m, cx| m.take_body(&id, &shown, cx)));
+    assert!(model.update(cx, |m, cx| m.accept_body_if_current(&id, &shown, cx)));
 
     fs::write(&path, "外の版\n").unwrap();
     let (_, theirs) = file.read_version().unwrap();
-    assert!(!model.update(cx, |m, cx| m.take_body(&id, &theirs, cx)));
+    assert!(!model.update(cx, |m, cx| m.accept_body_if_current(&id, &theirs, cx)));
     model.update(cx, |m, _| m.project().save_text(&id, read_document("自分の版"), Vec::new()));
     let _ = queue.flush(Duration::from_secs(5));
     assert_eq!(queue.conflicts(), [path.clone()]);
     assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
 }
 
-/// The list lies outside the book, so it never has what the book hasn't.
 #[gpui_kit::test]
 fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext) {
     use ruqoku_core::notation::read_document;
@@ -461,7 +450,6 @@ fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext
     let parent = project.manifest().manuscript.clone();
     let scene = project.create_item(ItemKind::Text, "Scene", Place::LastIn(parent)).unwrap();
     project.save_text(&scene, read_document("霧が出た"), Vec::new());
-    // Left with nothing open.
     project.save_workspace_state(&WorkspaceState::default());
     project.queue().flush(Duration::from_secs(5)).unwrap();
     let path = project.text_path(&scene);
@@ -487,7 +475,6 @@ fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext
 
     held("朝になった", cx);
     cx.update(|cx| remember(&ws, Told::Saved, cx));
-    // Another program writes, and what Ruqoku has next is not saved over it.
     fs::write(&path, "外の版\n").unwrap();
     held("まだ秘密", cx);
     cx.run_until_parked();
@@ -506,8 +493,6 @@ fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext
     assert_eq!(quoted(cx).as_deref(), Some("まだ秘密"));
 }
 
-/// The kit forgets how its carets are to be whenever its theme changes, and
-/// the desktop may ask for less motion at any time.
 #[gpui_kit::test]
 fn the_carets_in_fields_rest_with_the_one_in_the_text(cx: &mut TestAppContext) {
     use ruqoku_core::theme::BuiltIn;
@@ -544,8 +529,6 @@ fn the_carets_in_fields_rest_with_the_one_in_the_text(cx: &mut TestAppContext) {
     }
 }
 
-/// The only pane of a book can be in a window of its own, which closes before
-/// the book does.
 #[gpui_kit::test]
 fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -577,7 +560,6 @@ fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppConte
     look(cx);
     assert_eq!(quoted(cx), "霧が出た");
 
-    // Beside another scene the window in front decides, also on quitting.
     one.document(false, cx);
     one.with(cx, |_, w, _| w.activate_window());
     cx.run_until_parked();
@@ -590,8 +572,6 @@ fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppConte
     assert_eq!(quoted(cx), "霧が出た");
 }
 
-/// The list of recent books lies outside the book. A line that isn't saved
-/// yet may still be thrown away, and one that was is quoted nowhere.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
@@ -608,7 +588,6 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
     let scene = one.document(false, cx);
     let queue = one.queue(cx);
     queue.flush(Duration::from_secs(5)).unwrap();
-    // Half a minute from now the list hears of the new scene.
     wait(cx, 1);
 
     let folder = scene.parent().unwrap();
@@ -642,7 +621,6 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
     one.request_quit(cx);
 }
 
-/// A title that can't be saved may yet be thrown away, like a line.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn the_list_of_books_hears_of_a_title_once_it_is_saved(cx: &mut TestAppContext) {
@@ -686,7 +664,6 @@ fn the_list_of_books_hears_of_a_title_once_it_is_saved(cx: &mut TestAppContext) 
     one.request_quit(cx);
 }
 
-/// Nothing holds the settings back while the book is being saved to close.
 #[gpui_kit::test]
 fn what_is_typed_in_the_settings_while_a_book_closes_is_saved(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -706,7 +683,6 @@ fn what_is_typed_in_the_settings_while_a_book_closes_is_saved(cx: &mut TestAppCo
     one.request_quit(cx);
 }
 
-/// A drive that went away may never answer.
 #[gpui_kit::test]
 fn a_book_with_a_picture_that_is_never_read_can_still_be_closed(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -807,8 +783,6 @@ fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut
     assert!(!pending.join(".ruqoku/lock").exists());
 }
 
-/// A cover beside an open book asks for the history in the book's own window,
-/// where nothing may stand in front of it.
 #[gpui_kit::test]
 fn the_history_asked_for_on_a_cover_opens_where_the_book_is(cx: &mut TestAppContext) {
     let books = setup(cx);
@@ -1049,8 +1023,6 @@ fn quit_rechecks_an_earlier_detached_editor_after_another_books_backup_prompt(cx
     assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
 }
 
-/// The prompt stands in one window, and the details of the other book can
-/// still be typed in. Nothing leaves that field before its window goes.
 #[gpui_kit::test]
 fn quit_saves_a_details_field_typed_in_beside_another_books_prompt(cx: &mut TestAppContext) {
     let (books, one, two) = open_pair(cx);

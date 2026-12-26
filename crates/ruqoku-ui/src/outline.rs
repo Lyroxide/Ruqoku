@@ -52,15 +52,10 @@ const FOOTER_HEIGHT: f32 = 39.0;
 // together, so centred in a row they start on a whole pixel.
 const TITLE_LINE: f32 = 22.0;
 const SYNOPSIS_LINE: f32 = 20.0;
-/// The room at either side of a cell, and what a row goes in by for each
-/// folder it is in.
 const CELL: f32 = 12.0;
 const INDENT: f32 = 22.0;
-/// The room for the arrow that folds a row, before its icon.
 const TWIST: f32 = 16.0;
-/// How many keywords a row names before it only counts them.
 const MAX_KEYWORDS: usize = 3;
-/// How wide the small dialogs over the table are.
 const POPOVER: f32 = 320.0;
 const SYNOPSIS_MAX_CHARS: usize = 160;
 
@@ -257,11 +252,8 @@ fn single_line_synopsis(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// The part of the table the titles take, and the widest they grow: room for
-/// a synopsis of a sentence or two, and no more, so the values stay near the
-/// rows they're on.
 const TITLE_SHARE: f32 = 0.46;
-const TITLE_MEASURE: f32 = 720.0;
+const TITLE_MAX_WIDTH: f32 = 720.0;
 
 struct FilteredOutline {
     query: BoardFilter,
@@ -421,10 +413,8 @@ impl OutlineView {
         if spare <= 0.0 {
             return cols;
         }
-        // The titles take their share of the room, and the other columns
-        // what's left, so no empty column trails the table.
         if let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title) {
-            let share = (room * TITLE_SHARE).min(TITLE_MEASURE).floor();
+            let share = (room * TITLE_SHARE).min(TITLE_MAX_WIDTH).floor();
             let grown = (title.width + spare).min(title.width.max(share));
             spare -= grown - title.width;
             title.width = grown;
@@ -1774,7 +1764,6 @@ impl OutlineView {
                 .right_0()
                 .w(px(6.0))
                 .cursor_col_resize()
-                // Where one column ends shows only where it can be moved.
                 .hover(|d| d.border_r_2().border_color(c.field_edge))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1848,7 +1837,6 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
-            // Under a firmer rule than the rows', as a table's foot.
             .border_t_1()
             .border_color(c.faint)
             .bg(c.bg)
@@ -2000,8 +1988,6 @@ impl OutlineView {
             .w_full()
             .flex()
             .items_center()
-            // A hairline under each row, to lead the eye across the gap a
-            // short synopsis leaves before the figures.
             .border_b_1()
             .border_color(ctx.c.border_faint)
             .ui_body()
@@ -2128,8 +2114,6 @@ impl OutlineView {
         let include_in_export = snap.include_in_export;
         let created = snap.created;
         let right = col.is_right_aligned_for(&manifest.custom_fields);
-        // An unset value's dash only marks the cell as one to click; it stays
-        // out of the way of the values around it.
         let unset = c.faint;
         // A folder has no text of its own; its count, and the target and
         // progress beside it, are those of what it holds.
@@ -2194,7 +2178,7 @@ impl OutlineView {
                         .flex_1()
                         .min_w_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_action(|_: &text_input::Enter, _, _| {})
+                        .on_action(widgets::keep_enter_in_field)
                         .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                         .child(crate::widgets::input(&input).aria_label(lang.t("cmd.outline_rename")))
                         .into_any_element(),
@@ -2446,14 +2430,12 @@ impl OutlineView {
                 match editing_target {
                     Some(input) => base
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_action(|_: &text_input::Enter, _, _| {})
+                        .on_action(widgets::keep_enter_in_field)
                         .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                         .child(div().w_full().child(crate::widgets::input(&input).aria_label(lang.t(col.label_key()))))
                         .into_any_element(),
                     None => {
                         let id_t = id.clone();
-                        // Without a target of its own, a folder shows its
-                        // items' together.
                         let summed = (target.is_none() && rolled && row.total_target > 0).then_some(row.total_target);
                         let value = target.and_then(|t| part.value(t)).or(summed);
                         let label = value.map(i18n::format_int).unwrap_or_else(|| "—".into());
@@ -2532,7 +2514,7 @@ impl OutlineView {
                         match editing {
                             Some(input) => base
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_action(|_: &text_input::Enter, _, _| {})
+                                .on_action(widgets::keep_enter_in_field)
                                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                                 .child(div().w_full().child(crate::widgets::input(&input).aria_label(field.name.clone())))
                                 .into_any_element(),
@@ -2568,7 +2550,7 @@ impl OutlineView {
                         match editing {
                             Some(input) => base
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_action(|_: &text_input::Enter, _, _| {})
+                                .on_action(widgets::keep_enter_in_field)
                                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
                                 .child(div().w_full().child(crate::widgets::input(&input).aria_label(field.name.clone())))
                                 .into_any_element(),
@@ -2797,7 +2779,7 @@ impl OutlineView {
         let panel = widgets::dialog("outline-keywords-popover", heading.clone(), POPOVER, c)
             .max_h(px(420.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
             .child(widgets::header(c, heading, close, cx))
             .child(list)
@@ -2882,7 +2864,7 @@ impl OutlineView {
         );
         let panel = widgets::dialog("outline-date-popover", heading.clone(), POPOVER, c)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
             .child(widgets::header(c, heading, close, cx))
             .child(
@@ -2912,9 +2894,6 @@ impl OutlineView {
     }
 }
 
-/// A value in a cell, pressed anywhere in the cell to change it. The fill it
-/// gets under the pointer goes a little past the value itself on both sides,
-/// which leaves the value on its column's edge.
 fn value_button(id: SharedString, value: Div, c: &Chrome) -> Stateful<Div> {
     let film = c.hover;
     let value = value
@@ -2939,19 +2918,14 @@ fn value_button(id: SharedString, value: Div, c: &Chrome) -> Stateful<Div> {
         .child(value)
 }
 
-/// A text that is cut short where its cell has no room for all of it.
 fn cut(text: String) -> Div {
     div().child(div().min_w_0().truncate().child(text))
 }
 
-/// How far along a target is, as a bar that gives way in a narrow column so
-/// the figure after it always shows whole.
 fn meter(status: TargetStatus, c: &Chrome) -> Div {
     div().flex_1().min_w(px(16.0)).max_w(px(76.0)).child(widgets::target_bar(status, None, 4.0, c))
 }
 
-/// The same as a figure, in a slot wide enough for "100%", so the column's
-/// digits line up.
 fn share(status: TargetStatus, c: &Chrome) -> Div {
     let tone = widgets::target_tone(status, c);
     div().flex_none().min_w(px(34.0)).text_right().ui_small().text_color(tone).child(format!("{}%", status.percent()))

@@ -35,17 +35,12 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::tree::DraggedItems;
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, Confirm, IconButton};
 
-/// How many of the chosen collection's items stand in the panel at once, and
-/// how many are left of them where the panel is too low for all it holds. The
-/// others are scrolled to.
 const MEMBERS_SHOWN: usize = 10;
-const MEMBERS_KEPT: usize = 5;
-/// The line over a list of the panel, as tall as its buttons ask for.
+const MIN_MEMBERS_SHOWN: usize = 5;
 const SECTION_HEAD: f32 = 42.0;
 
-/// What the panel's row for a collection shows.
 struct CollectionRow {
     of: CollectionRef,
     id: String,
@@ -62,7 +57,6 @@ pub enum CollectionsEvent {
     OpenInNext(ItemId),
     OpenCollection { collection: CollectionRef, view: Option<ViewKind> },
     SelectionChanged,
-    /// The dialog a collection is made or changed in is gone.
     FormClosed,
 }
 
@@ -403,8 +397,8 @@ impl CollectionsPanel {
         let Some(name) = self.project.read(cx).project().collection(id).map(|c| c.name.clone()) else { return };
         let lang = cx.lang();
         let msg = lang.t_args("collection.delete_confirm", &[("name", &name)]);
-        let confirmed =
-            widgets::confirm(&msg, Some(&lang.t("collection.delete_detail")), "inspector.delete", window, cx);
+        let detail = lang.t("collection.delete_detail");
+        let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
             if confirmed.await {
@@ -582,7 +576,6 @@ impl CollectionsPanel {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A row or a button that has the keyboard answers it itself.
         if self.editing.is_some() || !self.focus.is_focused(window) {
             return;
         }
@@ -694,7 +687,6 @@ impl CollectionsPanel {
         }
     }
 
-    /// A row for each collection.
     fn collection_rows(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let row = |of, id: &str, title, icon| {
@@ -726,10 +718,8 @@ impl CollectionsPanel {
         let selected = self.selected == of;
         let on = if selected { c.chosen() } else { c.clone() };
         let ink = match color {
-            // On e-paper a chosen row has one ink.
             Some(_) if selected && c.eink => on.fg,
             Some(color) if selected => widgets::blend_hsla(on.fg, color, 0.6),
-            // Thin strokes need a lighter shade on dark surfaces.
             Some(color) if c.dark => c.label(widgets::blend_hsla(color, c.fg, 0.3)),
             Some(color) => c.label(color),
             None if selected => on.fg,
@@ -783,8 +773,6 @@ impl CollectionsPanel {
         el.context_menu(move |menu, _, cx| collection_context_menu(&weak, &menu_of, user, menu, cx)).into_any_element()
     }
 
-    /// The chosen collection: its name with the ways to open it, over what is
-    /// in it.
     fn chosen_collection(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let members = self.members(cx);
@@ -821,8 +809,6 @@ impl CollectionsPanel {
             .child(open("col-open-cards", ViewKind::Cards, AssetIcon::LayoutGrid, "tree.open_cards"))
             .child(open("col-open-outline", ViewKind::Outline, AssetIcon::ListTree, "tree.open_outline"))
             .children(edit);
-        // Where there are more, the last row is cut in half, which says that
-        // the list goes on.
         let tall = |most: usize| {
             let rows = if count > most { most as f32 - 0.5 } else { count as f32 };
             px(rows * widgets::LIST_ROW)
@@ -861,21 +847,13 @@ impl CollectionsPanel {
                 .role(Role::ListBox)
                 .aria_label(lang.t("collection.title"))
                 .h(tall(MEMBERS_SHOWN))
-                .min_h(tall(MEMBERS_KEPT))
-                // The panel stands still while the list has more to show that way.
-                .on_scroll(move |_, _, cx| {
-                    let list = scroll.0.borrow().base_handle.clone();
-                    let (at, end) = (list.offset().y, -list.max_offset().y);
-                    if at < px(0.0) && at > end {
-                        cx.stop_propagation();
-                    }
-                })
+                .min_h(tall(MIN_MEMBERS_SHOWN))
+                .on_scroll(move |_, _, cx| keep_wheel_while_scrollable(&scroll, cx))
                 .child(list)
                 .into_any_element()
         };
-        // The list gives way to what is under it before the panel scrolls.
         div()
-            .map(|d| if count == 0 { d.flex_none() } else { d.min_h(px(SECTION_HEAD) + tall(MEMBERS_KEPT)) })
+            .map(|d| if count == 0 { d.flex_none() } else { d.min_h(px(SECTION_HEAD) + tall(MIN_MEMBERS_SHOWN)) })
             .w_full()
             .flex()
             .flex_col()
@@ -940,7 +918,6 @@ impl CollectionsPanel {
             let title = display_title(it, lang);
             let on = if selected { c.chosen() } else { c.clone() };
             let ink = match widgets::item_icon_color(p, it, &c) {
-                // On e-paper a chosen row has one ink.
                 Some(_) if selected && c.eink => on.fg,
                 Some(ink) if selected => widgets::blend_hsla(on.fg, ink, 0.6),
                 Some(ink) => ink,
@@ -1106,7 +1083,6 @@ fn member_context_menu(
     menu
 }
 
-/// The line over a list of the panel.
 fn section_head() -> Div {
     div()
         .flex_none()
@@ -1147,7 +1123,6 @@ impl Render for CollectionsPanel {
         let heading = self.project_heading(&c, cx);
         let rows = self.collection_rows(&c, cx);
         if std::mem::take(&mut self.reveal_selected) {
-            // After the project's cover, the heading and the rows.
             self.sections.scroll_to_item(2 + rows.len());
         }
         let chosen = self.chosen_collection(&c, cx);
@@ -1638,5 +1613,13 @@ impl RuleRow {
                 Ok(Rule::CustomField { field_id: field_id.clone(), op })
             }
         }
+    }
+}
+
+fn keep_wheel_while_scrollable(scroll: &UniformListScrollHandle, cx: &mut App) {
+    let list = scroll.0.borrow().base_handle.clone();
+    let (at, end) = (list.offset().y, -list.max_offset().y);
+    if at < px(0.0) && at > end {
+        cx.stop_propagation();
     }
 }

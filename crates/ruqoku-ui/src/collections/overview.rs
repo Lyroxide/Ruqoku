@@ -20,12 +20,9 @@ use crate::scale::{COUNT, TypeScale};
 use crate::theme::{Chrome, chrome, over};
 use crate::widgets::{self, IconButton};
 
-/// How many portraits a folder shows at a time.
 const PAGE: usize = 3;
-/// The cover, and the room its title keeps from its edges.
 const COVER: (f32, f32) = (58.0, 82.0);
 const COVER_ROOM: f32 = 7.0;
-/// A character's picture.
 const PORTRAIT: (f32, f32) = (52.0, 66.0);
 
 #[derive(Default)]
@@ -144,8 +141,6 @@ impl CollectionsPanel {
         let path = cover.clone().and_then(|name| self.thumbnail(name, cx));
         let tip = lang.t("collection.choose_cover");
         let weak = cx.weak_entity();
-        // A book without a picture is bound in the theme's colour, darkened
-        // with the page where the page is dark.
         let (cloth, ink) = if c.dark && !c.eink {
             (over(c.primary.opacity(0.3), c.bg), c.fg)
         } else {
@@ -257,8 +252,6 @@ impl CollectionsPanel {
         None
     }
 
-    /// The project's other folders, each a row that leads to it in the tree.
-    /// One that shows portraits is a heading over them.
     pub(super) fn references(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
@@ -343,8 +336,6 @@ impl CollectionsPanel {
         links
     }
 
-    /// A character's picture over their name, or the first letter of the name
-    /// while there is none.
     fn portrait_tile(&mut self, id: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let name = display_title(self.project.read(cx).project().item(id)?, cx.lang());
         let picture = self.portrait(id, cx);

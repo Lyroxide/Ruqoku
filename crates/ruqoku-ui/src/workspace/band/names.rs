@@ -1,6 +1,3 @@
-//! The names on the band: the chapters' down its height, the scenes' under
-//! their lines. Each opens what it names, and has the menu the panel has for it.
-
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -13,6 +10,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::ItemId;
 use ruqoku_editor::{Translate, tategaki};
 
+use super::Row;
 use super::paint::Drawing;
 use super::strip::Band;
 use crate::popup::{ContextMenuExt, PopupMenu};
@@ -21,21 +19,16 @@ use crate::tree::{OnSpine, context_menu};
 use crate::widgets;
 use crate::workspace::Workspace;
 
-/// What a name on the band has round it.
 const PAD: f32 = 5.0;
 
 impl Drawing {
-    /// A box that begins `x` from the binding. A context menu makes what it is
-    /// put on relative, so the place is given to this and the name goes in it.
-    fn off_binding(&self, x: f32, top: f32) -> Div {
-        let d = div().absolute().top(px(top));
-        if self.right { d.right(px(x)) } else { d.left(px(x)) }
+    fn off_binding<E: Styled>(&self, name: E, x: f32, top: f32) -> E {
+        let name = name.absolute().top(px(top));
+        if self.bound_right { name.right(px(x)) } else { name.left(px(x)) }
     }
 }
 
 impl Band {
-    /// The names of the chapters that have room for one: in full down the
-    /// band, or only its number where the band is thin.
     pub(super) fn chapter_names(&self, d: &Drawing) -> Vec<AnyElement> {
         let c = &d.c;
         let book = d.book.clone();
@@ -62,7 +55,7 @@ impl Band {
                 .hover(move |s| s.bg(ground))
                 .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
                 .on_click(self.opens(id));
-            let (top, height) = d.rows.chapters;
+            let Row { top, height } = d.rows.chapters;
             let name = if d.slim {
                 let number = i18n::format_int(chapter.number);
                 name.w(px(18.0)).h(px(height)).items_center().ui_count().child(number)
@@ -71,13 +64,11 @@ impl Band {
                 let column = tategaki(title).em(em).pitch(px(20.0)).spacing(spacing).ink(c.obi_ink).columns(1);
                 name.w(px(20.0)).h(px(height)).child(column.h(px(height)))
             };
-            out.push(d.off_binding(span.x.round(), top).child(self.with_menu(name, id)).into_any_element());
+            out.push(self.with_menu(d.off_binding(name, span.x.round(), top), id).into_any_element());
         }
         out
     }
 
-    /// The name of a scene, with the colour of its label. While a name is
-    /// looked for it has how often that is in the scene instead.
     pub(super) fn scene_name(&self, name: &Name, d: &Drawing, cx: &App) -> AnyElement {
         let (c, lang) = (&d.c, cx.lang());
         let (scene, span) = (&d.book.scenes[name.scene], &d.book.plan.scenes[name.scene]);
@@ -98,14 +89,13 @@ impl Band {
             Some(0) => c.obi_ink.opacity(if c.dark && !c.eink { 0.66 } else { 0.5 }),
             _ => c.obi_ink,
         };
-        // A label's colour may be as pale or as deep as the band is.
         let dot = scene.label.filter(|_| uses.is_none()).map(|color| {
             div().flex_none().size(px(10.0)).border_1().border_color(c.obi_ink.opacity(0.5)).bg(c.label(color))
         });
         let count = uses.filter(|n| *n > 0).map(|n| div().flex_none().ui_count().child(i18n::format_int(n)));
         let words = div().min_w_0().truncate().child(title.clone());
         let id = &scene.id;
-        let (top, height) = d.rows.names;
+        let Row { top, height } = d.rows.names;
         let room = name.room + if here { 2.0 * PAD } else { 0.0 };
         let label = div()
             .id(SharedString::from(format!("band-scene-{id}")))
@@ -131,20 +121,16 @@ impl Band {
             .hover(move |s| s.bg(ground))
             .when(here, |e| e.bg(ground).px(px(PAD)))
             .when(!here, |e| e.opacity(d.fade))
-            // The colour is where the scene begins; the count comes after the
-            // name whichever way the book goes.
-            .when(d.right && uses.is_none(), |e| e.flex_row_reverse())
+            .when(d.bound_right && uses.is_none(), |e| e.flex_row_reverse())
             .children(dot)
             .child(words)
             .children(count)
             .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
             .on_click(self.opens(id));
         let x = span.x.round() - if here { PAD } else { 0.0 };
-        d.off_binding(x, top).child(self.with_menu(label, id)).into_any_element()
+        self.with_menu(d.off_binding(label, x, top), id).into_any_element()
     }
 
-    /// Opens an item as a click on it in the panel does, and leaves the writer
-    /// in it.
     fn opens(&self, id: &ItemId) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
         let (band, id) = (self.itself().clone(), id.clone());
         move |_, window, cx| {
@@ -158,8 +144,6 @@ impl Band {
     }
 }
 
-/// All that the panel offers for an item, though it may be closed or
-/// list another folder.
 pub(super) fn item_menu(
     ws: &WeakEntity<Workspace>,
     band: &WeakEntity<Band>,

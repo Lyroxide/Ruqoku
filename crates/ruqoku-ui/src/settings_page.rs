@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -157,6 +157,12 @@ pub enum SettingsEvent {
     Notice(String, bool),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum RowsFor {
+    Page,
+    Band,
+}
+
 pub struct SettingsPage {
     focus: FocusHandle,
     category: Category,
@@ -165,14 +171,10 @@ pub struct SettingsPage {
     search: Entity<InputState>,
     tabs: Vec<FocusHandle>,
     body: page::Body,
-    /// The title of a group the next frame scrolls to.
     reveal: Option<&'static str>,
-    /// Which row each group of the open tab starts with.
     starts: Vec<usize>,
-    /// In each tab, the first row the search found.
     first_found: Vec<Option<usize>>,
-    /// Whether the rows being made are for the screen, or only for the band.
-    drawing: bool,
+    rows_for: RowsFor,
     look: look::Look,
     font_search: Entity<InputState>,
     preset_font_search: Entity<InputState>,
@@ -214,7 +216,7 @@ pub struct SettingsPage {
     values: Option<Entity<ValueSettings>>,
     custom_fields: Option<Entity<CustomFieldSettings>>,
     shortcuts: Entity<ShortcutEditor>,
-    given: given::Given,
+    untyped: given::UntypedFields,
     _subs: Vec<Subscription>,
 }
 
@@ -261,6 +263,11 @@ impl Global for AppFiles {}
 
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     cx.global_mut::<EditorConfig>().update_settings(f);
+    save_settings(cx);
+    cx.refresh_windows();
+}
+
+pub(crate) fn save_settings(cx: &App) {
     let files = cx.global::<AppFiles>();
     if let SettingsFile::Writable(path) = &files.settings {
         match cx.global::<EditorConfig>().settings().to_toml() {
@@ -268,7 +275,6 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
             Err(e) => tracing::error!(error = %e, "could not save settings"),
         }
     }
-    cx.refresh_windows();
 }
 
 fn modes(lang: Lang) -> Vec<(WritingMode, String)> {
@@ -284,6 +290,10 @@ fn tab_inserts(lang: Lang) -> Vec<(TabInserts, String)> {
 }
 
 impl SettingsPage {
+    fn draws_rows(&self) -> bool {
+        self.rows_for == RowsFor::Page
+    }
+
     pub fn new(project: Option<WeakEntity<ProjectModel>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<EditorConfig>().settings().clone();
         let search = cx.new(|cx| InputState::new(window, cx));
@@ -316,19 +326,19 @@ impl SettingsPage {
             cx.observe_global::<crate::updates::UpdateCheck>(|_, cx| cx.notify()),
         ];
         subs.push(cx.subscribe(&pairs, |this: &mut Self, i, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
+            if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
                 let v = i.read(cx).value().to_string();
                 if v.chars().count() % 2 == 0 {
-                    this.given.keep(&i, cx);
+                    this.untyped.keep(&i, cx);
                     update_settings(cx, |s| s.assists.pairs = v);
                     this.changed(cx);
                 }
             }
         }));
         subs.push(cx.subscribe(&closing, |this: &mut Self, i, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
+            if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
                 let v = i.read(cx).value().to_string();
-                this.given.keep(&i, cx);
+                this.untyped.keep(&i, cx);
                 update_settings(cx, |s| s.assists.warn_closing = v);
                 this.changed(cx);
             }
@@ -401,26 +411,26 @@ impl SettingsPage {
             let pp = cx.new(|cx| InputState::new(window, cx).default_value(pa.pairs.clone()));
             let pc = cx.new(|cx| InputState::new(window, cx).default_value(pa.warn_closing.clone()));
             subs.push(cx.subscribe(&pp, |this: &mut Self, i, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
+                if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
                     let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
                     let v = i.read(cx).value().to_string();
                     if v.chars().count() % 2 == 0 {
-                        this.given.keep(&i, cx);
+                        this.untyped.keep(&i, cx);
                         this.update_project_assists(cx, |a| a.pairs = v);
                     }
                 }
             }));
             subs.push(cx.subscribe(&pc, |this: &mut Self, i, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) && !this.given.untouched(&i, cx) {
+                if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
                     let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
                     let v = i.read(cx).value().to_string();
-                    this.given.keep(&i, cx);
+                    this.untyped.keep(&i, cx);
                     this.update_project_assists(cx, |a| a.warn_closing = v);
                 }
             }));
@@ -448,7 +458,7 @@ impl SettingsPage {
             reveal: None,
             starts: Vec::new(),
             first_found: Vec::new(),
-            drawing: false,
+            rows_for: RowsFor::Band,
             look: look::Look::default(),
             font_search,
             preset_font_search,
@@ -484,12 +494,11 @@ impl SettingsPage {
             values,
             custom_fields,
             shortcuts,
-            given: given::Given::default(),
+            untyped: given::UntypedFields::default(),
             _subs: subs,
         }
     }
 
-    /// Shows in each field what its setting has become elsewhere.
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = &cx.global::<EditorConfig>().settings().assists;
         let mut fields = vec![
@@ -508,21 +517,20 @@ impl SettingsPage {
                 (self.proj_pairs.clone(), assists.pairs),
                 (self.proj_closing.clone(), assists.warn_closing),
             ]);
-            // Hidden for another kind of target, it keeps its number.
             if let Some(SessionTarget::Fixed(n)) = m.targets.session {
                 fields.push((self.session_fixed.clone(), n.get().to_string()));
             }
         }
         for (field, now) in fields {
             if let Some(field) = field {
-                self.given.follow(&field, &now, window, cx);
+                self.untyped.follow(&field, &now, window, cx);
             }
         }
     }
 
     fn commit_field(&mut self, field: ProjectField, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        if self.given.untouched(input, cx) {
+        if self.untyped.untouched(input, cx) {
             return;
         }
         let raw = input.read(cx).value().to_string();
@@ -536,7 +544,7 @@ impl SettingsPage {
         if *now == raw || *now == v || (matches!(field, ProjectField::Title) && v.is_empty()) {
             return;
         }
-        self.given.keep(input, cx);
+        self.untyped.keep(input, cx);
         self.update_project(cx, |m| match field {
             ProjectField::Title => m.title = v,
             ProjectField::Author => m.author = v,
@@ -556,7 +564,7 @@ impl SettingsPage {
 
     fn commit_ms_target(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        if self.given.untouched(input, cx) {
+        if self.untyped.untouched(input, cx) {
             return;
         }
         let raw = input.read(cx).value().trim().to_string();
@@ -568,21 +576,21 @@ impl SettingsPage {
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.manuscript != val
         {
-            self.given.keep(input, cx);
+            self.untyped.keep(input, cx);
             self.update_project_targets(cx, |t| t.manuscript = val);
         }
     }
 
     fn commit_deadline(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
-        if self.given.untouched(input, cx) {
+        if self.untyped.untouched(input, cx) {
             return;
         }
         let raw = input.read(cx).value().trim().to_string();
         if raw.is_empty() {
             self.deadline_invalid = false;
             if p.read(cx).project().manifest().targets.deadline.is_some() {
-                self.given.keep(input, cx);
+                self.untyped.keep(input, cx);
                 self.update_project_targets(cx, |t| t.deadline = None);
             }
             cx.notify();
@@ -592,7 +600,7 @@ impl SettingsPage {
             Some(day) => {
                 self.deadline_invalid = false;
                 if p.read(cx).project().manifest().targets.deadline != Some(day) {
-                    self.given.keep(input, cx);
+                    self.untyped.keep(input, cx);
                     self.update_project_targets(cx, |t| t.deadline = Some(day));
                 }
                 cx.notify();
@@ -607,7 +615,7 @@ impl SettingsPage {
     fn commit_session_fixed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
         if !matches!(p.read(cx).project().manifest().targets.session, Some(SessionTarget::Fixed(_)))
-            || self.given.untouched(input, cx)
+            || self.untyped.untouched(input, cx)
         {
             return;
         }
@@ -620,7 +628,7 @@ impl SettingsPage {
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.session != val
         {
-            self.given.keep(input, cx);
+            self.untyped.keep(input, cx);
             self.update_project_targets(cx, |t| t.session = val);
         }
     }
@@ -876,7 +884,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Leads to what stroke `at` of the open tab stands for.
     fn show_row(&mut self, at: usize, smooth: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.category == Category::Keyboard {
             self.shortcuts.update(cx, |s, cx| s.uncover(at, window, cx));
@@ -884,7 +891,6 @@ impl SettingsPage {
         self.body.show(at, smooth, cx);
     }
 
-    /// Shows a tab, at the first row a search found on it.
     fn show_found(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let mut tabs = Category::ALL.into_iter().zip(self.first_found.iter().copied());
@@ -895,7 +901,6 @@ impl SettingsPage {
         }
     }
 
-    /// Answers a press on the band.
     fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             Go::Group(g) => {
@@ -928,7 +933,6 @@ impl SettingsPage {
         });
     }
 
-    /// Shows the tab before or after. A theme being made would be lost by it.
     fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.look.is_open() {
             self.show_found(self.category.step(by), window, cx);
@@ -1267,8 +1271,6 @@ impl SettingsPage {
         groups
     }
 
-    /// The notes in the margin over the text: which kinds, and how much room
-    /// they take.
     fn head_note_rows(c: &Chrome, h: &HeadNotes, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let kinds: [(&'static str, &'static str, bool, fn(&mut HeadNotes, bool)); 4] = [
@@ -2326,8 +2328,6 @@ impl SettingsPage {
         }
     }
 
-    /// A tab's groups, and the strokes that stand for them. Under a search,
-    /// each knows whether it was found.
     fn part(
         &mut self,
         category: Category,
@@ -2337,8 +2337,6 @@ impl SettingsPage {
     ) -> (Vec<Group>, Vec<StrokeGroup>) {
         let mut groups = self.groups_for(category, c, cx);
         if category == Category::Keyboard {
-            // One stroke for each shortcut would be longer than all the other
-            // tabs together, so one stands for a menu of them.
             let mut entries = groups.iter().flat_map(|g| &g.entries);
             let whole = query.is_some_and(|q| entries.any(|e| matches_terms(q, &e.terms)));
             let strokes = self.shortcuts.update(cx, |s, cx| {
@@ -2358,9 +2356,7 @@ impl SettingsPage {
         (groups, strokes)
     }
 
-    /// The open tab, each row where its stroke on the band finds it.
     fn page_of(&self, groups: Vec<Group>, c: &Chrome, cx: &App) -> Vec<AnyElement> {
-        // The shortcuts put their own menus on the body.
         let own = self.category == Category::Keyboard;
         let body = &self.body;
         let mut next = 0;
@@ -2407,8 +2403,6 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// The notice that settings.toml could not be read, over every tab's
-    /// cards: a change made on any of them may be lost.
     fn settings_unreadable(c: &Chrome, cx: &App) -> Option<AnyElement> {
         let SettingsFile::Unreadable { path, error } = &cx.global::<AppFiles>().settings else { return None };
         let lang = cx.lang();
@@ -2418,7 +2412,6 @@ impl SettingsPage {
     }
 }
 
-/// The space over a group's title.
 const BETWEEN: f32 = 26.0;
 
 impl Render for SettingsPage {
@@ -2443,7 +2436,7 @@ impl Render for SettingsPage {
         let mut strokes = Vec::with_capacity(Category::ALL.len());
         for category in Category::ALL {
             let open = !searching && category == self.category;
-            self.drawing = open || searching;
+            self.rows_for = if open || searching { RowsFor::Page } else { RowsFor::Band };
             let (groups, band) = self.part(category, searching.then_some(query.as_str()), &c, cx);
             if searching {
                 let found = only_found(groups);
@@ -2477,8 +2470,7 @@ impl Render for SettingsPage {
             sections.push(none.child(lang.t("settings.search_none")).into_any_element());
         }
 
-        // Where a row is, a rising page would get wrong.
-        let remaining = if self.body.is_waiting() { 0.0 } else { remaining };
+        let rise = if self.body.is_waiting() { 0.0 } else { remaining };
         let column = div()
             .w_full()
             .max_w(px(page::COLUMN_W))
@@ -2488,7 +2480,7 @@ impl Render for SettingsPage {
             .gap(px(BETWEEN))
             .children(Self::settings_unreadable(&c, cx))
             .children(sections);
-        let body = self.body.draw("settings-body", c.surround, crate::motion::rise(column, remaining));
+        let body = self.body.draw("settings-body", c.surround, crate::motion::rise(column, rise));
         let tabs = Category::ALL
             .into_iter()
             .zip(&self.tabs)
@@ -2510,8 +2502,6 @@ impl Render for SettingsPage {
         div()
             .key_context(SETTINGS)
             .track_focus(&self.focus)
-            // Escape closes a dialog first, then clears a search, and closes
-            // settings once there is neither.
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
                 if this.close_look_dialog(window, cx) {
                     return;
@@ -2527,9 +2517,7 @@ impl Render for SettingsPage {
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
-            // A single-line field passes Enter on once it has taken it; were
-            // nothing to take it here, it would type over a selected value.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .size_full()
             .relative()
             .flex()

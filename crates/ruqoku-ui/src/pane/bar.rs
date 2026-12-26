@@ -1,8 +1,3 @@
-//! What a pane puts in the toolbar of its window: the way back and forward,
-//! where it is in the project, and the tools of the view it shows. Panes side
-//! by side share one toolbar, which belongs to the active one, and each has a
-//! small header with its name.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
@@ -18,41 +13,28 @@ use super::{DraggedPane, Pane, PaneContent, Viewer, run_in_editor};
 use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
-use crate::toolbar::fit::{self, Part, Ruler, Turn};
+use crate::toolbar::fit::{self, GiveWayOrder, Part, Ruler};
 use crate::widgets::{self, IconButton, act};
 
-/// The header of a pane that has others beside it.
 pub(super) const HEADER: f32 = 36.0;
-/// The accent line under the active one's.
 const MARK: f32 = 2.0;
 
-/// What a window puts on its toolbar round what the pane does.
 pub(crate) struct Around {
-    /// Before the way back and forward.
     pub first: Vec<Part>,
-    /// Before the pane's own tools.
     pub readout: Vec<Part>,
-    /// After the … menu, at the end.
     pub last: Vec<Part>,
-    /// How much of its ink all but the place field is in.
-    pub ink: f32,
-    /// The menu of an item, where the window has more to offer than the pane.
+    pub opacity: f32,
     pub item_menu: Option<ItemMenu>,
-    /// The place field is where what is being dragged can be dropped.
     pub landing: bool,
 }
 
 impl Pane {
-    /// The pane's part of its window's toolbar, with what the window puts
-    /// `around` it. The place field takes the room that the rest leaves it;
-    /// where that is too little, the tools give way in their turn, and what
-    /// has to go moves into the … menu.
     pub(crate) fn bar(&mut self, around: Around, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ruler = Ruler::new(window, cx);
         let across = window.viewport_size().width.as_f32();
         let room = crate::toolbar::room(window);
         let least = fit::place_least(across);
-        let Around { first, readout, last, ink, item_menu, landing } = around;
+        let Around { first, readout, last, opacity, item_menu, landing } = around;
         let mut parts = first;
         parts.push(self.way_part(cx));
         let before = parts.len();
@@ -62,11 +44,10 @@ impl Pane {
         parts.extend(self.view_part(&ruler, cx));
         let after = parts.len();
         parts.extend(last);
-        // The … menu, and the gap before the room between the place and the tools.
         let rest = scale::CONTROL.as_f32() + 2.0 * fit::GAP;
         let fitted = fit::fit(parts, room - rest - least);
         let width = (room - rest - fitted.width).clamp(least, fit::place_width(across, self.is_cards()));
-        let shown = |part: Option<AnyElement>| part.map(|part| div().flex_none().opacity(ink).child(part));
+        let shown = |part: Option<AnyElement>| part.map(|part| div().flex_none().opacity(opacity).child(part));
         let mut parts = fitted.parts.into_iter();
         let start: Vec<Div> = parts.by_ref().take(before).filter_map(shown).collect();
         let tools: Vec<Div> = parts.by_ref().take(after - before).filter_map(shown).collect();
@@ -82,12 +63,11 @@ impl Pane {
             .child(place)
             .child(div().flex_1())
             .children(tools)
-            .child(widgets::tip("pane-menu", menu, cx.t("pane.menu")).opacity(ink))
+            .child(widgets::tip("pane-menu", menu, cx.t("pane.menu")).opacity(opacity))
             .children(end)
             .into_any_element()
     }
 
-    /// The way back and forward.
     fn way_part(&self, cx: &mut Context<Self>) -> Part {
         let ways = |forward: bool| {
             if forward {
@@ -110,7 +90,7 @@ impl Pane {
         });
         let pane = cx.entity().downgrade();
         Part::new(2.0 * scale::CONTROL.as_f32(), div().flex().children(buttons)).or_rows(
-            Turn::Way,
+            GiveWayOrder::Way,
             move |menu, _, cx| {
                 [false, true].into_iter().fold(menu, |menu, forward| {
                     let (_, _, label, command) = ways(forward);
@@ -127,7 +107,6 @@ impl Pane {
         )
     }
 
-    /// Marks that say something about the document itself.
     fn badges(&self, ruler: &Ruler, cx: &mut Context<Self>) -> Vec<Part> {
         let (lang, c) = (cx.lang(), chrome(cx));
         let (read_only, locked) = match self.editor() {
@@ -154,27 +133,24 @@ impl Pane {
                 .text_color(c.warning)
                 .aria_description(lang.t("doc.rewrite_utf8"))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    // The badge stands outside the pane; the text takes the keys once it can be edited.
                     this.focus(window, cx);
                     this.confirm_rewrite_utf8(window, cx)
                 }));
-            parts.push(Part::new(ruler.word(&label), badge).or_rows(Turn::Tool, move |menu, _, cx| {
+            parts.push(Part::new(ruler.word(&label), badge).or_rows(GiveWayOrder::Tool, move |menu, _, cx| {
                 menu.item(PopupMenuItem::new(cx.t("doc.rewrite_utf8")).on_click(act(&pane, |p, window, cx| {
                     p.focus(window, cx);
                     p.confirm_rewrite_utf8(window, cx);
                 })))
             }));
         }
-        // Panes side by side show their locks in their headers.
         if self.locked && !self.can_close {
             let label = lang.t("pane.locked");
             let badge = div().ui_small().text_color(c.accent_text).child(label.clone());
-            parts.push(Part::new(ruler.word(&label), badge).or_nothing(Turn::Readout));
+            parts.push(Part::new(ruler.word(&label), badge).or_nothing(GiveWayOrder::Readout));
         }
         parts
     }
 
-    /// The tools of what the pane shows.
     fn tools(&mut self, ruler: &Ruler, window: &mut Window, cx: &mut Context<Self>) -> Vec<Part> {
         match &self.content {
             PaneContent::Cards { .. } | PaneContent::Outline { .. } => {
@@ -194,13 +170,10 @@ impl Pane {
         }
     }
 
-    /// How much of the pane its header takes: nothing where it is alone.
     pub(crate) fn header_height(&self) -> Pixels {
         px(if self.can_close && !self.detached { HEADER } else { 0.0 })
     }
 
-    /// The strip over a pane that has others beside it: a grip to move it by,
-    /// its name and the buttons that concern it alone.
     pub(super) fn header(&self, cx: &mut Context<Self>) -> Div {
         let (lang, c) = (cx.lang(), chrome(cx));
         let name = self.whereabouts(cx).name;
@@ -277,9 +250,7 @@ impl Pane {
     }
 }
 
-/// The controls of a picture or a PDF, which the viewer draws as one.
 fn viewer_part(viewer: &Viewer, ruler: &Ruler, window: &mut Window, cx: &mut Context<Pane>) -> Option<Part> {
-    const ICON: f32 = 32.0;
     let focus: FocusHandle = viewer.focus_handle(cx);
     let zoom = move |menu: PopupMenu, fit: &str, cx: &App| {
         menu.item(
@@ -296,15 +267,9 @@ fn viewer_part(viewer: &Viewer, ruler: &Ruler, window: &mut Window, cx: &mut Con
     };
     match viewer {
         Viewer::Image(view) => {
-            let controls = view.update(cx, |v, cx| v.header_controls(cx))?;
-            // Two steps of the zoom with the level between them, the pair of
-            // sizes, two turns and the way out.
-            let sizes = ruler.word(&cx.t("image.fit")) + ruler.word(&cx.t("image.actual_size")) + 4.0 * 8.0 + 5.0;
-            // Between them, in a wide window, how large the picture is.
-            let size = if window.viewport_size().width < px(1180.0) { 0.0 } else { 96.0 };
-            let width = 5.0 * ICON + 44.0 + sizes + size + 7.0 * 4.0;
+            let controls = view.update(cx, |v, cx| v.header_controls(ruler, cx))?;
             let view = view.clone();
-            Some(Part::new(width, controls).or_rows(Turn::Tool, move |menu, _, cx| {
+            Some(controls.or_rows(GiveWayOrder::Tool, move |menu, _, cx| {
                 let (actual, left, right) = (view.clone(), view.clone(), view.clone());
                 zoom(menu, "image.fit", cx)
                     .item(PopupMenuItem::new(cx.t("image.actual_size")).on_click(move |_, _, cx| {
@@ -320,15 +285,9 @@ fn viewer_part(viewer: &Viewer, ruler: &Ruler, window: &mut Window, cx: &mut Con
             }))
         }
         Viewer::Pdf(view) => {
-            let controls = view.update(cx, |v, cx| v.header_controls(window, cx))?;
-            // Seven buttons, with the page before the number of pages and the
-            // zoom between them, in three groups.
-            let pages = view.read(cx).page_count();
-            let field = if pages >= 1000 { 62.0 } else { 48.0 };
-            let of = 8.0 + ruler.word(&format!("/ {pages}"));
-            let width = 7.0 * ICON + field + of + 44.0 + 2.0 * 9.0 + 11.0 * 2.0;
+            let controls = view.update(cx, |v, cx| v.header_controls(ruler, window, cx))?;
             let focus = viewer.focus_handle(cx);
-            Some(Part::new(width, controls).or_rows(Turn::Tool, move |menu, _, cx| {
+            Some(controls.or_rows(GiveWayOrder::Tool, move |menu, _, cx| {
                 let menu = menu
                     .item(
                         PopupMenuItem::new(cx.t("book.previous")).on_click(run_in_editor(&focus, ed::PageBack)),

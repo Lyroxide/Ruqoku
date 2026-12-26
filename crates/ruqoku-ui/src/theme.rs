@@ -66,14 +66,11 @@ pub fn apply(window: Option<&Window>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The component library's own colours, from the theme's.
 fn dye(t: &mut Theme, c: &Colors) {
     let page = hsla(c.page);
     let (ink, ink2, line, raised) = (hsla(c.ink), hsla(c.ink2), hsla(c.line), hsla(c.raised));
     let (hover, selected, primary) = (hsla(c.hover), hsla(c.selected), hsla(c.primary));
     let pressed = hsla(c.selected_hover);
-    // What the main button is when pointed at: a little darker on paper, a
-    // little lighter in the dark.
     let towards = if c.dark { ruqoku_core::theme::Color::WHITE } else { ruqoku_core::theme::Color::BLACK };
     let read = |color| readable(hsla(color), &grounds(c), c.dark);
     let accent = read(c.accent);
@@ -129,8 +126,6 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.button_danger_active = hsla(towards.mixed(0.2, c.danger_fill));
     k.button_danger_foreground =
         if c.eink { hsla(c.on_primary) } else { hsla(ruqoku_core::theme::Color::WHITE) };
-    // A plain button has an edge and a ground of its own, and the hover lies
-    // on that.
     k.button = raised;
     k.button_hover = over(hover, raised);
     k.button_active = if c.eink { over(hover, raised) } else { over(selected, raised) };
@@ -158,7 +153,6 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.scrollbar_thumb = hsla(c.ink3.film(0.55));
     k.scrollbar_thumb_hover = hsla(c.ink3.film(0.8));
     k.overlay = match (c.eink, c.dark) {
-        // Behind a dialog, paper goes pale rather than grey.
         (true, _) => hsla(c.page.film(0.8)),
         (_, true) => gpui_kit::black().opacity(0.62),
         (_, false) => hsla(c.ink.film(0.34)),
@@ -188,7 +182,6 @@ pub fn over(top: Hsla, under: Hsla) -> Hsla {
     gpui_kit::Rgba { r: mix(t.r, u.r), g: mix(t.g, u.g), b: mix(t.b, u.b), a }.into()
 }
 
-/// What small writing in a colour may lie on.
 fn grounds(c: &Colors) -> [Hsla; 5] {
     let (page, raised, hover) = (hsla(c.page), hsla(c.raised), hsla(c.hover));
     [page, raised, over(hover, page), over(hover, raised), hsla(c.spine)]
@@ -205,7 +198,6 @@ pub(crate) fn readable(mut c: Hsla, grounds: &[Hsla], dark: bool) -> Hsla {
     c
 }
 
-/// The colours of a kind of note on the interface.
 #[derive(Clone, Copy)]
 pub struct NoteInk {
     /// Lines and dots.
@@ -270,7 +262,6 @@ pub struct Chrome {
     pub selected_hover: Hsla,
     /// What a selection of text lies on, in the colour it had.
     pub text_selection: Hsla,
-    /// What a search found: the match it stands at, and the others.
     pub found: FindColors,
     pub found_other: FindColors,
 
@@ -290,7 +281,6 @@ pub struct Chrome {
     pub warning: Hsla,
     /// The line beside a name.
     pub name: Hsla,
-    /// Ruqoku's seal, and the character cut in it.
     pub seal: Hsla,
     pub seal_ink: Hsla,
 
@@ -314,7 +304,6 @@ pub struct Chrome {
     pub link: NoteInk,
     pub illustration: NoteInk,
 
-    /// See [`chosen`](Self::chosen).
     pub selected_ink: Hsla,
     pub selected_ink2: Hsla,
 }
@@ -442,12 +431,10 @@ impl Chrome {
 
 pub fn chrome(cx: &App) -> Chrome {
     thread_local! {
-        /// The last ones made. Every control asks for them each time it is
-        /// drawn, and finding the shades that can be read takes a while.
-        static LAST: RefCell<Option<(Colors, Chrome)>> = const { RefCell::new(None) };
+        static LAST_CHROME_FOR: RefCell<Option<(Colors, Chrome)>> = const { RefCell::new(None) };
     }
     let colors = cx.global::<EditorConfig>().colors();
-    LAST.with_borrow_mut(|last| {
+    LAST_CHROME_FOR.with_borrow_mut(|last| {
         let kept = last.as_ref().filter(|(of, _)| of == colors).map(|(_, chrome)| chrome.clone());
         kept.unwrap_or_else(|| {
             let chrome = Chrome::new(colors);
@@ -457,8 +444,6 @@ pub fn chrome(cx: &App) -> Chrome {
     })
 }
 
-/// The colours of the start screen, which are on nothing else: see
-/// [`ruqoku_core::theme::Jacket`].
 #[derive(Clone, Copy)]
 pub struct Jacket {
     pub ground: Hsla,
@@ -544,7 +529,6 @@ mod tests {
                 let on = c.chosen();
                 let grounds = [
                     ("chosen", c.selected, [on.fg, on.muted], 4.5),
-                    // The kit's ground for a button that stays pressed.
                     ("pressed", c.selected_hover, [on.fg, on.muted], 4.5),
                     ("held over", c.landing(), [c.fg, c.muted], 3.9),
                 ];

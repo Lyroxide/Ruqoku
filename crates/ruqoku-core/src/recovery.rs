@@ -77,7 +77,6 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
 }
 
 /// Writes the texts among `unsaved` to the project's recovery folder.
-/// A pending index can name new documents or paths changed by a rename.
 pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     let dir = recovery_dir(root);
     if fsx::redirected_in(root, &dir) {
@@ -257,7 +256,6 @@ mod tests {
         let (project, a) = example(d.path());
         let (root, body) = (project.root(), project.text_path(&a));
         assert_eq!(write_unsaved(root, &[(body.clone(), "まだ保存していない\n".into())]), 1);
-        // A folder in its place can be looked at but not read, and is newer.
         fs::remove_file(&body).unwrap();
         fs::create_dir(&body).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(60);

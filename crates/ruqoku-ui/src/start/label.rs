@@ -1,6 +1,3 @@
-//! The label on the back of the jacket: the book's number and its price in
-//! characters, as barcodes that can be read, and what can be done with them.
-
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -25,22 +22,16 @@ use crate::scale::TypeScale;
 use crate::theme::{self, Jacket, chrome};
 use crate::widgets;
 
-/// How far its corner is from those of the back.
 const FROM_EDGE: (f32, f32) = (44.0, 40.0);
 const FROM_EDGE_NARROW: (f32, f32) = (26.0, 26.0);
-/// How wide and how tall a barcode is drawn: two pixels to a module.
 const BARS: (f32, f32) = (190.0, 50.0);
-/// The width of the menu's text.
 const MENU: f32 = 290.0;
 
-/// What the label says.
 #[derive(Clone)]
 pub(super) struct Label {
     pub number: BookNumber,
     pub chars: usize,
-    /// What the price is plus.
-    pub extra: &'static str,
-    /// The book, unless it is still to be begun.
+    pub price_plus: &'static str,
     pub book: Option<PathBuf>,
 }
 
@@ -55,18 +46,18 @@ pub(super) fn element(label: Label, room: &Room, j: &Jacket, cx: &mut Context<St
         .gap(room.px(8.0))
         .child(barcode(label.number.code(), room, j.label_ink))
         .child(barcode(rqbn::price_code(label.chars), room, j.label_ink));
-    let price = room.small_print().then(|| {
+    let price = room.shows_small_print().then(|| {
         let n = format_int(label.chars);
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap(room.px(6.0))
-            .text_size(room.em(14.0))
+            .text_size(room.type_size(14.0))
             .line_height(room.px(21.0))
-            .child(div().text_size(room.em(15.0)).child(format!("RQBN {}", label.number)))
+            .child(div().text_size(room.type_size(15.0)).child(format!("RQBN {}", label.number)))
             .child(format!("C0093　{n}字E"))
-            .child(format!("定価：本体{n}字＋{}", label.extra))
+            .child(format!("定価：本体{n}字＋{}", label.price_plus))
     });
     let name = lang.t("cover.number_tip");
     let hover = theme::over(j.label_ink.opacity(0.06), j.label);
@@ -98,7 +89,6 @@ pub(super) fn element(label: Label, room: &Room, j: &Jacket, cx: &mut Context<St
         .into_any_element()
 }
 
-/// The label's menu: what the number means, and what to do with it.
 pub(super) fn items(menu: PopupMenu, label: &Label, start: &WeakEntity<StartScreen>, cx: &App) -> PopupMenu {
     let lang = cx.lang();
     let (number, meaning) = (label.number.to_string(), meaning(label, lang));
@@ -149,7 +139,6 @@ fn meaning(label: &Label, lang: Lang) -> String {
     format!("{}\n{day} {h:02}:{m:02}:{s:02}", lang.t("cover.number_is"))
 }
 
-/// Both codes as a picture, wherever the writer wants it.
 fn save(label: &Label, window: &mut Window, cx: &mut App) {
     let lang = cx.lang();
     let (name, picture) = (format!("RQBN-{}.svg", label.number), rqbn::svg(&label.number, label.chars));
@@ -168,8 +157,6 @@ fn save(label: &Label, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-/// A code's bars with its digits under them, spaced out as a printer sets
-/// them.
 fn barcode(code: Ean13, room: &Room, ink: Hsla) -> Div {
     let bars: Rc<[_]> = code.bars().into();
     let drawn = canvas(
@@ -192,7 +179,7 @@ fn barcode(code: Ean13, room: &Room, ink: Hsla) -> Div {
         .child(
             div()
                 .flex()
-                .text_size(room.em(13.0))
+                .text_size(room.type_size(13.0))
                 .line_height(room.px(13.0))
                 .children(digits.chars().map(|d| div().w(room.px(12.0)).text_center().child(d.to_string()))),
         )

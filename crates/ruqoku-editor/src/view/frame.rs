@@ -31,22 +31,17 @@ use crate::look::Look;
 use crate::note_ink;
 use crate::typeface::Typeface;
 
-/// The type of the text, and the page it is laid out for.
 struct Measure {
     style: Style,
     line_spacing: f32,
-    /// `None` with a look, which has these two instead: the margin round the
-    /// text, and how much paper is beside it on either side.
     page: Option<Page>,
-    margin: f32,
-    pad: f32,
+    look_margin: f32,
+    look_pad: f32,
 }
 
-/// The paragraph being composed in, laid out with the marked text in it.
 pub(super) struct Composed {
     comp: Composition,
-    /// Which paragraph it is without the marked text, by its address.
-    within: usize,
+    plain: Arc<Paragraph>,
     para: Paragraph,
     pub layout: Arc<ParagraphLayout>,
 }
@@ -90,7 +85,6 @@ impl EditorView {
         self.prepare_frame(bounds, window, cx).invisibles.into_iter().map(|d| d.mark).collect()
     }
 
-    /// Whether the margin has anything written in it.
     fn has_notes(&self, cx: &App) -> bool {
         let on = &cx.global::<EditorConfig>().settings().head_notes;
         let synopsis = || on.synopsis && self.synopses.iter().flatten().any(|s| !s.trim().is_empty());
@@ -119,10 +113,9 @@ impl EditorView {
         };
         let size = (look.map_or(ap.size, screen) * self.zoom).round().max(4.0);
         let line_spacing = look.and_then(|l| l.line_spacing).unwrap_or(ap.line_spacing);
-        // Whole pixels of the screen too, or lines would drift off them.
         let pitch = ((size * line_spacing).round() * scale).round() / scale;
         let cell = size * (1.0 + ap.letter_spacing);
-        let (page, line_length, margin, pad) = match look {
+        let (page, line_length, look_margin, look_pad) = match look {
             None => {
                 let page = Page::new(&Room {
                     mode: self.mode,
@@ -144,9 +137,6 @@ impl EditorView {
                 let avail = match self.mode {
                     WritingMode::Horizontal if framed => width - 2.0 * pad,
                     WritingMode::Vertical if framed => height - 2.0 * pad,
-                    // Beside horizontal lines, margins in proportion to the
-                    // screen, so the text still sits on a page rather than
-                    // running to its edges.
                     WritingMode::Horizontal => width - 2.0 * (margin.max(width * 0.08) + pad),
                     WritingMode::Vertical => height - 2.0 * (margin + pad),
                 };
@@ -154,9 +144,6 @@ impl EditorView {
                 (None, chars * cell, margin, pad)
             }
         };
-        // Nothing scrolls along a line, so punctuation hangs past its end only where the view
-        // has room for it and for the caret after it. A line as long as the writer fixed it is
-        // divided the same way in any view.
         let along = if self.mode == WritingMode::Horizontal { width } else { height };
         let past = page.map_or((along - line_length) / 2.0, |p| along - p.start - p.length);
         let fixed = look.is_none() && !ap.fit;
@@ -174,10 +161,9 @@ impl EditorView {
             tcy: s.tcy,
             standard_mark: s.standard_mark(self.mode),
         };
-        Measure { style, line_spacing, page, margin, pad }
+        Measure { style, line_spacing, page, look_margin, look_pad }
     }
 
-    /// A title in bold serif letters, each of its lines two of the text's.
     fn title_style(style: &Style, chain: Vec<FaceId>) -> Style {
         Style {
             chain,
@@ -188,7 +174,6 @@ impl EditorView {
         }
     }
 
-    /// Where `m` puts the text in a view at `bounds`.
     fn place(
         &self,
         m: Measure,
@@ -207,8 +192,6 @@ impl EditorView {
             WritingMode::Horizontal => ((left, width), (top, height)),
             WritingMode::Vertical => ((top, height), (right, width)),
         };
-        // A look has the lines it shows in the middle of the view, with what
-        // is left over blank at both ends.
         let pitch = m.style.pitch;
         let (blank, viewport) = match &m.page {
             Some(p) => (0.0, p.shown),
@@ -217,49 +200,45 @@ impl EditorView {
         let mut g = Geom {
             mode: self.mode,
             title_style: Self::title_style(&m.style, title),
-            band: if self.sources.len() > 1 { m.style.pitch } else { 0.0 },
+            boundary_gap: if self.sources.len() > 1 { m.style.pitch } else { 0.0 },
             show_title,
             origin_inline: match &m.page {
                 Some(p) => along.0 + p.start,
                 None => along.0 + (along.1 - m.style.line_length) / 2.0,
             },
             origin_block: 0.0,
-            lead: 0.0,
+            first_band_at: 0.0,
             viewport,
             before: 0.0,
             after: 0.0,
-            margin: m.margin,
+            margin: m.look_margin,
             page: m.page,
             lift: geom::lift(&m.style, m.line_spacing, hair),
             breaks_beside_ruby: geom::breaks_beside_ruby(&m.style, m.line_spacing, hair),
             scale,
             style: m.style,
         };
-        let (into_the_band, overhang) = (g.box_start(0), g.overhang());
-        // The lines themselves are in the middle, whatever shows before them.
+        let (into_the_band, overhang) = (g.box_start(0), g.ruby_overhang());
         let blank = snap((blank - overhang).max(0.0));
         (g.before, g.after) = match &g.page {
             Some(p) => (p.lead, p.trail),
             None => {
                 let lines = |v: f32| (v / pitch).round().max(0.0) * pitch;
-                (lines(m.margin * 0.5 + into_the_band - blank), lines(m.margin * 1.5).max(pitch))
+                (lines(m.look_margin * 0.5 + into_the_band - blank), lines(m.look_margin * 1.5).max(pitch))
             }
         };
-        // The box round the first line starts on a whole pixel, and so do
-        // the rules after it.
-        g.lead = snap(g.before + overhang) - into_the_band;
+        g.first_band_at = snap(g.before + overhang) - into_the_band;
         g.origin_block = match self.mode {
-            WritingMode::Horizontal => across.0 + blank + g.lead,
-            WritingMode::Vertical => across.0 - blank - g.lead,
+            WritingMode::Horizontal => across.0 + blank + g.first_band_at,
+            WritingMode::Vertical => across.0 - blank - g.first_band_at,
         };
         g
     }
 
     fn estimate(g: &Geom) -> Estimate {
         let per_line = (g.style.line_length / g.style.size.max(1.0)).max(1.0);
-        // One line of it, and the empty one after.
         let title = if g.show_title { g.title_style.pitch + g.style.pitch } else { 0.0 };
-        Estimate { per_line, pitch: g.style.pitch, heading: g.band + title, bare_heading: g.band }
+        Estimate { per_line, pitch: g.style.pitch, heading: g.boundary_gap + title, bare_heading: g.boundary_gap }
     }
 
     pub(super) fn layout_row(
@@ -272,7 +251,7 @@ impl EditorView {
         match self.rows.locate(row) {
             RowRef::Heading(src) => {
                 let title = self.rows.row(row).para.clone();
-                let band = g.band_before(src);
+                let band = g.boundary_gap_before(src);
                 if !g.show_title || title.text.trim().is_empty() {
                     self.set_row_extent(row, band);
                     return None;
@@ -294,8 +273,8 @@ impl EditorView {
                     }
                 }
                 let p = self.rows.row(row).para.clone();
-                let was = self.rows.take_was(row);
-                let l = self.cached_layout(row, || match was {
+                let relayout_from = self.rows.take_relayout_from(row);
+                let l = self.cached_layout(row, || match relayout_from {
                     Some(LaidOut { para, layout }) => engine.relayout(&p, &g.style, &para, layout),
                     None => engine.layout(&p, &g.style),
                 });
@@ -317,8 +296,7 @@ impl EditorView {
     fn composed_layout(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) -> Arc<ParagraphLayout> {
         let c = self.composing.as_ref().expect("composing");
         let plain = self.rows.row(row);
-        let within = Arc::as_ptr(&plain.para) as usize;
-        let before = self.comp_layout.take().filter(|b| b.within == within);
+        let before = self.comp_layout.take().filter(|b| Arc::ptr_eq(&b.plain, &plain.para));
         if let Some(b) = before.as_ref().filter(|b| b.comp == c.comp) {
             let l = b.layout.clone();
             self.comp_layout = before;
@@ -330,7 +308,8 @@ impl EditorView {
             (None, Some(l)) => engine.relayout(&para, &g.style, &plain.para, l.clone()),
             (None, None) => engine.layout(&para, &g.style),
         });
-        self.comp_layout = Some(Composed { comp: c.comp.clone(), within, para, layout: l.clone() });
+        self.comp_layout =
+            Some(Composed { comp: c.comp.clone(), plain: plain.para.clone(), para, layout: l.clone() });
         l
     }
 
@@ -400,8 +379,6 @@ impl EditorView {
         a..(b + 1).min(self.rows.len())
     }
 
-    /// The scroll that has the line ending at `line_end` in the middle of
-    /// the view, or as near to it as whole lines come.
     fn centred(g: &Geom, line_end: f32) -> f32 {
         g.whole_lines(g.centre(line_end) - g.viewport / 2.0)
     }
@@ -442,7 +419,6 @@ impl EditorView {
         self.scroll = self.scroll.clamp(least * pitch, most * pitch);
     }
 
-    /// The caret among the text and what is being composed in it.
     pub(super) fn caret_offset(&self) -> usize {
         let h = self.sel.head;
         match self.comp_at(h.src, h.pos.para) {
@@ -451,7 +427,6 @@ impl EditorView {
         }
     }
 
-    /// Where the caret's line is in the view, if it has been laid out.
     fn caret_across(&self, g: &Geom) -> Option<f32> {
         let h = self.sel.head;
         if h.pos.para >= self.rows.paras(h.src) {
@@ -462,8 +437,6 @@ impl EditorView {
         Some(self.across(row, line, g))
     }
 
-    /// Lays the rows in view out and scrolls: to the words that were in view
-    /// before the lines broke anew, to the caret, or to a place asked for.
     fn settle(&mut self, g: &Geom, kept: Option<Held>, covered: bool, engine: &Engine, cx: &mut Context<Self>) {
         let typewriter = self.typewriter(cx);
         let h = self.sel.head;
@@ -485,7 +458,7 @@ impl EditorView {
             if let Some(line) = line {
                 if self.autoscroll.is_some() {
                     self.scroll_to_caret(caret_row, line, g, typewriter);
-                } else if self.reading.opening || covered {
+                } else if self.reading.scroll_must_show_caret || covered {
                     self.uncover_caret(self.across(caret_row, line, g), g);
                 }
             }
@@ -497,7 +470,7 @@ impl EditorView {
             }
         }
         let followed = self.autoscroll.take().is_some();
-        (self.reading.opening, self.reading.sought) = (false, None);
+        (self.reading.scroll_must_show_caret, self.reading.sought) = (false, None);
         self.reading.followed = typewriter;
         if announced && self.scroll != shown {
             self.pointed.forget();
@@ -521,7 +494,7 @@ impl EditorView {
         let cfg = cx.global::<EditorConfig>();
         let engine = cfg.engine().clone();
         let measure = self.measure(cfg, bounds, scale, notes);
-        let pad = measure.pad;
+        let pad = measure.look_pad;
         let settings = cfg.settings();
         let caret_width = settings.caret_width;
         let highlight_line = settings.highlight_current_line;
@@ -543,15 +516,12 @@ impl EditorView {
         let g = Rc::new(self.place(measure, title_chain, show_title, typewriter, bounds, scale));
         let key = {
             let mut h = DefaultHasher::new();
-            (g.style.key(), g.title_style.key(), g.show_title, g.band.to_bits()).hash(&mut h);
+            (g.style.key(), g.title_style.key(), g.show_title, g.boundary_gap.to_bits()).hash(&mut h);
             h.finish()
         };
-        // The first frame has nothing in view to go by yet.
         let before = self.geom.replace(Rc::clone(&g));
         let relaid = self.layout_key != key;
         if relaid {
-            // Scrolled and laid out anew in one frame: the words to go back
-            // to are the ones scrolled to.
             if let Some(old) = &before
                 && self.layout_key != 0
                 && self.reading.is_behind(self.layout_key, self.scroll)
@@ -572,9 +542,6 @@ impl EditorView {
         }
         let kept = self.reading.held().filter(|_| relaid && before.is_some());
         let resized = before.as_ref().is_some_and(|old| old.viewport != g.viewport || old.mode != g.mode);
-        // With typewriter scrolling, a view that changes size (the window
-        // going full screen for focus mode) keeps the caret's line in its
-        // middle, unless the reader is elsewhere.
         if typewriter && self.selecting.is_none() {
             let switched_on = before.is_some() && !self.reading.followed;
             if switched_on || ((resized || relaid) && self.reading.holds_the_caret()) {
@@ -595,7 +562,7 @@ impl EditorView {
         let caret_off = self.caret_offset();
         let caret = caret_layout.as_ref().map(|l| l.caret(caret_off, self.aff));
         self.settle(&g, kept, covered, &engine, cx);
-        let margin = self.write_margin(&g, &engine, &colors, cx);
+        let margin = self.lay_out_and_write_margin(&g, &engine, &colors, cx);
         pending |= self.reading.is_gliding();
         self.refresh_find(cx);
         let current_match = self.current_match(cx);
@@ -612,7 +579,6 @@ impl EditorView {
             }
         };
 
-        // From `i0` to `i1` along the lines, and the whole view across them.
         let sheet = |i0: f32, i1: f32| {
             match self.mode {
                 WritingMode::Horizontal => {
@@ -640,20 +606,17 @@ impl EditorView {
                 None => (bounds, c),
             }),
         };
-        // The part of the view with lines in it. Past the last whole one the
-        // page stays blank. A look is blank before the first one too, and has
-        // room there for the rule that line starts at.
         let rule = if look.is_some() { g.hair() } else { 0.0 };
         let clip = match self.mode {
             WritingMode::Horizontal => {
-                let top = g.origin_block - g.lead;
+                let top = g.origin_block - g.first_band_at;
                 Bounds::from_corners(
                     point(bounds.left(), px(top - rule)),
                     point(bounds.right(), px(top + g.viewport)),
                 )
             }
             WritingMode::Vertical => {
-                let right = g.origin_block + g.lead;
+                let right = g.origin_block + g.first_band_at;
                 Bounds::from_corners(
                     point(px(right - g.viewport), bounds.top()),
                     point(px(right + rule), bounds.bottom()),
@@ -702,7 +665,6 @@ impl EditorView {
             self.fonts_cache = (reg_count, Rc::new(map));
         }
         let fonts = Rc::clone(&self.fonts_cache.1);
-        // On whole pixels, where the ruled lines are.
         let scroll = g.snap(self.scroll);
         let ctx = GlyphCtx { place: Scrolled { geom: &g, scroll }, cull, fonts: &fonts };
         let pitch = g.style.pitch;
@@ -722,15 +684,13 @@ impl EditorView {
             && self.focus.is_focused(window)
             && let Some(c) = &caret
         {
-            // The box between the rules on either side of the line.
             let b0 = self.rows.start(caret_row) + c.line as f32 * pitch + g.box_start(0);
             let past = g.page.as_ref().map_or(g.margin * 0.5, Page::pad);
             let mut band = ink_c;
             band.a = if dark { 0.08 } else { 0.05 };
-            f.fill(g.band(-past, g.style.line_length + past, (b0, b0 + pitch - g.hair()), scroll), band);
+            f.fill(g.strip(-past, g.style.line_length + past, (b0, b0 + pitch - g.hair()), scroll), band);
         }
         if underline_names && !every_name {
-            // The last paragraph in view of each document.
             let mut read_to: Vec<(usize, usize)> = Vec::new();
             for row in vis.clone() {
                 let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
@@ -778,14 +738,11 @@ impl EditorView {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
                 RowRef::Heading(src) => {
-                    let band = g.band_before(src);
+                    let band = g.boundary_gap_before(src);
                     let title = self.layout_row(row, &g, &engine, cx);
-                    // Between documents, so none above the first. The ruled
-                    // lines on either side of the empty one do as well.
                     let ruled_off = title.is_some() && ruling.ink.is_some() && look.is_none();
                     if boundary == BoundaryStyle::Line && band > 0.0 && !ruled_off {
                         let color = if look.is_some() { secondary_c } else { hsla(colors.line_firm) };
-                        // Halfway between the rules, and so between the texts.
                         let b0 = pb + g.rule(0).0 + band / 2.0;
                         f.fill(g.line(0.0, g.style.line_length, b0, g.pixels(1.0), scroll), color);
                     }
@@ -814,11 +771,9 @@ impl EditorView {
                 let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &ctx);
             }
-            // Marks on words are as wide as the characters and a hair more,
-            // clear of the readings and of the next line.
             let on_line = |line: usize, i0: f32, i1: f32| {
                 let (b0, b1) = g.marked(l.line_em(line));
-                g.band(i0, i1, (pb + b0, pb + b1), scroll)
+                g.strip(i0, i1, (pb + b0, pb + b1), scroll)
             };
             let break_rect = || {
                 let last = l.line_count() - 1;
@@ -855,7 +810,6 @@ impl EditorView {
                     let ink = note_ink::of(&c.kind, &colors);
                     let texture = note_ink::texture(&c.kind, &colors);
                     let mut wash = hsla(if is_active { ink.active } else { ink.fill });
-                    // What is settled steps back, but can still be found.
                     if c.kind == (Kind::Revision { resolved: true }) && !is_active {
                         wash.a *= 0.55;
                     }
@@ -945,7 +899,7 @@ impl EditorView {
                             for rb in l.rubies.iter().filter(|rb| rb.span == span) {
                                 let pb = pb - g.lift;
                                 let across = (pb + rb.block0, pb + rb.block1);
-                                let r = g.band(rb.inline0, rb.inline1, across, scroll);
+                                let r = g.strip(rb.inline0, rb.inline1, across, scroll);
                                 quads.push((r, color));
                             }
                         }
@@ -969,8 +923,6 @@ impl EditorView {
                     Layer::Ruby => cell.ruby,
                     Layer::Mark => None,
                 });
-                // The selection's colour lies over every match but the current
-                // one. Readings stand outside what is picked out.
                 if found != Some(true) && glyph.layer == Layer::Base && picked_cells.contains(&at) {
                     return normal_ink(glyph, pick_ink);
                 }
@@ -1037,7 +989,6 @@ impl EditorView {
                 Some((b, i0, i1)) => g.rect(i0, i1, pb + b - half, pb + b + half, scroll),
                 None => {
                     let middle = pb + (c.block0 + c.block1) / 2.0;
-                    // A little past the characters on either side.
                     let reach = g.style.size * 0.65;
                     g.rect(c.inline - half, c.inline + half, middle - reach, middle + reach, scroll)
                 }
@@ -1070,7 +1021,6 @@ fn mark_cells(cells: &mut Vec<MatchCell>, l: &ParagraphLayout, range: Range<usiz
     }
 }
 
-/// The clusters that a colour laid under `range` is under.
 fn cells_in(l: &ParagraphLayout, range: Range<usize>) -> Range<usize> {
     let clusters = &l.clusters;
     let mut a = clusters.partition_point(|c| c.end as usize <= range.start);

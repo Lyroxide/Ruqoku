@@ -45,14 +45,12 @@ fn replace(p: &mut Project, items: &[Replacement]) -> Result<Outcome, StoreError
     p.replace_in_project(items, &|_, _| None)
 }
 
-/// Reads a body as a view that will show it does.
 fn opened(p: &Project, id: &ItemId) -> Body {
     let (body, version) = p.body_file(id).read_version().unwrap();
     assert_ne!(p.queue().accept(&version), Accepted::Stale);
     body
 }
 
-/// What is written on each of `ids`, as the window reads it for a command.
 fn texts_of(p: &Project, ids: &[ItemId]) -> Vec<(ItemId, DocumentTexts)> {
     let read = |id: &ItemId| {
         let plain = |kind| p.plain_file(id, kind).read().unwrap();
@@ -1418,8 +1416,6 @@ fn merge_and_its_undo() {
     assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file");
 }
 
-/// The bodies of many documents take a while to read, and a memo of one of
-/// them can lie on the page and be written on meanwhile.
 #[test]
 fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1430,7 +1426,6 @@ fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
     flush(&p);
     let plan = p.merge_plan(&[a.clone(), b.clone()]).unwrap();
     let bodies: Vec<Document> = plan.iter().map(|id| p.body_file(id).read().unwrap().doc).collect();
-    // One of these is on disk by the time of the merge, the other isn't yet.
     p.save_plain(&b, TextKind::Notes, "踊り場は六十四段目");
     flush(&p);
     p.save_plain(&a, TextKind::Notes, "石段は百十八段");
@@ -1443,7 +1438,6 @@ fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
     assert_eq!(notes(&reopen(&p), &a), "石段は百十八段", "undoing it doesn't bring older notes back");
 }
 
-/// Files can be slow to read, and lag behind what is on the screen.
 #[test]
 fn a_merge_joins_the_texts_it_is_given_without_reading_a_file() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1826,8 +1820,6 @@ fn external_change_is_not_overwritten() {
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "after\n");
 }
 
-/// Puts `bytes` in a file as some sync tools do: under the size and the time
-/// it had.
 fn swap_keeping_time(path: &Path, bytes: &[u8]) {
     let before = fs::metadata(path).unwrap();
     assert_eq!(before.len(), bytes.len() as u64, "the same size");
@@ -1853,8 +1845,6 @@ fn a_change_that_leaves_the_size_and_the_time_is_still_a_change() {
     assert_eq!(r.texts[0].text, Text::Body(doc("back")), "word of a file is enough to read it");
 }
 
-/// A count, a load for another view or a merge reads a document in the
-/// background, while nothing on the screen shows what it found.
 #[test]
 fn reading_a_document_in_the_background_is_not_seeing_it() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1870,8 +1860,6 @@ fn reading_a_document_in_the_background_is_not_seeing_it() {
     assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path), "the views still held the first");
     p.resolve_conflict(&a, TextKind::Body, false);
 
-    // The conflict showed the second to the writer, so the first is out of
-    // date and the second is what they have seen.
     assert_eq!(p.queue().accept(&first), Accepted::Stale);
     assert_eq!(p.queue().accept(&second), Accepted::Known);
 
@@ -1892,7 +1880,6 @@ fn reading_a_document_in_the_background_is_not_seeing_it() {
     assert_eq!(p.queue().accept(&queued), Accepted::Stale);
 }
 
-/// A scan reads the files first and hands over what it found later.
 #[test]
 fn a_change_the_scan_could_not_hand_over_is_looked_at_again() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1925,8 +1912,6 @@ fn a_command_goes_by_the_file_it_was_checked_against() {
         title: None,
         texts: vec![(TextKind::Body, Text::Body(doc(seen)), Text::Body(doc("犬")))],
     };
-    // The preview showed what another program had written, and no rescan came
-    // between.
     fs::write(&path, "猫が二匹\n").unwrap();
     assert!(replace(&mut p, &[dog("猫")]).unwrap().items.is_empty(), "it is another text by now");
     assert_eq!(replace(&mut p, &[dog("猫が二匹")]).unwrap().items, std::slice::from_ref(&a));
@@ -1957,15 +1942,12 @@ fn taking_their_version_keeps_its_encoding() {
         assert_eq!(p.can_rewrite(&a), Err(StoreError::NotUtf8));
         flush(&p);
         assert_eq!(fs::read(&path).unwrap(), theirs, "nothing is converted unasked");
-        // The writer asks for it.
         p.save_text(&a, doc("アbc"), vec![]);
         flush(&p);
         assert_eq!(fs::read_to_string(&path).unwrap(), "アbc\n");
     }
 }
 
-/// A search takes a file of the size and time it knows as it is, without
-/// hashing it. That says nothing of its encoding.
 #[test]
 fn a_search_reads_a_file_that_changed_its_encoding_behind_its_back() {
     use crate::search::{Field, Matcher, Query, TextSource};
@@ -1982,7 +1964,6 @@ fn a_search_reads_a_file_that_changed_its_encoding_behind_its_back() {
         r.hits.len()
     };
     assert_eq!((hits(&p, "word"), hits(&p, "abc")), (1, 0));
-    // ア is 83 41, and 41 is A.
     swap_keeping_time(&path, b"\x83\x41bc\n");
     for query in ["abc", "word", "Abc"] {
         assert_eq!(hits(&p, query), 0, "{query}");
@@ -2652,7 +2633,6 @@ fn the_trash_is_always_the_last_root() {
     p.move_items(std::slice::from_ref(&first), Place::After(trash.clone())).unwrap();
     let moved = p.roots();
     assert_eq!(moved[moved.len() - 2..], [first, trash.clone()]);
-    // An older app could put the Trash anywhere.
     p.items.get_mut(&trash).unwrap().root_position = Some(0);
     assert_eq!(p.roots(), moved);
 }
@@ -2928,12 +2908,10 @@ fn only_what_the_writer_was_asked_about_is_deleted_for_good() {
     p.move_to_trash(std::slice::from_ref(&b)).unwrap();
     assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
 
-    // As many as before, but not the same ones.
     p.restore_from_trash(&a).unwrap();
     assert_eq!(p.trash_plan(None).unwrap().len(), asked.len());
     assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
 
-    // One that went into the item since.
     let ids = std::slice::from_ref(&b);
     let asked = p.trash_plan(Some(ids)).unwrap();
     p.items.get_mut(&c).unwrap().parent = Some(b.clone());

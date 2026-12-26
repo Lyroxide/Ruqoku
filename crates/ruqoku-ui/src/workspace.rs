@@ -18,6 +18,7 @@ mod writing;
 
 pub(crate) use spine::SPINE;
 use deferred::Deferred;
+use find::SearchScope;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -80,15 +81,16 @@ pub enum WorkspaceEvent {
 
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
 
-/// How long closing waits for what is still being read, and then for the
-/// writes, before it asks. A drive that went away may never answer.
-const LAST_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The edge of the details held, with the width the panel was drawn at if it
-/// is open.
+enum Flushed {
+    Saved,
+    HeldByConflict,
+}
+
 #[derive(Clone)]
 struct ResizeInspector {
-    side: Option<f32>,
+    tree_width_at_grab: Option<f32>,
 }
 
 impl Render for ResizeInspector {
@@ -97,11 +99,9 @@ impl Render for ResizeInspector {
     }
 }
 
-/// The edge of the panel held, with the width the details were drawn at if
-/// they are open.
 #[derive(Clone)]
 struct ResizeTree {
-    details: Option<f32>,
+    details_width_at_grab: Option<f32>,
 }
 
 impl Render for ResizeTree {
@@ -174,10 +174,8 @@ pub struct Workspace {
     layout: Layout<Slot>,
     detached: Vec<detached::Detached>,
     tile_preview: Option<tiling::Tile>,
-    /// Where the pointer was last pressed, and whether what it has carried
-    /// here from elsewhere can be dropped on the toolbar.
     pressed_in_panes: bool,
-    landing: bool,
+    toolbar_takes_drop: bool,
     active: usize,
     recovery: Vec<(RecoveredText, Entity<DiffView>)>,
     recovery_focus: FocusHandle,
@@ -185,9 +183,7 @@ pub struct Workspace {
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
-    /// Documents that are being read to take a snapshot of.
     snapshots: Deferred,
-    /// Texts being read for a merge or a duplicate.
     merging: Deferred,
     web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
     templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
@@ -212,10 +208,8 @@ pub struct Workspace {
     spine: spine::Spine,
     slips: slips::Slips,
     band: Entity<band::Band>,
-    /// The foreshadowing followed in place of the panes.
     thread: Option<thread::Following>,
     writing: writing::Writing,
-    /// What stood in the side panel before the project search did.
     before_search: Option<SidebarTab>,
     _subs: Vec<Subscription>,
 }
@@ -231,7 +225,6 @@ impl Focusable for Workspace {
 impl Workspace {
     pub fn new(project: Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut state = WorkspaceState::load(&project.workspace_path());
-        // A project no window has been left in yet opens where one writes.
         let first = if state == WorkspaceState::default() { first_document(&project) } else { None };
         state.card_face.prune(project.manifest());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
@@ -399,7 +392,7 @@ impl Workspace {
             detached: Vec::new(),
             tile_preview: None,
             pressed_in_panes: false,
-            landing: false,
+            toolbar_takes_drop: false,
             active: 0,
             recovery: Vec::new(),
             recovery_focus: cx.focus_handle(),
@@ -679,7 +672,7 @@ impl Workspace {
                 PaneEvent::Follow(target) => return self.follow_link(None, target, window, cx),
                 PaneEvent::SearchProject(words, opts) => {
                     window.activate_window();
-                    return self.search_in(true, Some(words.clone()), *opts, window, cx);
+                    return self.search_in(SearchScope::Project, Some(words.clone()), *opts, window, cx);
                 }
                 PaneEvent::Run(command, item) => {
                     return self.run_tree_command(*command, vec![item.clone()], window, cx);
@@ -688,8 +681,6 @@ impl Workspace {
                     window.activate_window();
                     return cx.emit(WorkspaceEvent::OpenEditorSettings);
                 }
-                // The panels, the band and the memos on the page are in this
-                // window.
                 PaneEvent::Trace(_) | PaneEvent::TakeMemo(_) | PaneEvent::NoteOpened { .. }
                 | PaneEvent::Reveal(_) | PaneEvent::ShowCollections => window.activate_window(),
                 PaneEvent::Looked | PaneEvent::Traced(_) => {}
@@ -787,7 +778,7 @@ impl Workspace {
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
             PaneEvent::SearchProject(words, opts) => {
                 self.activate_pane(i, window, cx);
-                self.search_in(true, Some(words.clone()), *opts, window, cx);
+                self.search_in(SearchScope::Project, Some(words.clone()), *opts, window, cx);
             }
             PaneEvent::Run(command, item) => self.run_tree_command(*command, vec![item.clone()], window, cx),
             PaneEvent::Trash(id) => self.tree.update(cx, |t, cx| t.trash(std::slice::from_ref(id), cx)),
@@ -807,7 +798,7 @@ impl Workspace {
                 self.band_looked(cx);
             }
             PaneEvent::Traced(at) => self.trace_held(at.as_ref(), cx),
-            PaneEvent::Trace(page) => self.trace_kept(Some(page.clone()), cx),
+            PaneEvent::Trace(page) => self.toggle_kept_trace(Some(page.clone()), cx),
             PaneEvent::TakeMemo(memo) => self.take_memo(memo, cx),
             PaneEvent::NoteOpened { item, comments } => self.open_note(i, item, comments, window, cx),
         }
@@ -886,9 +877,6 @@ impl Workspace {
         self.open_item(i, id, focus, true, window, cx);
     }
 
-    /// Opens `id` in pane `i` to show a place in its text. A document last
-    /// laid out as a board is opened as text for it, and one whose text the
-    /// pane has already is left as it is.
     fn open_text(&mut self, i: usize, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_at(i) else { return };
         let shows = pane.read(cx).shows(id);
@@ -903,8 +891,6 @@ impl Workspace {
         }
     }
 
-    /// Opens `item`, picked in the panel beside the spine, in an unlocked
-    /// pane. A locked active pane that already shows it keeps it.
     fn open_from_sidebar(
         &mut self,
         item: &ItemId,
@@ -982,7 +968,6 @@ impl Workspace {
         }
     }
 
-    /// `text` is given to show a place in the item's text there.
     fn open_in_other_pane(
         &mut self,
         source: usize,
@@ -1251,7 +1236,6 @@ impl Workspace {
         let pane = self.active_pane().clone();
         let p = pane.read(cx);
         let shows = p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() || p.image().is_some();
-        // Focus on a panel that isn't drawn would leave no shortcut working.
         let tree = self.state.tree_visible && self.sidebar == SidebarTab::Tree;
         if shows || !tree {
             pane.update(cx, |p, cx| p.focus(window, cx));
@@ -1475,8 +1459,6 @@ impl Workspace {
         }
         self.active = i;
         self.activated(window, cx);
-        // The menus on the spine and the band open things too, with no list to
-        // go back to.
         if self.state.tree_visible && self.sidebar == SidebarTab::Tree {
             self.tree.read(cx).focus_handle(cx).focus(window, cx);
         } else {
@@ -1543,10 +1525,9 @@ impl Workspace {
 
     fn drag_tree_edge(&mut self, ev: &DragMoveEvent<ResizeTree>, window: &mut Window, cx: &mut Context<Self>) {
         let x = ev.event.position.x;
-        // From the spine to the pointer, whichever side the spine is on.
         let w = if self.binding(cx) == WritingMode::Vertical { ev.bounds.right() - x } else { x - ev.bounds.left() };
         let (w, room) = (w.as_f32().round(), window.viewport_size().width.as_f32());
-        let (side, details) = match ev.drag(cx).details {
+        let (side, details) = match ev.drag(cx).details_width_at_grab {
             Some(details) => render::pulled_widths(room, w, details, TREE_WIDTHS, INSPECTOR_WIDTHS),
             None => (w.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1), self.state.inspector_width),
         };
@@ -1590,19 +1571,16 @@ impl Workspace {
         if pane.editor_focused(window, cx) { pane.item().cloned() } else { None }
     }
 
-    /// What a new item goes by: the document being typed in, or what the list's own commands go
-    /// by while the keys are there.
-    fn beside(&self, window: &Window, cx: &App) -> Option<ItemId> {
+    fn reference_for_new_item(&self, window: &Window, cx: &App) -> Option<ItemId> {
         let tree = self.tree.read(cx);
         let in_list = || tree.focus_handle(cx).contains_focused(window, cx).then(|| tree.anchor_here(cx));
         self.editing(window, cx).or_else(in_list)
     }
 
     fn create(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
-        let beside = self.beside(window, cx);
-        // The name is typed in the list, whatever the panel showed.
+        let reference = self.reference_for_new_item(window, cx);
         self.show_sidebar(SidebarTab::Tree, window, cx);
-        self.tree.update(cx, |t, cx| t.create(kind, beside, window, cx));
+        self.tree.update(cx, |t, cx| t.create(kind, reference, window, cx));
         self.save_state(cx);
         cx.notify();
     }
@@ -1611,7 +1589,7 @@ impl Workspace {
         if self.templates.is_some() {
             return;
         }
-        let place = self.tree.read(cx).new_item_place(self.beside(window, cx), cx);
+        let place = self.tree.read(cx).new_item_place(self.reference_for_new_item(window, cx), cx);
         let item = self
             .editing(window, cx)
             .or_else(|| self.tree.read(cx).selection(cx).into_iter().next())
@@ -1657,9 +1635,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// From a note in the margin to its entry in the inspector, or to the
-    /// synopsis. The caret stays where it is. A piece of foreshadowing shows
-    /// its two ends instead.
     fn open_note(&mut self, i: usize, item: &ItemId, comments: &[String], window: &mut Window, cx: &mut Context<Self>) {
         self.activate_pane(i, window, cx);
         if let [note] = comments {
@@ -1749,7 +1724,7 @@ impl Workspace {
         let x = ev.event.position.x;
         let w = if self.binding(cx) == WritingMode::Vertical { x - ev.bounds.left() } else { ev.bounds.right() - x };
         let (w, room) = (w.as_f32().round(), window.viewport_size().width.as_f32());
-        let (details, side) = match ev.drag(cx).side {
+        let (details, side) = match ev.drag(cx).tree_width_at_grab {
             Some(side) => render::pulled_widths(room, w, side, INSPECTOR_WIDTHS, TREE_WIDTHS),
             None => (w.clamp(INSPECTOR_WIDTHS.0, INSPECTOR_WIDTHS.1), self.state.tree_width),
         };
@@ -1801,7 +1776,7 @@ impl Workspace {
                     ws.open_in(i, item, true, window, cx);
                     ws.activate_pane(i, window, cx);
                 }
-                FinderEvent::Search(words) => ws.search_in(true, Some(words.clone()), None, window, cx),
+                FinderEvent::Search(words) => ws.search_in(SearchScope::Project, Some(words.clone()), None, window, cx),
                 FinderEvent::Run("ruqoku::RevealInTree") => {
                     if let Some(id) = &reveal {
                         ws.reveal_in_tree(id, window, cx);
@@ -1940,9 +1915,12 @@ impl Workspace {
         self.notices.update(cx, |n, cx| n.done(msg, cx));
     }
 
-    fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<(), Vec<Failure>>> {
+    fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<Flushed, Vec<Failure>>> {
         let queue = self.queue(cx);
-        cx.background_spawn(async move { queue.flush(timeout) })
+        cx.background_spawn(async move {
+            queue.flush(timeout)?;
+            Ok(if queue.conflicts().is_empty() { Flushed::Saved } else { Flushed::HeldByConflict })
+        })
     }
 
     fn save_now(&mut self, _: &SaveNow, window: &mut Window, cx: &mut Context<Self>) {
@@ -1956,13 +1934,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let r = flush.await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
-                // A conflict holds the write but doesn't fail the flush.
-                // Its actions stay on the band until it is resolved.
                 ws.notices.update(cx, |n, cx| match r {
-                    Ok(()) if !ws.queue(cx).conflicts().is_empty() => {
+                    Ok(Flushed::HeldByConflict) => {
                         n.post_with(cx.t("save.conflict"), Vec::new(), NoticeKind::Error, false, None, cx)
                     }
-                    Ok(()) => n.done(saved, cx),
+                    Ok(Flushed::Saved) => n.done(saved, cx),
                     Err(f) => n.error(failure_text(&f, cx.lang()), cx),
                 })
             });
@@ -1970,22 +1946,16 @@ impl Workspace {
         .detach();
     }
 
-    /// These can start during the last flush, or after another book's Quit
-    /// prompt opens, before there's a submission for the save queue to report.
     pub(crate) fn has_deferred_writes(&self, cx: &App) -> bool {
         self.window_save.as_ref().is_some_and(|task| !task.is_ready())
             || self.deferred(cx).iter().any(|d| d.under_way().next().is_some())
     }
 
-    /// What reaches the save queue only once a file is read: snapshots of
-    /// closed documents, documents being merged or duplicated, pictures
-    /// dropped on a memo, and deleted memos on their way back.
     fn deferred<'a>(&'a self, cx: &'a App) -> [&'a Deferred; 4] {
         [&self.snapshots, &self.merging, self.inspector.read(cx).imports(), &self.slips.restoring]
     }
 
-    /// What closing would lose without a write of it having failed.
-    fn not_ready(&self, cx: &App) -> Vec<Failure> {
+    fn lost_if_closed_now(&self, cx: &App) -> Vec<Failure> {
         let reading = self.deferred(cx).into_iter().flat_map(Deferred::under_way);
         let unread = reading.map(|path| Failure { path: path.to_owned(), error: WriteError::NotRead });
         let memos = self.not_restored(cx).into_iter();
@@ -2006,7 +1976,6 @@ impl Workspace {
         self.state.window = Some(placement::state_of(window));
         self.remember_export(cx);
         self.save_state(cx);
-        // Include what is still being read in the last flush and the backup.
         let reading: Vec<_> = self.deferred(cx).into_iter().flat_map(Deferred::waits).collect();
         let queue = self.queue(cx);
         let project = self.project.clone();
@@ -2014,15 +1983,15 @@ impl Workspace {
         cx.spawn(async move |ws, cx| {
             let history = project.update(cx, |p, cx| p.finish_history(cx));
             let read = async move {
-                for over in reading {
-                    let _ = over.recv().await;
+                for work in reading {
+                    work.wait().await;
                 }
             };
-            let _ = read.with_timeout(LAST_WAIT, cx.background_executor()).await;
-            let flush = cx.background_spawn(async move { queue.flush(LAST_WAIT) });
+            let _ = read.with_timeout(CLOSE_STEP_TIMEOUT, cx.background_executor()).await;
+            let flush = cx.background_spawn(async move { queue.flush(CLOSE_STEP_TIMEOUT) });
             history.await;
             let saved = flush.await;
-            let lost = ws.update(cx, |ws, cx| ws.not_ready(cx)).unwrap_or_default();
+            let lost = ws.update(cx, |ws, cx| ws.lost_if_closed_now(cx)).unwrap_or_default();
             if lost.is_empty() {
                 return saved;
             }
@@ -2082,13 +2051,10 @@ fn make_slot(
 ) -> Slot {
     let (project, notices) = (project.clone(), notices.clone());
     let pane = cx.new(|cx| Pane::new(project, notices, state, workspace, window, cx));
-    // The toolbar and the band show what the active pane is on.
     let subs = vec![cx.subscribe_in(&pane, window, Workspace::on_pane_event), cx.observe(&pane, |_, _, cx| cx.notify())];
     Slot { pane, _subs: subs }
 }
 
-/// The first document of the Manuscript, or of another folder where nothing
-/// is in that yet.
 fn first_document(p: &Project) -> Option<ItemId> {
     let m = p.manifest();
     let others = p.roots().into_iter().filter(|r| *r != m.manuscript && *r != m.trash);

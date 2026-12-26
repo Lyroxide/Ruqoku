@@ -130,7 +130,6 @@ fn main() -> ExitCode {
         report(&format!("{m}: layout 300 heavy-ruby paras (cold)"), &ruby_cold);
     }
 
-    // 2. Typing in a long real Aozora paragraph, laid out from what it was as in the editor
     let long_p = doc_lp.para(1).clone();
     let long = long_p.text.chars().count();
     let e = Engine::new(fonts.clone());
@@ -152,7 +151,6 @@ fn main() -> ExitCode {
         report(&format!("vert: type at {place} of {long}-char Aozora para"), &lp_type);
     }
 
-    // 3. range_rects for 500 matches on the long paragraph
     let layout = e.layout(&long_p, &st);
     let byte_len = long_p.text.len();
     let step = (byte_len / 500).max(12);

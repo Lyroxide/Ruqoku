@@ -218,6 +218,16 @@ pub fn write_private_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::
     replace(target, data, true, c)
 }
 
+#[cfg(unix)]
+fn mode_no_more_readable_than_target(target: Option<&fs::Permissions>, private: bool) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    match target {
+        Some(p) => (p.mode() & 0o777) | 0o600,
+        None if private => 0o600,
+        None => 0o666,
+    }
+}
+
 fn replace(target: &Path, data: &[u8], private: bool, c: &dyn Committer) -> io::Result<()> {
     let temp = temp_path(target);
     let cleanup = |e: io::Error| {
@@ -229,13 +239,8 @@ fn replace(target: &Path, data: &[u8], private: bool, c: &dyn Committer) -> io::
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        // Whoever may not read the file may not read it on its way there.
-        options.mode(match &permissions {
-            Some(p) => (p.mode() & 0o777) | 0o600,
-            None if private => 0o600,
-            None => 0o666,
-        });
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode_no_more_readable_than_target(permissions.as_ref(), private));
     }
     c.before(Step::CreateTemp)?;
     let mut f = options.open(&temp)?;
@@ -651,7 +656,6 @@ mod tests {
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
-    /// Notes who may read each file in a folder while one is being written.
     #[cfg(unix)]
     struct Readers(PathBuf, std::sync::Mutex<Vec<u32>>);
     #[cfg(unix)]
@@ -682,7 +686,6 @@ mod tests {
         let readers = Readers(d.path().to_owned(), Default::default());
         write_private_with(&new, b"text", &readers).unwrap();
         write_private_with(&old, b"text", &readers).unwrap();
-        // A file its owner made private stays so while it is replaced.
         write_atomic_with(&kept, b"text", &readers).unwrap();
         assert_eq!([mode(&new), mode(&old), mode(&kept)], [0o600; 3]);
         assert_eq!(fs::read(&old).unwrap(), b"text");

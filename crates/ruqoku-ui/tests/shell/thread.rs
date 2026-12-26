@@ -1,12 +1,9 @@
-//! Following one thread of foreshadowing.
-
 use super::details::{carry, hold, let_go, same, set_mode, wide, write_memo};
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
 use ruqoku_ui::actions::FollowForeshadowing;
 
-/// The first scene open, with the caret in the words that plant the thread.
 fn at_the_planting(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -23,7 +20,6 @@ fn open_at_the_planting(cx: &mut TestAppContext, f: &Fixture, width: f32) -> Win
     win
 }
 
-/// Plants another thread in the first scene, which nothing pays off.
 fn plant_another(f: &Fixture, words: &str, body: &str) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let doc = notation::read_document(PLANTED_IN_A);
@@ -44,7 +40,6 @@ fn follow(cx: &mut TestAppContext, win: &Win) {
     win.settle(cx);
 }
 
-/// Follows the thread at the caret, which has to be there.
 fn followed(cx: &mut TestAppContext, win: &Win) {
     follow(cx, win);
     assert!(win.shown(cx, "thread"), "the thread at the caret");
@@ -60,8 +55,6 @@ fn click(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
     win.settle(cx);
 }
 
-/// Asserts that the view is gone and `words` of `id` are selected in the first
-/// pane, which has the keys.
 fn went_to(cx: &mut TestAppContext, win: &Win, id: &ItemId, text: &str, words: &str) {
     assert!(!win.shown(cx, "thread"), "the view closes on the way to {words}");
     assert_eq!(win.items(cx), [Some(id.clone())]);
@@ -101,7 +94,6 @@ fn the_thread_at_the_caret_is_shown_in_place_of_the_panes(cx: &mut TestAppContex
 #[gpui::test]
 fn without_foreshadowing_at_the_caret_the_command_says_so(cx: &mut TestAppContext) {
     let (f, win) = at_the_planting(cx);
-    // There is a note at the first of these, about something else.
     for words in ["夕暮れ", "拾った"] {
         put_caret(cx, &win, &f.a, phrase(PLANTED_IN_A, words).start);
         follow(cx, &win);
@@ -146,7 +138,6 @@ fn the_threads_are_gone_through_in_the_order_of_the_book(cx: &mut TestAppContext
     setup(cx);
     let f = fixture();
     plant(&f);
-    // Its words come up once more, in the other scene.
     plant_another(&f, "鍵", "どこの鍵か");
     let win = open_at_the_planting(cx, &f, 1280.0);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
@@ -190,7 +181,6 @@ fn a_memo_makes_way_for_a_passage_and_is_back_in_its_place_afterwards(cx: &mut T
     let page = win.bounds_of(cx, "thread-payoff");
     press(cx, &win, "escape");
 
-    // Put where the first line of that page will begin, which pays it off.
     win.ws(cx, |ws, w, cx| ws.show_memo(f.a.clone(), 0, w, cx));
     win.settle(cx);
     let slip = win.bounds_of(cx, "slip-0");
@@ -279,7 +269,6 @@ fn a_passage_deleted_is_said_to_be(cx: &mut TestAppContext) {
     assert!(win.shown(cx, "thread-planted-gone"));
     assert!(win.shown(cx, "thread-go-payoff") && !win.shown(cx, "thread-payoff-gone"));
 
-    // As another window of the project would.
     win.with(cx, |_, cx| doc.update(cx, |m, cx| m.edit(cx, |b| b.undo())));
     win.settle(cx);
     assert_eq!(text(cx, &doc), PLANTED_IN_A);
@@ -332,8 +321,6 @@ fn going_anywhere_else_closes_the_thread(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Where the ends stand: whether the planting is over the payoff, to its left
-/// or to its right.
 fn standing(cx: &mut TestAppContext, win: &Win) -> &'static str {
     let (planted, payoff) = (win.bounds_of(cx, "thread-planted"), win.bounds_of(cx, "thread-payoff"));
     if planted.bottom() <= payoff.top() {
@@ -373,7 +360,6 @@ fn a_thread_is_named_for_assistive_technology(cx: &mut TestAppContext) {
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     followed(cx, &win);
     let tree = win.a11y(cx);
-    // The buttons also say their shortcuts.
     let said = ["\"Foreshadowing　地下室の鍵\"", "\"Planted here\"", "\"Paid off here\"", "\"Paid off in 2 places\""];
     let ways = ["\"Previous foreshadowing", "\"1 / 1\"", "\"Next foreshadowing", "\"Back to where you were\""];
     for said in said.into_iter().chain(ways).chain(["\"Go to this passage\""]) {
@@ -386,7 +372,6 @@ fn a_thread_is_named_for_assistive_technology(cx: &mut TestAppContext) {
 fn an_arc_on_the_band_opens_its_thread(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    // Two scenes of ten lines, 90 px long each on the band of a wide window.
     let ten_lines = vec!["あ".repeat(30); 10].join("\n");
     set_texts(&f, &ten_lines, &ten_lines);
     let doc = notation::read_document(&ten_lines);
@@ -408,7 +393,6 @@ fn an_arc_on_the_band_opens_its_thread(cx: &mut TestAppContext) {
         win.click_at(cx, strip.left().as_f32() + along, strip.top().as_f32() + down);
         win.settle(cx);
     };
-    // The ends stand over the third line of the one and the sixth of the other.
     click_along(cx, 22.0, 36.0);
     assert!(win.shown(cx, "thread"));
     assert_eq!((win.items(cx), win.caret(cx, 0)), (vec![Some(f.a.clone())], (0, 0)), "the panes stay as they are");

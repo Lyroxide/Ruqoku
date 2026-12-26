@@ -47,6 +47,21 @@ pub enum CountBasis {
     All,
 }
 
+#[inline]
+fn is_kanji_lead(b0: u8) -> bool {
+    (0xE4..=0xE9).contains(&b0)
+}
+
+#[inline]
+fn is_kana_but_no_combining_mark(b1: u8, b2: u8) -> bool {
+    b1 == 0x81 || b1 == 0x83 || (b1 == 0x82 && b2 != 0x99 && b2 != 0x9A)
+}
+
+#[inline]
+fn is_cjk_punctuation_but_no_combining_mark(b1: u8, b2: u8) -> bool {
+    b1 == 0x80 && b2 <= 0xA9
+}
+
 fn count_str(s: &str) -> (usize, usize) {
     let bytes = s.as_bytes();
     let mut ns = 0usize;
@@ -54,8 +69,7 @@ fn count_str(s: &str) -> (usize, usize) {
     let mut i = 0usize;
     while i < bytes.len() {
         let b0 = bytes[i];
-        if (0xE4..=0xE9).contains(&b0) {
-            // U+4000..=U+9FFF (CJK Ext A, Yijing, CJK Unified Ideographs): all simple non-whitespace.
+        if is_kanji_lead(b0) {
             all += 1;
             ns += 1;
             i += 3;
@@ -64,17 +78,16 @@ fn count_str(s: &str) -> (usize, usize) {
         if b0 == 0xE3 {
             let b1 = bytes[i + 1];
             let b2 = bytes[i + 2];
-            if b1 == 0x81 || b1 == 0x83 || (b1 == 0x82 && b2 != 0x99 && b2 != 0x9A) {
-                // Hiragana/Katakana excluding combining dakuten/handakuten (U+3099/U+309A).
+            if is_kana_but_no_combining_mark(b1, b2) {
                 all += 1;
                 ns += 1;
                 i += 3;
                 continue;
             }
-            if b1 == 0x80 && b2 <= 0xA9 {
+            if is_cjk_punctuation_but_no_combining_mark(b1, b2) {
                 all += 1;
-                if b2 != 0x80 {
-                    // U+3000 is FULLWIDTH_SPACE; U+3001..=U+3029 are non-whitespace punctuation/brackets.
+                let is_fullwidth_space = b2 == 0x80;
+                if !is_fullwidth_space {
                     ns += 1;
                 }
                 i += 3;
@@ -143,7 +156,6 @@ pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
     c
 }
 
-/// The part of a selection that is in one document.
 #[derive(Clone, Debug)]
 pub struct Selected<'a> {
     /// What tells the document from others, and the version of its text.
@@ -204,7 +216,6 @@ mod tests {
         let mut count = |parts: Vec<Selected<'_>>| kept.count(parts).no_whitespace;
         assert_eq!(count(vec![part((1, 0), &a, start, a.end()), part((2, 0), &b, b.start(), end)]), 4 + 2);
 
-        // Another text under the same version shows which one is read.
         let other = Document::from_plain("犬犬犬犬犬犬犬\n犬犬犬犬");
         let again = vec![part((1, 0), &other, start, a.end()), part((2, 0), &other, b.start(), end)];
         assert_eq!(count(again), 4 + 2, "neither text is read for the same selection");

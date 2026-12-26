@@ -1,6 +1,3 @@
-//! The arithmetic of the chart: the scale its bars stand on, the figures
-//! beside it and the names under it.
-
 use super::{Bucket, Period};
 
 /// The scale the bars stand on, from the most that was cut in one of them to

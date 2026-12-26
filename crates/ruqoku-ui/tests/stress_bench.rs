@@ -83,7 +83,6 @@ fn short(count: usize) -> String {
     }
 }
 
-/// How many characters an editor's documents have together, for a label.
 fn chars_in(editor: &Entity<EditorView>, cx: &mut TestAppContext) -> String {
     let count: usize = editor.read_with(cx, |v, cx| {
         (0..v.source_count()).map(|i| count_document(v.source(i).read(cx).doc()).all).sum()
@@ -91,10 +90,6 @@ fn chars_in(editor: &Entity<EditorView>, cx: &mut TestAppContext) -> String {
     short(count)
 }
 
-/// Types 25 characters at the caret. As an input method does, asks for the
-/// selection and the caret's place after each, and then draws the frame. What
-/// the rest of the app does about the edit once that is over, with a frame of
-/// its own, is only in the breakdown.
 fn type_and_report(
     cx: &mut TestAppContext,
     window: gpui_kit::AnyWindowHandle,
@@ -323,7 +318,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     }
     report("2. 40 frames with 4 tiled heavy panes (idle layout)", &idle_samples);
 
-    // Inspect panes: Pane 0 = mega_doc_a, Pane 1 = continuous, Pane 2 = mega_doc_b, Pane 3 = mega_doc_c
     let panes = ws.read_with(cx, |w, _| w.panes());
     assert_eq!(panes.len(), 4, "expected 4 tiled panes");
 
@@ -331,13 +325,11 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
         panes[idx].read_with(cx, |p, _| p.editor().cloned().expect("editor loaded"))
     };
 
-    // 3. Typing + IME in the longest doc (Pane 0) while 4 heavy panes are tiled
     let ed0 = editor_of(cx, 0);
     let [chars_a, chars_b, chars_c] = [0, 2, 3].map(|idx| chars_in(&editor_of(cx, idx), cx));
     let name = format!("3. IME type+query+frame in {chars_a} doc (4 panes tiled)");
     type_and_report(cx, window, &ed0, ["あ", "い", "う", "え", "お"], &name);
 
-    // 4. Scrolling & typing in the Continuous pane (Pane 1) while 4 panes tiled
     let ed_cont = editor_of(cx, 1);
     let cont = format!("{}, {} docs", chars_in(&ed_cont, cx), ed_cont.read_with(cx, |v, _| v.source_count()));
     let end_scroll = cx
@@ -402,7 +394,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     }
     report(&format!("5a. Switch Pane 0 among {chars_c}/{chars_b}/{chars_a} docs (warm)"), &switch_warm_samples);
 
-    // Cold switch to the document that is nearly all one paragraph
     let t_cold = Instant::now();
     let _ = cx.update_window(window, |_, w, cx| {
         ws.update(cx, |ws, cx| ws.open_in(0, &id_lp, true, w, cx));
@@ -417,7 +408,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     });
     report_one(&format!("5b. Switch Pane 0 to {chars_lp}-char single-para doc (cold)"), cold_dt);
 
-    // 6. Typing in its long paragraph
     for (place, part) in [("start", 0), ("middle", 1), ("end", 2)] {
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {

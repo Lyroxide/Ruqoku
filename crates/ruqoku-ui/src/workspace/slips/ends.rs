@@ -1,7 +1,3 @@
-//! Memos tucked into the band. The end of each shows above the band's edge,
-//! from its far end on, where nothing on the band is a place in the book. The
-//! pointer on one shows the memo to read, and a press takes it out.
-
 use gpui_kit::{
     AnyElement, Context, Div, Empty, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
     Styled, Window, deferred, div, prelude::*, px,
@@ -22,17 +18,13 @@ use crate::theme::Chrome;
 use crate::workspace::Workspace;
 use crate::workspace::spine::SPINE;
 
-/// How far an end shows, and how far one that is pointed at does.
 const SHOWS: f32 = 24.0;
 const COMES: f32 = 30.0;
 const WIDEST: f32 = 168.0;
 const NARROWEST: f32 = 40.0;
 const GAP: f32 = 6.0;
-/// The room from the ends of the band.
 const SIDE: f32 = 14.0;
-/// How many characters of a memo its end tells.
 const GIST: usize = 24;
-/// The paper that comes up to be read, in vertical writing.
 const PEEK_HIGH: f32 = 364.0;
 const PEEK_WIDE: f32 = 520.0;
 const PEEK_PAPER: (f32, f32) = (12.0, 14.0);
@@ -59,7 +51,6 @@ impl Workspace {
                 ends.push(self.render_end(&slip, right, c, window, cx));
             }
         }
-        // While a memo is in the hand, a place there says it can go in.
         if let Some((at, over)) = held {
             let going = (over == Over::Band).then(|| self.slip_of(&at, Rect::default(), cx)).flatten();
             let words = match &going {
@@ -144,7 +135,6 @@ impl Workspace {
         end().id(("memo-end", key)).child(paper).children(peek).into_any_element()
     }
 
-    /// All of a tucked memo, to be read without taking it out.
     fn peek(&self, slip: &Slip, right: bool, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let text = slip.written.input.read(cx).value();
         let pictures = &slip.written.pictures;
@@ -167,7 +157,7 @@ impl Workspace {
                 .children(pictures);
         }
         let length = PEEK_HIGH - PEEK_PAPER.1 * 2.0;
-        let width = self.slips.sets.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
+        let width = self.slips.layouts.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
         let all = 20.0 + width + pictures.len() as f32 * (PICTURE + PICTURE_GAP) + PEEK_PAPER.0 * 2.0;
         let pictures = pictures
             .iter()

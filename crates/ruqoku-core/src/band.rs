@@ -14,37 +14,24 @@ use crate::edit::Change;
 /// The characters of one line, the unit the band draws by.
 pub const LINE: usize = 30;
 
-/// Between two chapters.
 pub const CHAPTER_GAP: f32 = 14.0;
 /// The room a chapter's name takes before its first scene.
 pub const NAME_ROOM: f32 = 27.0;
-/// Between two scenes of a chapter that lies open.
 const SCENE_GAP: f32 = 10.0;
-/// Between two scenes of a chapter closed up round the open one.
 const SHUT_GAP: f32 = 2.0;
-/// A scene with neither text nor a target.
-const PLANNED: f32 = 58.0;
-/// The widest a character gets, so that a short book isn't stretched.
-const WIDEST: f32 = 0.3;
-/// The narrowest a scene may be before one chapter is laid open instead.
-const READABLE: f32 = 52.0;
-/// What an empty scene weighs beside written ones in a closed chapter.
-const UNWRITTEN: f32 = 800.0;
-/// A closed chapter from this width on has its name on the band.
+const PLANNED_SCENE_WIDTH: f32 = 58.0;
+const MAX_CHAR_WIDTH: f32 = 0.3;
+const MIN_READABLE_SCENE_WIDTH: f32 = 52.0;
+const EMPTY_SCENE_WEIGHT: f32 = 800.0;
 const NAMED_FROM: f32 = 46.0;
-/// The narrowest bar.
-const BAR: f32 = 3.2;
-/// The narrowest scene that has its name under it, unless the caret is there.
+const MIN_BAR_WIDTH: f32 = 3.2;
 const NAMED_SCENE: f32 = 24.0;
-/// Two scene names begin at least this far apart.
 const NAME_APART: f32 = 62.0;
 
-/// What some lines hold together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sum {
     lines: u32,
     chars: u32,
-    /// How many of the lines are dialogue.
     spoken: u32,
 }
 
@@ -54,28 +41,18 @@ impl Sum {
     }
 }
 
-/// The most paragraphs in a chunk of [`Lines`].
 const CHUNK: usize = 256;
 
-/// How many chunks may be moved along for each paragraph of a text before its
-/// lines are sooner made again.
-const MOVES: usize = 8;
+const MAX_MOVED_CHUNKS_PER_PARA: usize = 8;
 
-/// What is known of a paragraph without its text. Bytes are counted from its
-/// first character that isn't a space.
 #[derive(Clone, Debug)]
 struct Para {
-    /// What the paragraphs before it in its chunk hold.
     before: Sum,
     chars: u32,
-    /// The bytes of the spaces before its text, and of its text.
-    start: u32,
-    bytes: u32,
-    /// Whether it begins with an opening quote, 「 or 『.
+    indent_bytes: u32,
+    text_bytes: u32,
     spoken: bool,
-    /// The byte each of its lines after the first begins at. None when it has
-    /// one line, or characters of one width, which tells as much.
-    turns: Option<Arc<[u32]>>,
+    uneven_line_starts: Option<Arc<[u32]>>,
 }
 
 type ParaRef<'a> = (u32, u32, u32, bool, Option<&'a [u32]>);
@@ -83,7 +60,7 @@ type ParaRef<'a> = (u32, u32, u32, bool, Option<&'a [u32]>);
 impl Para {
     fn of(p: &Paragraph) -> Para {
         let written = p.text.trim_start();
-        let start = p.text.len() - written.len();
+        let indent_bytes = p.text.len() - written.len();
         let written = written.trim_end();
         let bytes = written.as_bytes();
         let width = |lead: u8| match lead {
@@ -100,27 +77,25 @@ impl Para {
             chars += 1;
             at += width;
         }
-        let turns = || written.char_indices().skip(LINE).step_by(LINE).map(|(at, _)| at as u32).collect();
+        let line_starts = || written.char_indices().skip(LINE).step_by(LINE).map(|(at, _)| at as u32).collect();
         Para {
             before: Sum::default(),
             chars: chars as u32,
-            start: start as u32,
-            bytes: written.len() as u32,
+            indent_bytes: indent_bytes as u32,
+            text_bytes: written.len() as u32,
             spoken: written.starts_with(['「', '『']),
-            turns: (mixed && chars > LINE).then(turns),
+            uneven_line_starts: (mixed && chars > LINE).then(line_starts),
         }
     }
 
-    /// All of it but where it stands.
     fn held(&self) -> ParaRef<'_> {
-        (self.chars, self.start, self.bytes, self.spoken, self.turns.as_deref())
+        (self.chars, self.indent_bytes, self.text_bytes, self.spoken, self.uneven_line_starts.as_deref())
     }
 
     fn lines(&self) -> usize {
         (self.chars as usize).div_ceil(LINE)
     }
 
-    /// What it holds with all that is before it.
     fn after(&self) -> Sum {
         let lines = self.lines() as u32;
         Sum {
@@ -130,37 +105,32 @@ impl Para {
         }
     }
 
-    /// The bytes one of its lines takes, where it has no `turns`.
     fn line_bytes(&self) -> usize {
-        LINE * (self.bytes / self.chars.max(1)).max(1) as usize
+        LINE * (self.text_bytes / self.chars.max(1)).max(1) as usize
     }
 
-    /// An offset in the paragraph as a byte of its text.
     fn within(&self, off: usize) -> usize {
-        off.saturating_sub(self.start as usize).min(self.bytes as usize)
+        off.saturating_sub(self.indent_bytes as usize).min(self.text_bytes as usize)
     }
 
-    /// The line a byte is on; the last one for the end.
     fn line(&self, byte: usize) -> usize {
-        let line = match &self.turns {
-            Some(turns) => turns.partition_point(|&at| at as usize <= byte),
+        let line = match &self.uneven_line_starts {
+            Some(starts) => starts.partition_point(|&at| at as usize <= byte),
             None => byte / self.line_bytes(),
         };
         line.min(self.lines().saturating_sub(1))
     }
 
-    /// Where a line begins and ends, and its characters.
     fn span(&self, line: usize) -> (usize, usize, usize) {
-        let begins = |line: usize| match &self.turns {
+        let begins = |line: usize| match &self.uneven_line_starts {
             _ if line == 0 => 0,
-            _ if line >= self.lines() => self.bytes as usize,
-            Some(turns) => turns[line - 1] as usize,
+            _ if line >= self.lines() => self.text_bytes as usize,
+            Some(starts) => starts[line - 1] as usize,
             None => line * self.line_bytes(),
         };
         (begins(line), begins(line + 1), (self.chars as usize - line * LINE).min(LINE))
     }
 
-    /// How many lines down a byte is.
     fn down(&self, byte: usize) -> f32 {
         let line = self.line(byte);
         let (from, to, chars) = self.span(line);
@@ -168,7 +138,6 @@ impl Para {
         line as f32 + into * chars as f32 / LINE as f32
     }
 
-    /// The byte `down` lines down, [`Self::down`] the other way round.
     fn byte(&self, down: f32) -> usize {
         let at = (down * LINE as f32).round().clamp(0.0, self.chars as f32) as usize;
         let line = (at / LINE).min(self.lines().saturating_sub(1));
@@ -178,8 +147,6 @@ impl Para {
     }
 }
 
-/// At least one paragraph and the ones that follow it, added up from the
-/// first of them.
 #[derive(Clone, Debug)]
 struct Chunk {
     paras: Vec<Para>,
@@ -187,7 +154,6 @@ struct Chunk {
 }
 
 impl Chunk {
-    /// Adds up what stands before each paragraph from `first` on.
     fn add_up(&mut self, first: usize) {
         let mut sum = first.checked_sub(1).map_or(Sum::default(), |i| self.paras[i].after());
         for p in &mut self.paras[first..] {
@@ -198,7 +164,6 @@ impl Chunk {
     }
 }
 
-/// A chunk in its place: what stands before it, and its first paragraph.
 #[derive(Clone, Debug)]
 struct Placed {
     before: Sum,
@@ -216,7 +181,6 @@ pub struct Lines {
     paras: usize,
 }
 
-/// Where the chunks divide says nothing of the text.
 impl PartialEq for Lines {
     fn eq(&self, other: &Self) -> bool {
         (self.all, self.paras) == (other.all, other.paras) && self.each_para().eq(other.each_para())
@@ -234,12 +198,10 @@ impl Lines {
         lines
     }
 
-    /// Each paragraph with what stands before it in the whole text.
     fn each_para(&self) -> impl Iterator<Item = (Sum, ParaRef<'_>)> {
         self.chunks.iter().flat_map(|c| c.chunk.paras.iter().map(|p| (c.before.add(p.before), p.held())))
     }
 
-    /// The chunk `para` is in, which has to be one of the text.
     fn chunk_of(&self, para: usize) -> usize {
         self.chunks.partition_point(|c| c.first <= para) - 1
     }
@@ -250,8 +212,6 @@ impl Lines {
         Some((c.before.add(p.before), p))
     }
 
-    /// Divides evenly, so that Enter in a full chunk leaves two halves. Their
-    /// places are for [`Self::add_up`] to fill in.
     fn chunked(paras: Vec<Para>) -> impl Iterator<Item = Placed> {
         let mut parts = paras.len().div_ceil(CHUNK);
         let mut rest = paras.into_iter();
@@ -270,9 +230,6 @@ impl Lines {
     /// text, or are so many that its lines are sooner made again, which they
     /// are to be then.
     pub fn follow<'a>(&mut self, changes: impl IntoIterator<Item = &'a Change>) -> bool {
-        // A replacement of all matches changes a paragraph here and another
-        // there, and leaves each one where it was. What stands before a chunk
-        // is added up once for all of them, and in a chunk before the next.
         let mut open: Option<(usize, usize)> = None;
         let mut lowest = usize::MAX;
         let mut moved = 0;
@@ -305,7 +262,7 @@ impl Lines {
             }
             self.settle(open.take());
             moved += self.chunks.len() - from;
-            if moved > MOVES * self.paras.max(CHUNK) {
+            if moved > MAX_MOVED_CHUNKS_PER_PARA * self.paras.max(CHUNK) {
                 return false;
             }
             let mut paras = self.chunks[from].chunk.paras[..head].to_vec();
@@ -322,14 +279,12 @@ impl Lines {
         true
     }
 
-    /// Adds up the paragraphs of a chunk from the first that changed on.
     fn settle(&mut self, changed: Option<(usize, usize)>) {
         if let Some((chunk, first)) = changed {
             Arc::make_mut(&mut self.chunks[chunk].chunk).add_up(first);
         }
     }
 
-    /// Adds up what stands before each chunk from `first` on.
     fn add_up(&mut self, first: usize) {
         let past = |c: &Placed| (c.before.add(c.chunk.total), c.first + c.chunk.paras.len());
         let (mut sum, mut paras) = first.checked_sub(1).map_or_else(Default::default, |i| past(&self.chunks[i]));
@@ -355,7 +310,6 @@ impl Lines {
         self.all.chars as usize
     }
 
-    /// What the lines before `line` hold.
     fn before(&self, line: usize) -> Sum {
         let next = self.chunks.partition_point(|c| c.before.lines as usize <= line);
         let Some(c) = next.checked_sub(1).map(|i| &self.chunks[i]) else { return Sum::default() };
@@ -394,12 +348,11 @@ impl Lines {
             let next = c.chunk.paras.partition_point(|p| p.before.lines as f32 <= line);
             let i = (0..next).rev().find(|&i| c.chunk.paras[i].chars > 0)?;
             let p = &c.chunk.paras[i];
-            Some(Pos::new(c.first + i, p.start as usize + p.byte(line - p.before.lines as f32)))
+            Some(Pos::new(c.first + i, p.indent_bytes as usize + p.byte(line - p.before.lines as f32)))
         })
     }
 }
 
-/// What the ruler has to know of a scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scene {
     pub chars: usize,
@@ -455,7 +408,6 @@ impl SceneSpan {
     }
 }
 
-/// What is at a point of the band.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
     /// So many lines down a scene.
@@ -495,18 +447,15 @@ pub struct Plan {
     pub scenes: Vec<SceneSpan>,
 }
 
-/// How a chapter is filled.
 struct Fill {
     name: f32,
     gap: f32,
     planned: f32,
-    /// The width of one character.
     scale: f32,
+    chapter_width: Option<f32>,
 }
 
 impl Fill {
-    /// Fits `scenes` into `width`. Gaps and unwritten scenes give way before
-    /// the text has no room left.
     fn fit(scenes: &[Scene], width: f32, name: f32, gap: f32) -> Fill {
         let room = (width - name).max(0.0);
         let count = scenes.len().max(1) as f32;
@@ -515,9 +464,9 @@ impl Fill {
         let gap = gap.min(room * 0.25 / count);
         let rest = room - gap * count;
         let share = if weight > 0.0 { 0.4 } else { 1.0 };
-        let each = if planned > 0.0 { PLANNED.min(rest * share / planned) } else { 0.0 };
+        let each = if planned > 0.0 { PLANNED_SCENE_WIDTH.min(rest * share / planned) } else { 0.0 };
         let scale = if weight > 0.0 { (rest - each * planned) / weight } else { 0.0 };
-        Fill { name, gap, planned: each, scale }
+        Fill { name, gap, planned: each, scale, chapter_width: Some(width) }
     }
 }
 
@@ -534,13 +483,15 @@ impl Plan {
         let name = |c: &Chapter| if c.titled { NAME_ROOM } else { 0.0 };
         let total: f32 = scenes().map(|s| s.weight()).sum();
         let fixed: f32 = chapters.iter().map(name).sum::<f32>()
-            + scenes().map(|s| SCENE_GAP + if s.weight() == 0.0 { PLANNED } else { 0.0 }).sum::<f32>()
+            + scenes().map(|s| SCENE_GAP + if s.weight() == 0.0 { PLANNED_SCENE_WIDTH } else { 0.0 }).sum::<f32>()
             + CHAPTER_GAP * gaps as f32;
-        let scale = WIDEST.min((width - fixed).max(0.0) / total.max(1.0));
-        plan.whole = fixed <= width && scenes().all(|s| s.weight() == 0.0 || s.weight() * scale >= READABLE);
+        let scale = MAX_CHAR_WIDTH.min((width - fixed).max(0.0) / total.max(1.0));
+        let is_readable = |s: &Scene| s.weight() == 0.0 || s.weight() * scale >= MIN_READABLE_SCENE_WIDTH;
+        plan.whole = fixed <= width && scenes().all(is_readable);
         if plan.whole {
             for c in chapters {
-                let fill = Fill { name: name(c), gap: SCENE_GAP, planned: PLANNED, scale };
+                let (name, planned) = (name(c), PLANNED_SCENE_WIDTH);
+                let fill = Fill { name, gap: SCENE_GAP, planned, scale, chapter_width: None };
                 plan.lay(c, fill, CHAPTER_GAP, true, c.titled);
             }
             return plan;
@@ -551,10 +502,10 @@ impl Plan {
         let wanted = name(&chapters[open]) + chapters[open].scenes.len() as f32 * 104.0;
         let mine = if gaps == 0 { inner } else { wanted.min(inner * 0.62).max(inner * 0.34) };
         let shut = |c: &Chapter| -> f32 {
-            c.scenes.iter().map(|s| if s.weight() > 0.0 { s.weight() } else { UNWRITTEN }).sum::<f32>().max(1.0)
+            let weight = |s: &Scene| if s.weight() > 0.0 { s.weight() } else { EMPTY_SCENE_WEIGHT };
+            c.scenes.iter().map(weight).sum::<f32>().max(1.0)
         };
         let others: f32 = chapters.iter().enumerate().filter(|(i, _)| *i != open).map(|(_, c)| shut(c)).sum();
-        // Every closed chapter keeps a sliver, however short it is.
         let least = 8f32.min((inner - mine) / gaps.max(1) as f32);
         let shared = inner - mine - least * gaps as f32;
         for (i, c) in chapters.iter().enumerate() {
@@ -566,8 +517,6 @@ impl Plan {
                 let fill = Fill::fit(&c.scenes, w, if named { NAME_ROOM } else { 0.0 }, SHUT_GAP);
                 plan.lay(c, fill, gap, false, named);
             }
-            // Its share is its width, though its scenes may not fill it.
-            plan.chapters[i].width = if i == open { mine } else { least + shared * shut(c) / others };
         }
         plan
     }
@@ -582,7 +531,8 @@ impl Plan {
             self.scenes.push(SceneSpan { chapter: self.chapters.len(), x: at, width, written, scene });
             at += width + fill.gap;
         }
-        self.chapters.push(ChapterSpan { x, width: at - x, named, open, scenes: first..self.scenes.len() });
+        let width = fill.chapter_width.unwrap_or(at - x);
+        self.chapters.push(ChapterSpan { x, width, named, open, scenes: first..self.scenes.len() });
     }
 
     /// Where a point `line` lines down a scene is.
@@ -598,7 +548,6 @@ impl Plan {
         let mut last = None;
         for (scene, lines) in shown {
             let Some(s) = self.scenes.get(scene) else { continue };
-            // One with nothing written is in view with all its room.
             let (from, to) = if s.scene.lines == 0 { (s.x, s.end()) } else { (s.at(lines.start), s.at(lines.end)) };
             match out.last_mut() {
                 Some(run) if last == scene.checked_sub(1) => run.end = to,
@@ -622,11 +571,10 @@ impl Plan {
         Some(Spot::Text { scene: next, line })
     }
 
-    /// How many lines one bar of a scene stands for.
     pub fn lines_a_bar(&self, scene: usize) -> usize {
         let Some(s) = self.scenes.get(scene).filter(|s| s.scene.lines > 0 && s.written > 0.0) else { return 1 };
         let each = s.written / s.scene.lines as f32;
-        ((BAR / each).ceil() as usize).clamp(1, s.scene.lines)
+        ((MIN_BAR_WIDTH / each).ceil() as usize).clamp(1, s.scene.lines)
     }
 
     /// The bars of a scene, on whole units so that they stay sharp. `lines`
@@ -699,7 +647,6 @@ mod tests {
     use crate::history::{Selection, Sequence, StepKind};
 
     thread_local! {
-        /// How often what stands before a chunk was added up.
         pub(super) static ADDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -721,8 +668,6 @@ mod tests {
         assert_eq!(added(&mut lines, &changes), (true, chunks), "each chunk once, not once for each change after it");
         assert_eq!(lines, Lines::of(&doc));
 
-        // A few changes that move the paragraphs after them, among others
-        // that don't.
         let mut edits = Vec::new();
         for i in [9_000, 700, 699, 4_000, 3] {
             edits.push(crate::edit::insert_text(&mut doc, Pos::new(i, 0)..Pos::new(i, 0), "　前の行").change);
@@ -732,11 +677,10 @@ mod tests {
         assert!(lines.follow(&edits));
         assert_eq!(lines, Lines::of(&doc));
 
-        // Every paragraph divided in two is sooner read anew.
         let changes = replace_all(&mut doc, &Matcher::new(&Query::literal("、")).unwrap(), "\\n", None);
         let (followed, added) = added(&mut lines, &changes);
         assert!(!followed);
-        assert!(added <= (MOVES + 1) * doc.len(), "{added}");
+        assert!(added <= (MAX_MOVED_CHUNKS_PER_PARA + 1) * doc.len(), "{added}");
     }
 
     fn scene(chars: usize, target: usize) -> Scene {
@@ -747,8 +691,6 @@ mod tests {
         Chapter { titled: true, scenes: scenes.to_vec() }
     }
 
-    /// Nothing overlaps, everything is inside the width, and a scene's text is
-    /// inside the scene.
     fn adds_up(plan: &Plan) {
         let mut end = 0.0;
         for c in &plan.chapters {
@@ -828,8 +770,6 @@ mod tests {
         assert_eq!(lines, before, "and the copy made first was left alone");
     }
 
-    /// Enter in a full chunk halves it, or a chapter typed from its middle
-    /// would leave a chunk for each paragraph.
     #[test]
     fn enter_leaves_no_scraps() {
         let mut lines = Lines::of(&Document::from_plain(&"あ\n".repeat(4 * CHUNK)));
@@ -841,7 +781,6 @@ mod tests {
         assert!(lines.chunks.len() <= 10, "{}", lines.chunks.len());
     }
 
-    /// The characters of each line, and whether it is dialogue.
     fn each_line(lines: &Lines) -> Vec<(u32, bool)> {
         let sums: Vec<Sum> = (0..=lines.len()).map(|line| lines.before(line)).collect();
         sums.windows(2).map(|w| (w[1].chars - w[0].chars, w[1].spoken > w[0].spoken)).collect()
@@ -944,9 +883,9 @@ mod tests {
         assert!((a.written / a.width - 0.6).abs() < 1e-4, "the written part is characters over the target");
         assert!((b.written - b.width).abs() < 1e-3, "one with no target is all text");
         assert!((a.written / 1200.0 - b.written / 900.0).abs() < 1e-4, "at one scale");
-        assert_eq!((planned.width, planned.written), (PLANNED, 0.0));
+        assert_eq!((planned.width, planned.written), (PLANNED_SCENE_WIDTH, 0.0));
         assert_eq!(aimed.written, 0.0);
-        assert!(aimed.width > PLANNED);
+        assert!(aimed.width > PLANNED_SCENE_WIDTH);
     }
 
     #[test]

@@ -1,5 +1,3 @@
-//! The table of days, the newest first.
-
 use std::ops::Range;
 
 use gpui_kit::{
@@ -18,12 +16,9 @@ use crate::widgets;
 
 const ROW: f32 = 34.0;
 
-/// How high the table is where the window has the room, and what it keeps
-/// where it hasn't.
-const TALL: f32 = 262.0;
-const SHORT: f32 = 160.0;
+const HEIGHT: f32 = 262.0;
+const MIN_HEIGHT: f32 = 160.0;
 
-/// The table's columns and the share of its width each takes.
 const COLUMNS: [(&str, f32); 7] = [
     ("history.col_date", 160.0),
     ("root.manuscript", 106.0),
@@ -34,8 +29,6 @@ const COLUMNS: [(&str, f32); 7] = [
     ("history.col_target", 172.0),
 ];
 
-/// A row of the table with what each of its columns says, the last of them in
-/// an ink of its own.
 fn row(cells: [String; COLUMNS.len()], last: Hsla, c: &Chrome) -> Div {
     let whole: f32 = COLUMNS.iter().map(|(_, share)| share).sum();
     let cells = COLUMNS.iter().zip(cells).enumerate().map(|(k, ((_, share), text))| {
@@ -75,8 +68,8 @@ impl HistoryDialog {
             .role(Role::Table)
             .aria_label(lang.t("cmd.open_writing_history"))
             .mt(px(14.0))
-            .h(px(whole.min(TALL)))
-            .min_h(px(whole.min(SHORT)))
+            .h(px(whole.min(HEIGHT)))
+            .min_h(px(whole.min(MIN_HEIGHT)))
             .flex_shrink_1()
             .flex()
             .flex_col()

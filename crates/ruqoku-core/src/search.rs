@@ -288,13 +288,10 @@ fn literal_pattern(folded: &str, opts: QueryOptions) -> (String, Folding) {
     (pattern, folding)
 }
 
-/// A single character's 1..=3 exact 3-byte UTF-8 forms (e.g. hiragana,
-/// katakana, halfwidth katakana) for SIMD scanning by trailing byte.
 #[derive(Clone, Debug)]
 struct ThreeByteForms {
     forms: [[u8; 3]; 3],
     len: usize,
-    /// Distinct trailing bytes (1..=3) for `memchr`/`memchr2`/`memchr3`.
     tails: [u8; 3],
     tail_len: usize,
 }
@@ -345,7 +342,6 @@ impl ThreeByteForms {
     }
 }
 
-/// An ASCII letter/digit's forms (1-byte ASCII + optional 3-byte fullwidth).
 #[derive(Clone, Debug)]
 struct AsciiForms {
     a1: u8,
@@ -406,18 +402,19 @@ enum FastNext {
     Ascii(AsciiForms),
 }
 
+#[inline]
+fn starts_with_notation(rest: &[u8]) -> bool {
+    let starts = |mark: &str| rest.starts_with(mark.as_bytes());
+    starts("|") || starts("｜") || starts("《") || starts("》")
+}
+
 impl FastNext {
     #[inline]
     fn matches_at(&self, rest: &[u8]) -> bool {
         if rest.is_empty() {
             return false;
         }
-        // Ruby/emphasis notation can intervene between two base characters.
-        if rest[0] == b'|'
-            || (rest.len() >= 3
-                && ((rest[0] == 0xEF && rest[1] == 0xBD && rest[2] == 0x9C) // ｜
-                    || (rest[0] == 0xE3 && rest[1] == 0x80 && (rest[2] == 0x8A || rest[2] == 0x8B)))) // 《 》
-        {
+        if starts_with_notation(rest) {
             return true;
         }
         match self {
@@ -480,8 +477,6 @@ impl FastScan {
     }
 }
 
-/// Whether `c` (already width-folded) can be produced by composing a halfwidth
-/// kana with a halfwidth voicing/semi-voicing mark (`ﾞ` / `ﾟ`).
 fn is_voiced_composed_kana(c: char) -> bool {
     let k = if ('\u{3041}'..='\u{3096}').contains(&c) { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
     matches!(
@@ -571,8 +566,6 @@ impl SavedFilter {
         Some(Self { first, next, opts, scanner: OnceLock::new() })
     }
 
-    // Only searches of saved notation need this second scanner. Build
-    // it on the first worker, not for editor find or on the UI thread.
     fn scan(&self) -> Option<&FastScan> {
         self.scanner
             .get_or_init(|| {
@@ -623,13 +616,10 @@ struct Subject<'a> {
 }
 
 impl Subject<'_> {
-    /// The matches, whole grapheme clusters only: no part of one can be shown
-    /// selected or replaced, as the e of an é made of two characters.
     fn ranges(&self) -> impl Iterator<Item = Range<usize>> {
         self.whole_matches().filter(|r| !r.is_empty())
     }
 
-    /// [`Self::ranges`] with the empty ones.
     fn whole_matches(&self) -> impl Iterator<Item = Range<usize>> {
         let mut bounds = crate::text::Boundaries::new(self.text);
         self.matcher
@@ -1958,7 +1948,6 @@ mod tests {
         assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "｜cat《キャット》 cat\n", "the ruby stays");
     }
 
-    /// What the writer sees as one character is found and replaced whole.
     #[test]
     fn a_part_of_a_character_is_no_match() {
         let count = |q: &str, text: &str| {

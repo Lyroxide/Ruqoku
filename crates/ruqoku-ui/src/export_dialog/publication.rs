@@ -16,10 +16,7 @@ use ruqoku_editor::{EditorConfig, config};
 use ruqoku_text::pdf;
 use ruqoku_text::proof::{Proof, ProofError, Typesetter};
 
-/// The room the bar needs to hold the settings of the pages beside the rest.
 const ONE_BAR: f32 = 1210.0;
-/// How tall the bar at the foot is, and how much taller while a collection is
-/// chosen in it.
 const FOOT: f32 = 49.0;
 const COLLECTION: f32 = 38.0;
 
@@ -320,9 +317,6 @@ impl ExportDialog {
         .into_any_element()
     }
 
-    /// The bar that says what is made and how. The settings of the pages
-    /// have a strip of their own under it where the window has no room for
-    /// them beside the rest.
     fn publication_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, f32) {
         let lang = cx.lang();
         let c = chrome(cx);
@@ -530,10 +524,11 @@ impl ExportDialog {
                 .aria_label(lang.t("cmd.print_preview"))
                 .key_context(CHOOSER)
                 .track_focus(&self.focus)
-                .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                    // A button that has the keyboard answers Enter itself.
-                    if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
-                }))
+                .on_action(widgets::confirm_unless_button_focused(
+                    &self.focus,
+                    |this: &mut Self, _, cx| this.confirm(cx),
+                    cx,
+                ))
                 .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step_layout(-1, cx)))
                 .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step_layout(1, cx)))
                 .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
@@ -553,8 +548,6 @@ impl ExportDialog {
     }
 }
 
-/// The page being looked at, as large as the window has room for beside
-/// `bars`, the height of what stands above and below it.
 fn paper_view(proof: Arc<Proof>, p: &Publication, bars: f32, c: &Chrome, window: &Window) -> Div {
     let viewport = window.viewport_size();
     let (across, down) = (viewport.width.as_f32() - 48., viewport.height.as_f32() - bars - 48.);
@@ -562,7 +555,6 @@ fn paper_view(proof: Arc<Proof>, p: &Publication, bars: f32, c: &Chrome, window:
     let scale = fit * (1. + p.zoom as f32 * 0.5);
     let (w, h) = (px(proof.width * scale), px(proof.height * scale));
     let page = p.page;
-    // An e-reader casts no shadows, so there the sheet has an edge.
     let shadow = if c.eink {
         BoxShadow::new(px(0.0), px(0.0), c.border).spread_radius(px(1.0))
     } else {

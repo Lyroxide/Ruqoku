@@ -514,7 +514,6 @@ impl Project {
         self.history.undo.back().map(|e| e.id)
     }
 
-    /// The text now, and the version its file gave, when it is not open.
     fn current_text(
         &self,
         id: &ItemId,
@@ -531,9 +530,7 @@ impl Project {
         Ok((text, Some(version)))
     }
 
-    /// Takes the versions a command has gone by, once nothing else can refuse
-    /// it: what it writes goes over those, and over nothing newer.
-    fn accept_all<'a>(&self, versions: impl IntoIterator<Item = &'a Version>) -> Result<(), StoreError> {
+    fn accept_last_before_commit<'a>(&self, versions: impl IntoIterator<Item = &'a Version>) -> Result<(), StoreError> {
         match versions.into_iter().any(|v| self.queue.accept(v) == Accepted::Stale) {
             true => Err(StoreError::Changed),
             false => Ok(()),
@@ -576,7 +573,7 @@ impl Project {
         for t in e.texts.iter().filter(|t| t.kind == TextKind::Body) {
             self.can_rewrite(&t.id)?;
         }
-        self.accept_all(&read)?;
+        self.accept_last_before_commit(&read)?;
         let ((), changed) = self.transact(|p| {
             for m in &e.members {
                 *p.manual_members_mut(&m.collection)? = m.target.clone();
@@ -1070,7 +1067,6 @@ impl Project {
         Ok(())
     }
 
-    /// The Trash stays last: it can't be moved, and nothing goes after it.
     fn move_roots(&mut self, moving: &[ItemId], place: &Place) -> Result<(), StoreError> {
         let trash = self.manifest.trash.clone();
         let (target, after) = match place {
@@ -2022,8 +2018,6 @@ impl Project {
         Ok(id)
     }
 
-    /// The versions of the files the replacement changes, while the item is
-    /// still as the writer saw it, whatever encoding they are in.
     fn as_seen(
         &self,
         r: &Replacement,
@@ -2085,7 +2079,7 @@ impl Project {
         if read.iter().any(|(kind, version)| *kind == TextKind::Body && version.not_utf8()) {
             return Err(StoreError::NotUtf8);
         }
-        self.accept_all(read.iter().map(|(_, version)| version))?;
+        self.accept_last_before_commit(read.iter().map(|(_, version)| version))?;
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
         let ((), changed) = self.transact(|p| {
             for r in &items {

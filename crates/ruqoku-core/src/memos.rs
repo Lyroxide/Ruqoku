@@ -53,7 +53,6 @@ pub fn encode(text: &str, images: &[AssetName]) -> String {
     out
 }
 
-/// One memo: the `index`th on `item`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemoRef {
     pub item: ItemId,
@@ -152,13 +151,10 @@ pub fn remember(out: &mut Vec<OutMemo>, memo: &MemoRef, entry: Option<(usize, Ou
     }
 }
 
-/// How many deleted memos can be brought back.
-const KEPT: usize = 8;
+const MAX_RESTORABLE: usize = 8;
 
-/// A memo that was deleted and can be put back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Deleted {
-    /// What it is known by, which no other deletion is.
     pub key: u64,
     /// Where it goes among the memos its item has now.
     pub memo: MemoRef,
@@ -189,7 +185,7 @@ impl Deletions {
         }
         self.made += 1;
         self.list.insert(at, Deleted { key: self.made, memo, text, entry, wanted: false });
-        if self.list.len() > KEPT
+        if self.list.len() > MAX_RESTORABLE
             && let Some(oldest) = self.list.iter().filter(|d| !d.wanted).map(|d| d.key).min()
         {
             self.list.retain(|d| d.key != oldest);
@@ -209,7 +205,6 @@ impl Deletions {
         Some(gone)
     }
 
-    /// The memos that were asked back and aren't there yet.
     pub fn wanted(&self) -> impl Iterator<Item = &Deleted> {
         self.list.iter().filter(|d| d.wanted)
     }
@@ -226,8 +221,6 @@ impl Deletions {
     }
 }
 
-/// An entry this version can't read is dropped, and so is a second one for
-/// the same memo.
 pub(crate) fn read_out<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<OutMemo>, D::Error> {
     let serde_json::Value::Array(entries) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
     let mut out: Vec<OutMemo> = Vec::with_capacity(entries.len());
@@ -254,15 +247,12 @@ mod tests {
         remember(&mut list, &MemoRef::new(a.clone(), 1), gone);
         assert_eq!(list, before);
 
-        // One that lies at home has no entry, but still has a number.
         assert_eq!(forget(&mut list, &MemoRef::new(b.clone(), 0)), None);
         assert_eq!(list[2].memo.index, 0);
         remember(&mut list, &MemoRef::new(b, 0), None);
         assert_eq!(list, before);
     }
 
-    /// Deletes and brings back in every order, and compares with the memos
-    /// that were never deleted.
     #[test]
     fn deleted_memos_go_back_between_the_right_ones_in_any_order() {
         let item = ItemId::generate();
@@ -309,7 +299,7 @@ mod tests {
         assert_eq!(deleted.get(first).unwrap().memo.index, 3, "another item's memo changes nothing");
         deleted.restored(other, 0).unwrap();
         assert_eq!(deleted.get(first).unwrap().memo.index, 3);
-        for _ in 0..KEPT {
+        for _ in 0..MAX_RESTORABLE {
             deleted.add(MemoRef::new(a.clone(), 0), String::new(), None);
         }
         assert_eq!(deleted.get(first), None);
@@ -323,7 +313,7 @@ mod tests {
         let first = deleted.add(MemoRef::new(item.clone(), 0), "A".into(), None);
         assert_eq!(deleted.wanted().count(), 0);
         assert_eq!(deleted.want(first).map(|d| d.text.as_str()), Some("A"));
-        for _ in 0..=KEPT {
+        for _ in 0..=MAX_RESTORABLE {
             deleted.add(MemoRef::new(item.clone(), 0), String::new(), None);
         }
         assert_eq!(deleted.wanted().map(|d| d.key).collect::<Vec<_>>(), [first]);

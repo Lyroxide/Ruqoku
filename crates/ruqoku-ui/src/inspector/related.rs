@@ -1,8 +1,4 @@
 
-//! What an item is related to: where a name is written, whose names a
-//! document has, the links that leave and reach it, and the foreshadowing of
-//! the whole project.
-
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -210,7 +206,6 @@ fn page_from(rows: &[RelatedRow], from: usize, page: usize, down: bool) -> Optio
     within.or_else(|| step(rows, from, down))
 }
 
-/// A row of the list. `shown` is whether it has the ground of what is chosen.
 fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
@@ -224,7 +219,6 @@ fn option(id: String, label: String, current: bool, shown: bool, c: &Chrome) -> 
         .when(shown, |d| picked(d, c))
 }
 
-/// What is pressed of a row. The list has the keys, so it isn't stopped at.
 fn row_button(id: String, selector: String) -> Button {
     widgets::tool(SharedString::from(id))
         .debug_selector(move || selector)
@@ -236,7 +230,6 @@ fn row_button(id: String, selector: String) -> Button {
         .tab_stop(false)
 }
 
-/// A row of one line: its mark, its name, and how many times at its end.
 fn line(mark: Icon, name: String, times: String, c: &Chrome) -> Div {
     div()
         .flex_1()
@@ -415,8 +408,6 @@ impl Inspector {
                     .on_key_down(cx.listener(Self::related_key))
                     .flex_1()
                     .min_h_0()
-                    // The marks of the rows stand under the headings, and the
-                    // ground of a row reaches past them.
                     .mx(px(-7.0))
                     .rounded(px(widgets::CONTROL_RADIUS))
                     .border_1()
@@ -953,7 +944,6 @@ fn times_text(n: usize, lang: Lang) -> String {
     lang.t_args("related.times", &[("n", &i18n::format_int(n))])
 }
 
-/// What the list comes to, over it as its heading.
 fn header(summary: Option<String>, finding: bool, lang: Lang, c: &Chrome) -> AnyElement {
     let ink = if summary.is_some() { c.fg } else { c.muted };
     let finding = finding.then(|| lang.t("related.finding"));

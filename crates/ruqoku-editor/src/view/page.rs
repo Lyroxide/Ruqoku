@@ -1,42 +1,25 @@
-//! Where the page stands in its view: the lines that frame it at both ends
-//! of its lines of text, the margin its notes are written in, and how many
-//! whole lines show. It knows no font and no window, so every size comes in
-//! as a number.
-//!
-//! Sizes along a line run from the view's top in vertical writing and from
-//! its left in horizontal writing. Sizes across the lines run the way they
-//! are read, from the view's right or from its top.
-
 use ruqoku_core::comments::Kind;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::{HeadMargin, HeadNotes};
 
-/// From a line of the frame to the text.
+use super::geom::whole_units;
+
 const PAD: f32 = 9.0;
-/// How thick the frame's lines are on a screen fine enough to show it.
 const BORDER: f32 = 1.5;
-/// What the frame takes of a line's length.
 const FRAME: f32 = 2.0 * (PAD + BORDER);
-/// Below the frame in vertical writing.
 const FOOT: f32 = 20.0;
-/// Before the frame in horizontal writing.
 const SIDE: f32 = 40.0;
-/// How wide a note is beside horizontal lines.
 const NOTE_WIDTH: f32 = 214.0;
-/// How wide a round mark is.
 const MARK: f32 = 22.0;
-/// How far the paper goes past what is on it, over a backdrop.
 const PAPER: f32 = 12.0;
 
 /// How the notes about the text are shown in its margin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HeadMode {
-    /// There are none to show.
     #[default]
     None,
     /// A round mark for each line that has notes.
     Mini,
-    /// Written out.
     Full,
 }
 
@@ -60,45 +43,30 @@ pub struct Head {
     pub foot: f32,
 }
 
-/// What a page is made to fit.
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
     pub mode: WritingMode,
     pub width: f32,
     pub height: f32,
-    /// A character with its letter spacing.
     pub cell: f32,
-    /// From one line to the next.
     pub pitch: f32,
-    /// The characters a line should have, and whether it may have fewer
-    /// where they don't fit.
     pub chars: f32,
     pub fit: bool,
-    /// Whether there are notes to show.
     pub notes: bool,
-    /// `None`: marks where the notes would leave too little for the text.
     pub margin: Option<HeadMargin>,
-    /// The screen's pixels to one of the view's.
     pub scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Page {
     pub head: Head,
-    /// Where the lines of text start, and how long they are.
     pub start: f32,
     pub length: f32,
-    /// The outer edges of the frame's two lines, and how thick they are.
     pub frame: (f32, f32),
     pub border: f32,
-    /// Blank page before the first line and after the last, in whole lines.
     pub lead: f32,
     pub trail: f32,
-    /// How much of the view shows lines, from its leading edge. What is left
-    /// over at the far edge stays blank, so no line is cut in two there.
     pub shown: f32,
-    /// Where the paper is along a line, for a page laid on a backdrop: past
-    /// the frame, and under the notes.
     pub paper: (f32, f32),
 }
 
@@ -107,13 +75,10 @@ impl Room {
         (v * self.scale).round() / self.scale
     }
 
-    /// The whole lines nearest to `size`, at least one.
     fn lines(&self, size: f32) -> f32 {
         (size / self.pitch).round().max(1.0) * self.pitch
     }
 
-    /// The part of a view `len` long that whole lines fill, at least `least`
-    /// short of it. One too small for a line is used to its edge.
     fn whole(&self, len: f32, least: f32) -> f32 {
         lines_in(len - least, self.pitch).map_or(len, |n| n * self.pitch)
     }
@@ -126,13 +91,11 @@ impl Room {
         }
     }
 
-    /// As many characters as `room` holds, but at least one: a line kept
-    /// longer than that would end where nothing scrolls to.
     fn length(&self, room: f32) -> f32 {
         if !self.fit {
             return self.chars * self.cell;
         }
-        (room / self.cell + 1e-3).floor().max(1.0).min(self.chars) * self.cell
+        whole_units(room, self.cell).max(1.0).min(self.chars) * self.cell
     }
 }
 
@@ -160,8 +123,6 @@ impl Page {
         let mut length = tall;
         let mut spare = (room - size - FOOT - r.chars * r.cell).max(0.0);
         if mode == HeadMode::Full {
-            // Height to spare goes to the notes first, so that they are cut
-            // short less often.
             let more = (spare * 0.6).min(grows);
             length += more;
             size += more;
@@ -212,7 +173,6 @@ impl Page {
         p
     }
 
-    /// A frame that starts at `from`, round lines of at most `room`.
     fn framed(r: &Room, head: Head, from: f32, room: f32, (lead, trail): (f32, f32), shown: f32) -> Page {
         let border = (BORDER * r.scale).floor().max(1.0) / r.scale;
         let length = r.length(room);
@@ -222,37 +182,26 @@ impl Page {
         Page { head, start, length, frame: (from, end), border, lead, trail, shown, paper }
     }
 
-    /// From a line of the frame to the text.
     pub fn pad(&self) -> f32 {
         self.start - self.frame.0 - self.border
     }
 
-    /// The least the lines reach across, so that they fill the view however
-    /// short the text is.
     pub fn least(&self) -> f32 {
         (self.shown - self.lead - self.trail).max(0.0)
     }
 }
 
-/// How many whole lines fill `len`, or `None` where there aren't even two.
 fn lines_in(len: f32, pitch: f32) -> Option<f32> {
-    // A hair more than nothing, so that a view an exact number of lines long
-    // isn't robbed of one by the rounding of its size.
-    let n = (len / pitch + 1e-3).floor();
+    let n = whole_units(len, pitch);
     (n >= 2.0).then_some(n)
 }
 
-/// Where a look shows its lines in a view `len` long: how much stays blank
-/// at either end, and how much the whole lines between take. Where the
-/// caret's line keeps to the middle there is an odd number of them, so that
-/// it stands in the very middle.
 pub fn centred_lines(len: f32, pitch: f32, odd: bool) -> (f32, f32) {
     let Some(n) = lines_in(len, pitch) else { return (0.0, len) };
     let n = if odd && n > 2.0 && n % 2.0 == 0.0 { n - 1.0 } else { n };
     ((len - n * pitch) / 2.0, n * pitch)
 }
 
-/// Whether notes of `kind` are written in the margin.
 pub fn shown(notes: &HeadNotes, kind: &Kind) -> bool {
     match kind {
         Kind::Revision { .. } => notes.revisions,
@@ -285,7 +234,6 @@ mod tests {
         assert_eq!((p.head.mode, p.head.zone, p.head.length), (HeadMode::Full, 30.0, 130.0));
         assert_eq!((p.head.size, p.head.foot), (170.0, 140.0));
         assert_eq!(p.length, 600.0);
-        // Down to where 24 characters are left, and no further.
         let least = FRAME + 170.0 + FOOT + 24.0 * 20.0;
         assert_eq!(Page::new(&Room { height: least, ..COLUMNS }).head.mode, HeadMode::Full);
         let p = Page::new(&Room { height: least - 1.0, ..COLUMNS });
@@ -313,7 +261,6 @@ mod tests {
     #[test]
     fn spare_height_goes_to_the_notes_and_then_to_both_ends() {
         let tall = |height| Page::new(&Room { height, chars: 30.0, ..COLUMNS });
-        // 811 px hold thirty characters exactly.
         let (exact, some, much) = (tall(811.0), tall(911.0), tall(1311.0));
         assert_eq!(exact.head.length, 130.0);
         assert_eq!(some.head.length, 190.0, "six tenths of the hundred to spare");
@@ -384,7 +331,6 @@ mod tests {
                 }
             }
         }
-        // 46 px and 26 px of blank page, or as near as whole lines come.
         assert_eq!(Page::new(&COLUMNS).lead, 44.0);
         assert_eq!(Page::new(&Room { pitch: 30.0, ..COLUMNS }).lead, 60.0);
         assert_eq!(Page::new(&LINES).lead, 40.0);
@@ -408,7 +354,6 @@ mod tests {
 
     #[test]
     fn a_line_never_goes_past_a_narrow_view() {
-        // Large type in a narrow pane.
         for (room, len) in [(COLUMNS, 260.0), (LINES, 260.0), (COLUMNS, 360.0), (LINES, 360.0)] {
             for notes in [false, true] {
                 let r = Room { width: len, height: len, cell: 54.0, pitch: 119.0, notes, ..room };

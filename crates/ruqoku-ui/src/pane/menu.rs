@@ -1,6 +1,3 @@
-//! The two menus of every pane: what it shows its content as, and what can
-//! be done with the pane.
-
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::{App, ClickEvent, Context, IntoElement, WeakEntity, Window};
@@ -14,11 +11,9 @@ use super::{Pane, PaneContent, PaneEvent};
 use crate::actions::{Export, Find, PrintPreview, ToggleFocusMode};
 use crate::popup::PopupMenu;
 use crate::toolbar::dropdown;
-use crate::toolbar::fit::{Part, Rows, Ruler, Turn};
+use crate::toolbar::fit::{GiveWayOrder, Part, Rows, Ruler};
 use crate::widgets::{self, act, menu_item};
 
-/// The views as their menu lists them. The two of the text share a command,
-/// which goes from one to the other.
 const VIEWS: [(ViewKind, &str, &str); 4] = [
     (ViewKind::Continuous, "pane.view_continuous", "ruqoku::ToggleContinuous"),
     (ViewKind::Editor, "pane.view_editor", "ruqoku::ToggleContinuous"),
@@ -26,7 +21,6 @@ const VIEWS: [(ViewKind, &str, &str); 4] = [
     (ViewKind::Outline, "pane.view_outline", "ruqoku::ViewOutline"),
 ];
 
-/// A press that runs `action` in the pane, whichever pane was the active one.
 fn run<A: gpui_kit::Action + Clone>(
     pane: &WeakEntity<Pane>,
     action: A,
@@ -39,9 +33,6 @@ fn run<A: gpui_kit::Action + Clone>(
 }
 
 impl Pane {
-    /// The view by name, opening a menu of all four, or nothing where the
-    /// content can only be shown one way. Every view keeps its place in the
-    /// menu; one the subject can't show is disabled rather than removed.
     pub(super) fn view_part(&self, ruler: &Ruler, cx: &mut Context<Self>) -> Option<Part> {
         let current = match self.content {
             PaneContent::Viewer { .. } | PaneContent::Empty => return None,
@@ -67,7 +58,7 @@ impl Pane {
         let button = dropdown::word("pane-view", name.clone()).accessibility_label(format!("{title}: {name}"));
         let menu = dropdown::menu(button, move |menu, _, cx| on_bar(menu, cx));
         Some(Part::new(ruler.drop(&name, false), widgets::tip("pane-view", menu, title.clone())).or_rows(
-            Turn::View,
+            GiveWayOrder::View,
             move |menu, window, cx| {
                 let rows = rows.clone();
                 menu.submenu(title.clone(), window, cx, move |menu, _, cx| rows(menu, cx))
@@ -75,7 +66,6 @@ impl Pane {
         ))
     }
 
-    /// The document that the editor would show of what the pane shows.
     fn document_shown(&self, cx: &App) -> Option<ItemId> {
         match &self.content {
             PaneContent::Editor { item, .. } | PaneContent::Compare { item, .. } => Some(item.clone()),
@@ -90,8 +80,6 @@ impl Pane {
         }
     }
 
-    /// `button` with what can be done with the pane, after `folded`, the
-    /// tools that the toolbar had no room for.
     pub(super) fn pane_menu(
         &self,
         button: Button,
@@ -102,7 +90,6 @@ impl Pane {
         let (can_split, can_close, locked) = (self.can_split, self.can_close, self.locked);
         let (detached, on) = (self.detached, self.open_in_other);
         let movable = self.movable() && (can_split || can_close);
-        // For the views whose selection can drive another pane.
         let open_other = match &self.content {
             PaneContent::Cards { .. } => Some("cards.open_in_other"),
             PaneContent::Outline { .. } => Some("outline.open_in_other"),

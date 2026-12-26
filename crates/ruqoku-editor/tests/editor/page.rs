@@ -1,5 +1,3 @@
-//! The page: its frame, ruled lines, margins and rest.
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -17,7 +15,6 @@ use ruqoku_editor::{FindQuery, HeadMode, NameLine};
 
 use super::*;
 
-/// What the next frame paints in a colour of the theme, line by line.
 fn painted(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode, color: fn(&Colors) -> Color) -> Vec<LineBox> {
     let mut found: Vec<LineBox> = ed.with(cx, |w, cx| {
         frame(w, cx);
@@ -37,7 +34,6 @@ fn painted(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode, color: fn(&Color
     found
 }
 
-/// The part of the view with lines in it, as wide as they are long.
 fn text_box(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> LineBox {
     let b = ed.page(cx).text;
     LineBox::new(mode, (b.left().as_f32(), b.top().as_f32(), b.right().as_f32(), b.bottom().as_f32()))
@@ -52,7 +48,6 @@ fn wait(cx: &mut TestAppContext, millis: u64) {
     cx.run_until_parked();
 }
 
-/// Leaves the wheel alone for as long as the page takes to come to rest.
 fn rest(ed: &Ed, cx: &mut TestAppContext) {
     for millis in [150, 250] {
         wait(cx, millis);
@@ -76,7 +71,6 @@ fn at(para: usize, off: usize) -> DocPos {
     DocPos::new(0, Pos::new(para, off))
 }
 
-/// The paragraphs of the first and the last line in view.
 fn paras_in_view(ed: &Ed, cx: &mut TestAppContext) -> std::ops::RangeInclusive<usize> {
     let (first, last) = ed.view.read_with(cx, |v, _| v.visible_text()).expect("a painted page");
     first.pos.para..=last.pos.para
@@ -117,7 +111,6 @@ fn the_page_is_ruled_to_its_end_between_the_lines_of_its_frame(cx: &mut TestAppC
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let (text, pitch) = (text_box(&ed, cx, mode), ed.page(cx).pitch);
         let rules = painted(&ed, cx, mode, |c| c.rule);
-        // One line of blank page before the text, and one at the end.
         assert_eq!(rules.len() as f32, (text.b1 - text.b0) / pitch - 2.0, "{mode:?}: the empty page is ruled too");
         assert!(rules.windows(2).all(|w| near(w[1].b0 - w[0].b0, pitch)), "{mode:?}: {rules:?}");
         let edges = painted(&ed, cx, mode, |c| c.edge);
@@ -169,7 +162,6 @@ fn a_title_takes_two_lines_and_an_empty_one_and_no_rule_runs_through_it(cx: &mut
         assert!(near(further, 3.0 * pitch), "{mode:?}: the text is {further} further on");
         let text = text_box(&with, cx, mode);
         let rules = painted(&with, cx, mode, |c| c.rule);
-        // Counted from the end of the line of blank page.
         let numbers: Vec<i64> = rules.iter().map(|r| ((r.b1 - text.b0) / pitch).round() as i64 - 1).collect();
         let lines = ((text.b1 - text.b0) / pitch).round() as i64;
         assert_eq!(numbers, (2..=lines - 2).collect::<Vec<_>>(), "{mode:?}: none after the title's first line");
@@ -199,7 +191,6 @@ fn the_page_rests_on_whole_lines(cx: &mut TestAppContext) {
     }
 }
 
-/// How much of the view is blank before its lines and after them.
 fn blank_ends(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode, (width, height): (f32, f32)) -> (f32, f32) {
     let text = text_box(ed, cx, mode);
     match mode {
@@ -258,7 +249,6 @@ fn a_click_in_what_focus_mode_leaves_blank_is_on_the_line_beside_it(cx: &mut Tes
         let ed = open(cx, std::slice::from_ref(&m), mode);
         look(cx, &ed, |p| p.typewriter = false);
         let (mut view, mut blank) = (SIZE, (0.0, 0.0));
-        // Some size that leaves a good strip blank.
         for more in 0..60 {
             view = (SIZE.0 + more as f32, SIZE.1 + more as f32);
             cx.simulate_window_resize(ed.window, size(px(view.0), px(view.1)));
@@ -339,7 +329,6 @@ fn a_click_doesnt_stop_the_page_between_two_lines(cx: &mut TestAppContext) {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let on_a_line = |cx: &mut TestAppContext| whole(ed.scroll(cx) / ed.page(cx).pitch);
         ed.wheel(cx, 500.0);
-        // The wheel is still, and the page on its way to a whole line.
         for millis in [150, 50] {
             wait(cx, millis);
             ed.with(cx, frame);
@@ -360,7 +349,6 @@ fn typing_under_a_title_that_fills_the_view_shows_the_caret(cx: &mut TestAppCont
     let m = titled(cx, "題名", &["本文"; 40].join("\n"));
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        // Room for three or four lines of large type.
         let small = match mode {
             WritingMode::Horizontal => size(px(SIZE.0), px(500.0)),
             WritingMode::Vertical => size(px(500.0), px(SIZE.1)),
@@ -451,7 +439,6 @@ fn selected_words_are_in_the_ink_of_the_selection_on_an_e_reader(cx: &mut TestAp
     let inverted = |cx: &mut TestAppContext, ed: &Ed| {
         glyph_ink(cx, ed).iter().map(|(_, ink)| *ink == picked).collect::<Vec<_>>()
     };
-    // What a search found is under the selection.
     let m = model(cx, "海の話と海", plain_assists());
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
@@ -460,7 +447,6 @@ fn selected_words_are_in_the_ink_of_the_selection_on_an_e_reader(cx: &mut TestAp
         ed.select(cx, (0, 0, 0), (0, 0, 9));
         assert_eq!(inverted(cx, &ed), [true, true, true, false, false], "{mode:?}");
     }
-    // Two digits side by side in a column share one box.
     let m = model(cx, "第12話", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     for (from, to) in [(3, 4), (4, 5), (3, 5)] {
@@ -600,7 +586,6 @@ fn holding_the_modifier_over_a_name_traces_it(cx: &mut TestAppContext) {
         hold(cx, Modifiers::default());
         assert_eq!(traced.take(), [None], "{mode:?}: until the key is let go");
 
-        // The start of a shortcut.
         ed.point(cx, name, None);
         hold(cx, secondary);
         ed.press(cx, "ctrl-left");
@@ -774,13 +759,11 @@ fn the_same_words_stay_in_view_however_they_are_set(cx: &mut TestAppContext) {
     for (what, mode, change) in &changes {
         change(&ed, cx);
         ed.with(cx, frame);
-        // Each change rests on whole lines, but they don't add up.
         let (now, page) = (across(cx, *mode), text_box(&ed, cx, *mode));
         let half_a_line = 0.51 * ed.page(cx).pitch / (page.b1 - page.b0);
         assert!((now - before).abs() <= half_a_line, "the caret's line was at {before}, and after the {what} at {now}");
     }
 
-    // Away from the caret it is the words in the middle.
     ed.wheel(cx, 5000.0);
     rest(&ed, cx);
     assert!(!sees_the_caret(&ed, cx));
@@ -806,7 +789,6 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut Te
     let m = model(cx, &"あ".repeat(600), plain_assists());
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        // In the middle of the thirty-first line, and on to its end.
         ed.select(cx, (0, 0, 915), (0, 0, 915));
         ed.press(cx, "end");
         assert_eq!(ed.caret(cx), (0, 930), "{mode:?}");
@@ -828,7 +810,6 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut Te
     }
 }
 
-/// Nothing scrolls along a line, so all that is written in one has to be in the view.
 #[gpui::test]
 fn the_caret_stays_in_view_after_a_stop_that_ends_a_full_line(cx: &mut TestAppContext) {
     setup(cx);
@@ -838,7 +819,6 @@ fn the_caret_stays_in_view_after_a_stop_that_ends_a_full_line(cx: &mut TestAppCo
             (a.size, a.letter_spacing) = (20.0, 0.0);
         }
     });
-    // One character and a stop, then two and a stop, and so on.
     let lines: Vec<String> = (1..=30).map(|n| "あ".repeat(n) + "。").collect();
     let m = model(cx, &lines.join("\n"), plain_assists());
     for mode in MODES {
@@ -898,7 +878,6 @@ fn a_smaller_window_doesnt_cover_the_carets_line(cx: &mut TestAppContext) {
         let pitch = ed.page(cx).pitch;
         assert!(text.b1 - line.mid() > 1.5 * pitch, "{mode:?}: clear of the edge: {line:?} in {text:?}");
 
-        // A reader elsewhere stays there.
         ed.wheel(cx, 4000.0);
         rest(&ed, cx);
         let scroll = ed.scroll(cx);
@@ -916,7 +895,6 @@ fn the_host_is_told_what_is_in_view_and_can_show_another_place(cx: &mut TestAppC
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let page = ed.page(cx);
         let text = text_box(&ed, cx, mode);
-        // All but the line of blank page before the text.
         let lines = ((text.b1 - text.b0) / page.pitch).round() as usize - 1;
         let seen = ed.view.read_with(cx, |v, _| v.visible_text());
         assert_eq!(seen, Some((at(0, 0), at(lines - 1, "000行目".len()))), "{mode:?}");
@@ -930,7 +908,6 @@ fn the_host_is_told_what_is_in_view_and_can_show_another_place(cx: &mut TestAppC
         assert!(middle.abs_diff(70) <= 1, "{mode:?}: in the middle of {seen:?}");
         assert_eq!(ed.caret(cx), (0, 0), "{mode:?}: the caret stays");
         assert!(!sees_the_caret(&ed, cx), "{mode:?}");
-        // Near by, it goes there line by line.
         ed.view.update(cx, |v, cx| v.reveal(at(75, 0), cx));
         rest(&ed, cx);
         let seen = paras_in_view(&ed, cx);

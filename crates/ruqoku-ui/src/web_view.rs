@@ -1,8 +1,3 @@
-//! The web snapshot viewer: a web page's saved copy, read natively
-//! in the interface font on a sheet of the theme's own paper, with its own
-//! text zoom and in-page find, under a bar with the page's title, address,
-//! capture date and actions; or, with no copy, the bookmark and its notes.
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -36,7 +31,7 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
-use crate::widgets::{self, IconButton, Named};
+use crate::widgets::{self, Confirm, IconButton, Named};
 
 /// The reading size at 100 %, in logical pixels.
 const READ_SIZE: f32 = 16.0;
@@ -49,11 +44,8 @@ const ZOOM_STEP: f32 = 1.1;
 const MEASURE: f32 = 40.0;
 /// The least space either side of the text.
 const MARGIN: f32 = 24.0;
-/// The space either side of the text on its sheet, where there is room.
 const SHEET_MARGIN: f32 = 64.0;
-/// The narrowest viewer whose bar names the way to the original in words.
 const ROOMY: f32 = 720.0;
-/// The room a page's address and date keep beside a long title.
 const ADDRESS: f32 = 240.0;
 /// The most pixels a page's picture is decoded with. A reading column never
 /// shows more, so a larger picture is reduced.
@@ -205,7 +197,6 @@ pub struct WebView {
     notes: Entity<TextareaState>,
     /// The notes as last read or saved; none until read.
     notes_text: Option<String>,
-    /// The viewer's width when last drawn.
     width: Rc<Cell<Pixels>>,
     _subs: Vec<Subscription>,
 }
@@ -449,7 +440,7 @@ impl WebView {
         let lang = cx.lang();
         let msg = lang.t_args("webpage.capture_again_confirm", &[("title", &self.title(cx))]);
         let detail = lang.t("webpage.capture_again_detail");
-        let answer = widgets::confirm(&msg, Some(&detail), "webpage.capture_again", window, cx);
+        let answer = widgets::confirm(Confirm::Proceed, &msg, Some(&detail), "webpage.capture_again", window, cx);
         cx.spawn(async move |_, cx| {
             if answer.await {
                 let _ = project.update(cx, |m, cx| m.capture(&item, cx));
@@ -537,7 +528,6 @@ impl WebView {
             let icon = gpui_kit::assets::IconName::ExternalLink;
             original(widgets::bar_icon("web-open-original")).icon_tip(icon, named).into_any_element()
         };
-        // The address gives way before the date, and never takes from the title.
         let from = div()
             .flex()
             .gap_3()
@@ -597,7 +587,6 @@ impl WebView {
             .child(div().flex_none().debug_selector(|| "web-open-original".into()).child(original))
     }
 
-    /// Whether the bar has room for words. Not measured yet counts as room.
     fn roomy(&self) -> bool {
         let width = self.width.get();
         width <= px(0.0) || width >= px(ROOMY)
@@ -732,8 +721,6 @@ impl WebView {
         let c = chrome(cx);
         let size = READ_SIZE * self.zoom;
         let (sheet, gutter) = sheet(self.width.get().as_f32(), size * MEASURE);
-        // Bold closes up small kanji, so a heading stands out from the gothic
-        // text by the serif, in its bold only where it is large.
         let small = Typeface::Serif.font(cx);
         let large = if self.zoom >= 1.0 { Typeface::SerifBold.font(cx) } else { small.clone() };
         let style = c.reading_style().with_paragraph_gap(rems(1.0)).with_heading(move |level| {
@@ -775,8 +762,6 @@ impl WebView {
     }
 }
 
-/// How wide the sheet under a page's text is in a viewer `width` wide, and how
-/// far in from the viewer's edges the text begins, for a line `measure` long.
 fn sheet(width: f32, measure: f32) -> (f32, f32) {
     ((measure + 2.0 * SHEET_MARGIN).min(width), ((width - measure) / 2.0).max(MARGIN))
 }

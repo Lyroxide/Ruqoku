@@ -233,8 +233,6 @@ impl Workspace {
             if ticked.is_empty() {
                 continue;
             }
-            // The places are in the text that was read for the preview. A
-            // document that has another by now is left alone.
             let mut after = doc.clone();
             let given = name_ruby::apply(&mut after, &ticked);
             if given > 0 {

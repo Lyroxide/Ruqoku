@@ -1,6 +1,3 @@
-//! How much of a card's text it has room for, so that what doesn't fit ends in
-//! an ellipsis or is left out whole, and nothing is cut through at an edge.
-
 use super::grid::Rect;
 
 /// The size of a character and the distance from one line, or column, to the
@@ -40,6 +37,8 @@ pub const FOOT_GAP: f32 = 10.0;
 /// Between a dot or a mark and its name.
 pub const FOOT_NAME_GAP: f32 = 5.0;
 
+const HAIRLINE: f32 = 1.0;
+
 /// About how many full-width characters a text is long, rather too many than
 /// too few.
 pub fn ems(text: &str) -> f32 {
@@ -69,10 +68,9 @@ pub struct SlipFace {
 /// give way before the synopsis does.
 pub fn slip_face((width, height): (f32, f32), title: &str, keywords: bool, foot: usize) -> SlipFace {
     let foot = if foot > 0 { SLIP_FOOT_GAP + foot as f32 * FOOT.1 } else { 0.0 };
-    // The border's hairline is inside the slip, at the sides and at the foot.
-    let column = (height - SLIP_EDGE - SLIP_HEAD - SLIP_TAIL - 1.0 - foot).max(SLIP_TITLE.0);
+    let column = (height - SLIP_EDGE - SLIP_HEAD - SLIP_TAIL - HAIRLINE - foot).max(SLIP_TITLE.0);
     let title = if ems(title) * SLIP_TITLE.0 <= column { 1 } else { 2 };
-    let room = width - 2.0 - 2.0 * SLIP_SIDE - title as f32 * SLIP_TITLE.1 - SLIP_GAP;
+    let room = width - 2.0 * HAIRLINE - 2.0 * SLIP_SIDE - title as f32 * SLIP_TITLE.1 - SLIP_GAP;
     let beside = whole(room - SLIP_KEYWORDS.1 - SLIP_GAP, SLIP_SYNOPSIS.1);
     let keywords = keywords && beside > 0;
     SlipFace { column, title, synopsis: if keywords { beside } else { whole(room, SLIP_SYNOPSIS.1) }, keywords }
@@ -82,7 +80,7 @@ pub fn slip_face((width, height): (f32, f32), title: &str, keywords: bool, foot:
 /// line of its foot.
 pub fn slip_foot_joins(width: f32, label: &str, count: &str) -> bool {
     let label = FOOT_DOT + FOOT_NAME_GAP + ems(label) * FOOT.0;
-    label + SLIP_GAP + ems(count) * FOOT.0 <= width - 2.0 - 2.0 * SLIP_SIDE
+    label + SLIP_GAP + ems(count) * FOOT.0 <= width - 2.0 * HAIRLINE - 2.0 * SLIP_SIDE
 }
 
 /// How many lines each part of a wide card's text takes.
@@ -99,8 +97,8 @@ pub struct WideFace {
 /// before its keywords, and the title before either.
 pub fn wide_face((width, height): (f32, f32), title: &str, keywords: bool, custom: bool, foot: bool) -> WideFace {
     let row = WIDE_GAP + FOOT.1;
-    let across = width - 2.0 - 2.0 * WIDE_SIDE - WIDE_ICON.0 - WIDE_ICON.1;
-    let room = height - WIDE_EDGE - WIDE_HEAD - WIDE_TAIL - 1.0 - WIDE_GAP - if foot { row } else { 0.0 };
+    let across = width - 2.0 * HAIRLINE - 2.0 * WIDE_SIDE - WIDE_ICON.0 - WIDE_ICON.1;
+    let room = height - WIDE_EDGE - WIDE_HEAD - WIDE_TAIL - HAIRLINE - WIDE_GAP - if foot { row } else { 0.0 };
     let title = if ems(title) * WIDE_TITLE.0 > across && room >= 2.0 * WIDE_TITLE.1 + WIDE_SYNOPSIS.1 { 2 } else { 1 };
     let mut room = room - title as f32 * WIDE_TITLE.1;
     let mut take = |wanted: bool| {
@@ -120,7 +118,7 @@ pub fn wide_face((width, height): (f32, f32), title: &str, keywords: bool, custo
 pub fn wide_foot_names(width: f32, label: bool, count: &str, status: &str) -> bool {
     let label = if label { FOOT_DOT + FOOT_NAME_GAP + 2.0 * FOOT.0 + FOOT_GAP } else { 0.0 };
     let status = FOOT_MARK + FOOT_NAME_GAP + ems(status) * FOOT.0;
-    label + ems(count) * FOOT.0 + FOOT_GAP + status <= width - 2.0 - 2.0 * WIDE_SIDE
+    label + ems(count) * FOOT.0 + FOOT_GAP + status <= width - 2.0 * HAIRLINE - 2.0 * WIDE_SIDE
 }
 
 /// A passage's paragraphs run on from one another, for a column that has no
@@ -140,15 +138,13 @@ pub fn run_in(text: &str, most: usize) -> String {
     out
 }
 
-/// A sheet to write on is at least this wide and high, whatever the size of
-/// the card it opens over, and keeps this far from the board's edges.
-const SHEET: (f32, f32) = (288.0, 236.0);
+const MIN_SHEET: (f32, f32) = (288.0, 236.0);
 const SHEET_MARGIN: f32 = 8.0;
 
 /// The sheet over `card` once it is open: from the corner the card's text
 /// starts in, and as far off it as `within`, what the board shows, makes it.
 pub fn sheet_rect(card: Rect, within: Rect, rtl: bool) -> Rect {
-    let (w, h) = (SHEET.0.max(card.2), SHEET.1.max(card.3));
+    let (w, h) = (MIN_SHEET.0.max(card.2), MIN_SHEET.1.max(card.3));
     let keep = |at: f32, start: f32, room: f32, len: f32| {
         let first = start + SHEET_MARGIN;
         at.min(start + room - SHEET_MARGIN - len).max(first)
@@ -164,8 +160,6 @@ pub fn clear_of(want: Rect, view: Rect, covered: &[Rect]) -> Option<(f32, f32)> 
     let clear = |&(x, y): &(f32, f32)| {
         !covered.iter().any(|c| x < c.0 + c.2 && x + w > c.0 && y < c.1 + c.3 && y + h > c.1)
     };
-    // The nearest is level with `want`, or against an edge of the view or of
-    // what is in the way.
     let along = |at: f32, len: f32, (start, room): (f32, f32), side: fn(&Rect) -> (f32, f32)| {
         let end = start + room - len;
         let edges = covered.iter().map(side).flat_map(|(from, to)| [from - len, to]);
@@ -195,17 +189,14 @@ mod tests {
         let size = (172.0, 348.0);
         let face = slip_face(size, "第一話　硝子の街", false, 2);
         assert_eq!(face, SlipFace { column: 264.0, title: 1, synopsis: 4, keywords: false });
-        // The title takes a second column before it is cut, at the cost of the synopsis.
         let long = slip_face(size, "名前のない猫と、名前を忘れた少女の話", false, 2);
         assert_eq!((long.title, long.synopsis), (2, 3));
         assert_eq!(slip_face(size, "The Glass Town in the Rain", false, 2).title, 2);
-        // Keywords take a column of their own while the synopsis keeps one.
         let tagged = slip_face(size, "雨", true, 2);
         assert_eq!((tagged.synopsis, tagged.keywords), (3, true));
         let narrow = slip_face((96.0, 348.0), "雨", true, 2);
         assert_eq!((narrow.synopsis, narrow.keywords), (1, false));
         assert_eq!(slip_face((60.0, 348.0), "雨", true, 2).synopsis, 0);
-        // Without a foot the columns run down to the slip's end.
         assert_eq!(slip_face(size, "雨", false, 0).column, 314.0);
         assert!(slip_face((60.0, 40.0), "雨", true, 2).column >= SLIP_TITLE.0);
 
@@ -221,11 +212,9 @@ mod tests {
         assert_eq!(wide_face(size, "硝子の街", false, false, false).synopsis, 5);
         let full = wide_face(size, "硝子の街", true, true, true);
         assert_eq!((full.synopsis, full.keywords, full.custom), (1, true, true));
-        // A long title takes a second line where the synopsis keeps one.
         let long = "名前のない猫と、名前を忘れた少女の話";
         assert_eq!(wide_face(size, long, false, false, true).title, 2);
         assert_eq!(wide_face((150.0, 100.0), long, false, false, true).title, 1);
-        // A low card gives up its keywords and then its synopsis, and never overflows.
         let low = wide_face((150.0, 100.0), "雨", true, true, true);
         assert_eq!((low.synopsis, low.keywords, low.custom), (0, false, false));
 
@@ -248,7 +237,6 @@ mod tests {
         assert_eq!(clear_of(want, view, &[]), Some((300.0, 100.0)));
         assert_eq!(clear_of(want, view, &[(500.0, 0.0, 200.0, 700.0)]), Some((300.0, 100.0)), "side by side");
         assert_eq!(clear_of(want, view, &[(450.0, 0.0, 200.0, 700.0)]), Some((250.0, 100.0)));
-        // Between two there isn't room, so it goes past the nearer one.
         let two = [(450.0, 0.0, 200.0, 700.0), (150.0, 0.0, 150.0, 700.0)];
         assert_eq!(clear_of(want, view, &two), Some((650.0, 100.0)));
         assert_eq!(clear_of(want, view, &[(0.0, 0.0, 900.0, 390.0)]), Some((300.0, 390.0)));
@@ -262,11 +250,9 @@ mod tests {
         let slip = (500.0, 26.0, 172.0, 348.0);
         assert_eq!(sheet_rect(slip, within, true), (384.0, 26.0, 288.0, 348.0));
         assert_eq!(sheet_rect(slip, within, false), (500.0, 26.0, 288.0, 348.0));
-        // It stays on the board at either side, and at the foot.
         assert_eq!(sheet_rect((30.0, 26.0, 172.0, 348.0), within, true).0, 8.0);
         assert_eq!(sheet_rect((700.0, 26.0, 172.0, 348.0), within, false).0, 604.0);
         assert_eq!(sheet_rect((30.0, 600.0, 200.0, 90.0), within, false), (30.0, 456.0, 288.0, 236.0));
-        // On a board narrower than itself it starts at the left.
         assert_eq!(sheet_rect(slip, (0.0, 0.0, 200.0, 700.0), true).0, 8.0);
 
         let open = sheet_rect(slip, within, true);

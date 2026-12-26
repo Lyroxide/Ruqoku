@@ -18,14 +18,18 @@ use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 use crate::viewer_find::FindTarget;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchScope {
+    Text,
+    Project,
+}
+
 #[derive(Default)]
 struct ReplacementPreview {
     items: Vec<(ItemText, Vec<ReplaceLine>)>,
     failed: usize,
 }
 
-/// The words in the bar over the text of `pane` and how they are looked for,
-/// while one is drawn there.
 fn bar_query(pane: &Entity<Pane>, cx: &mut App) -> Option<Query> {
     let viewer = pane.read(cx).viewer().cloned();
     match viewer {
@@ -51,14 +55,9 @@ impl Workspace {
         self.find_in_text(replace, None, window, cx);
     }
 
-    /// The one search, in the text shown (a bar over it) or in the project
-    /// (the side panel). The words go along from one to the other with the way
-    /// they are looked for, and only one of the two is open: `words`, or else
-    /// what is selected in the text or was searched for last. `opts` is given
-    /// with words that come from a bar this one can't see any more.
-    pub(crate) fn search_in(
+    pub(super) fn search_in(
         &mut self,
-        project: bool,
+        scope: SearchScope,
         words: Option<String>,
         opts: Option<QueryOptions>,
         window: &mut Window,
@@ -66,7 +65,7 @@ impl Workspace {
     ) {
         let words = words.filter(|w| !w.is_empty());
         let pane = self.active_pane().clone();
-        if !project {
+        if scope == SearchScope::Text {
             let board = pane.read(cx).is_cards() || pane.read(cx).is_outline();
             if !self.find_in_text(false, words, window, cx) && !board {
                 self.notices.update(cx, |n, cx| n.text(cx.t("find.no_text"), cx));
@@ -84,10 +83,6 @@ impl Workspace {
         });
     }
 
-    /// Puts away the bar over the text of `pane` and gives the words the
-    /// project's search goes on with: those being typed in the bar, or else
-    /// what is selected in the text, or else the bar's. A bar that was there
-    /// hands over how it looked for them too.
     pub(super) fn leave_bar(
         pane: &Entity<Pane>,
         window: &mut Window,
@@ -108,10 +103,6 @@ impl Workspace {
         self.state.tree_visible && self.sidebar == SidebarTab::Search
     }
 
-    /// Opens the bar over the text of the active pane and puts the project
-    /// search away. Its words go into the bar when nothing else is given and
-    /// nothing is selected in the text, and how it looks for them goes along
-    /// in any case. False when there is no text to look in.
     fn find_in_text(
         &mut self,
         replace: bool,
@@ -147,9 +138,6 @@ impl Workspace {
         true
     }
 
-    /// Opens the bar over the text `pane` shows, or a board's filter, with the
-    /// words and options brought from the project's search. False when there is
-    /// no text to look in.
     pub(super) fn find_in_pane(
         pane: &Entity<Pane>,
         replace: bool,
@@ -198,7 +186,7 @@ impl Workspace {
     }
 
     pub(super) fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_in(true, None, None, window, cx);
+        self.search_in(SearchScope::Project, None, None, window, cx);
     }
 
     pub fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,7 +225,7 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
-            SearchEvent::LookInText(words) => self.search_in(false, Some(words.clone()), None, window, cx),
+            SearchEvent::LookInText(words) => self.search_in(SearchScope::Text, Some(words.clone()), None, window, cx),
             SearchEvent::Searched(query) => {
                 let texts = self.search.read(cx).text_scope();
                 for pane in self.panes() {
@@ -266,7 +254,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A locked pane is only given what it shows already, and keeps it.
         if hit.field == Field::Text || self.is_locked(i, cx) {
             self.open_text(i, item, window, cx);
         } else {
@@ -310,8 +297,6 @@ impl Workspace {
         }
     }
 
-    /// Shows a memo that was found, wherever it is. `pane` keeps the text it
-    /// shows, and F3 there goes on from the memo.
     fn show_memo_result(
         &mut self,
         pane: &Entity<Pane>,
@@ -324,7 +309,7 @@ impl Workspace {
         let texts = self.search.read(cx).text_scope();
         pane.update(cx, |p, cx| p.find_from_memo(query, &texts, window, cx));
         let shown = pane.read(cx).item().cloned();
-        self.search.update(cx, |s, _| s.stay_at(shown));
+        self.search.update(cx, |s, _| s.set_doc_under_memo(shown));
         self.show_memo_match(item, hit.para, hit.range.clone(), window, cx);
     }
 
@@ -338,7 +323,6 @@ impl Workspace {
             return self.show_memo_result(&pane, &item, &hit, &query, window, cx);
         }
         let keys = pane.read(cx).focus_handle(cx).contains_focused(window, cx);
-        // A locked pane keeps what it shows; the search goes on in another.
         let to = if self.is_locked(i, cx) && !pane.read(cx).shows(&item) {
             self.unlocked_pane(window, cx)
         } else {
@@ -347,8 +331,6 @@ impl Workspace {
         let Some(i) = to else { return };
         self.open_result(i, &item, &hit, &query, window, cx);
         self.activate_pane(i, window, cx);
-        // What had the keyboard is gone with the document it belonged to, or
-        // was in the pane before.
         if keys
             && hit.field != Field::Synopsis
             && let Some(pane) = self.pane_at(i)
@@ -497,8 +479,6 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
         let mut reps = Vec::new();
-        // What changes is worked out from the texts the preview showed: an item
-        // that is no longer as it was there is left alone.
         for t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
             let plan = rsearch::plan_replace(&r.matcher, &t.texts(), &r.fields, &r.with);
             let mut texts = Vec::new();

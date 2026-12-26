@@ -1,33 +1,25 @@
-//! The words at a place in the text, for the slip over the band.
-
 use std::ops::Range;
 
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::text::floor_boundary;
 
-/// How much of the text a slip shows, in characters.
-const LONG: usize = 62;
-/// The furthest before the place it may begin.
-const BEFORE: usize = 36;
+const MAX_CHARS: usize = 62;
+const MAX_CHARS_BEFORE: usize = 36;
 
-/// Paragraphs to read, from the start of the sentence at a place.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Excerpt {
     pub paras: Vec<String>,
-    /// The words asked for: which paragraph they are in, and where.
     pub mark: Option<(usize, Range<usize>)>,
 }
 
-/// The text from the sentence `at` is in, with the words up to `end` marked
-/// when it is past `at`.
 pub(super) fn excerpt(doc: &Document, at: Pos, end: Pos) -> Excerpt {
     let mut out = Excerpt::default();
     let at = doc.clamp(at);
-    let mut left = LONG;
+    let mut left = MAX_CHARS;
     for (i, para) in doc.paragraphs().iter().enumerate().skip(at.para) {
         let text = para.text.as_str();
         let first = i == at.para;
-        let (from, cut) = if first { sentence(text, at.off) } else { (0, false) };
+        let SentenceStart { at: from, cut } = if first { sentence(text, at.off) } else { SentenceStart::default() };
         let shown = text[from..].trim_start();
         let start = text.len() - shown.len();
         let shown = shown.trim_end();
@@ -58,17 +50,20 @@ pub(super) fn excerpt(doc: &Document, at: Pos, end: Pos) -> Excerpt {
     out
 }
 
-/// Where the sentence that `off` is in begins, and whether that is too far
-/// back and it is cut.
-fn sentence(text: &str, off: usize) -> (usize, bool) {
+#[derive(Default)]
+struct SentenceStart {
+    at: usize,
+    cut: bool,
+}
+
+fn sentence(text: &str, off: usize) -> SentenceStart {
     let before = &text[..off];
-    // A place at the end of a sentence belongs to it, not to the next.
     let inside = before.trim_end_matches(['。', '」']);
     let from = inside.rfind(['。', '」']).map_or(0, |i| i + inside[i..].chars().next().map_or(0, char::len_utf8));
     let from = if off < text.len() && inside.len() < before.len() { off } else { from };
-    match text[from..off].char_indices().rev().nth(BEFORE - 1) {
-        Some((i, _)) if i > 0 => (from + i, true),
-        _ => (from, false),
+    match text[from..off].char_indices().rev().nth(MAX_CHARS_BEFORE - 1) {
+        Some((i, _)) if i > 0 => SentenceStart { at: from + i, cut: true },
+        _ => SentenceStart { at: from, cut: false },
     }
 }
 
@@ -119,7 +114,7 @@ mod tests {
         assert!(e.paras[0].starts_with("…あ") && e.paras[0].ends_with('…'));
         let (para, range) = e.mark.unwrap();
         assert_eq!(&e.paras[para][range], "東京");
-        assert_eq!(e.paras[0].chars().count(), LONG + 2);
+        assert_eq!(e.paras[0].chars().count(), MAX_CHARS + 2);
     }
 
     #[test]

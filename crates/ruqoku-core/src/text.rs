@@ -105,7 +105,6 @@ static WORDS: LazyLock<WordSegmenterBorrowed<'static>> = LazyLock::new(|| WordSe
 /// the geometric shapes), and Indic conjuncts.
 #[inline]
 pub(crate) fn is_simple_grapheme(c: char) -> bool {
-    // The commonest in Japanese prose first.
     matches!(
         c as u32,
         0x4E00..=0x9FFF
@@ -134,20 +133,15 @@ pub(crate) fn is_simple_grapheme(c: char) -> bool {
     )
 }
 
-/// The commonest characters that only ever go on with the cluster before them:
-/// voiced sound marks, accents and variation selectors. A simple character
-/// after one starts another cluster.
 #[inline]
-fn is_common_mark(c: char) -> bool {
+fn is_common_extend(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x3099 | 0x309A | 0xFE00..=0xFE0F | 0xFF9E | 0xFF9F)
 }
 
-/// Whether the characters on either side of `off` are enough to tell that a
-/// cluster ends there.
 #[inline]
 fn is_plain_boundary(s: &str, off: usize) -> bool {
     s[off..].chars().next().is_some_and(is_simple_grapheme)
-        && s[..off].chars().next_back().is_some_and(|c| is_simple_grapheme(c) || is_common_mark(c))
+        && s[..off].chars().next_back().is_some_and(|c| is_simple_grapheme(c) || is_common_extend(c))
 }
 
 /// Finds a guaranteed grapheme boundary at or before `off` (typically O(1)
@@ -162,7 +156,7 @@ fn local_anchor(s: &str, off: usize) -> usize {
     let mut prev_simple = s[pos..].chars().next().is_some_and(is_simple_grapheme);
     while let Some((i, c)) = iter.next() {
         let simple = is_simple_grapheme(c);
-        if prev_simple && (simple || is_common_mark(c)) {
+        if prev_simple && (simple || is_common_extend(c)) {
             return i + c.len_utf8();
         }
         prev_simple = simple;
@@ -170,12 +164,8 @@ fn local_anchor(s: &str, off: usize) -> usize {
     0
 }
 
-/// Tells of offsets asked about in rising order whether a grapheme cluster
-/// starts or ends there. It reads the text once, however many are asked about
-/// and however few of its characters can stand alone.
 pub(crate) struct Boundaries<'a> {
     text: &'a str,
-    /// The last boundary known.
     at: usize,
 }
 
@@ -367,17 +357,13 @@ pub fn shared_end(a: &str, b: &str) -> usize {
     n
 }
 
-/// Takes from the start of both texts the same grapheme clusters, most of
-/// those they share there. The characters on either side of the cut are in
-/// what they share, so that it falls between clusters in both.
-pub(crate) fn cut_shared_start(a: &mut &str, b: &mut &str) {
+pub(crate) fn cut_shared_clusters_at_start(a: &mut &str, b: &mut &str) {
     let shared = &a[..shared_start(a, b)];
     let cut = local_anchor(shared, shared.len());
     (*a, *b) = (&a[cut..], &b[cut..]);
 }
 
-/// [`cut_shared_start`] at the end.
-pub(crate) fn cut_shared_end(a: &mut &str, b: &mut &str) {
+pub(crate) fn cut_shared_clusters_at_end(a: &mut &str, b: &mut &str) {
     let shared = &a[a.len() - shared_end(a, b)..];
     let kept = shared.char_indices().map(|(i, _)| i).skip(1).find(|&i| is_plain_boundary(shared, i));
     let cut = shared.len() - kept.unwrap_or(shared.len());
@@ -431,7 +417,6 @@ pub fn is_emoji_cluster(g: &str) -> bool {
         // Keycaps such as "1\u{FE0F}\u{20E3}" are emoji; plain digits are not.
         return g.len() > 1 && g.contains('\u{20E3}');
     }
-    // No kana, common kanji or fullwidth form is an emoji.
     if matches!(first as u32, 0x3040..=0x31FF | 0x3400..=0x9FFF | 0xFF00..=0xFFEF) {
         return false;
     }
@@ -617,9 +602,9 @@ pub fn is_hanging(c: char) -> bool {
 }
 
 pub fn utf16_len(s: &str) -> usize {
-    // A character for each byte that begins one, and a surrogate for each
-    // that begins four.
-    s.bytes().map(|b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0)).sum()
+    let begins_a_char = |b: u8| b & 0xC0 != 0x80;
+    let begins_a_surrogate_pair = |b: u8| b >= 0xF0;
+    s.bytes().map(|b| usize::from(begins_a_char(b)) + usize::from(begins_a_surrogate_pair(b))).sum()
 }
 
 /// Converts a UTF-16 offset within `s` to a byte offset, clamping to char boundaries.
@@ -752,8 +737,6 @@ mod tests {
             ("雪", "", 0, 0),
             ("雪国", "雪国", 6, 6),
             ("雪国", "雪", 3, 0),
-            // 国 and 図 begin with the same two bytes, and 中 and 伭 end with
-            // the same one.
             ("雪国", "雪図", 3, 0),
             ("a中", "b伭", 0, 0),
         ] {

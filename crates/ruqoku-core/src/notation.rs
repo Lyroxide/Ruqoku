@@ -6,13 +6,13 @@ use std::ops::Range;
 use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::text::{BAR, CLOSE_RUBY, OPEN_RUBY, is_bar, is_kanji};
 
-/// Finds the first `《` (`\xE3\x80\x8A`) by scanning for its rare trailing
-/// byte `0x8A` rather than the common Japanese lead byte `0xE3`.
+const RAREST_BYTE_OF_OPEN_RUBY: u8 = 0x8A;
+
 #[inline]
 fn find_open_ruby(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut from = 0;
-    while let Some(rel) = memchr::memchr(0x8A, &bytes[from..]) {
+    while let Some(rel) = memchr::memchr(RAREST_BYTE_OF_OPEN_RUBY, &bytes[from..]) {
         let pos = from + rel;
         if pos >= 2 && bytes[pos - 2] == 0xE3 && bytes[pos - 1] == 0x80 {
             return Some(pos - 2);

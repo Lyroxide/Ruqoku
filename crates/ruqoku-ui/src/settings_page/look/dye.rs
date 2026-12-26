@@ -1,6 +1,3 @@
-//! Making a theme from a hue, how strong it is and how much of it the paper
-//! takes, and reading one somebody wrote out.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -23,7 +20,6 @@ use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, hsla};
 use crate::widgets::{self, HoverPill, Named};
 
-/// The dialog over the page, if one is.
 pub(super) enum Open {
     Dye(Dyeing),
     Load(Loading),
@@ -31,9 +27,7 @@ pub(super) enum Open {
 
 pub(super) struct Dyeing {
     theme: OwnTheme,
-    /// The writer gave it a name. Until then its name follows its colour.
     named: bool,
-    /// As it was on the shelf when the dialog opened, for one that isn't new.
     was: Option<OwnTheme>,
     name: Entity<InputState>,
     copied: bool,
@@ -45,7 +39,6 @@ pub(super) struct Loading {
     _sub: Subscription,
 }
 
-/// One of the three numbers a theme is made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Hue,
@@ -53,7 +46,6 @@ enum Part {
     Paper,
 }
 
-/// Half a slider's knob, which stays within the track.
 const KNOB: f32 = 13.0;
 
 impl Part {
@@ -86,14 +78,11 @@ impl Part {
         }
     }
 
-    /// The number a press at `x` asks for, on a slider that starts at `left`
-    /// and is `width` wide.
     fn pressed(self, x: f32, left: f32, width: f32) -> u16 {
         let at = ((x - left - KNOB) / (width - 2.0 * KNOB).max(1.0)).clamp(0.0, 1.0);
         (at * f32::from(self.most())).round() as u16
     }
 
-    /// The number `key` leads to from `value`.
     fn key(self, value: u16, key: &str, shift: bool) -> Option<u16> {
         let step = if shift { 10 } else { 1 };
         let to = match key {
@@ -108,8 +97,6 @@ impl Part {
         Some(to.min(self.most()))
     }
 
-    /// How many pieces its track is drawn in: enough for the colours between
-    /// two ends to be the ones a slider there would give.
     fn pieces(self) -> usize {
         match self {
             Part::Hue => 24,
@@ -118,24 +105,19 @@ impl Part {
         }
     }
 
-    /// The colour of its track `at` of the way along.
     fn colour(self, t: &OwnTheme, at: f64) -> Color {
         let hue = f64::from(t.hue);
         match self {
-            // A hue shows even where the dye is too weak to have one.
             Part::Hue => Oklch::new(0.68, 0.13 * (f64::from(t.strength) / 100.0).max(0.25), at * 359.0).color(),
             Part::Strength => {
                 let t = OwnTheme { strength: (at * 100.0).round() as u8, ..t.clone() };
-                // A yellow band in the dye itself is a deep ochre.
                 let ochre = t.bold && t.is_gold();
                 if ochre { Oklch::new(0.5, 0.11 * at, hue).color() } else { t.dyes().dye }
             }
-            // Stronger than the paper comes out, whose last shades hardly part.
             Part::Paper => Oklch::new(0.984 - 0.05 * at, 0.001 + 0.04 * at, hue).color(),
         }
     }
 
-    /// The colour of its knob.
     fn dot(self, t: &OwnTheme) -> Color {
         match self {
             Part::Paper => t.dyes().page,
@@ -144,7 +126,6 @@ impl Part {
     }
 }
 
-/// A slider that is being dragged; every slider sees the drag.
 #[derive(Clone, Copy, PartialEq)]
 struct DragDye(EntityId, Part);
 
@@ -154,8 +135,6 @@ impl Render for DragDye {
     }
 }
 
-/// Why a written theme can't be read: a key of the locale file, and the piece
-/// that is in the way. `None` for one that can.
 fn fault(code: &str) -> Option<(&'static str, String)> {
     let parts: Vec<&str> = code.trim().split(['/', '／']).map(str::trim).collect();
     if parts.len() < 4 || parts.iter().take(5).any(|p| p.is_empty()) {
@@ -200,7 +179,6 @@ fn paint_ramp(part: Part, t: &OwnTheme, at: Bounds<Pixels>, window: &mut Window)
     window.paint_quad(fill(at, transparent_black()).corner_radii(round).border_widths(px(1.0)).border_color(edge));
 }
 
-/// A field or a choice of the dialog under its name.
 fn under(name: String, control: impl IntoElement, c: &Chrome) -> Div {
     div()
         .flex()
@@ -210,7 +188,6 @@ fn under(name: String, control: impl IntoElement, c: &Chrome) -> Div {
         .child(div().flex().child(control))
 }
 
-/// Both sides of `theme` as the window would be drawn in them.
 fn proofs(theme: &OwnTheme, s: &AppSettings, c: &Chrome, cx: &Context<SettingsPage>) -> Div {
     let theme = Theme::Own(theme.clone());
     let accent = s.accent.map(|a| Color::hex(a.rgb()));
@@ -226,7 +203,6 @@ fn proofs(theme: &OwnTheme, s: &AppSettings, c: &Chrome, cx: &Context<SettingsPa
 }
 
 impl SettingsPage {
-    /// An id no theme has, nor one of the settings still points at.
     fn fresh_theme_id(&self, cx: &Context<Self>) -> String {
         let s = cx.global::<EditorConfig>().settings();
         let kept = s.own_themes.iter().map(|t| t.id.as_str());
@@ -235,13 +211,11 @@ impl SettingsPage {
         OwnTheme::fresh_id(kept.chain(worn).chain(deleted))
     }
 
-    /// Opens the dialog that makes a theme.
     pub(super) fn make_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = OwnTheme::draft(self.fresh_theme_id(cx));
         self.dye(theme, false, false, window, cx);
     }
 
-    /// The same, starting from the colours of one that comes with the app.
     pub(super) fn copy_theme(&mut self, theme: BuiltIn, window: &mut Window, cx: &mut Context<Self>) {
         let mut copy = OwnTheme::from_built_in(theme, self.fresh_theme_id(cx));
         copy.name = OwnTheme::clean_name(&cx.lang().t_args("look.copy_of", &[("name", theme.name())]));
@@ -265,7 +239,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Opens the dialog that reads a theme from a line of text.
     pub(super) fn load_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("菖蒲/325/60/35"));
         let sub = cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
@@ -304,8 +277,6 @@ impl SettingsPage {
         }
     }
 
-    /// Puts the theme's name in its field, where what was typed there isn't
-    /// one, or where the colour gave it another.
     fn show_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Open::Dye(d)) = &self.look.open else { return };
         let (field, name) = (d.name.clone(), d.theme.name.clone());
@@ -328,8 +299,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Closes the dialog, if one is open. The keyboard goes back to where it
-    /// was, or to the page where that is gone.
     pub(in crate::settings_page) fn close_look_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open = self.look.open.take().is_some();
         if open {
@@ -341,19 +310,13 @@ impl SettingsPage {
         open
     }
 
-    /// Takes what the dialog has: a changed theme changes, and a new one goes
-    /// on the shelf and is worn on the side the writer is looking at.
     fn keep_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Another window may have made one since the dialog opened, so a new
-        // theme gets its id only now.
         let fresh = self.fresh_theme_id(cx);
         let own = &cx.global::<EditorConfig>().settings().own_themes;
         let (theme, new) = match &self.look.open {
             Some(Open::Dye(Dyeing { theme, was: Some(was), .. })) => {
-                // Another window may have changed it since, or given its id to
-                // another theme. That one stays, and this goes beside it.
-                let taken = own.iter().any(|t| t.id == was.id && t != was && t != theme);
-                let id = if taken { fresh } else { was.id.clone() };
+                let changed_elsewhere = own.iter().any(|t| t.id == was.id && t != was && t != theme);
+                let id = if changed_elsewhere { fresh } else { was.id.clone() };
                 (Some(OwnTheme { id, ..theme.clone() }), false)
             }
             Some(Open::Dye(d)) => (Some(OwnTheme { id: fresh, ..d.theme.clone() }), true),
@@ -375,26 +338,20 @@ impl SettingsPage {
         self.close_look_dialog(window, cx);
     }
 
-    /// Takes the theme off the shelf. Where it was worn its id stays, so that
-    /// it is worn again if it comes back.
     fn delete_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Open::Dye(Dyeing { was: Some(was), .. })) = &self.look.open else { return };
         let was = was.clone();
         let own = &cx.global::<EditorConfig>().settings().own_themes;
-        // One that is something else by now isn't the one to delete.
         if let Some(at) = own.iter().position(|t| *t == was) {
             self.set(cx, |s| s.own_themes.retain(|t| t.id != was.id));
             self.look.deleted = Some((at, was));
-            // The button that opened the dialog goes with the theme.
             self.look.before = None;
         }
         self.close_look_dialog(window, cx);
     }
 
-    /// Puts the theme deleted last back in its place.
     pub(super) fn restore_theme(&mut self, cx: &mut Context<Self>) {
         let Some((at, mut theme)) = self.look.deleted.take() else { return };
-        // Another window doesn't know of it and may have given its id away.
         let own = &cx.global::<EditorConfig>().settings().own_themes;
         if own.iter().any(|t| t.id == theme.id) {
             theme.id = self.fresh_theme_id(cx);
@@ -409,7 +366,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The dialog over the page, if one is open.
     pub(in crate::settings_page) fn look_dialog(&self, c: &Chrome, cx: &Context<Self>) -> Option<Div> {
         let (title, body, footer) = match self.look.open.as_ref()? {
             Open::Dye(d) => {
@@ -508,8 +464,6 @@ impl SettingsPage {
         div().flex().flex_wrap().gap(px(30.0)).child(vat).child(result)
     }
 
-    /// One number of a theme, on a track in the colours it would come to.
-    /// `ends` says what lies at each.
     fn slider(
         part: Part,
         t: &OwnTheme,

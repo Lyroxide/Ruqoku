@@ -67,8 +67,6 @@ impl ViewSelection {
     }
 }
 
-/// Where text is in the window as last painted, for what the host lays over
-/// it. Only the lines in view are looked at, however long a paragraph is.
 impl EditorView {
     /// What of a stretch of document `src` is in view: a box round the
     /// characters on each line. A stretch with nothing in it is the cell it
@@ -79,7 +77,7 @@ impl EditorView {
             return cell.map(|(cell, _)| cell).into_iter().collect();
         }
         let Some(g) = self.geom.clone() else { return Vec::new() };
-        let top = self.scroll - g.lead;
+        let top = self.scroll - g.first_band_at;
         let rows = self.rows.at(top)..(self.rows.at(top + g.viewport) + 1).min(self.rows.len());
         let mut out = Vec::new();
         for row in rows {
@@ -123,24 +121,20 @@ impl EditorView {
         Some((self.box_at(row, (from, past), em, &g), readings))
     }
 
-    /// The box from `i0` to `i1` along the lines and between two places
-    /// across them in a row, scrolled as the text is painted.
     fn box_at(&self, row: usize, (i0, i1): (f32, f32), (b0, b1): (f32, f32), g: &Geom) -> Bounds<Pixels> {
         let start = self.rows.start(row);
         g.rect(i0, i1, start + b0, start + b1, g.snap(self.scroll))
     }
 
-    /// The lines of a row whose characters are in view, all of them or part.
     fn lines_in_view(&self, row: usize, l: &ParagraphLayout, g: &Geom) -> Range<usize> {
         const LEAST: f32 = 0.5;
-        let top = self.scroll - g.lead - self.rows.start(row);
+        let top = self.scroll - g.first_band_at - self.rows.start(row);
         let first = ((top + LEAST) / l.pitch).floor().max(0.0) as usize;
         let past = ((top + g.viewport - LEAST - l.line_em(0).0) / l.pitch).ceil().max(0.0) as usize;
         first..past.min(l.line_count())
     }
 }
 
-/// From where to where along a line its readings and marks of emphasis stand.
 fn beside(l: &ParagraphLayout, line: usize) -> Vec<(f32, f32)> {
     let lines = line..line + 1;
     let marks = l.glyphs_of(Layer::Mark, l.clusters_on(lines.clone()));

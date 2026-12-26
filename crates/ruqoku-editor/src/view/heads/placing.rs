@@ -1,68 +1,44 @@
-//! Where each note in the margin stands along the text, and how much of it is
-//! written. Notes keep the order of what they are about and never overlap.
-//! Each is as near its own line as the others let it be. Where a crowd would
-//! push one too far, or past the end of the page where nothing would scroll
-//! to it, the longest notes are cut short, and if that isn't enough the least
-//! urgent fold into round marks.
-//!
-//! Places run across the lines, the way they are read.
-
-/// From one line of a note to the next.
 pub const LINE: f32 = 25.0;
-/// What the line that names a note's kind takes of it.
 pub const TAG: f32 = 20.0;
-/// How wide a round mark is.
 pub const MARK: f32 = 24.0;
-/// Between two notes, and between two round marks.
 pub const GAP: f32 = 16.0;
 const BETWEEN_MARKS: f32 = 6.0;
-/// How many lines of the text a note may stray from its own.
 pub const REACH: f32 = 7.5;
-/// The most lines of a note that are written, however much room it has.
 pub const MOST: usize = 12;
-/// What a crowd's notes are cut to at first, and at last.
 const CUT_FIRST: usize = 4;
 const CUT_LAST: usize = 2;
-/// What rounding may take of a gap.
 const SLACK: f32 = 0.05;
+const STRAY_WEIGHT_WITHOUT_THREAD: f32 = 2.2;
 
-/// A note that asks for a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Folds {
+    Last,
+    Second,
+    First,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Want {
-    /// Where it would stand if it were the only one.
     pub at: f32,
-    /// The middle of the ruled line its thread comes down on. A synopsis
-    /// belongs to a whole document and has none.
     pub stem: Option<f32>,
-    /// The note with the highest is the first to give way.
-    pub rank: u8,
+    pub folds: Folds,
     pub lines: usize,
-    /// What it takes when folded, if that is more than a round mark.
     pub folded: Option<f32>,
 }
 
-/// The place of a note, or of a round mark that stands for several notes on
-/// one line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
-    /// The notes, by where they are in the list of all.
     pub notes: Vec<usize>,
     pub pos: f32,
-    /// How many lines are written.
     pub lines: usize,
     pub folded: bool,
-    /// It was here before and is in view, so it stays.
     pub kept: bool,
 }
 
-/// How far apart the notes may stand, and where.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
-    /// Only round marks, whatever room there is.
     pub marks: bool,
-    /// From one line of the text to the next.
     pub pitch: f32,
-    /// The first and the last place there is, endless where the text goes on.
     pub from: f32,
     pub to: f32,
 }
@@ -72,7 +48,6 @@ pub fn same_line(a: Option<f32>, b: Option<f32>) -> bool {
 }
 
 impl Spot {
-    /// What it takes across the lines.
     pub fn length(&self, wants: &[Want]) -> f32 {
         if self.folded {
             wants[self.notes[0]].folded.unwrap_or(MARK)
@@ -85,30 +60,22 @@ impl Spot {
         if self.folded && next.folded { BETWEEN_MARKS } else { GAP }
     }
 
-    /// What is left between it and the next one past the gap they need.
     fn room(&self, next: &Spot, wants: &[Want]) -> f32 {
         next.pos - self.pos - self.length(wants) - self.gap(next)
     }
 
-    /// Where it would stand if it were the only one. The middle of a round
-    /// mark is over the line, as the middle of a written note's first is.
     fn aim(&self, wants: &[Want]) -> f32 {
         let want = &wants[self.notes[0]];
         let round = self.folded && want.stem.is_some();
         want.at + if round { (TAG - MARK) / 2.0 } else { 0.0 }
     }
 
-    /// How far it strayed. A synopsis has no thread that would lead back to
-    /// its place, so it counts for more.
     fn strayed(&self, wants: &[Want]) -> f32 {
         let want = &wants[self.notes[0]];
-        (self.pos - want.at).abs() * if want.stem.is_none() { 2.2 } else { 1.0 }
+        (self.pos - want.at).abs() * if want.stem.is_none() { STRAY_WEIGHT_WITHOUT_THREAD } else { 1.0 }
     }
 }
 
-/// Finds a place for each of `wants`, which come in the order of the text.
-/// `kept` are places from before, in the same order, that stay as they are if
-/// the rest can go round them.
 pub fn place(wants: &[Want], bounds: &Bounds, kept: Vec<Spot>) -> Vec<Spot> {
     let around = !kept.is_empty();
     let list = attempt(wants, bounds, kept);
@@ -151,7 +118,6 @@ fn attempt(wants: &[Want], bounds: &Bounds, kept: Vec<Spot>) -> Vec<Spot> {
     list
 }
 
-/// Turns note `k` into a round mark, or adds it to the one its line has.
 fn fold(list: &mut Vec<Spot>, wants: &[Want], k: usize) {
     let Some(i) = list.iter().position(|s| s.notes[0] == k && !s.folded) else { return };
     let mark = |s: &Spot| s.folded && !s.kept && same_line(wants[s.notes[0]].stem, wants[k].stem);
@@ -188,16 +154,11 @@ fn settle_between_kept(list: &mut [Spot], wants: &[Want], bounds: &Bounds) {
     }
 }
 
-/// The middle one of `sorted`, or the later of the two in the middle.
 fn median(sorted: &[f32]) -> f32 {
     sorted[sorted.len() / 2]
 }
 
-/// Moves each of `list` as near to where it wants to be as the order and the
-/// gaps allow. Neighbours that would collide move as one, to the median of
-/// what they want.
 fn settle(list: &mut [Spot], wants: &[Want], from: f32, to: f32) {
-    // How far each is from the first when they stand close together.
     let mut offsets = Vec::with_capacity(list.len());
     let mut end = 0.0;
     for (i, s) in list.iter().enumerate() {
@@ -225,8 +186,6 @@ fn settle(list: &mut [Spot], wants: &[Want], from: f32, to: f32) {
         let wanted = median(block);
         let mut at = wanted.min(last).max(least);
         if at > wanted {
-            // Pushed in by the edge, it goes on to where one of its notes
-            // stands straight over its line, if that is near.
             let straight = block.iter().copied().find(|&b| b >= at);
             at = straight.filter(|&b| b - at < TAG && b <= last).unwrap_or(at);
         }
@@ -237,8 +196,6 @@ fn settle(list: &mut [Spot], wants: &[Want], from: f32, to: f32) {
     }
 }
 
-/// Makes room in each crowd that pushes a note too far, by one step. Returns
-/// whether there was any to make.
 fn relieve_crowds(list: &mut Vec<Spot>, wants: &[Want], bounds: &Bounds) -> bool {
     let mut relieved = false;
     let mut folding = Vec::new();
@@ -269,11 +226,11 @@ fn relieve(crowd: &mut [Spot], wants: &[Want], bounds: &Bounds) -> Option<Relief
     // From the last, since `max_by` takes the last of equals and the first
     // is to give way.
     let written: Vec<usize> = (0..crowd.len()).rev().filter(|&i| !crowd[i].kept && !crowd[i].folded).collect();
-    let rank = |i: usize| wants[crowd[i].notes[0]].rank;
-    let longest = written.iter().copied().max_by_key(|&i| (crowd[i].lines, rank(i)))?;
+    let folds = |i: usize| wants[crowd[i].notes[0]].folds;
+    let longest = written.iter().copied().max_by_key(|&i| (crowd[i].lines, folds(i)))?;
     let least_urgent = written.iter().copied().max_by(|&a, &b| {
         let strayed = |i: usize| crowd[i].strayed(wants);
-        rank(a).cmp(&rank(b)).then(strayed(a).total_cmp(&strayed(b)))
+        folds(a).cmp(&folds(b)).then(strayed(a).total_cmp(&strayed(b)))
     })?;
     let worst = crowd.iter().filter(|s| !s.kept).map(|s| s.strayed(wants)).fold(0.0, f32::max);
     let near = |lines: f32| worst <= lines * bounds.pitch;
@@ -297,7 +254,6 @@ fn relieve(crowd: &mut [Spot], wants: &[Want], bounds: &Bounds) -> Option<Relief
 pub(super) mod tests {
     use super::*;
 
-    /// Numbers that look random and are the same on every run.
     pub struct Dice(u64);
 
     impl Dice {
@@ -326,14 +282,13 @@ pub(super) mod tests {
 
     fn on_line(line: usize, lines: usize) -> Want {
         let stem = line as f32 * PITCH + 11.5;
-        Want { at: stem - TAG / 2.0, stem: Some(stem), rank: 1, lines, folded: None }
+        Want { at: stem - TAG / 2.0, stem: Some(stem), folds: Folds::Last, lines, folded: None }
     }
 
     fn synopsis(line: usize, lines: usize) -> Want {
-        Want { at: line as f32 * PITCH + 16.0, stem: None, rank: 2, lines, folded: Some(66.0) }
+        Want { at: line as f32 * PITCH + 16.0, stem: None, folds: Folds::Second, lines, folded: Some(66.0) }
     }
 
-    /// A made-up text's notes: a few on some lines, none on most.
     pub fn made_up(dice: &mut Dice, pitch: f32) -> Vec<Want> {
         let (notes, span) = (1 + dice.below(30), dice.one_of(&[5, 15, 30, 60]));
         let mut wants: Vec<Want> = (0..notes)
@@ -341,11 +296,11 @@ pub(super) mod tests {
                 let line = dice.below(span) as f32 * pitch;
                 if dice.below(7) == 0 {
                     let (at, lines) = (line + 16.0, 1 + dice.below(MOST));
-                    return Want { at, stem: None, rank: 2, lines, folded: Some(66.0) };
+                    return Want { at, stem: None, folds: Folds::Second, lines, folded: Some(66.0) };
                 }
                 let stem = line + 11.5;
-                let (rank, lines) = (dice.one_of(&[1, 1, 3]), 1 + dice.below(8));
-                Want { at: stem - TAG / 2.0, stem: Some(stem), rank, lines, folded: None }
+                let (folds, lines) = (dice.one_of(&[Folds::Last, Folds::Last, Folds::First]), 1 + dice.below(8));
+                Want { at: stem - TAG / 2.0, stem: Some(stem), folds, lines, folded: None }
             })
             .collect();
         wants.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -404,7 +359,7 @@ pub(super) mod tests {
     fn the_least_urgent_note_folds_first() {
         let mut wants: Vec<Want> = (0..12).map(|_| on_line(30, 2)).collect();
         for k in [3, 7] {
-            wants[k].rank = 3;
+            wants[k].folds = Folds::First;
         }
         let list = place(&wants, &ENDLESS, Vec::new());
         let folded: Vec<usize> = list.iter().filter(|s| s.folded).flat_map(|s| s.notes.clone()).collect();
@@ -432,8 +387,6 @@ pub(super) mod tests {
 
     #[test]
     fn a_short_page_has_all_its_notes_on_it() {
-        // Twenty lines after a title, each with a short note, on a page of
-        // twenty-five. Written out they take 1204 px of its 1084.
         let wants: Vec<Want> = (3..23).map(|line| on_line(line, 1)).collect();
         let bounds = Bounds { from: -25.5, to: 1058.5, ..ENDLESS };
         let list = place(&wants, &bounds, Vec::new());
@@ -475,7 +428,6 @@ pub(super) mod tests {
             let dice = &mut Dice::new(seed);
             let wants = made_up(dice, PITCH);
             let bounds = Bounds { from: -6.0, ..ENDLESS };
-            // At first only the notes in the first half are known.
             let known = wants.len() / 2;
             let before = place(&wants[..known], &ENDLESS, Vec::new());
             let sure = before.len().saturating_sub(3);

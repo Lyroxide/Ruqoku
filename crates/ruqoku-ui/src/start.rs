@@ -1,7 +1,3 @@
-//! The start screen: the jacket of the book begun last, laid open. Its obi
-//! says what was written last and goes on from there; the other books, a new
-//! one and the sample are on the back.
-
 mod art;
 mod burst;
 mod copy;
@@ -35,7 +31,18 @@ use self::room::Room;
 use crate::motion::Timeline;
 use crate::{app, menus, theme, toolbar, widgets};
 
-/// How long the jacket takes to arrive, and to fold away.
+#[derive(Clone, Copy)]
+struct PerLang {
+    ja: f32,
+    en: f32,
+}
+
+impl PerLang {
+    fn of(self, lang: Lang) -> f32 {
+        if lang == Lang::Ja { self.ja } else { self.en }
+    }
+}
+
 const ARRIVING: Duration = Duration::from_millis(1040);
 const FOLDING: Duration = Duration::from_millis(480);
 
@@ -47,14 +54,12 @@ pub enum StartEvent {
     OpenDialog,
 }
 
-/// A book the writer has had open here.
 #[derive(Clone, PartialEq)]
 struct Book {
     path: PathBuf,
     title: SharedString,
     chars: usize,
     opened: Timestamp,
-    /// Whether its folder is where it was.
     here: bool,
     created: Option<Timestamp>,
     details: Details,
@@ -78,11 +83,9 @@ impl Book {
     }
 }
 
-/// The jacket is being folded away.
 #[derive(Clone, Copy)]
 struct Leaving {
     since: Instant,
-    /// Whether the book it uncovers has its spine on the right.
     vertical: bool,
 }
 
@@ -92,9 +95,7 @@ pub struct StartScreen {
     focus: FocusHandle,
     arrived: Option<Instant>,
     leaving: Option<Leaving>,
-    /// The number of a book begun now, on the label until there is one.
     begun: Timestamp,
-    /// Whether the window had room for the front alone.
     front_only: bool,
     art: art::Art,
     _subs: Vec<Subscription>,
@@ -106,7 +107,6 @@ impl StartScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subs = vec![
             cx.observe_global_in::<menus::RecentMenu>(window, Self::reload),
-            // A folder may have been moved or come back meanwhile.
             cx.observe_window_activation(window, |s: &mut Self, window, cx| {
                 if window.is_window_active() {
                     s.reload(window, cx);
@@ -136,15 +136,12 @@ impl StartScreen {
         };
         let moved = places(&books) != places(&self.books);
         self.books = books;
-        // A book that is on the front now, or gone, has no column to keep the
-        // keys on.
         if moved && self.on_a_button(window, cx) {
             self.restore_focus(window, cx);
         }
         cx.notify();
     }
 
-    /// Whether the keys are on one of the obi's buttons, or in its menu.
     fn on_a_button(&self, window: &Window, cx: &App) -> bool {
         self.form.is_none() && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
     }
@@ -157,12 +154,10 @@ impl StartScreen {
         }
     }
 
-    /// The title being given to a new book, while one is.
     fn typed(&self, cx: &App) -> Option<String> {
         self.form.as_ref().map(|f| f.title.read(cx).value().trim().to_owned())
     }
 
-    /// The book on the front: the newest that can be opened.
     fn front(&self) -> Option<&Book> {
         self.books.iter().find(|b| b.here)
     }
@@ -172,23 +167,20 @@ impl StartScreen {
         self.books.iter().filter(|b| Some(&b.path) != front).cloned().collect()
     }
 
-    /// What the label says. None for a book that doesn't know when it was
-    /// begun.
     fn label(&self) -> Option<Label> {
-        let unwritten = |begun, extra| Label { number: BookNumber::new(begun), chars: 0, extra, book: None };
+        let unwritten = |begun, price_plus| Label { number: BookNumber::new(begun), chars: 0, price_plus, book: None };
         match (&self.form, self.front()) {
             (Some(f), _) => Some(unwritten(f.begun, "続き")),
             (None, Some(b)) => Some(Label {
                 number: BookNumber::new(b.created?),
                 chars: b.chars,
-                extra: blurb::extra(b.chars, &b.details.targets),
+                price_plus: blurb::extra(b.chars, &b.details.targets),
                 book: Some(b.path.clone()),
             }),
             (None, None) => Some(unwritten(self.begun, "あなたの物語")),
         }
     }
 
-    /// Goes on with the book on the front, or begins the first.
     fn carry_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.front().map(|b| b.path.clone()) {
             Some(path) => self.leave(StartEvent::Open(path), window, cx),
@@ -196,7 +188,6 @@ impl StartScreen {
         }
     }
 
-    /// Folds the jacket away, then says what for.
     fn leave(&mut self, event: StartEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.leaving.is_some() {
             return;
@@ -230,7 +221,6 @@ impl StartScreen {
         cx.notify();
     }
 
-    /// Asks where the folder of a book that isn't at `lost` any more is now.
     fn find_folder(&mut self, lost: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("cover.find_folder").into());
         let asked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
@@ -239,7 +229,6 @@ impl StartScreen {
             let Some(folder) = chosen.pop() else { return };
             let _ = this.update_in(cx, |s, window, cx| match Project::resolve(&folder) {
                 Some(found) => {
-                    // The column that had the keys goes.
                     s.restore_focus(window, cx);
                     menus::update_recent(cx, |recent| recent.relocate(&lost, &found));
                 }
@@ -281,7 +270,6 @@ impl Render for StartScreen {
         let (view, edges) = (window.viewport_size(), window_paddings(window));
         let view = size(view.width - edges.left - edges.right, view.height - edges.top - edges.bottom);
         let room = Room::new(view, self.form.is_some());
-        // The back takes its buttons with it.
         let narrowed = std::mem::replace(&mut self.front_only, room.front_only()) != room.front_only();
         if narrowed && self.on_a_button(window, cx) {
             let focus = self.focus.clone();
@@ -295,11 +283,8 @@ impl Render for StartScreen {
     }
 }
 
-/// The start screen with the window's buttons over it.
 pub(crate) fn screen(start: &Entity<StartScreen>, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let (j, _) = theme::jacket(cx);
     let bar = div().absolute().top_0().left_0().right_0().child(toolbar::over_jacket(&j, cx));
-    // The recent projects aren't looked for on disk whenever the rest of the
-    // window is drawn.
     div().relative().size_full().child(widgets::panel(start, window)).child(bar)
 }

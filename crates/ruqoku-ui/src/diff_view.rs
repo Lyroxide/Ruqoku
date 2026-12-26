@@ -22,8 +22,6 @@ use crate::theme::{Chrome, chrome};
 
 mod numbers;
 
-/// The narrowest a version stands beside the other. With less room than two
-/// of these, the older stands over the newer.
 const VERSION: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +65,9 @@ pub struct DiffView {
     inline: Entity<EditorView>,
     older: Entity<EditorView>,
     newer: Entity<EditorView>,
-    /// The inline, the older and the newer text, for the numbers of their
-    /// changes.
-    numbered: [Arc<Marked>; 3],
+    numbered: NumberedTexts,
     side: Side,
     current: Option<usize>,
-    /// How wide the comparison was when last drawn.
     width: Rc<Cell<Option<Pixels>>>,
     _subs: Vec<Subscription>,
 }
@@ -111,7 +106,7 @@ impl DiffView {
             subs.push(cx.on_focus(&focus, window, move |this: &mut Self, _, _| this.side = side));
         }
         let mut view = DiffView {
-            numbered: numbered(&comparison),
+            numbered: NumberedTexts::of(&comparison),
             comparison,
             labels: Box::new(labels),
             presentation,
@@ -178,7 +173,6 @@ impl DiffView {
         }
     }
 
-    /// How many changes there are in all.
     fn total(&self, lang: Lang) -> String {
         match self.changes() {
             0 => lang.t("compare.no_changes"),
@@ -244,7 +238,7 @@ impl DiffView {
             Some(k) => nearest_change(&comparison.old().anchors, self.comparison.old().anchors[k]),
             None => (comparison.changes() > 0).then_some(0),
         };
-        self.numbered = numbered(&comparison);
+        self.numbered = NumberedTexts::of(&comparison);
         (self.comparison, self.current) = (comparison, current);
         for (editor, text) in self.texts() {
             replace_text_keeping_scroll(editor, text, cx);
@@ -355,17 +349,26 @@ fn across(rows: &[Row], from: Side, at: ScrollPos) -> ScrollPos {
     ScrollPos { para: next, into: 0.0, ..at }
 }
 
-/// Whether the versions stand one over the other, for want of room beside
-/// each other.
 fn stacked(width: Option<Pixels>) -> bool {
     width.is_some_and(|w| w < px(2.0 * VERSION))
 }
 
-fn numbered(comparison: &Comparison) -> [Arc<Marked>; 3] {
-    [comparison.inline(), comparison.old(), comparison.new()].map(|text| Arc::new(text.clone()))
+struct NumberedTexts {
+    inline: Arc<Marked>,
+    older: Arc<Marked>,
+    newer: Arc<Marked>,
 }
 
-/// A text under the name of its version, and a line that says how to read it.
+impl NumberedTexts {
+    fn of(comparison: &Comparison) -> Self {
+        NumberedTexts {
+            inline: Arc::new(comparison.inline().clone()),
+            older: Arc::new(comparison.old().clone()),
+            newer: Arc::new(comparison.new().clone()),
+        }
+    }
+}
+
 struct Version<'a> {
     id: &'static str,
     editor: &'a Entity<EditorView>,
@@ -409,7 +412,7 @@ impl DiffView {
     fn render_texts(&self, cx: &App) -> Div {
         let (lang, c) = (cx.lang(), chrome(cx));
         let Labels { older, newer, by_age } = (self.labels)(lang);
-        let [inline_text, older_text, newer_text] = &self.numbered;
+        let NumberedTexts { inline: inline_text, older: older_text, newer: newer_text } = &self.numbered;
         let body = div().flex_1().min_h_0().flex();
         if self.presentation == ComparePresentation::Inline {
             let both = Version {
@@ -435,8 +438,6 @@ impl DiffView {
             name: newer,
             detail: lang.t(if by_age { "compare.newer_detail" } else { "compare.added_detail" }),
         };
-        // The older version is where reading begins: at the right in
-        // vertical writing, at the left in horizontal.
         let vertical = self.newer.read(cx).mode() == WritingMode::Vertical;
         body.map(|d| match (stacked(self.width.get()), vertical) {
             (true, _) => d.flex_col(),

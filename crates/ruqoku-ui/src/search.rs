@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     Disableable, Icon, IconName, Selectable, Sizable, VirtualListScrollHandle, v_virtual_list,
 };
@@ -36,7 +36,6 @@ use crate::widgets::{self, IconButton, Named};
 /// Past this many matches the search stops, and says so.
 pub const MAX_HITS: usize = 10_000;
 
-/// The row of an item, that of a match in it, and the space between items.
 const ROW: f32 = widgets::LIST_ROW;
 const HIT: f32 = 27.0;
 const GAP: f32 = 8.0;
@@ -176,13 +175,9 @@ pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) ->
     TextSource::new(m.project(), id, fields, || m.open_doc(id).map(|d| d.read(cx).doc().clone()))
 }
 
-/// The texts a search of the project looks in, by which a pane that goes
-/// through the results knows whether a match in its own text is one of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TextScope {
-    /// Whether texts are looked in at all, beside titles, memos and the rest.
     texts: bool,
-    /// The top-level folders left out.
     skip: HashSet<ItemId>,
 }
 
@@ -231,7 +226,6 @@ enum Row {
 struct Rows {
     headers: Vec<usize>,
     len: usize,
-    /// How tall each row is, with the space over it.
     heights: Rc<Vec<Size<Pixels>>>,
 }
 
@@ -252,7 +246,6 @@ impl Rows {
         overflow
     }
 
-    /// The space over an item's row.
     fn gap_over(row: usize) -> f32 {
         if row == 0 { 0.0 } else { GAP }
     }
@@ -307,9 +300,7 @@ pub struct SearchPanel {
     searched: Option<Arc<Request>>,
     pending: Option<Arc<Request>>,
     current: Option<(usize, usize)>,
-    /// The document that stayed in the pane when the current result, a memo,
-    /// was shown.
-    stayed: Option<ItemId>,
+    doc_under_memo: Option<ItemId>,
     keep: Option<(ItemId, usize)>,
     revision: u64,
     items: Vec<ItemId>,
@@ -387,7 +378,7 @@ impl SearchPanel {
             searched: None,
             pending: None,
             current: None,
-            stayed: None,
+            doc_under_memo: None,
             keep: None,
             revision: 0,
             items: Vec::new(),
@@ -422,18 +413,15 @@ impl SearchPanel {
         self.searched.as_ref().map(|r| &r.query)
     }
 
-    /// The texts the results are from. With nothing searched there are none.
     pub(crate) fn text_scope(&self) -> TextScope {
         let of = |r: &Arc<Request>| TextScope { texts: r.fields.contains(&Field::Text), skip: r.skip.clone() };
         self.searched.as_ref().map(of).unwrap_or_default()
     }
 
-    /// How the words are looked for, as the switches in the panel stand.
     pub fn query_options(&self) -> QueryOptions {
         self.opts
     }
 
-    /// Takes over how a bar looked for its words, for the next search.
     pub(crate) fn set_query_options(&mut self, opts: QueryOptions) {
         self.opts = opts;
     }
@@ -748,7 +736,7 @@ impl SearchPanel {
         let (Some(r), Some(request)) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
         self.current = Some((i, k));
-        self.stayed = None;
+        self.doc_under_memo = None;
         remember(&self.project, &self.query, false, cx);
         cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: request.query.clone() });
         cx.notify();
@@ -787,8 +775,8 @@ impl SearchPanel {
             return None;
         }
         let current = self.current.map(|(i, _)| i);
-        let stayed = self.stayed.take();
-        let from = from.filter(|id| current.is_none() || stayed.as_ref() != Some(*id));
+        let under_memo = self.doc_under_memo.take();
+        let from = from.filter(|id| current.is_none() || under_memo.as_ref() != Some(*id));
         let at = from.and_then(|id| self.results.iter().position(|r| r.id == *id)).or(current);
         let in_text = |i: usize| self.results[i].hits.iter().any(|h| h.field == Field::Text);
         let i = match (at, forward) {
@@ -807,9 +795,8 @@ impl SearchPanel {
         Some((self.results[i].id.clone(), self.results[i].hits[k].clone()))
     }
 
-    /// A memo was shown without opening its page: `shown` is still in the pane.
-    pub(crate) fn stay_at(&mut self, shown: Option<ItemId>) {
-        self.stayed = shown;
+    pub(crate) fn set_doc_under_memo(&mut self, shown: Option<ItemId>) {
+        self.doc_under_memo = shown;
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
@@ -1001,9 +988,7 @@ fn trim_lead(excerpt: &str, hl: Range<usize>, keep: usize) -> (String, Range<usi
     (text, at(hl.start)..at(hl.end))
 }
 
-/// A way to compare, on or off, in a row of such.
 fn option(id: &'static str, label: &'static str, tip: String, on: bool, c: &Chrome) -> Button {
-    // One width for all, the widest's (あア), so they stand at an even pitch.
     widgets::button(id)
         .ghost()
         .h(px(26.0))
@@ -1012,13 +997,10 @@ fn option(id: &'static str, label: &'static str, tip: String, on: bool, c: &Chro
         .named(label)
         .selected(on)
         .toggled(on)
-        // Inked when on and a step back when off, as segments are.
         .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
         .accessibility_label(tip)
 }
 
-/// One of the places the search looks in: filled while it does, an outline
-/// while it doesn't.
 fn chip(
     id: String,
     title: String,
@@ -1027,8 +1009,6 @@ fn chip(
     press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let c = chrome(cx);
-    // On e-paper black is for the one thing chosen of several, and here any
-    // number are.
     let (fill, hover, ink) = match (on, c.eink) {
         (true, false) => (c.selected, c.selected_hover, c.selected_ink),
         (true, true) => (c.hover, c.hover, c.fg),
@@ -1087,7 +1067,6 @@ impl SearchPanel {
         }))
     }
 
-    /// The query, and under it what to put in its place.
     fn boxes(&self, cx: &mut Context<Self>) -> Div {
         let (lang, c, replacing) = (cx.lang(), chrome(cx), self.replacing);
         let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
@@ -1113,7 +1092,6 @@ impl SearchPanel {
             .items_start()
             .gap(px(2.0))
             .child(
-                // Level with the first field.
                 div().flex_none().h(scale::CONTROL).flex().items_center().child(
                     widgets::mini_icon("search-toggle-replace")
                         .text_color(c.muted)
@@ -1142,7 +1120,6 @@ impl SearchPanel {
             )
     }
 
-    /// How much was found, and what can be done with it.
     fn summary(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (text, bad) = self.status(cx)?;
         let (lang, c) = (cx.lang(), chrome(cx));
@@ -1185,7 +1162,6 @@ impl SearchPanel {
         )
     }
 
-    /// Before anything is asked: the searches kept as collections.
     fn kept_searches(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = chrome(cx);
         let p = self.project.read(cx).project();
@@ -1194,7 +1170,6 @@ impl SearchPanel {
             .map(|col| {
                 let id = col.id.clone();
                 let ink = match col.color.as_deref().and_then(crate::theme::parse_hex) {
-                    // Thin strokes need a lighter shade on dark surfaces.
                     Some(color) if c.dark => c.label(widgets::blend_hsla(color, c.fg, 0.3)),
                     Some(color) => c.label(color),
                     None => c.muted,
@@ -1294,9 +1269,7 @@ impl Render for SearchPanel {
         };
         div()
             .track_focus(&self.focus)
-            // The fields report Enter and pass it on; taken here, so that it
-            // is not typed as text over a selected query.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .size_full()
             .flex()
             .flex_col()

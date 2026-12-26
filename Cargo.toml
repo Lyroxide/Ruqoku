@@ -97,8 +97,7 @@ winapi-util = "0.1.11"
 windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
 
-# GPUI starts an OpenGL driver beside Vulkan's and never uses it. vendor/README.md says what is
-# changed and when to drop the copy.
+# vendor/README.md says what is changed and when to drop the copy.
 [patch.crates-io]
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 

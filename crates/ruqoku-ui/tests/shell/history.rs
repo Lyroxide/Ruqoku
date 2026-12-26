@@ -1,5 +1,3 @@
-//! The writing history: its bars, its year of squares, and what they say.
-
 use super::*;
 use ruqoku_core::targets::{self, DualCount, DualUnsigned};
 use ruqoku_core::timestamp::{Day, Month, Timestamp};
@@ -15,7 +13,6 @@ fn days_before(today: Day, days: u64) -> Day {
     today - Duration::from_secs(days * 24 * 60 * 60)
 }
 
-/// Records that `net` characters were added on `day`, in 45 minutes.
 fn wrote(f: &Fixture, day: Day, net: i64, target: Option<usize>) {
     let both = |n: i64| DualCount { no_whitespace: n, all: n };
     let size = |n: i64| DualUnsigned { no_whitespace: n as usize, all: n as usize };
@@ -35,8 +32,6 @@ fn wrote(f: &Fixture, day: Day, net: i64, target: Option<usize>) {
     writing_history::append(&f.root, &segment).unwrap();
 }
 
-/// The writing history of a project that `written` wrote the days of, after
-/// [`setup`].
 fn history_of(
     cx: &mut TestAppContext,
     window: gpui_kit::Size<gpui_kit::Pixels>,
@@ -60,7 +55,6 @@ fn large() -> gpui_kit::Size<gpui_kit::Pixels> {
     size(px(1280.0), px(940.0))
 }
 
-/// The middle of the square of `day` among those of `squares`.
 fn square_at(cx: &mut TestAppContext, win: &Win, squares: Squares, day: Day) -> (f32, f32) {
     let all = win.bounds_of(cx, "history-calendar");
     let (week, row) = squares.place(squares.index(day).expect("a day it shows"));
@@ -69,7 +63,6 @@ fn square_at(cx: &mut TestAppContext, win: &Win, squares: Squares, day: Day) -> 
     ((all.left() + all.size.width * across).as_f32(), (all.top() + all.size.height * down).as_f32())
 }
 
-/// The square that is read out, as its week and its row.
 fn square_read(cx: &mut TestAppContext, win: &Win, squares: Squares) -> (usize, usize) {
     let (all, one) = (win.bounds_of(cx, "history-calendar"), win.bounds_of(cx, "history-day").center());
     let week = (one.x - all.left()) / all.size.width * squares.weeks() as f32;
@@ -77,7 +70,6 @@ fn square_read(cx: &mut TestAppContext, win: &Win, squares: Squares) -> (usize, 
     (week as usize, row as usize)
 }
 
-/// Moves the focus on until a key shows `selector`.
 fn tab_to(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
     for _ in 0..16 {
         win.tab_from_button(cx);
@@ -97,7 +89,6 @@ fn pointing_at_a_day_says_what_was_written_on_it(cx: &mut TestAppContext) {
     let today = today(cx);
     assert!(!win.shown(cx, "history-tip"), "nothing is pointed at");
 
-    // The last of the 30 bars is today's, and as high as the chart.
     let chart = win.bounds_of(cx, "history-chart");
     win.point_at(cx, chart.right().as_f32() - 6.0, chart.center().y.as_f32());
     let (tip, bar) = (win.bounds_of(cx, "history-tip"), win.bounds_of(cx, "history-bar"));

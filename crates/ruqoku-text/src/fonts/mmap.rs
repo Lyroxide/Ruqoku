@@ -36,12 +36,7 @@ impl MappedFile {
         }
     }
 
-    /// The font at `path` with `tables` in the place of its own, each no longer
-    /// than the one there. Only the pages that differ from the file take up
-    /// memory. It stays mapped, so this is for the fonts that come with the
-    /// application, which nothing writes to while it runs. `None` when a table
-    /// isn't there or doesn't fit.
-    pub(super) fn with_tables(path: &Path, tables: &[(Tag, Vec<u8>)]) -> Option<Self> {
+    pub(super) fn bundled_with_tables(path: &Path, tables: &[(Tag, Vec<u8>)]) -> Option<Self> {
         let file = File::open(path).ok()?;
         #[allow(unsafe_code, reason = "the pages of a font that stay as they are in its file aren't copied")]
         // SAFETY: As in `open`. What is written goes to private copies of the
@@ -56,11 +51,10 @@ impl MappedFile {
     }
 }
 
-/// Writes `tables` over a font's own and sets its checksums right. On `None`
-/// the font may be half changed.
 fn replace_tables(font: &mut [u8], tables: &[(Tag, Vec<u8>)]) -> Option<()> {
     const HEADER: usize = 12;
     const RECORD: usize = 16;
+    const CHECKSUM_ADJUSTMENT: usize = 8;
     let records: Vec<(Tag, usize, usize)> = {
         let directory = FontRef::new(font).ok()?.table_directory;
         let records = directory.table_records().iter();
@@ -85,11 +79,10 @@ fn replace_tables(font: &mut [u8], tables: &[(Tag, Vec<u8>)]) -> Option<()> {
         let after = checksum(&font[room]).wrapping_add(checksum(&font[record]));
         grown = grown.wrapping_add(after.wrapping_sub(before));
     }
-    // What the whole file's sum lacks of a constant is kept in `head`.
-    let lack = records[find(Tag::new(b"head"))?].1 + 8;
-    let lack = font.get_mut(lack..lack + 4)?;
-    let now = u32::from_be_bytes([lack[0], lack[1], lack[2], lack[3]]).wrapping_sub(grown);
-    lack.copy_from_slice(&now.to_be_bytes());
+    let at = records[find(Tag::new(b"head"))?].1 + CHECKSUM_ADJUSTMENT;
+    let checksum_adjustment = font.get_mut(at..at + 4)?;
+    let old = u32::from_be_bytes(checksum_adjustment.try_into().ok()?);
+    checksum_adjustment.copy_from_slice(&old.wrapping_sub(grown).to_be_bytes());
     Some(())
 }
 
@@ -126,7 +119,7 @@ mod tests {
             let path = dir.join(file);
             let before = MappedFile::open(&path).unwrap();
             let (name, long) = (Tag::new(b"name"), before.len());
-            let after = MappedFile::with_tables(&path, &[(name, b"new table".to_vec())]).unwrap();
+            let after = MappedFile::bundled_with_tables(&path, &[(name, b"new table".to_vec())]).unwrap();
             let (old, new) = (FontRef::new(&before).unwrap(), FontRef::new(&after).unwrap());
             assert_eq!(new.table_data(name).unwrap().as_bytes(), b"new table");
             assert_eq!(after.len(), long);
@@ -140,8 +133,8 @@ mod tests {
                 }
             }
             assert_eq!(checksum(&after), checksum(&before), "{file}");
-            assert!(MappedFile::with_tables(&path, &[(name, vec![0; long])]).is_none(), "too long");
-            assert!(MappedFile::with_tables(&path, &[(Tag::new(b"none"), Vec::new())]).is_none(), "not there");
+            assert!(MappedFile::bundled_with_tables(&path, &[(name, vec![0; long])]).is_none(), "too long");
+            assert!(MappedFile::bundled_with_tables(&path, &[(Tag::new(b"none"), Vec::new())]).is_none(), "not there");
             assert_eq!(*MappedFile::open(&path).unwrap(), *before, "the file is as it was");
         }
     }

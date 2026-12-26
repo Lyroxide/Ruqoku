@@ -1,31 +1,20 @@
-//! Where lanes and their cards lie. A lane holds its own cards in manuscript
-//! order, close together and in as many rows as they need, so a board of many
-//! lanes shows them all without scrolling to the side.
-
 use super::grid::{CardGrid, Rect, columns};
 use super::{CardsLayout, GridMove};
 
-/// A lane's name stands beside tall slips, in a column of its own, and over
-/// wide cards, on a line of its own.
 const NAME_COLUMN: f32 = 24.0;
 const NAME_GAP: f32 = 14.0;
 const NAME_LINE: f32 = 32.0;
-/// The room between two lanes: a hairline has it on both sides where slips
-/// need one to tell where a lane ends, and wide cards do without.
-const PARTED: f32 = 16.0;
-const APART: f32 = 20.0;
-/// How tall a lane without cards is, so it can still be read and dropped on.
-const EMPTY_BESIDE: f32 = 104.0;
-const EMPTY_UNDER: f32 = 40.0;
+const SLIP_LANE_GAP: f32 = 16.0;
+const WIDE_LANE_GAP: f32 = 20.0;
+const EMPTY_SLIP_LANE: f32 = 104.0;
+const EMPTY_WIDE_LANE: f32 = 40.0;
 
-/// One lane as it is laid out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LanePlace {
     /// The stretch of the board that belongs to the lane, from the end of the
     /// one over it to its own end.
     pub top: f32,
     pub height: f32,
-    /// Where its name stands.
     pub name: Rect,
     /// Where its rows of cards stand, whether it has any or not.
     pub body: Rect,
@@ -33,7 +22,6 @@ pub struct LanePlace {
     pub cards: Vec<usize>,
 }
 
-/// The lanes of a board and the cards in them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LanesPlan {
     pub lanes: Vec<LanePlace>,
@@ -66,12 +54,12 @@ pub fn plan_lanes(card_lanes: &[usize], lane_count: usize, layout: CardsLayout, 
         let space = if lane == 0 {
             pad.1
         } else if slips {
-            PARTED
+            SLIP_LANE_GAP
         } else {
-            APART
+            WIDE_LANE_GAP
         };
         let body_top = top + space + over;
-        let least = if slips { EMPTY_BESIDE } else { EMPTY_UNDER };
+        let least = if slips { EMPTY_SLIP_LANE } else { EMPTY_WIDE_LANE };
         let body_h = grid.height(&[], cards.len()).max(least);
         for (place, &card) in cards.iter().enumerate() {
             let (x, dy, w, h) = grid.rect(place);
@@ -84,7 +72,7 @@ pub fn plan_lanes(card_lanes: &[usize], lane_count: usize, layout: CardsLayout, 
         } else {
             (pad.0, body_top, NAME_COLUMN, body_h)
         };
-        y = body_top + body_h + if slips { PARTED } else { 0.0 };
+        y = body_top + body_h + if slips { SLIP_LANE_GAP } else { 0.0 };
         lanes.push(LanePlace {
             top,
             height: y - top,
@@ -193,16 +181,15 @@ mod tests {
 
     #[test]
     fn slips_stand_beside_their_lane_s_name_and_wrap() {
-        // Slips 128 wide and 256 high, 14 apart; 640 holds four in a row.
         let plan = plan_lanes(&[0, 0, 0, 0, 0, 2], 3, layout(CardForm::LaneSlip), 640.0, true);
         let first = &plan.lanes[0];
         assert_eq!((first.top, first.name), (0.0, (592.0, 20.0, 24.0, 526.0)));
         assert_eq!(plan.rects[0], (450.0, 20.0, 128.0, 256.0), "the first card stands at the name");
         assert_eq!(plan.rects[1].0, 308.0);
         assert_eq!(plan.rects[4], (450.0, 290.0, 128.0, 256.0), "a fifth goes on to a second row");
-        assert_eq!(plan.lanes[1].body.3, EMPTY_BESIDE, "an empty lane keeps room to drop on");
+        assert_eq!(plan.lanes[1].body.3, EMPTY_SLIP_LANE, "an empty lane keeps room to drop on");
         assert_eq!(plan.lanes[1].top, first.height);
-        assert_eq!(plan.rects[5].1, plan.lanes[2].top + PARTED);
+        assert_eq!(plan.rects[5].1, plan.lanes[2].top + SLIP_LANE_GAP);
         assert_eq!(plan.height, plan.lanes[2].top + plan.lanes[2].height);
 
         let ltr = plan_lanes(&[0, 0], 1, layout(CardForm::LaneSlip), 640.0, false);
@@ -214,9 +201,8 @@ mod tests {
         let plan = plan_lanes(&[1, 0, 1], 2, layout(CardForm::Wide), 640.0, false);
         assert_eq!(plan.lanes[0].name, (22.0, 22.0, 596.0, NAME_LINE));
         assert_eq!(plan.rects[1], (22.0, 54.0, 200.0, 133.0));
-        assert_eq!(plan.rects[0], (22.0, 187.0 + APART + NAME_LINE, 200.0, 133.0));
+        assert_eq!(plan.rects[0], (22.0, 187.0 + WIDE_LANE_GAP + NAME_LINE, 200.0, 133.0));
         assert_eq!(plan.rects[2].0, 238.0);
-        // A board narrower than a card still lays them out, one to a row.
         let narrow = plan_lanes(&[0, 0], 1, layout(CardForm::Wide), 100.0, false);
         assert_eq!((narrow.rects[0].0, narrow.rects[1].0), (22.0, 22.0));
         assert!(narrow.rects[1].1 > narrow.rects[0].1);
@@ -269,7 +255,6 @@ mod tests {
     #[test]
     fn a_card_dropped_in_a_lane_moves_no_further_than_it_must() {
         let lanes = [0, 1, 0, 2, 0];
-        // Cards 0, 2 and 4 share the lane.
         assert_eq!(lane_slot(&lanes, 0, 0, None), Some(0));
         assert_eq!(lane_slot(&lanes, 0, 1, None), Some(2), "before the next of the lane");
         assert_eq!(lane_slot(&lanes, 0, 3, None), Some(5), "after the last of the lane");

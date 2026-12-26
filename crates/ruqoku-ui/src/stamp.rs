@@ -10,18 +10,14 @@ use ruqoku_core::font::FamilyId;
 use ruqoku_text::FontRegistry;
 
 const FOLDER: &str = "ruqoku/stamp/";
-/// The size and the baseline of the character in the 24-unit square.
 const EM: f32 = 18.5;
 const BASELINE: f32 = 18.6;
-/// Stands for a character no bundled font has.
 const UNKNOWN: char = '？';
 
-/// Where the app's assets have the stamp of `c`.
 pub(crate) fn path(c: char) -> SharedString {
     format!("{FOLDER}{:x}.svg", u32::from(c)).into()
 }
 
-/// The picture at `path`, when that is a stamp's.
 pub(crate) fn load(path: &str) -> Option<Vec<u8>> {
     let code = path.strip_prefix(FOLDER)?.strip_suffix(".svg")?;
     let c = char::from_u32(u32::from_str_radix(code, 16).ok()?)?;
@@ -34,7 +30,6 @@ pub(crate) fn load(path: &str) -> Option<Vec<u8>> {
     Some(svg.into_bytes())
 }
 
-/// The character in black, centred in the square.
 fn letter(c: char) -> Option<String> {
     static FONTS: LazyLock<Option<FontRegistry>> = LazyLock::new(FontRegistry::bundled);
     let fonts = FONTS.as_ref()?;

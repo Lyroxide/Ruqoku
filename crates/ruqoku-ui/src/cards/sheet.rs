@@ -1,7 +1,3 @@
-//! Writing on a card. A wide card is written on where it lies. A slip's text
-//! stands in columns, which a field can't be typed in, so it opens out into a
-//! level sheet in its place and folds up again when the writer is done.
-
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gpui_kit::component::input::{self as text_input, Escape, InputState, Textarea, TextareaState};
@@ -30,10 +26,7 @@ fn key(id: &ItemId) -> u64 {
 }
 
 impl CardsView {
-    /// How far the sheet has to go: 1 as a card starts to be written on, or
-    /// is done with, and 0 once the sheet is open, or folded up again. Going
-    /// from a card's title to its synopsis is the same sheet.
-    pub(super) fn sheet_moves(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+    pub(super) fn sheet_travel_left(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let opened = self.edited_card().map(key);
         let left = motion::change("card-sheet", opened, motion::PANEL, window, cx);
         if opened.is_some() {
@@ -48,13 +41,10 @@ impl CardsView {
         left
     }
 
-    /// The card the sheet lies over, being written on or just done with.
     fn sheet_card(&self) -> Option<&ItemId> {
         self.edited_card().or(self.folding.as_ref())
     }
 
-    /// The sheet over its card, one of those at `rects`, unless that card is
-    /// written on where it lies. `moves` is what [`Self::sheet_moves`] gave.
     pub(super) fn sheet_over(
         &self,
         rects: &[Rect],
@@ -75,26 +65,21 @@ impl CardsView {
         }
     }
 
-    /// Where the sheet over the card at `card` lies once it is open. On the
-    /// freeform board that is beside the memos, which would hide the writing.
     fn sheet_place(&self, card: Rect, within: Rect) -> Rect {
         let open = cards::sheet_rect(card, within, self.rtl);
         if self.board.arrangement != CardArrangement::Freeform {
             return open;
         }
-        let (x, y) = cards::clear_of(open, within, &self.slips_in_view()).unwrap_or((open.0, open.1));
+        let (x, y) = cards::clear_of(open, within, &self.memos_in_view()).unwrap_or((open.0, open.1));
         (x, y, open.2, open.3)
     }
 
-    /// The blank sheet on its way back to the card at `card`.
     fn render_folding_sheet(&self, card: Rect, within: Rect, left: f32, c: &Chrome) -> Div {
         let (x, y, w, h) = cards::unfolding(card, self.sheet_place(card, within), 1.0 - left);
         let sheet = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
         widgets::lifted(sheet, c).border_2().border_color(c.accent).opacity(left)
     }
 
-    /// The field for a card's title. Enter ends it, or goes on to the
-    /// synopsis of a new card, and Tab always goes on to the synopsis.
     pub(super) fn title_field(&self, id: &ItemId, input: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
         let item = id.clone();
         div()
@@ -103,13 +88,11 @@ impl CardsView {
                 cx.stop_propagation();
                 this.start_synopsis_edit(&item, window, cx);
             }))
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
             .child(widgets::input(input).aria_label(cx.t("cmd.cards_rename")))
     }
 
-    /// The field for a card's synopsis. Enter is a new line in it, and Enter
-    /// with the platform's modifier ends it.
     pub(super) fn synopsis_field(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
         div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -130,9 +113,6 @@ impl CardsView {
             )
     }
 
-    /// The sheet over the card at `card`, kept `within` what the board shows.
-    /// The other of the two texts stands beside the one being written, a click
-    /// away.
     fn render_sheet(
         &self,
         card: Rect,
@@ -197,8 +177,6 @@ impl CardsView {
             _ => return None,
         };
 
-        // Laid out at its full width from the start, so its lines don't break
-        // anew at every step on the way.
         let page = div()
             .absolute()
             .top_0()

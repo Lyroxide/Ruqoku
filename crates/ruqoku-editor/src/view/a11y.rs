@@ -111,19 +111,15 @@ impl ParaText {
     }
 }
 
-/// The paragraphs of the exposed window around the caret, kept from frame to frame.
 #[derive(Default)]
 pub(super) struct Cache {
-    /// What the rows' count of changes was.
     changes: u64,
-    /// In rows. Empty before there is anything to keep.
     window: Range<usize>,
     paras: Rc<[Rc<ParaText>]>,
     keys: HashMap<ParaKey, Rc<ParaText>>,
 }
 
 impl Cache {
-    /// The rows are other ones now.
     pub(super) fn forget(&mut self) {
         self.window = 0..0;
     }
@@ -133,8 +129,6 @@ impl Cache {
 pub(super) struct Exposed {
     paras: Rc<[Rc<ParaText>]>,
     ends_text: bool,
-    /// The anchor and the focus as (paragraph, character), the paragraph
-    /// counted in the exposed window.
     anchor: (usize, usize),
     focus: (usize, usize),
     label: SharedString,
@@ -167,7 +161,6 @@ impl EditorView {
             self.a11y = Cache { changes, window: window.clone(), paras: paras.into(), keys };
         }
         let c = &self.a11y;
-        // The headings before the window, which are rows without a text.
         let skipped = match self.rows.locate(window.start) {
             RowRef::Heading(src) => src,
             RowRef::Para(src, _) => src + 1,
@@ -196,8 +189,6 @@ impl EditorView {
     }
 }
 
-/// The rows whose text to give: all of them, or as many around row `at` as fit
-/// in [`LIMIT`] bytes. Half of those are before it, unless there is less text.
 fn rows_around(bytes: &Fenwick<i64>, at: usize) -> Range<usize> {
     let (rows, limit) = (bytes.len(), LIMIT as i64);
     let total = bytes.start(rows);

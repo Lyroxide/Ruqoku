@@ -233,10 +233,7 @@ pub struct Face {
     pub ascender: f32,
     pub descender: f32,
     pub has_vmtx: bool,
-    /// Whether it lends its ASCII and leaves every other character to the
-    /// faces after it.
     pub(super) ascii_only: bool,
-    /// See [`bmp_coverage`].
     bmp_coverage: Arc<[u64; 1024]>,
 }
 
@@ -263,8 +260,6 @@ pub(super) struct ParsedFace {
     bmp_coverage: Arc<[u64; 1024]>,
 }
 
-/// One bit for each character of the Basic Multilingual Plane that
-/// `map_unicode` finds a glyph for.
 fn bmp_coverage(font: &Font) -> Arc<[u64; 1024]> {
     let map = font.charmap();
     // The charmap's list leaves out the Latin that a symbol font maps.
@@ -298,8 +293,6 @@ impl ParsedFace {
 }
 
 impl Face {
-    /// The same face under another id, there only for its ASCII. The framework
-    /// knows both by one name.
     pub(super) fn ascii(&self, id: FaceId) -> Face {
         Face {
             id,
@@ -317,8 +310,6 @@ impl Face {
         }
     }
 
-    /// `lasting` is where `file` was read from if it stays as it is while the
-    /// application runs, and the face may then use the file's own pages.
     pub(super) fn parse(
         file: &[u8],
         lasting: Option<&Path>,
@@ -332,7 +323,7 @@ impl Face {
         let private_name = key.private_name();
         let name = dump_table(&private_name_table(&private_name)).map_err(|e| FontError::Rewrite(e.to_string()))?;
         let raw_standalone = lasting
-            .and_then(|path| MappedFile::with_tables(path, &[(Tag::new(b"name"), name)]))
+            .and_then(|path| MappedFile::bundled_with_tables(path, &[(Tag::new(b"name"), name)]))
             .map_or_else(|| standalone(&original, &private_name).map(MappedFile::Owned), Ok)?;
         let (data, font, weight) = pin_if_variable(&original, raw_standalone, &private_name, key.instance)?;
         let fref = FontRef::new(&data).map_err(|_| FontError::NotAFont)?;

@@ -20,11 +20,11 @@ use crate::project::CaptureOutcome;
 use crate::search::SidebarTab;
 use crate::tree::References;
 use crate::web_prompt::{WebPrompt, WebPromptEvent};
-use crate::widgets;
+use crate::widgets::{self, Confirm};
 
 impl Workspace {
     pub(super) fn import_text_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let beside = self.beside(window, cx);
+        let beside = self.reference_for_new_item(window, cx);
         let prompt = Some(cx.t("import.pick").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
         cx.spawn_in(window, async move |ws, cx| {
@@ -321,15 +321,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What can be copied from here, each with its name: `taken`, then the
-    /// document in front and the whole manuscript where they are not that.
-    fn posting_scopes(&self, taken: Taken, cx: &App) -> Vec<(String, Taken)> {
+    fn posting_scopes(&self, taken: Taken, cx: &App) -> Vec<posting::Scope> {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
         let manuscript = Taken::All(Subject::Items(vec![p.manifest().manuscript.clone()]));
         let front = self.active_pane().read(cx).item().filter(|id| p.in_manuscript(id) && p.is_document(id));
         let front = front.map(|id| Taken::Document(id.clone()));
-        // A document with none inside it is the same either way.
         let taken = match taken {
             Taken::All(Subject::Items(ids)) => match ids.as_slice() {
                 [id] if p.is_document(id) && p.children(id).is_empty() => Taken::Document(id.clone()),
@@ -348,10 +345,10 @@ impl Workspace {
             },
             Taken::All(Subject::Collection(col)) => collection_name(col, p, lang).unwrap_or_default(),
         };
-        let mut scopes = vec![(name(&taken), taken)];
+        let mut scopes = vec![posting::Scope { name: name(&taken), taken }];
         for other in front.iter().chain([&manuscript]) {
-            if scopes.iter().all(|(_, t)| t != other) {
-                scopes.push((name(other), other.clone()));
+            if scopes.iter().all(|s| s.taken != *other) {
+                scopes.push(posting::Scope { name: name(other), taken: other.clone() });
             }
         }
         scopes
@@ -513,7 +510,6 @@ impl Workspace {
             if subject.is_empty() {
                 continue;
             }
-            // The document is what the pane shows, without those inside it.
             let alone = scope == export::Scope::Document;
             let mut at_depth = p.members_at_depth(&subject);
             at_depth.retain(|(id, _)| p.in_manuscript(id) && (!alone || subject.contains(id)));
@@ -622,7 +618,7 @@ impl Workspace {
                     "export.overwrite",
                     &[("n", &i18n::format_int(existing)), ("path", &dir.display().to_string())],
                 );
-                let confirmed = widgets::confirm(&msg, None, "export.overwrite_go", window, cx);
+                let confirmed = widgets::confirm(Confirm::Proceed, &msg, None, "export.overwrite_go", window, cx);
                 cx.spawn_in(window, async move |ws, cx| {
                     if confirmed.await {
                         let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {

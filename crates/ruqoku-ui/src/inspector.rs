@@ -1,6 +1,3 @@
-//! The panel of details: what is set for the items chosen, the notes and the
-//! snapshots of a document, and what it is related to.
-
 mod comments;
 mod details;
 mod memos;
@@ -10,7 +7,7 @@ mod related;
 mod snapshots;
 
 pub use comments::quoted;
-pub(crate) use memos::{Written, writing};
+pub(crate) use memos::{MemosRead, Written, writing};
 pub use paper::MemoAct;
 pub(crate) use paper::{CarriedMemo, Lift, Picture, gist, memo_menu, picture, pinned, sheet};
 pub(crate) use snapshots::snapshot_title;
@@ -22,7 +19,7 @@ use std::time::Duration;
 use gpui_kit::accesskit;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{self as text_input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
@@ -109,11 +106,8 @@ pub struct Inspector {
     focus: FocusHandle,
     items: Vec<ItemId>,
     tab: InspectorTab,
-    /// How tall the heading is, which is as tall as that of the panel across.
-    head: f32,
-    /// Whether the page is at the right of the panel.
+    heading_height: f32,
     page_right: bool,
-    /// Whether a memo is held over the panel, to be let go of here.
     taking: bool,
     synopsis: Entity<TextareaState>,
     notes: Entity<TextareaState>,
@@ -216,7 +210,7 @@ impl Inspector {
             focus: cx.focus_handle(),
             items: Vec::new(),
             tab,
-            head: widgets::PANEL_HEAD,
+            heading_height: widgets::PANEL_HEAD,
             page_right: false,
             taking: false,
             synopsis,
@@ -552,11 +546,9 @@ impl Inspector {
         cx.notify();
     }
 
-    /// Where the panel stands: how tall the headings of the side panels are,
-    /// and whether the page is at its right.
-    pub(crate) fn set_place(&mut self, head: f32, page_right: bool, cx: &mut Context<Self>) {
-        if self.head != head || self.page_right != page_right {
-            self.head = head;
+    pub(crate) fn set_place(&mut self, heading_height: f32, page_right: bool, cx: &mut Context<Self>) {
+        if self.heading_height != heading_height || self.page_right != page_right {
+            self.heading_height = heading_height;
             self.page_right = page_right;
             cx.notify();
         }
@@ -613,7 +605,7 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            ProjectEvent::PlainChanged(id, TextKind::Notes, text) if self.memos.books.contains_key(id) => {
+            ProjectEvent::PlainChanged(id, TextKind::Notes, text) if self.memos.whole_notes.contains_key(id) => {
                 self.sync_memos(id, text, window, cx);
             }
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.texts_of.as_ref() == Some(id) => {
@@ -671,10 +663,10 @@ impl Inspector {
                     (Ok(s), Ok(n)) => {
                         this.synopsis.update(cx, |st, cx| st.set_value(s, window, cx));
                         // A floating memo can still be edited while the read is in flight.
-                        if !this.memos.books.contains_key(&id) {
+                        if !this.memos.whole_notes.contains_key(&id) {
                             this.sync_memos(&id, &n, window, cx);
                         }
-                        this.notes = this.memos.books[&id][0].input.clone();
+                        this.notes = this.memos.whole_notes[&id][0].input.clone();
                         this.texts_of = Some(id);
                         this.apply_reveal(window, cx);
                     }
@@ -737,7 +729,8 @@ impl Inspector {
     }
 
     fn unreveal(&self, cx: &mut Context<Self>) {
-        for input in std::iter::once(&self.synopsis).chain(self.memos.books.values().flatten().map(|m| &m.input)) {
+        let memos = self.memos.whole_notes.values().flatten().map(|m| &m.input);
+        for input in std::iter::once(&self.synopsis).chain(memos) {
             input.update(cx, |s, cx| s.set_selection_focus(None, cx));
         }
     }
@@ -795,8 +788,6 @@ impl Inspector {
         .detach();
     }
 
-    /// The words that lead to the panel's parts, on the line its heading
-    /// stands on. What there is to see depends on the item.
     fn render_tabs(&self, tab: InspectorTab, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
@@ -816,10 +807,9 @@ impl Inspector {
                 .toggled(tab == t)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)));
             let word = widgets::panel_tab(button, tab == t, cx);
-            // They fill the line when all of them are there.
             tabs = tabs.child(if document { word } else { word.flex_none().px(px(11.0)) });
         }
-        widgets::panel_head(c).h(px(self.head)).child(tabs)
+        widgets::panel_head(c).h(px(self.heading_height)).child(tabs)
     }
 
     fn render_title(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<Div> {
@@ -855,8 +845,6 @@ impl Inspector {
     }
 }
 
-/// Selects a match, `range` of a `line` of the text, and shows it selected
-/// while `shown_while` holds the focus. Returns what is selected then.
 fn select(
     s: &mut TextareaState,
     line: usize,
@@ -871,12 +859,10 @@ fn select(
     s.selected_range()
 }
 
-/// Words to be pressed, in the ink of the text.
 fn word_button(id: impl Into<ElementId>, text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
     widgets::text_link(id, text, c).text_color(c.fg)
 }
 
-/// The name of a part of the panel.
 fn section_name(text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
     let text = text.into();
     widgets::section_label(text.clone(), c)
@@ -889,13 +875,10 @@ fn section_name(text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
         .line_height(px(24.0))
 }
 
-/// The same, with a line that sets it off from the part above.
 fn section_head(text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
     section_name(text, c).mt(px(12.0)).border_t_1().border_color(c.border)
 }
 
-/// The ground of what is chosen among things that have buttons on them. On
-/// e-paper these would be lost on black, so there it is a grey with an edge.
 fn picked_ground(c: &Chrome) -> Hsla {
     c.landing()
 }
@@ -905,7 +888,6 @@ fn picked<E: Styled>(e: E, c: &Chrome) -> E {
     if c.eink { e.border_color(c.fg) } else { e }
 }
 
-/// The colours of what stands on [`picked_ground`].
 fn ink_when_picked(c: &Chrome) -> Chrome {
     if c.eink { c.clone() } else { c.chosen() }
 }

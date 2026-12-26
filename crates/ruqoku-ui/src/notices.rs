@@ -25,12 +25,9 @@ pub struct Jump {
     pub pos: Pos,
 }
 
-/// What a notice tells, which its icon shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
-    /// What was asked for is done.
     Done,
-    /// Something to know, such as why nothing was done.
     Information,
     Error,
 }
@@ -44,8 +41,7 @@ pub struct Notice {
     sticky: bool,
     linger: Option<Task<()>>,
     pub focus: FocusHandle,
-    /// Whether one of its buttons had the keys when it was drawn last.
-    focused: bool,
+    had_keys_last_frame: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,14 +82,10 @@ pub enum NoticeEvent {
 const SHOWN: usize = 4;
 const LINGER: Duration = Duration::from_secs(5);
 
-/// The widest a notice grows before its text goes on to a second line.
 const WIDEST: f32 = 640.0;
-/// How far the notices stay from the sides of their room, from its foot, and
-/// from the line being written.
 const SIDE: f32 = 16.0;
 const FOOT: f32 = 14.0;
 const CLEAR: f32 = 10.0;
-/// The tallest a notice's list of details grows before it scrolls.
 const DETAIL: f32 = 200.0;
 
 #[derive(Default)]
@@ -101,9 +93,7 @@ pub struct Notices {
     list: Vec<Notice>,
     next: u64,
     hovered: bool,
-    /// Where they were drawn last, for telling whether they would lie on the
-    /// line being written.
-    room: Option<Bounds<Pixels>>,
+    drawn_in: Option<Bounds<Pixels>>,
     line: Option<Line>,
 }
 
@@ -141,16 +131,13 @@ impl Line {
     }
 }
 
-/// Which part of the width the notices stand in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Whole,
-    /// Up against the line being written, on its left or its right.
     LeftOfLine,
     RightOfLine,
 }
 
-/// The room between the notices and each edge of where they are drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
     part: Part,
@@ -159,9 +146,6 @@ struct Place {
     bottom: f32,
 }
 
-/// Where notices of about `size` stand in a room `width` by `height`: in the
-/// middle of its foot, unless they would lie on the line being written. Then
-/// they stand beside a vertical line and above a horizontal one.
 fn place((width, height): (f32, f32), size: (f32, f32), line: Option<Line>) -> Place {
     let mut place = Place { part: Part::Whole, left: SIDE, right: SIDE, bottom: FOOT };
     let Some(line) = line else { return place };
@@ -172,14 +156,12 @@ fn place((width, height): (f32, f32), size: (f32, f32), line: Option<Line>) -> P
         return place;
     }
     if !line.vertical {
-        // A line at the very top of a low window leaves nowhere to go.
         if line.top - CLEAR >= size.1 {
             place.bottom = height - line.top + CLEAR;
         }
         return place;
     }
     let (before, after) = (line.left - CLEAR - SIDE, width - SIDE - line.right - CLEAR);
-    // The side the middle is on is the shorter way.
     let left = if line.left + line.right >= width {
         before >= size.0 || before >= after
     } else {
@@ -195,14 +177,10 @@ fn place((width, height): (f32, f32), size: (f32, f32), line: Option<Line>) -> P
     place
 }
 
-/// About how wide `text` is in the size notices are set in, to choose their
-/// place before they are laid out. Kana and kanji fill their square and Latin
-/// letters about half of it.
 fn width_of(text: &str) -> f32 {
     text.chars().map(|c| if c.is_ascii() { 8.0 } else { 15.0 }).sum()
 }
 
-/// About how much room a notice takes, `action` being the words on its button.
 fn size_of(text: &str, detail: &[(String, Option<Jump>)], action: Option<&str>) -> (f32, f32) {
     let button = action.map_or(0.0, |a| width_of(a) + 24.0);
     let beside = 14.0 + scale::ICON.as_f32() + 9.0 + button + scale::MINI.as_f32() + 19.0;
@@ -235,7 +213,7 @@ impl Notices {
             && last.detail.is_empty()
             && last.action.is_none()
         {
-            last.linger = (!self.hovered && !last.focused).then(|| Self::linger(last.id, cx));
+            last.linger = (!self.hovered && !last.had_keys_last_frame).then(|| Self::linger(last.id, cx));
             return;
         }
         self.post_with(text, Vec::new(), kind, false, None, cx);
@@ -253,7 +231,7 @@ impl Notices {
         for n in &mut self.list {
             if matches!(n.action, Some(NoticeAction::UndoTree(of)) if Some(of) != step) {
                 n.action = None;
-                if std::mem::take(&mut n.focused) {
+                if std::mem::take(&mut n.had_keys_last_frame) {
                     cx.emit(NoticeEvent::KeysLeft);
                 }
                 cx.notify();
@@ -279,17 +257,16 @@ impl Notices {
         let id = self.next;
         let linger = (!sticky && !self.hovered).then(|| Self::linger(id, cx));
         let focus = cx.focus_handle();
-        self.list.push(Notice { id, text, detail, kind, action, sticky, linger, focus, focused: false });
+        self.list.push(Notice { id, text, detail, kind, action, sticky, linger, focus, had_keys_last_frame: false });
         if self.list.len() > SHOWN {
-            // The one the keys are on is being read.
-            let oldest = self.list.iter().find(|n| !n.focused).unwrap_or(&self.list[0]).id;
+            let oldest = self.list.iter().find(|n| !n.had_keys_last_frame).unwrap_or(&self.list[0]).id;
             self.remove(|n| n.id == oldest, cx);
         }
         cx.notify();
     }
 
     fn remove(&mut self, gone: impl Fn(&Notice) -> bool, cx: &mut Context<Self>) {
-        let focused = self.list.iter().any(|n| n.focused && gone(n));
+        let focused = self.list.iter().any(|n| n.had_keys_last_frame && gone(n));
         self.list.retain(|n| !gone(n));
         if self.list.is_empty() {
             self.hovered = false;
@@ -312,7 +289,7 @@ impl Notices {
             return;
         }
         self.hovered = hovered;
-        for n in self.list.iter_mut().filter(|n| !n.sticky && !n.focused) {
+        for n in self.list.iter_mut().filter(|n| !n.sticky && !n.had_keys_last_frame) {
             n.linger = (!hovered).then(|| Self::linger(n.id, cx));
         }
     }
@@ -325,12 +302,10 @@ impl Notices {
         self.remove(|_| true, cx);
     }
 
-    /// A notice stays while the keys are on one of its buttons, as it does
-    /// under the pointer.
     fn follow_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
         for n in &mut self.list {
             let focused = n.focus.contains_focused(window, cx);
-            if std::mem::replace(&mut n.focused, focused) != focused && !n.sticky {
+            if std::mem::replace(&mut n.had_keys_last_frame, focused) != focused && !n.sticky {
                 n.linger = (!focused && !self.hovered).then(|| Self::linger(n.id, cx));
             }
         }
@@ -342,8 +317,6 @@ impl Notices {
     }
 }
 
-/// What a notice is drawn in: near black on paper, a lighter grey than the
-/// menus in the dark, so that it stands apart from the page and the band.
 struct Ink {
     ground: Hsla,
     words: Hsla,
@@ -431,8 +404,7 @@ impl Notices {
             .icon_tip(IconName::Close, cx.t("notice.dismiss"));
         widgets::lifted(div().id(SharedString::from(format!("notice-{id}"))), c)
             .debug_selector(move || format!("notice-{id}"))
-            // A click on the text of a notice leaves the keys where they are.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_any_mouse_down(widgets::keep_focus_on_press)
             .track_focus(&n.focus)
             .role(if error { Role::Alert } else { Role::Status })
             .max_w(px(WIDEST))
@@ -463,14 +435,12 @@ impl Notices {
     }
 }
 
-/// Laid over the whole of the box it is a child of, whose foot the notices
-/// stand on. Only the notices themselves take the pointer.
 impl Render for Notices {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let measure = canvas(
             move |bounds, _, cx| {
-                let _ = this.update(cx, |n, _| n.room = Some(bounds));
+                let _ = this.update(cx, |n, _| n.drawn_in = Some(bounds));
             },
             |_, _, _, _| {},
         )
@@ -487,7 +457,7 @@ impl Render for Notices {
             size_of(&n.text, &n.detail, n.action.as_ref().map(|a| cx.t(a.key())).as_deref())
         });
         let size = sizes.fold((0.0_f32, -8.0_f32), |(w, h), n| (w.max(n.0), h + n.1 + 8.0));
-        let room = self.room.unwrap_or(Bounds { origin: Default::default(), size: window.viewport_size() });
+        let room = self.drawn_in.unwrap_or(Bounds { origin: Default::default(), size: window.viewport_size() });
         let (x, y) = (room.origin.x.as_f32(), room.origin.y.as_f32());
         let line = self.line.map(|l| Line {
             left: l.left - x,
@@ -561,19 +531,16 @@ mod tests {
         for line in [None, column(100.0), column(800.0), row(60.0), row(400.0)] {
             assert_eq!(place(ROOM, TOAST, line), middle, "{line:?}");
         }
-        // The page of a pane above another ends before the notices begin.
         let above = column(480.0).map(|l| Line { bottom: 300.0, ..l });
         assert_eq!(place(ROOM, TOAST, above), middle);
     }
 
     #[test]
     fn notices_keep_off_the_line_being_written() {
-        // Beside a vertical line, on the side that moves them least.
         let right = place(ROOM, TOAST, column(560.0));
         assert_eq!((right.part, ROOM.0 - right.right), (Part::LeftOfLine, 560.0 - 18.0 - CLEAR));
         let left = place(ROOM, TOAST, column(400.0));
         assert_eq!((left.part, left.left), (Part::RightOfLine, 400.0 + 18.0 + CLEAR));
-        // Above a horizontal one.
         let low = place(ROOM, TOAST, row(470.0));
         assert_eq!(low.part, Part::Whole);
         assert_eq!(ROOM.1 - low.bottom, 470.0 - 18.0 - CLEAR);
@@ -584,7 +551,6 @@ mod tests {
         let wide = (600.0, 40.0);
         assert_eq!(place(ROOM, wide, column(620.0)).part, Part::LeftOfLine);
         assert_eq!(place(ROOM, wide, column(330.0)).part, Part::RightOfLine);
-        // A line near the top of a low window leaves nothing above it.
         let low = (960.0, 120.0);
         assert_eq!(place(low, (300.0, 90.0), row(60.0)).bottom, FOOT);
     }

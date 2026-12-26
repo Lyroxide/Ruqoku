@@ -52,7 +52,7 @@ pub struct Details {
 
 impl Details {
     /// What `project` says of itself. `scene` is the document the writer was
-    /// in, and `body` what it holds.
+    /// in, with its text.
     pub fn new(project: &Project, scene: Option<(&ItemId, &Document)>, lang: Lang) -> Details {
         let m = project.manifest();
         let (last_line, place) = match scene {
@@ -73,12 +73,10 @@ impl Details {
     }
 }
 
-/// Keeps the rest of a list whose details another version wrote.
 fn if_readable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Details>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
-/// Written with its offset, as the book's own folder has it.
 mod begun {
     use super::*;
 
@@ -99,7 +97,6 @@ mod targets {
     struct Stored {
         chars: Option<NonZeroUsize>,
         deadline: Option<String>,
-        /// None: every day.
         writing_days: Option<Vec<String>>,
     }
 
@@ -209,12 +206,10 @@ impl RecentList {
         }
     }
 
-    /// The scene the writer was last in, as far as the list knows.
     pub fn scene(&self, path: &Path) -> Option<&ItemId> {
         self.projects[self.index(path)?].details.as_ref()?.scene.as_ref()
     }
 
-    /// Updates what a project's cover says.
     pub fn update_details(&mut self, path: &Path, details: Details) {
         if let Some(i) = self.index(path) {
             self.projects[i].details = Some(details);

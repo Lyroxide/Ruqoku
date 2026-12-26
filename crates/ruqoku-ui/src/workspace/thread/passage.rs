@@ -1,6 +1,3 @@
-//! One end of a thread as a page of its own: its document, read-only and
-//! without its notes, the passage marked and brought to the middle.
-
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,16 +19,11 @@ use super::ends::{End, film, is_gone};
 use super::view::{Look, ThreadView};
 use crate::theme::{Chrome, over};
 
-/// How far off a page is before it is sent to its passage. The view goes to
-/// what is so far away at once, so a page opens there and doesn't glide to it.
-const FAR: f32 = -100_000.0;
-/// How thick the stroke is at a note about no words.
 const STROKE: f32 = 2.0;
 
 pub(super) enum Shown {
     Reading,
     Page(Page),
-    /// The words were deleted.
     Gone,
     Failed(String),
 }
@@ -41,20 +33,16 @@ pub(super) struct Page {
     _subs: [Subscription; 2],
 }
 
-/// Which text is shown: the open document's, or its file's by the lines found
-/// in it, which are made again when the file changes.
 enum Version {
     Open(u64),
     File(Option<Arc<Lines>>),
 }
 
 impl Version {
-    /// Whether the text may still be the one of `self`.
     fn holds(&self, now: &Version) -> bool {
         match (self, now) {
             (Version::Open(a), Version::Open(b)) => a == b,
             (Version::File(Some(a)), Version::File(Some(b))) => Arc::ptr_eq(a, b),
-            // The lines are found a moment after the text was read.
             (Version::File(None), Version::File(_)) => true,
             _ => false,
         }
@@ -64,11 +52,8 @@ impl Version {
 pub(super) struct Passage {
     pub end: End,
     pub shown: Shown,
-    /// Tells it from those shown before it.
     pub nth: u64,
-    /// The box around what of its words was last in view.
     seen: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Where the words are in the text shown.
     at: Range<Pos>,
     version: Version,
     reading: Task<()>,
@@ -82,14 +67,10 @@ impl Passage {
         }
     }
 
-    /// The box around its words on the page, as they were last in view.
     pub fn seen(&self) -> Option<Bounds<Pixels>> {
         self.page().and(self.seen.get())
     }
 
-    /// The layer over the page that marks the passage. The page has none of
-    /// the document's notes, whose margin it would have to keep clear, so the
-    /// passage isn't marked by the page itself. It takes no clicks.
     pub fn mark(&self, page: &Page, c: &Chrome, cx: &App) -> impl IntoElement + use<> {
         let (editor, at) = (page.editor.clone(), self.at.clone());
         let seen = self.seen.clone();
@@ -124,7 +105,6 @@ impl Passage {
     }
 }
 
-/// A little more than the characters across the line, as a note marks them.
 fn widened(cell: Bounds<Pixels>, mode: WritingMode) -> Bounds<Pixels> {
     let (x, y) = match mode {
         WritingMode::Vertical => (px(1.0), px(0.0)),
@@ -133,7 +113,6 @@ fn widened(cell: Bounds<Pixels>, mode: WritingMode) -> Bounds<Pixels> {
     Bounds::from_corners(cell.origin - point(x, y), cell.bottom_right() + point(x, y))
 }
 
-/// A stroke across the line in front of a character.
 fn before(cell: Bounds<Pixels>, mode: WritingMode) -> Bounds<Pixels> {
     let stroke = match mode {
         WritingMode::Vertical => size(cell.size.width, px(STROKE)),
@@ -142,15 +121,12 @@ fn before(cell: Bounds<Pixels>, mode: WritingMode) -> Bounds<Pixels> {
     Bounds::new(cell.origin, stroke)
 }
 
-/// What laid over the page turns it into `tint` and leaves the ink on it.
 fn film_over(tint: Hsla, page: Hsla) -> Hsla {
     let (tint, page) = (over(tint, page).to_rgb(), page.to_rgb());
     let ([r, g, b], a) = film([tint.r, tint.g, tint.b], [page.r, page.g, page.b]);
     Rgba { r, g, b, a }.into()
 }
 
-/// A page of `doc` with `at` in its middle. It has no title, which stands
-/// over it, and nothing in it is checked or named.
 fn open_page(
     item: ItemId,
     doc: Document,
@@ -167,15 +143,12 @@ fn open_page(
             EditorView::with_sources(vec![model], look.mode, window, cx).with_zoom(look.zoom).with_paper(paper, cx);
         let at = DocPos::new(0, at);
         e.jump_to(at, cx);
-        e.set_scroll(FAR);
-        e.reveal(at, cx);
+        e.reveal_at_once(at, cx);
         e
     })
 }
 
 impl ThreadView {
-    /// Shows `end` as the end `which`: the page there goes on as it is while
-    /// it is of the same note, and follows its text.
     pub(super) fn show(&mut self, which: usize, end: Option<End>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(end) = end else {
             self.take_keys_from(which, window, cx);
@@ -210,8 +183,6 @@ impl ThreadView {
         })
     }
 
-    /// Reads the text of the end `which`: at once where the document is open,
-    /// or else from its file in the background.
     pub(super) fn read(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &mut self.ends[which] else { return };
         let (id, note) = (p.end.doc.clone(), p.end.note.clone());
@@ -223,8 +194,6 @@ impl ThreadView {
         let file = self.project.read(cx).project().body_file(&id);
         let read = cx.background_spawn(async move {
             let doc = file.read()?.doc;
-            // As opening the document would, in case its file was changed
-            // elsewhere since the note was put in it.
             let mut own = [note];
             comments::reanchor_comments(&mut own, &doc);
             let [note] = own;
@@ -245,8 +214,6 @@ impl ThreadView {
         });
     }
 
-    /// Shows `doc` as the text of the end `which`, with the words `note` is
-    /// about marked in it.
     fn take(&mut self, which: usize, doc: Document, note: &Comment, window: &mut Window, cx: &mut Context<Self>) {
         let gone = is_gone(note);
         if gone {
@@ -271,20 +238,18 @@ impl ThreadView {
         let keys = editor.read(cx).focus_handle(cx);
         let subs = [
             cx.subscribe(&editor, move |this, _, ev: &EditorEvent, cx| this.page_event(which, ev, cx)),
-            cx.on_focus(&keys, window, move |this: &mut Self, _, _| this.side = which),
+            cx.on_focus(&keys, window, move |this: &mut Self, _, _| this.last_focused_end = which),
         ];
         p.shown = Shown::Page(Page { editor, _subs: subs });
-        // The keys waited for this page.
-        if self.side == which && self.focus.is_focused(window) {
+        if self.last_focused_end == which && self.focus.is_focused(window) {
             keys.focus(window, cx);
         }
     }
 
-    /// Keeps the keys in the view when the page they are in is about to go.
     fn take_keys_from(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page(which).map(|p| p.editor.read(cx).focus_handle(cx));
         if page.is_some_and(|keys| keys.is_focused(window)) {
-            self.side = which;
+            self.last_focused_end = which;
             self.focus.focus(window, cx);
         }
     }

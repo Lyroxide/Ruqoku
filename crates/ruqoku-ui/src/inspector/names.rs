@@ -1,5 +1,3 @@
-//! The names a name page stands for: how its title reads, and its aliases.
-
 use ruqoku_core::project::{Alias, PageNames};
 
 use super::details::{FIELD, metadata_row};
@@ -165,7 +163,6 @@ impl Inspector {
         }
     }
 
-    /// Whether a reading is written over its name as ruby.
     fn ruby_toggle(
         &self,
         id: String,
@@ -285,12 +282,11 @@ impl Inspector {
             .flex_none()
             .flex()
             .flex_col()
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(section_head(lang.t("inspector.names"), c))
             .child(switch)
             .child(metadata_row("row-names-reading", lang.t("inspector.title_reading"), reading.into_any_element(), c))
             .child(aliases)
-            // Its plus stands under the names of the rows.
             .child(div().flex().ml(px(-6.0)).pt(px(3.0)).child(add));
         Some(section.into_any_element())
     }

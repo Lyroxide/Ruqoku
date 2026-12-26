@@ -49,7 +49,6 @@ impl CardForm {
         self != CardForm::Wide
     }
 
-    /// The form cards take in `arrangement`, as slips or not.
     pub fn of(arrangement: CardArrangement, slips: bool) -> Self {
         match arrangement {
             _ if !slips => CardForm::Wide,
@@ -208,7 +207,6 @@ impl CardsLayout {
         if self.form.is_slip() { (30.0, 26.0) } else { (22.0, 22.0) }
     }
 
-    /// The room around the lanes.
     pub fn lanes_pad(self) -> (f32, f32) {
         if self.form.is_slip() { (24.0, 20.0) } else { (22.0, 22.0) }
     }
@@ -243,7 +241,6 @@ impl CardsLayout {
         CardsLayout { grown: fill.min(w * 1.5).min(CARD_WIDTH.1) - w, ..base }
     }
 
-    /// The grid on a board `viewport_width` wide.
     pub fn grid(self, viewport_width: f32, rtl: bool) -> CardGrid {
         let pad = self.grid_pad();
         let layout = self.filling(viewport_width, pad.0);
@@ -444,7 +441,6 @@ impl CardArrangement {
     }
 }
 
-/// Which metadata field defines the lanes in Lanes arrangement.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaneField {
@@ -530,14 +526,12 @@ impl BoardKey {
     }
 }
 
-/// Identifies one lane in the Lanes arrangement.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LaneId {
     Value(String),
     Unassigned,
 }
 
-/// What one lane is called and the colour it is marked in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneDef {
     pub id: LaneId,
@@ -781,7 +775,6 @@ pub fn freeform_clear_spot(
         return pos;
     }
     let dir: i64 = if rtl { -1 } else { 1 };
-    // The rings go on past everything that could be in the way.
     let over = covered.iter().map(|c| (c.2 / step_x).max(c.3 / step_y).ceil() as i64 + 1).sum::<i64>();
     let max_ring = existing.len() as i64 + 2 + over.min(64);
     let mut ring_pts = Vec::new();
@@ -1101,17 +1094,12 @@ mod tests {
     fn grid_cards_share_the_room_left_over() {
         let def = CardsLayout::default();
         let set = def.card_size();
-        // Three columns of the set width leave room, which the cards share;
-        // their height stays as set.
         let wide = def.filling(980.0, 24.0);
         assert_eq!(wide.card_size(), (300.0, set.1));
         assert_eq!(wide.grid(980.0, false).cols, def.grid(980.0, false).cols);
-        // A single column stops growing at half as wide again.
         assert_eq!(def.filling(500.0, 24.0).card_size(), (402.0, set.1));
-        // Never past the widest setting.
         assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).card_size().0, CARD_WIDTH.1);
         assert_eq!(def.filling(f32::NAN, 24.0).card_size(), set);
-        // Growth is the grid's alone and never saved, as is what the cards look like.
         let json = serde_json::to_string(&CardsLayout { form: CardForm::Slip, ..wide }).unwrap();
         assert!(!json.contains("grown") && !json.contains("form"), "{json}");
     }
@@ -1121,7 +1109,6 @@ mod tests {
         let def = CardsLayout::default();
         assert_eq!(def.filling(200.0, 24.0).card_size(), (152.0, 101.0));
         assert_eq!(def.filling(90.0, 24.0).card_size().0, CARD_WIDTH.0, "but never under the narrowest setting");
-        // All of a card can be seen between two open panels in the smallest window.
         for form in [CardForm::Wide, CardForm::Slip] {
             for width in [CARD_WIDTH.0, DEFAULT_CARD_WIDTH, CARD_WIDTH.1] {
                 let grid = CardsLayout { width, form, ..def }.grid(258.0, false);
@@ -1141,7 +1128,6 @@ mod tests {
         let tall = |aspect| CardsLayout { aspect, ..slip }.card_size().1;
         assert_eq!(CardAspect::ALL.map(tall), [348.0, 392.0, 522.0, 313.0]);
         assert_eq!(CardsLayout { width: 150.0, ..slip }.card_size(), (96.0, 348.0));
-        // Their columns of text need no more room than this, so what is left stays at the far side.
         let grid = slip.grid(980.0, true);
         assert_eq!((grid.cols, grid.card, grid.gap, grid.pad), (5, (172.0, 348.0), (14.0, 18.0), (30.0, 26.0)));
 
@@ -1494,7 +1480,6 @@ mod tests {
             freeform_next_free_spot(&[anchor], Some(anchor), layout, 20.0, true),
             CardPos::new(100.0 - 210.0, 100.0).unwrap()
         );
-        // What lies over the board is gone round too, however much it covers.
         let clear = |cards: &[CardPos], over: Rect, anchor| {
             freeform_clear_spot(cards, &[over], anchor, layout, 20.0, false)
         };

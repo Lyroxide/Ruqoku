@@ -1,7 +1,7 @@
 //! "Add web page…": asks for the address of the page to add.
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, px,
@@ -82,7 +82,6 @@ impl Render for WebPrompt {
         let lang = cx.lang();
         let c = chrome(cx);
         let title = lang.t("cmd.add_web_page");
-        // Under the field it is about, where the hint was.
         let under = if self.invalid {
             widgets::readout("web-prompt-invalid", lang.t("webpage.prompt_invalid"), true)
                 .debug_selector(|| "web-prompt-invalid".into())
@@ -101,14 +100,14 @@ impl Render for WebPrompt {
         let panel = widgets::dialog("web-prompt", title.trim_end_matches('…').to_string(), widgets::DIALOG, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.add(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.add(cx),
+                cx,
+            ))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(WebPromptEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(WebPromptEvent::Dismissed)))
-            // The field passes Enter on once it has taken it; nothing below may act on it.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,

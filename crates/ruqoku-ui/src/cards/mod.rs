@@ -40,9 +40,8 @@ pub(crate) use self::face::label_tone;
 use self::apply_order::OrderPreview;
 use self::arrows::Arrow;
 
-/// The room around the freeform board, and what is kept in sight around a
-/// card the board scrolls to.
-const BOARD_PAD: f32 = 20.0;
+const BOARD_MARGIN: f32 = 20.0;
+const SCROLL_MARGIN: f32 = 20.0;
 const STANDIN_MAX_CHARS: usize = 240;
 const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
 const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
@@ -79,9 +78,7 @@ enum CardEdit {
 enum CardDrop {
     GridCard(ItemId, DropAt),
     GridEnd,
-    /// A place among the cards of a lane, and in the manuscript where the drop
-    /// moves the card there.
-    Lane { lane: usize, place: usize, slot: Option<usize> },
+    Lane { lane: usize, place_in_lane: usize, manuscript_slot: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -170,7 +167,6 @@ pub struct CardsView {
     runs: Vec<(Option<ItemId>, usize)>,
     cards_at: Option<u64>,
     layout: CardsLayout,
-    /// Whether rows of cards start at the right.
     rtl: bool,
     face: CardFace,
     board: CardsBoardState,
@@ -178,7 +174,6 @@ pub struct CardsView {
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     editing: Option<CardEdit>,
-    /// The card just written on, whose sheet is on its way back to it.
     folding: Option<ItemId>,
     texts: HashMap<ItemId, CardText>,
     loading_texts: HashSet<ItemId>,
@@ -192,8 +187,7 @@ pub struct CardsView {
     board_bounds: Rc<Cell<Bounds<Pixels>>>,
     lanes_board_bounds: Rc<Cell<Bounds<Pixels>>>,
     freeform_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The memos that lie over the window, which cards are kept clear of.
-    slips: Vec<Bounds<Pixels>>,
+    memo_bounds: Vec<Bounds<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -270,7 +264,7 @@ impl CardsView {
             board_bounds: Rc::new(Cell::new(Bounds::default())),
             lanes_board_bounds: Rc::new(Cell::new(Bounds::default())),
             freeform_bounds: Rc::new(Cell::new(Bounds::default())),
-            slips: Vec::new(),
+            memo_bounds: Vec::new(),
             _subs: subs,
         };
         view.follow_binding(cx);
@@ -285,8 +279,6 @@ impl CardsView {
         view
     }
 
-    /// Takes up which way the book is bound: together with the setting for
-    /// cards it decides whether they are slips and where their rows start.
     fn follow_binding(&mut self, cx: &App) {
         let binding = self.project.read(cx).binding();
         self.rtl = cx.global::<EditorConfig>().settings().cards_direction.rtl(binding);
@@ -412,7 +404,6 @@ impl CardsView {
     }
 
     pub fn set_layout(&mut self, layout: CardsLayout, cx: &mut Context<Self>) {
-        // The pane keeps what the writer chose. The form is the board's own.
         let next = CardsLayout { form: self.layout.form, ..layout.clamped() };
         if self.layout != next {
             self.layout = next;
@@ -902,18 +893,14 @@ impl CardsView {
         }
     }
 
-    /// How much of the board can be seen, in height.
     fn viewport_h(&self) -> f32 {
         self.viewport_height.get().max(self.scroll.bounds().size.height.as_f32())
     }
 
-    /// The height to draw cards for, which a board's first frame has yet to
-    /// measure.
-    fn sight_h(&self) -> f32 {
+    fn viewport_h_or_fallback(&self) -> f32 {
         Some(self.viewport_h()).filter(|h| *h > 0.0).unwrap_or(FALLBACK_VIEWPORT_HEIGHT)
     }
 
-    /// How far a board `height` high is scrolled down.
     fn scrolled(&self, height: f32) -> f32 {
         (-self.scroll.offset().y.as_f32()).clamp(0.0, (height - self.viewport_h()).max(0.0))
     }
@@ -926,8 +913,8 @@ impl CardsView {
         let off = self.scroll.offset();
         let visible_top = -off.y.as_f32();
         let visible_bottom = visible_top + viewport_h;
-        let top = (y - BOARD_PAD).max(0.0);
-        let bottom = y + h + BOARD_PAD;
+        let top = (y - SCROLL_MARGIN).max(0.0);
+        let bottom = y + h + SCROLL_MARGIN;
         let new_y = if top < visible_top {
             -top
         } else if bottom > visible_bottom {
@@ -977,9 +964,9 @@ impl CardsView {
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.create_item(ItemKind::Text, "", place))) {
             Ok(id) => {
                 if let Some((existing, anchor)) = freeform_anchor {
-                    let slips = self.slips_on_board();
+                    let memos = self.memos_on_board();
                     let spot =
-                        cards::freeform_clear_spot(&existing, &slips, anchor, self.layout, BOARD_PAD, self.rtl);
+                        cards::freeform_clear_spot(&existing, &memos, anchor, self.layout, BOARD_MARGIN, self.rtl);
                     self.move_freeform_cards(&[(id.clone(), spot)], cx);
                     self.refresh_cards(cx);
                     self.select_only(&id, cx);
@@ -1477,8 +1464,7 @@ impl Render for CardsView {
         .absolute()
         .inset_0();
 
-        let moves = self.sheet_moves(window, cx);
-        // Whoever reads the window out is told of every card, in sight or not.
+        let moves = self.sheet_travel_left(window, cx);
         let all = window.is_a11y_active();
         let body = match self.board.arrangement {
             CardArrangement::Grid => self.render_grid(moves, all, &c, cx),

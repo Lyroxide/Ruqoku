@@ -46,7 +46,6 @@ const EVEN: [[bool; 6]; 10] = {
     ]
 };
 
-/// Thirteen digits, the last of which checks the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ean13([u8; 13]);
 
@@ -59,7 +58,6 @@ impl Ean13 {
         Ean13(all)
     }
 
-    /// `n` as the last twelve digits before the check digit.
     fn of(mut n: u64) -> Ean13 {
         let mut twelve = [0; 12];
         for d in twelve.iter_mut().rev() {
@@ -113,7 +111,6 @@ impl fmt::Display for Ean13 {
     }
 }
 
-/// A book's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BookNumber {
     begun: OffsetDateTime,
@@ -172,12 +169,17 @@ pub fn begin(root: &Path, begun: Timestamp, lang: Lang) -> Result<(), OpenError>
 /// second have the same number.
 pub fn identifier(m: &Manifest) -> String {
     let hash = blake3::hash(m.id.as_bytes());
-    let mut id: [u8; 16] = std::array::from_fn(|i| hash.as_bytes()[i]);
-    // A UUID of the kind whose maker decides what the bits mean.
-    id[6] = (id[6] & 0x0F) | 0x80;
-    id[8] = (id[8] & 0x3F) | 0x80;
+    let id = uuid_v8(std::array::from_fn(|i| hash.as_bytes()[i]));
     let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
     format!("urn:uuid:{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+fn uuid_v8(mut bytes: [u8; 16]) -> [u8; 16] {
+    const VERSION: u8 = 0x80;
+    const VARIANT: u8 = 0x80;
+    bytes[6] = (bytes[6] & 0x0F) | VERSION;
+    bytes[8] = (bytes[8] & 0x3F) | VARIANT;
+    bytes
 }
 
 /// The number on the book's cover as a published book gives it, beside its
@@ -211,10 +213,9 @@ mod tests {
     use super::*;
     use crate::project::{Template, WritingMode};
 
-    /// Reads a code back from its modules the way a scanner does.
     fn scan(modules: &[bool; MODULES]) -> Option<String> {
         const LEFT: [&str; 10] = [
-            "0001101", "0011001", "0010011", "0111101", "0100011", //
+            "0001101", "0011001", "0010011", "0111101", "0100011",
             "0110001", "0101111", "0111011", "0110111", "0001011",
         ];
         const FIRST: [&str; 10] = [
@@ -254,7 +255,6 @@ mod tests {
         assert_eq!(n.to_string(), "2-261220-76868-4");
         assert_eq!(n.code().to_string(), "2261220768684");
         assert_eq!(number("2027-01-05T00:00:07+08:00").to_string(), "2-270105-00007-8");
-        // Kept in UTC, it is read in UTC on every computer.
         let utc = number("2026-12-20T12:21:08Z");
         assert_eq!(utc.to_string(), "2-261220-44468-7");
         assert!(utc.begun().offset().is_utc());
@@ -262,7 +262,6 @@ mod tests {
 
     #[test]
     fn check_digits_are_those_of_known_codes() {
-        // Two examples from the standard's textbooks, and a paperback's ISBN.
         for known in [4_006_381_333_931_u64, 5_901_234_123_457, 9_784_101_010_014] {
             assert_eq!(Ean13::of(known / 10).to_string(), known.to_string());
         }

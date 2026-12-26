@@ -29,10 +29,8 @@ pub const PANEL: Pixels = px(19.0);
 /// The heading of a dialog, a card or a page, in the serif's bold.
 pub const HEADING: Pixels = px(20.0);
 
-/// The title of a guide article, above its section headings.
 pub const ARTICLE_TITLE: Pixels = px(26.0);
 
-/// A key cap's name.
 pub const KEY: Pixels = COUNT;
 
 /// The height of every control, in a bar, a row or a form: a button, a
@@ -47,7 +45,6 @@ pub const SEGMENT: Pixels = px(28.0);
 /// push the lines apart.
 pub const MINI: Pixels = px(24.0);
 
-/// An icon beside a word or alone in a control.
 pub const ICON: Pixels = px(18.0);
 
 pub trait TypeScale: Styled + Sized {

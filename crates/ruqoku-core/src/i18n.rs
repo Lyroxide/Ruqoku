@@ -175,7 +175,6 @@ mod tests {
     fn a_count_of_one_takes_the_singular() {
         assert_eq!(Lang::En.t_args("status.warnings", &[("n", "1")]), "1 warning");
         assert_eq!(Lang::En.t_args("status.warnings", &[("n", "12")]), "12 warnings");
-        // Two counts in one sentence are each singular or plural on their own.
         let items = Lang::En.t_args("tree.n_items", &[("n", "1")]);
         assert_eq!(Lang::En.t_args("search.summary", &[("n", "3"), ("items", &items)]), "3 results in 1 item");
         assert_eq!(Lang::Ja.t_args("status.warnings", &[("n", "1")]), "警告 1件");

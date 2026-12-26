@@ -1,6 +1,3 @@
-//! What is set for the items shown: the synopsis, and the rows of their
-//! metadata with the fields each is set in.
-
 use gpui_kit::Pixels;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::popover::Popover;
@@ -10,15 +7,11 @@ use super::*;
 use crate::cards::label_tone;
 use crate::theme::Chrome;
 
-/// The column of the names, in which the longest take two lines.
-const NAMES: Pixels = px(92.0);
+const NAME_COLUMN_WIDTH: Pixels = px(92.0);
 const ROW: Pixels = px(34.0);
-/// A field in a row, lower than one on its own, to keep the rows together.
 pub(super) const FIELD: Pixels = px(28.0);
-/// A row of the list of keywords.
 const KEYWORD_ROW: Pixels = px(30.0);
 
-/// A name and what is set or known under it.
 pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &Chrome) -> Stateful<Div> {
     div()
         .id(key)
@@ -29,11 +22,9 @@ pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyEl
         .items_start()
         .gap(px(8.0))
         .min_h(ROW)
-        // The name sits level with the value's first line, so a value of
-        // several rows (keywords) doesn't pull it down to its middle.
         .child(
             div()
-                .w(NAMES)
+                .w(NAME_COLUMN_WIDTH)
                 .min_h(ROW)
                 .flex_none()
                 .flex()
@@ -46,13 +37,11 @@ pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyEl
         .child(div().flex_1().min_w_0().min_h(ROW).flex().flex_col().justify_center().child(value))
 }
 
-/// Something known about the items rather than set.
 fn fact(key: &'static str, name: String, value: String, c: &Chrome) -> Stateful<Div> {
     let shown = div().id("value").role(Role::Label).aria_value(value.clone()).ui_body().child(value);
     metadata_row(key, name, shown.into_any_element(), c)
 }
 
-/// A field that opens a menu, with what is chosen in it.
 fn chooser(id: SharedString, name: &str, text: String, mark: Option<AnyElement>, cx: &App) -> Button {
     let (c, t) = (chrome(cx), cx.theme());
     widgets::button(id)
@@ -62,7 +51,6 @@ fn chooser(id: SharedString, name: &str, text: String, mark: Option<AnyElement>,
         .px(px(9.0))
         .dropdown_caret(true)
         .accessibility_label(format!("{name}: {text}"))
-        // The fill and edge of the text inputs above and below it.
         .bg(t.input_background())
         .border_1()
         .border_color(t.input)
@@ -83,7 +71,6 @@ fn dot(color: Hsla, c: &Chrome) -> AnyElement {
     div().size(px(8.0)).flex_none().rounded_full().bg(label_tone(color, c)).into_any_element()
 }
 
-/// How the items shown stand to a keyword.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Has {
     All,
@@ -130,7 +117,6 @@ impl Inspector {
         }
     }
 
-    /// The picture of an image item, above its synopsis.
     fn picture(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.project.read(cx).project();
         let id = self.one().filter(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Image)).cloned()?;
@@ -173,7 +159,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// The status beside the item's title, to be changed there.
     pub(super) fn status_word(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let items: Vec<Item> = self.metadata_items(cx).cloned().collect();
         if items.is_empty() {
@@ -181,7 +166,6 @@ impl Inspector {
         }
         let m = self.project.read(cx).project().manifest().clone();
         let (text, mark) = self.status_shown(&items, px(16.0), c, cx);
-        // Without one it says what could be set here.
         let (text, ink) = match text {
             Some(text) => (text, c.fg),
             None => (m.status_title.clone(), c.muted),
@@ -198,7 +182,6 @@ impl Inspector {
         Some(self.status_menu(word, &items, cx).into_any_element())
     }
 
-    /// The status the items share, if they do, with its mark.
     fn status_shown(&self, items: &[Item], size: Pixels, c: &Chrome, cx: &App) -> (Option<String>, Option<AnyElement>) {
         let m = self.project.read(cx).project().manifest();
         match widgets::common_value(items, |it| it.status.clone()) {
@@ -225,7 +208,6 @@ impl Inspector {
         })
     }
 
-    /// Sets something for the items shown, from a menu.
     fn pick(&self, cx: &mut Context<Self>) -> impl Fn(MetaChange, &mut App) + Clone + 'static + use<> {
         let weak = cx.weak_entity();
         move |change, cx| {
@@ -321,8 +303,6 @@ impl Inspector {
         metadata_row("row-keywords", lang.t("inspector.keywords"), chips.into_any_element(), c)
     }
 
-    /// The word that opens the list of the book's keywords, with a field that
-    /// narrows it and makes new ones.
     fn keyword_adder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (weak, field) = (cx.weak_entity(), self.keyword.clone());
         let button = widgets::tool("insp-kw-add")
@@ -408,8 +388,7 @@ impl Inspector {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            // Enter in the field makes a keyword and goes no further.
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .on_key_down(|e: &KeyDownEvent, window, cx| {
                 match e.keystroke.key.as_str() {
                     "down" => window.focus_next(cx),
@@ -496,7 +475,6 @@ impl Inspector {
         }
     }
 
-    /// A date, typed or picked from a calendar that opens under its row.
     fn date_rows(
         &self,
         field: &CustomField,
@@ -574,15 +552,11 @@ impl Inspector {
         metadata_row("row-include", lang.t("inspector.include"), check.into_any_element(), c)
     }
 
-    /// The target of one document and the most it may have, and by how much
-    /// it is over that. How far it has come shows on the band, on its card
-    /// and in the outline.
     fn target_rows(&self, it: &Item, own: Option<usize>, c: &Chrome, cx: &App) -> Vec<AnyElement> {
         let lang = cx.lang();
         let row = |key: &'static str, input: &Entity<InputState>, name: String| {
             let filled = !input.read(cx).value().is_empty();
             let field = Styled::h(widgets::input(input), FIELD).aria_label(name.clone());
-            // An empty field says that nothing is set, which has no unit.
             let field = if filled {
                 field.suffix(div().ui_body().text_color(c.muted).child(lang.t("unit.chars_suffix")))
             } else {
@@ -598,7 +572,7 @@ impl Inspector {
                     .id("row-target-over")
                     .role(Role::Label)
                     .flex_none()
-                    .pl(NAMES + px(8.0))
+                    .pl(NAME_COLUMN_WIDTH + px(8.0))
                     .pb_1()
                     .ui_small()
                     .text_color(c.warning)
@@ -610,18 +584,14 @@ impl Inspector {
         rows
     }
 
-    /// The characters of the items, and with everything in them.
     fn counted(&mut self, ids: &[ItemId], members: &[ItemId], cx: &mut Context<Self>) -> [Option<usize>; 2] {
         let basis = self.project.read(cx).project().manifest().primary_count;
         self.project.update(cx, |model, cx| {
             [ids, members].map(|of| {
-                // Every one is asked for, so that those not counted yet will be.
-                of.iter().fold(Some(0), |sum, id| {
-                    if !model.project().is_document(id) {
-                        return sum;
-                    }
-                    sum.zip(model.counts(id, cx)).map(|(sum, c)| sum + c.primary(basis))
-                })
+                let documents = of.iter().filter(|id| model.project().is_document(id));
+                let documents: Vec<_> = documents.collect();
+                let counts: Vec<_> = documents.into_iter().map(|id| model.counts(id, cx)).collect();
+                counts.into_iter().map(|c| Some(c?.primary(basis))).sum()
             })
         })
     }
@@ -632,7 +602,6 @@ impl Inspector {
         let p = self.project.read(cx).project();
         let (members, custom) = (p.members(&ids), p.manifest().custom_fields.clone());
         let [own, all] = self.counted(&ids, &members, cx);
-        // The count including descendants says something only when there are some.
         let nested = members.len() > ids.len();
         let count = |n: Option<usize>| n.map(|n| lang.format_chars(n)).unwrap_or_else(|| "—".into());
         let all_have_text = items.iter().all(|it| it.kind.has_text());
@@ -663,8 +632,6 @@ impl Inspector {
                 rows = rows.children(self.target_rows(&items[0], own, c, cx));
             }
         }
-        // A folder with no text of its own shows only what it holds, so a
-        // zero never sits beside the count the band shows.
         if items.iter().any(|it| it.kind.has_text()) && !(nested && own == Some(0)) {
             rows = rows.child(fact("row-chars-own", lang.t("inspector.chars_own"), count(own), c));
         }
@@ -702,7 +669,6 @@ impl Inspector {
             .flex()
             .flex_col();
         if let Some(id) = &one {
-            // `memo_row` counts on these two being the first.
             body = body.child(self.render_synopsis(&c, cx)).children(self.memo_rows(window, cx));
             body = body.children(self.render_names(&c, cx));
             let p = self.project.read(cx).project();

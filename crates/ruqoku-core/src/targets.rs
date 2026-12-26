@@ -414,15 +414,13 @@ pub fn change_diff_counts(change: &Change) -> DiffCounts {
     if old_slice.is_empty() && new_slice.is_empty() {
         return DiffCounts::ZERO;
     }
-    // An edit in a long paragraph leaves most of it as it was: only what is
-    // left between the shared ends is taken apart.
     let mut old: Vec<&str> = old_slice.iter().map(|p| p.text.as_str()).collect();
     let mut new: Vec<&str> = new_slice.iter().map(|p| p.text.as_str()).collect();
     if let (Some(a), Some(b)) = (old.first_mut(), new.first_mut()) {
-        text::cut_shared_start(a, b);
+        text::cut_shared_clusters_at_start(a, b);
     }
     if let (Some(a), Some(b)) = (old.last_mut(), new.last_mut()) {
-        text::cut_shared_end(a, b);
+        text::cut_shared_clusters_at_end(a, b);
     }
     let old_g: Vec<&str> = old.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g)).collect();
     let new_g: Vec<&str> = new.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g)).collect();
@@ -846,7 +844,6 @@ mod tests {
         assert_eq!((t.chars(), t.max_chars()), (3000, None));
     }
 
-    /// The figures of a change with every cluster of it compared.
     fn plain_diff_counts(old: &[&str], new: &[&str]) -> DiffCounts {
         let clusters = |texts: &[&str]| -> Vec<String> {
             texts.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g.to_string())).collect()
@@ -861,8 +858,6 @@ mod tests {
 
     #[test]
     fn a_change_counts_the_same_without_reading_what_it_leaves_alone() {
-        // Characters that join with their neighbours: marks, a joiner, a skin
-        // tone, flags, Hangul, and a conjunct.
         let pieces = ["雪", "か", "\u{3099}", " ", "\u{3000}", "a", "\u{301}", "👩", "\u{200d}", "🏽", "🇯", "🇵"];
         let more = ["\u{1100}", "\u{1161}", "क", "\u{94d}", "ष", "\u{fe0f}", "\u{600}"];
         let pieces: Vec<&str> = pieces.into_iter().chain(more).collect();
@@ -874,7 +869,6 @@ mod tests {
             (seed % n as u64) as usize
         };
         for _ in 0..20_000 {
-            // Few kinds of characters repeat more, and so share more.
             let kinds = 1 + below(pieces.len());
             let from = below(pieces.len());
             let mut paras: Vec<Vec<&str>> = (0..1 + below(3))

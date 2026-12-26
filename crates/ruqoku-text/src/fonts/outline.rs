@@ -1,5 +1,3 @@
-//! A glyph's outline as SVG path data, for an icon made of a character.
-
 use std::fmt::Write;
 
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
@@ -25,7 +23,6 @@ impl SvgPath {
     fn step(&mut self, command: char, points: &[(f32, f32)]) {
         self.0.push(command);
         for (x, y) in points {
-            // Writing to a string can't fail.
             let _ = write!(self.0, "{x:.1} {y:.1} ");
         }
     }

@@ -308,12 +308,11 @@ impl SettingsPage {
             ),
         }];
 
-        // The band only needs to know that there is a list.
-        let items = if self.drawing { self.font_items(&target, &current, &query, cx) } else { Vec::new() };
+        let items = if self.draws_rows() { self.font_items(&target, &current, &query, cx) } else { Vec::new() };
         let items = std::rc::Rc::new(items);
         // The chosen font comes into sight when it is first shown, and
         // whenever it changes.
-        if self.drawing && self.fonts_revealed.get(pre) != Some(&current) {
+        if self.draws_rows() && self.fonts_revealed.get(pre) != Some(&current) {
             let at = items.iter().position(|i| matches!(i, Item::Font { selected: true, .. }));
             if let Some(at) = at {
                 scroll.scroll_to_item(at, ScrollStrategy::Nearest);

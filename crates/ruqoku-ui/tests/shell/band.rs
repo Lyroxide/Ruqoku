@@ -1,27 +1,20 @@
-//! The band: the ruler, marks, names on it, its key and statistics.
-
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::settings::BandHeight;
 use ruqoku_core::targets::DocumentTarget;
 
-/// The middle of the bars, from the top of a band of the full height.
 const BARS: f32 = 62.0;
 
-/// Ten paragraphs of one line each. Two such texts are 90 px long each on the
-/// band of a wide window, with 10 px between them.
 fn ten_lines() -> String {
     vec!["あ".repeat(30); 10].join("\n")
 }
 
-/// A window with room for the whole band.
 fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     win.settle(cx);
     win
 }
 
-/// Two scenes of ten lines, with the first open.
 fn two_scenes(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -32,7 +25,6 @@ fn two_scenes(cx: &mut TestAppContext) -> (Fixture, Win) {
     (f, win)
 }
 
-/// The point `x` along the strip from the end the book is bound at.
 fn along(cx: &mut TestAppContext, win: &Win, x: f32) -> (f32, f32) {
     let (share, strip) = (win.bounds_of(cx, "band-share"), win.bounds_of(cx, "band-strip"));
     let x = if share.left() > strip.left() { strip.right() - px(x) } else { strip.left() + px(x) };
@@ -78,7 +70,6 @@ fn resize(cx: &mut TestAppContext, win: &Win, width: f32, height: f32) {
     win.settle(cx);
 }
 
-/// Goes from control to control until the strip has the keys.
 fn focus_strip(cx: &mut TestAppContext, win: &Win) {
     for _ in 0..200 {
         win.tab_from_button(cx);
@@ -219,7 +210,6 @@ fn the_band_goes_along_with_an_edit_and_its_undo(cx: &mut TestAppContext) {
     let win = wide(cx, &f);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    // The mark of a note stands a little over the bars.
     let noted = |cx: &mut TestAppContext, x: f32| {
         let (x, y) = along(cx, &win, x);
         win.point_at(cx, x, y - 28.0);
@@ -253,7 +243,6 @@ fn the_band_goes_along_with_an_edit_and_its_undo(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_text_under_the_pointer_is_shown_over_the_band(cx: &mut TestAppContext) {
     let (_f, win) = two_scenes(cx);
-    // One is open, and the other is read for this.
     for x in [49.0, 149.0] {
         let (x, y) = along(cx, &win, x);
         win.point_at(cx, x, y);
@@ -426,7 +415,6 @@ fn a_thin_band_says_what_the_pane_has_to_say_in_place_of_the_manuscript(cx: &mut
     win.close(cx);
 }
 
-/// Three uses of 東京 in two scenes, and the window with the first open.
 fn named_thrice(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();

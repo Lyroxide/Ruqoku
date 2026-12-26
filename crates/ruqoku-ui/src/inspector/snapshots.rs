@@ -1,12 +1,9 @@
-//! The versions of a document that are kept: taking one, the list of them,
-//! and comparing and restoring them.
-
 use gpui_kit::assets::IconName as AssetIcon;
 
 use super::*;
 use crate::theme::Chrome;
+use crate::widgets::Confirm;
 
-/// How far into the current text a snapshot is behind or ahead of it.
 fn difference(now: usize, then: usize, lang: i18n::Lang) -> String {
     match now as i64 - then as i64 {
         0 => lang.t("inspector.same"),
@@ -96,8 +93,6 @@ impl Inspector {
         }
     }
 
-    /// Asks for the compare view of two versions of the document shown,
-    /// as a snapshot's Compare button and Compare the two do.
     pub fn compare(&mut self, versions: Versions, cx: &mut Context<Self>) {
         if let Some(item) = self.one().cloned() {
             cx.emit(InspectorEvent::Compare { item, versions });
@@ -131,8 +126,6 @@ impl Inspector {
         }
     }
 
-    /// Restores a snapshot of a document, as the Restore buttons of
-    /// the snapshot list and of the compare view do.
     pub fn restore_snapshot(&mut self, id: ItemId, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let snaps = p.snapshots(&id);
@@ -153,11 +146,9 @@ impl Inspector {
                     Err(e) => return this.read_failed(&e, cx),
                 };
                 let open = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
-                // The file changed while it was read, and what it has now is
-                // what the automatic snapshot is to keep.
-                if open.is_none()
-                    && !version.is_some_and(|v| this.project.update(cx, |m, cx| m.take_body(&id, &v, cx)))
-                {
+                let still_current = |v| this.project.update(cx, |m, cx| m.accept_body_if_current(&id, &v, cx));
+                let changed_while_read = open.is_none() && !version.is_some_and(still_current);
+                if changed_while_read {
                     return this.restore_snapshot(id, snap, window, cx);
                 }
                 let current = open.unwrap_or(current);
@@ -184,8 +175,6 @@ impl Inspector {
         self.restored.as_ref().is_some_and(|(id, e)| Some(id) == self.one() && next == Some(*e))
     }
 
-    /// Undoes the last restore while [`Self::can_undo_restore`]; returns
-    /// whether it did.
     pub(super) fn undo_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.can_undo_restore(cx) {
             return false;
@@ -206,7 +195,8 @@ impl Inspector {
     fn delete_snapshot(&mut self, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.one().cloned() else { return };
         let lang = cx.lang();
-        let confirmed = widgets::confirm(&lang.t("inspector.delete_snapshot"), None, "inspector.delete", window, cx);
+        let question = lang.t("inspector.delete_snapshot");
+        let confirmed = widgets::confirm(Confirm::Destroy, &question, None, "inspector.delete", window, cx);
         cx.spawn(async move |this, cx| {
             if confirmed.await {
                 let _ = this.update(cx, |this: &mut Inspector, cx| {
@@ -220,8 +210,6 @@ impl Inspector {
         .detach();
     }
 
-    /// The field a snapshot is given its title in, with the word that takes
-    /// it at its end.
     fn title_field(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let mark = Icon::empty().path(crate::app::SNAPSHOT).size(px(16.0)).flex_none().text_color(c.muted);
         let take = word_button("snap-take", cx.t("inspector.take"), c)
@@ -230,7 +218,7 @@ impl Inspector {
             .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx)));
         div()
             .flex_none()
-            .on_action(|_: &text_input::Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(
                 widgets::input(&self.snapshot_title)
                     .aria_label(cx.t("inspector.snapshot_title"))
@@ -240,8 +228,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// What can be done with one snapshot. The one chosen has them as words,
-    /// the others as icons that come up under the pointer.
     fn snapshot_tools(&self, i: usize, s: &SnapshotInfo, open: bool, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let id = |what: &str| SharedString::from(format!("snap-{what}-{}", s.id.as_str()));
@@ -284,7 +270,6 @@ impl Inspector {
                         .icon_tip(AssetIcon::Trash, lang.t("inspector.delete")),
                 );
         }
-        // While they are out of sight the keyboard passes them by.
         let shown = self.selected.contains(&s.id);
         row.flex_none()
             .child(
@@ -345,8 +330,6 @@ impl Inspector {
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().ui_body().text_color(on.fg).child(title.clone()));
-        // They come up beside the title, so that the line below has the whole
-        // width. Those of a row that is one of several stay in sight.
         let (heading, below) = if open {
             (heading, Some(tools))
         } else {
@@ -354,7 +337,6 @@ impl Inspector {
             let tools = tools.when(!selected, |t| t.opacity(0.0).group_hover(shown, |t| t.opacity(1.0)));
             (heading.child(tools), None)
         };
-        // A long line breaks between the time and the size.
         let facts = div()
             .flex()
             .flex_wrap()
@@ -399,7 +381,6 @@ impl Inspector {
             .children(below)
     }
 
-    /// How two are compared, and the button for it once two are chosen.
     fn compare_bar(&self, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let key = if cx.platform_info().is_mac() { "⌘" } else { "Ctrl" };
@@ -516,7 +497,6 @@ impl Inspector {
     }
 }
 
-/// What a snapshot is called: the title it was given, or why it was taken.
 pub(crate) fn snapshot_title(s: &SnapshotInfo, lang: i18n::Lang) -> String {
     if let Some(r) = s.reason {
         if s.title.is_empty() { lang.t(r.key()) } else { format!("{} · {}", lang.t(r.key()), s.title) }

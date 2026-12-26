@@ -1,7 +1,3 @@
-//! What the editor is told of the links and pictures in the texts a pane
-//! shows: which links lead nowhere, and what to call one in the margin whose
-//! note says nothing.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 

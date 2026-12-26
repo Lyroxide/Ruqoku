@@ -1,7 +1,3 @@
-//! What answers to the pointer in the margin. The notes are drawn with the
-//! text, so that they scroll in step with it. Over each lies a button, and a
-//! note that shows only a part of itself opens a slip with all of it.
-
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -22,19 +18,12 @@ use crate::config::{EditorConfig, Translate};
 use crate::glyphs;
 use crate::view::EditorView;
 
-/// Between a slip's edge and its notes, across the lines and along them, and
-/// between one note and the next.
 const PAD_COLUMNS: (f32, f32) = (12.0, 10.0);
 const PAD_LINES: (f32, f32) = (10.0, 12.0);
 const BETWEEN: f32 = 14.0;
-/// How near a slip may come to the edge of the view.
 const EDGE: f32 = 4.0;
-/// How long the lines of a slip are over columns, where the note itself has
-/// too little room or is a round mark.
-const COLUMN: f32 = 156.0;
+const ROOMY_COLUMN_LENGTH: f32 = 156.0;
 
-/// A slip before it is known where it fits: where it would open, across the
-/// lines and along them, and how long its lines are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Opening {
     across: f32,
@@ -42,31 +31,27 @@ struct Opening {
     length: f32,
 }
 
-/// Over a note that is cut short the slip has its words where they were.
-/// Beside a round mark it leaves most of the mark free. `whole` is a whole
-/// pixel of the screen at or after a place.
-fn opening(s: &Shown, mode: WritingMode, low: bool, line: f32, whole: impl Fn(f32) -> f32) -> Opening {
+fn opening(s: &Shown, mode: WritingMode, low: bool, line: f32, next_pixel: impl Fn(f32) -> f32) -> Opening {
     let (across, along) = (s.across.0, s.along.0);
     match (mode, s.folded) {
-        (WritingMode::Vertical, true) => Opening { across: whole(across) + 20.0, along: along - 6.0, length: COLUMN },
+        (WritingMode::Vertical, true) => {
+            Opening { across: next_pixel(across) + 20.0, along: along - 6.0, length: ROOMY_COLUMN_LENGTH }
+        }
         (WritingMode::Vertical, false) => Opening {
-            across: whole(across) - PAD_COLUMNS.0,
+            across: next_pixel(across) - PAD_COLUMNS.0,
             along: along - PAD_COLUMNS.1,
-            length: if low { COLUMN } else { line },
+            length: if low { ROOMY_COLUMN_LENGTH } else { line },
         },
         (WritingMode::Horizontal, true) => {
             let wide = line + 2.0 * PAD_LINES.1;
-            Opening { across: whole(across) - 8.0, along: along + 4.0 - wide, length: line }
+            Opening { across: next_pixel(across) - 8.0, along: along + 4.0 - wide, length: line }
         }
         (WritingMode::Horizontal, false) => {
-            Opening { across: whole(across) - PAD_LINES.0, along: along - PAD_LINES.1, length: line }
+            Opening { across: next_pixel(across) - PAD_LINES.0, along: along - PAD_LINES.1, length: line }
         }
     }
 }
 
-/// How many lines each note on a slip may have, so that they all fit in
-/// `room` across the lines. The longest are cut first. What still finds no
-/// room is left off the end.
 fn fit(lines: &[usize], room: f32) -> Vec<usize> {
     let taken = |lines: &[usize]| -> f32 {
         let notes: f32 = lines.iter().map(|&n| TAG + n as f32 * LINE).sum();
@@ -87,8 +72,6 @@ fn fit(lines: &[usize], room: f32) -> Vec<usize> {
 }
 
 impl EditorView {
-    /// The layer the notes in the margin are pressed in. It is placed after
-    /// the text, whose frame finds them their places.
     pub(in crate::view) fn margin_layer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         canvas(
@@ -118,7 +101,6 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.heads.slip = None;
-        // Selecting text goes on under the notes.
         if self.heads.shown.is_empty() || self.selecting.is_some() {
             return None;
         }
@@ -129,8 +111,6 @@ impl EditorView {
         Some(layer.into_any_element())
     }
 
-    /// A button over what shows of a note. The keyboard's way to a note is
-    /// the panel's list of them.
     fn note_button(&self, s: &Shown, view: Bounds<Pixels>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = s.notes[0].clone();
         let name: SharedString = match &id.comment {
@@ -159,11 +139,9 @@ impl EditorView {
             .on_click(cx.listener(move |v, _, _, cx| v.open_notes(&notes, anchor, cx)))
     }
 
-    /// The slip of the note under the pointer, if there is more to it than it
-    /// shows.
     fn slip(&mut self, view: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let over = self.heads.over.as_ref()?;
-        let s = self.heads.shown.iter().find(|s| s.notes[0] == over.note && s.more)?.clone();
+        let s = self.heads.shown.iter().find(|s| s.notes[0] == over.first_note && s.more)?.clone();
         let paper = self.heads.paper?;
         let line = self.head()?.length;
         let cfg = cx.global::<EditorConfig>();
@@ -175,11 +153,9 @@ impl EditorView {
 
         let scale = window.scale_factor();
         let vertical = self.mode == WritingMode::Vertical;
-        let whole = |v: f32| (v * scale - 0.1).ceil() / scale;
-        let open = opening(&s, self.mode, low, line, whole);
-        // The note's own lines start between two pixels where its thread
-        // does. The slip starts on one, and its writing where the note's is.
-        let nudge = if s.folded { 0.0 } else { s.across.0 - whole(s.across.0) };
+        let next_pixel = |v: f32| (v * scale - 0.1).ceil() / scale;
+        let open = opening(&s, self.mode, low, line, next_pixel);
+        let nudge = if s.folded { 0.0 } else { s.across.0 - next_pixel(s.across.0) };
         let (pad_across, pad_along) = if vertical { PAD_COLUMNS } else { PAD_LINES };
         let room = view.dilate(px(-EDGE));
         let across_room = if vertical { room.size.width } else { room.size.height }.as_f32() - 2.0 * pad_across;
@@ -224,7 +200,6 @@ impl EditorView {
                 div()
                     .id(("head-slip-note", k))
                     .debug_selector(move || format!("head-slip-note-{k}"))
-                    // One alone is already the button over its note.
                     .when(several, |d| d.role(Role::Button).aria_label(said))
                     .absolute()
                     .left(corner.x)
@@ -287,14 +262,12 @@ impl EditorView {
         }
     }
 
-    /// The pointer came to a note or left it. One that goes from a note onto
-    /// its slip has not left.
     fn hover_note(&mut self, note: &NoteId, hovered: bool, window: &Window, cx: &mut Context<Self>) {
         let over = if hovered {
-            Some(Over { note: note.clone(), on_slip: false, entry: None })
+            Some(Over { first_note: note.clone(), on_slip: false, entry: None })
         } else {
             match self.heads.over.clone() {
-                Some(over) if over.note == *note && !over.on_slip => {
+                Some(over) if over.first_note == *note && !over.on_slip => {
                     let on_slip = self.heads.slip.is_some_and(|b| b.contains(&window.mouse_position()));
                     on_slip.then_some(Over { on_slip, ..over })
                 }
@@ -346,7 +319,7 @@ mod tests {
         let cut = opening(&shown(false), WritingMode::Horizontal, false, 214.0, up);
         assert_eq!((cut.across + PAD_LINES.0, cut.along + PAD_LINES.1, cut.length), (101.0, 10.0, 214.0));
         let low = opening(&shown(false), WritingMode::Vertical, true, 92.0, up);
-        assert_eq!(low.length, COLUMN, "a low margin's notes get more room on a slip");
+        assert_eq!(low.length, ROOMY_COLUMN_LENGTH, "a low margin's notes get more room on a slip");
     }
 
     #[test]
@@ -361,7 +334,6 @@ mod tests {
     #[test]
     fn the_longest_notes_on_a_slip_are_cut_until_all_fit() {
         assert_eq!(fit(&[3, 9, 2], 1000.0), [3, 9, 2]);
-        // 3 notes take 60 px for their names and 28 px between them.
         assert_eq!(fit(&[3, 9, 2], 88.0 + 10.0 * 25.0), [3, 5, 2]);
         assert_eq!(fit(&[3, 9, 2], 88.0 + 7.0 * 25.0), [2, 2, 2]);
         assert_eq!(fit(&[1, 1, 1, 1], 110.0), [1, 1]);

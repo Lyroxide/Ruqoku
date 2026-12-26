@@ -18,7 +18,7 @@ use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
 use crate::settings_page::SettingsPage;
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
-use crate::widgets::{self, IconButton};
+use crate::widgets::{self, Confirm, IconButton};
 use crate::widgets::Named;
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
@@ -264,7 +264,7 @@ impl ValueSettings {
         let lang = cx.lang();
         let msg = lang.t_args("settings.delete_value", &[("name", &name)]);
         let detail = lang.t_args("settings.delete_detail", &[("n", &i18n::format_int(users))]);
-        let confirmed = widgets::confirm(&msg, Some(&detail), "inspector.delete", window, cx);
+        let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
         cx.spawn(async move |this, cx| {
             if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| this.remove(kind, &id, cx));
@@ -293,7 +293,7 @@ impl ValueSettings {
         let msg = lang.t_args("settings.merge_confirm", &names);
         let n = i18n::format_int(users);
         let detail = lang.t_args("settings.merge_detail", &[names[0], names[1], ("n", n.as_str())]);
-        let confirmed = widgets::confirm(&msg, Some(&detail), "settings.merge", window, cx);
+        let confirmed = widgets::confirm(Confirm::Proceed, &msg, Some(&detail), "settings.merge", window, cx);
         cx.spawn(async move |this, cx| {
             if confirmed.await {
                 let _ = this.update(cx, |this: &mut Self, cx| {

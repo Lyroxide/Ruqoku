@@ -10,7 +10,7 @@
 //! | horizontal | left + inline    | top + block    |
 //! | vertical   | right − block    | top + inline   |
 
-mod again;
+mod relayout;
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ use ruqoku_core::text::{self, Strictness};
 use crate::fonts::{Face, FaceId, FontRegistry};
 use crate::shaping::{Dir, SGlyph, ShapeCache, Shaper};
 
-pub use again::LONG;
+pub use relayout::LONG;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -188,14 +188,13 @@ pub struct ParagraphLayout {
 /// offsets.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trail {
-    /// Where each run of text that was shaped as one starts.
     runs: Vec<u32>,
-    /// How far into the text each line's end was chosen by. [`TO_THE_END`]
-    /// where it was by there being no more.
-    looked: Vec<u32>,
+    decided_up_to: Vec<u32>,
 }
 
-const TO_THE_END: u32 = u32::MAX;
+const END_OF_TEXT: u32 = u32::MAX;
+const OVERHANG_UNITS: usize = 2;
+const SESAME_SIZE: f32 = 0.8;
 
 pub struct Engine {
     pub fonts: Arc<FontRegistry>,
@@ -252,7 +251,6 @@ impl Engine {
         out
     }
 
-    /// The paragraph in one line of any length.
     fn shape_paragraph(&self, mut shaper: Shaper, para: &Paragraph, style: &Style, grid: bool) -> Unbroken {
         let faces: Vec<Arc<Face>> = style.chain.iter().map(|&f| self.fonts.face(f)).collect();
         let mut base = self.shape_text(&mut shaper, &para.text, style.size, style, &faces, style.tcy, &para.spans);
@@ -477,9 +475,9 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     let prev = s[..bounds[j]].chars().next_back();
     let next = s[bounds[j]..].chars().next();
     match (prev, next) {
-        // Between words too, or a run of Latin text would be cut in the
-        // middle of one, and each time elsewhere as the text before it grows.
-        (Some(a), Some(b)) => ((a as u32) >= 0x3000 && (b as u32) >= 0x3000) || again::settled(s, bounds[j]),
+        (Some(a), Some(b)) => {
+            ((a as u32) >= 0x3000 && (b as u32) >= 0x3000) || relayout::is_independent_break(s, bounds[j])
+        }
         _ => false,
     }
 }
@@ -533,8 +531,6 @@ fn place_run(
     let s = size / f.upem;
     let base = bounds[first];
     let len = end - first;
-    // Fast path for the 1:1 non-ligature case (99%+ of Japanese runs): avoids
-    // 5 temporary Vec allocations, binary searches and sorting per run.
     let one_to_one =
         shaped.len() == len && shaped.iter().enumerate().all(|(k, g)| g.cluster as usize == bounds[first + k] - base);
     if one_to_one {
@@ -625,7 +621,6 @@ struct Shaped {
     adv: Vec<f32>,
     glyphs: Vec<RelGlyph>,
     tcy_groups: Vec<Range<usize>>,
-    /// The byte each run of text starts at.
     runs: Vec<u32>,
 }
 
@@ -676,22 +671,18 @@ struct FittedRuby {
     advance: f32,
 }
 
-/// A paragraph shaped and measured, its lines not yet broken.
 struct Unbroken {
     faces: Vec<Arc<Face>>,
     base: Shaped,
-    /// Each reading with its span.
     rubies: Vec<(usize, Shaped)>,
     units: Vec<Unit>,
 }
 
 impl Unbroken {
-    /// The byte `unit` starts at, or the end of the text past the last.
     fn byte_at(&self, unit: usize) -> usize {
         self.base.bounds[self.units.get(unit).map_or(self.base.n(), |u| u.clusters.start)]
     }
 
-    /// The first unit to start at `byte` or after it.
     fn unit_at(&self, byte: usize) -> usize {
         self.units.partition_point(|u| self.base.bounds[u.clusters.start] < byte)
     }
@@ -946,27 +937,20 @@ fn breaks_before(c: char) -> bool {
     breaks_beside_letters(c) || matches!(c, '「' | '『' | '（')
 }
 
-/// Kana and kanji, which stand upright in vertical text.
 fn is_upright_letter(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '一'..='鿿')
 }
 
-/// Where a line ends.
 #[derive(Clone, Copy)]
 struct End {
-    /// The unit it ends before.
     unit: usize,
-    /// The first unit that had no part in the choice, one past the last if
-    /// the text ran out.
-    looked: usize,
+    decided_up_to: usize,
 }
 
 struct Breaker<'a> {
     s: &'a str,
     set: &'a Unbroken,
     style: &'a Style,
-    /// Only a break the two characters beside it don't settle takes going
-    /// through the whole text.
     segmented: OnceCell<Vec<usize>>,
 }
 
@@ -1014,8 +998,6 @@ impl<'a> Breaker<'a> {
         self.segmented.get_or_init(segment).binary_search(&b).is_ok()
     }
 
-    /// The end of the line that starts with unit `start`. Nothing of the
-    /// lines before it has a say.
     fn line(&self, start: usize) -> End {
         let (units, style) = (&self.set.units, self.style);
         let n = units.len();
@@ -1023,7 +1005,6 @@ impl<'a> Breaker<'a> {
             Some(UKind::Ruby { span, .. }) => Some(*span),
             _ => None,
         };
-        // A span divided across lines starts a line of its own, so it is divided as few times as possible.
         let opens_divided =
             |u: usize| span_of(u).is_some_and(|sp| span_of(u + 1) == Some(sp) && (u == 0 || span_of(u - 1) != Some(sp)));
         let width = |u: usize, pen: f32| -> f32 {
@@ -1048,28 +1029,23 @@ impl<'a> Breaker<'a> {
             i += 1;
         }
         if i >= n {
-            return End { unit: n, looked: n + 1 };
+            return End { unit: n, decided_up_to: n + 1 };
         }
-        // Whether a line may end after unit `i` takes the one after it, and
-        // how far a reading there overhangs the two after it.
-        let looked = i + 3;
+        let decided_up_to = i + 1 + OVERHANG_UNITS;
         let single = units[i].clusters.len() == 1 && matches!(units[i].kind, UKind::Plain);
         let c = self.s[self.set.byte_at(i)..].chars().next();
         let hangs = |c: char| c == ' ' || (style.hanging && text::is_hanging(c));
         if single && c.is_some_and(hangs) && self.allowed(i + 1) {
-            return End { unit: i + 1, looked };
+            return End { unit: i + 1, decided_up_to };
         }
         let mut k = i;
         while k > start && !self.allowed(k) {
             k -= 1;
         }
-        End { unit: if k > start { k } else { i.max(start + 1) }, looked }
+        End { unit: if k > start { k } else { i.max(start + 1) }, decided_up_to }
     }
 }
 
-/// Places the lines from the one numbered `first_line`, which starts with
-/// unit `first_unit`. Everything but the number of a line counts from the
-/// start of `para`.
 fn position(
     para: &Paragraph,
     set: &Unbroken,
@@ -1182,7 +1158,8 @@ fn position(
             (0, 0)
         };
         out.lines.push(Line { start, end: stop, first_cluster, extent: pen });
-        out.trail.looked.push(if end.looked > units.len() { TO_THE_END } else { set.byte_at(end.looked) as u32 });
+        let past_the_text = end.decided_up_to > units.len();
+        out.trail.decided_up_to.push(if past_the_text { END_OF_TEXT } else { set.byte_at(end.decided_up_to) as u32 });
         ustart = uend;
     }
     let from = base.glyphs.partition_point(|g| (g.cluster as usize) < c0);
@@ -1226,10 +1203,8 @@ fn position(
                 let ch = m.char();
                 let v = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))).map(|(face, gid)| {
                     let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
-                    // A sesame's teardrop is as heavy as a stroke of the text at
-                    // the ruby's size, so it is set a fifth smaller, about the same centre.
                     let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
-                        ruby_size * 0.8
+                        ruby_size * SESAME_SIZE
                     } else {
                         ruby_size
                     };
@@ -1333,7 +1308,6 @@ impl ParagraphLayout {
         &self.rubies[first(lines.start)..first(lines.end)]
     }
 
-    /// The glyphs of a layer that belong to `clusters`.
     pub fn glyphs_of(&self, layer: Layer, clusters: Range<usize>) -> &[PGlyph] {
         let first = |cluster: usize| self.glyphs.partition_point(|g| (g.layer, g.cluster as usize) < (layer, cluster));
         &self.glyphs[first(clusters.start)..first(clusters.end)]
@@ -1906,8 +1880,6 @@ mod tests {
         }
     }
 
-    /// Breaking lines asks the segmenter only where the two characters don't
-    /// settle it. Where they do, it has to say the same.
     #[test]
     fn breaks_between_letters_agree_with_the_segmenter() {
         let kana = ('ぁ'..='ヿ').filter(|&c| breaks_beside_letters(c));

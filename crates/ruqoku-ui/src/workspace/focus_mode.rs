@@ -359,16 +359,12 @@ impl Workspace {
         let bar_focus = fm.bar_focus.clone();
         let lang = cx.lang();
         let (ink, paper): (gpui_kit::Hsla, gpui_kit::Hsla) = (rgb(preset.text).into(), rgb(preset.paper).into());
-        // The bar's surface a step lighter than the page, as whatever is
-        // raised over it is, so it reads as a thing laid on the page and not
-        // as a patch of it.
         let lift = if paper.l > 0.5 { 0.6 } else { 0.07 };
         let surface = widgets::blend_hsla(paper, gpui_kit::white(), lift).opacity(0.97);
         // The readouts a step under the title, still at reading contrast on
         // the paper, as they are what a glance at the bar is for.
         let mut c = Chrome { fg: ink, muted: ink.opacity(0.72), border: ink.opacity(0.22), ..chrome(cx) };
         if c.eink {
-            // Electronic paper has no greys to speak of.
             (c.muted, c.border) = (ink, ink);
         }
         let framed = layout.is_some();
@@ -428,8 +424,6 @@ impl Workspace {
             let e = e.read(cx);
             (e.mode(), e.zoom())
         });
-        // The frame's own trim underlines the current direction. The plain
-        // bar has the raised segment of the toolbar's.
         let inverted = c.eink && !framed;
         let chosen_ink = match (framed, inverted) {
             (true, _) => c.accent,

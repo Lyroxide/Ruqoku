@@ -1,11 +1,7 @@
-//! The year of squares: which days it shows, where each of them stands, and
-//! how deep it is coloured.
-
 use super::{DayTotals, Period, WritingHistory};
 use crate::count::CountBasis;
 use crate::timestamp::{Day, Month};
 
-/// How many weeks the past year has: this one and a year before it.
 const PAST_WEEKS: i64 = 53;
 
 /// How deep a square can be, from a day nothing was written on to one that
@@ -44,12 +40,7 @@ impl Span {
         let first = first?;
         let (from, _) = self.days(today);
         match self {
-            Span::PastYear if first < from => {
-                // On the last day of a leap year the past year can start on
-                // 2 January, with the day before it still in the same year.
-                let before = from.previous_day().unwrap_or(from).year();
-                Some(Span::Year(before.max(today.year() - 1)))
-            }
+            Span::PastYear if first < from => Some(Span::Year(last_whole_year_with_days_before(from, today))),
             Span::Year(year) if first.year() < year => Some(Span::Year(year - 1)),
             _ => None,
         }
@@ -74,6 +65,11 @@ impl Span {
         }
         Period::Week.start_of(last).checked_add(time::Duration::days(6)).unwrap_or(last).min(today)
     }
+}
+
+fn last_whole_year_with_days_before(from: Day, today: Day) -> i32 {
+    let before = from.previous_day().unwrap_or(from).year();
+    before.max(today.year() - 1)
 }
 
 /// Where the days of a [`Span`] stand: a column for each week, with Monday at
@@ -104,7 +100,6 @@ impl Squares {
         std::iter::successors(Some(self.first), |d| d.next_day()).take_while(move |d| *d <= last)
     }
 
-    /// How many squares of the first column stay empty over the first day.
     fn lead(&self) -> usize {
         usize::from(self.first.weekday().number_days_from_monday())
     }
@@ -119,13 +114,11 @@ impl Squares {
         (n / 7, n % 7)
     }
 
-    /// Which of the days shown `day` is.
     pub fn index(&self, day: Day) -> Option<usize> {
         let from = |d: Day| i64::from(d.to_julian_day());
         (self.first <= day && day <= self.last).then(|| (from(day) - from(self.first)) as usize)
     }
 
-    /// The day in a column and a row, if one is shown there.
     pub fn at(&self, week: usize, row: usize) -> Option<Day> {
         let index = (week * 7 + row).checked_sub(self.lead()).filter(|_| row < 7)?;
         let day = self.first.checked_add(time::Duration::days(index as i64))?;
@@ -251,12 +244,10 @@ mod tests {
         for (year, days, weeks, lead) in [
             (2026, 365, 53, 3),
             (2027, 365, 53, 4),
-            // A common year from a Monday, and one from a Sunday.
             (2018, 365, 53, 0),
             (2023, 365, 53, 6),
             (2024, 366, 53, 0),
             (2028, 366, 53, 5),
-            // A leap year from a Sunday ends on a Monday, in a column of its own.
             (2040, 366, 54, 6),
         ] {
             let s = squares(year);
@@ -285,11 +276,9 @@ mod tests {
             assert!((0..7).any(|r| s.at(week, r).is_some_and(|d| d.day() == 1 && d.month() == month)), "{month}");
         }
 
-        // The past year from Monday 10 November: December starts in its fourth week.
         let s = Squares::new(Span::PastYear, day("2026-11-11"));
         assert_eq!(s.months()[..2], [(0, Month::November), (3, Month::December)]);
         assert_eq!(s.months().len(), 13, "this November and the last one");
-        // From Monday 24 November, December would start on top of it.
         let s = Squares::new(Span::PastYear, day("2026-11-25"));
         assert_eq!(s.months()[..2], [(1, Month::December), (5, Month::January)]);
     }
@@ -317,7 +306,6 @@ mod tests {
         assert_eq!(Span::Year(2025).later(today), Some(past));
         assert_eq!(past.later(today), None);
 
-        // Every day can be reached, whichever way the year ends.
         assert_eq!(past.earlier(Some(day("2026-01-01")), day("2026-12-31")), None);
         assert_eq!(past.earlier(Some(day("2025-12-28")), day("2027-01-01")), Some(Span::Year(2026)));
         let end = day("2040-12-31");

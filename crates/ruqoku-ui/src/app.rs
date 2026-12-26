@@ -33,15 +33,13 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
-use crate::widgets;
+use crate::widgets::{self, Confirm};
 use crate::workspace::{Workspace, WorkspaceEvent};
 pub(crate) use windows::refresh_active;
-use windows::{Approval, Launch, ProjectPath};
+use windows::{Approval, Launch, Leaving, ProjectPath};
 
-/// How long after a save the start screen's list is brought up to date, and
-/// how long it then waits at a time while something isn't saved.
-const REMEMBER: Duration = Duration::from_secs(30);
-const UNSAVED: Duration = Duration::from_secs(1);
+const REMEMBER_AFTER_SAVE: Duration = Duration::from_secs(30);
+const RETRY_WHILE_UNSAVED: Duration = Duration::from_secs(1);
 
 enum Screen {
     Start(Entity<StartScreen>),
@@ -66,12 +64,8 @@ pub struct RuqokuApp {
     focus: FocusHandle,
     task: Option<ProjectTask>,
     placed: Option<PathBuf>,
-    /// The start screen that was folded away over the book, which so doesn't
-    /// come in as a new page as well.
-    unfolded: Option<EntityId>,
-    /// The project as the list of recent ones last knew it, and the next time
-    /// it is told.
-    remembered: Option<ProjectRevision>,
+    folded_start_screen: Option<EntityId>,
+    revision_in_recents: Option<ProjectRevision>,
     remembering: Option<Task<()>>,
     _subs: Vec<Subscription>,
     screen_subs: Vec<Subscription>,
@@ -90,18 +84,13 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
     menus::install(cx);
 }
 
-/// When the list of recent projects is told of a book.
 #[derive(Clone, Copy)]
 enum Told<'a> {
-    /// It was opened at this folder just now.
     Opened(&'a Path),
-    /// It was saved, and stays open.
     Saved,
     Closing,
 }
 
-/// Keeps for the start screen what it says of an open book. The list lies
-/// outside the book and quotes it, so this is only for a book that is saved.
 fn remember(ws: &Entity<Workspace>, told: Told, cx: &mut App) {
     let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
     let w = ws.read(cx);
@@ -110,9 +99,6 @@ fn remember(ws: &Entity<Workspace>, told: Told, cx: &mut App) {
     let model = w.project().read(cx);
     let project = model.project();
     let scenes = project.manuscript_documents();
-    // A pane in a window of its own counts first while that is in front. A
-    // board is no scene, so then it is one open beside it, the one listed
-    // before, or the first.
     let mut panes = vec![w.active_pane().clone()];
     panes.extend(w.panes());
     for (handle, pane) in w.detached_panes(cx) {
@@ -130,7 +116,6 @@ fn remember(ws: &Entity<Workspace>, told: Told, cx: &mut App) {
         Told::Saved | Told::Closing => recent.update_count(&root, &title, chars),
     });
     let ready = scene.as_ref().is_none_or(|id| model.read(cx).open_doc(id).is_some());
-    // Nothing is left to wait for a book that closes.
     if ready || matches!(told, Told::Closing) {
         let body = scene.as_ref().and_then(|id| model.read(cx).current_body(id, cx).ok());
         quote(&model, at, scene.as_ref().zip(body.as_ref()), cx);
@@ -144,10 +129,6 @@ fn quote(model: &Entity<ProjectModel>, at: &Path, scene: Option<(&ItemId, &Docum
     menus::update_recent(cx, |recent| recent.update_details(at, details));
 }
 
-/// Quotes a scene that isn't open yet once the load under way has it, or else
-/// from its file, read in the background. What the list said goes on being
-/// said until then, and longer if there is text that isn't saved: after that
-/// is saved the list is told again.
 fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut App) {
     let model = ws.read(cx).project().clone();
     let body = if model.read(cx).is_loading(&scene) {
@@ -173,7 +154,8 @@ fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut 
         let _ = ws.update(cx, |w, cx| {
             let model = w.project().clone();
             let project = model.read(cx).project();
-            if !project.queue().is_pending(&project.text_path(&scene)) {
+            let text_is_saved = !project.queue().is_pending(&project.text_path(&scene));
+            if text_is_saved {
                 quote(&model, &at, body.as_ref().map(|body| (&scene, body)), cx);
             }
         });
@@ -181,8 +163,6 @@ fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut 
     .detach();
 }
 
-/// Backups set up for a book before it was converted go on under the name it
-/// has since.
 fn keep_backups(ws: &Entity<Workspace>, cx: &mut App) {
     if cx.global::<EditorConfig>().settings().backups.is_empty() {
         return;
@@ -214,8 +194,8 @@ impl RuqokuApp {
             focus: cx.focus_handle(),
             task: None,
             placed: reopen.as_ref().map(|p| p.root.clone()),
-            unfolded: None,
-            remembered: None,
+            folded_start_screen: None,
+            revision_in_recents: None,
             remembering: None,
             _subs: Vec::new(),
             screen_subs: Vec::new(),
@@ -269,8 +249,6 @@ impl RuqokuApp {
                 match ev {
                     StartEvent::Created(p) => {
                         this.open_path(p, window, cx);
-                        // Only the first open of a template selects its first
-                        // page. Reopening a project must preserve empty panes.
                         if let Some(ws) = this.workspace() {
                             let project = ws.read(cx).project().read(cx).project();
                             if let Some(id) = project.manuscript_documents().first() {
@@ -286,18 +264,16 @@ impl RuqokuApp {
                     StartEvent::OpenDialog => return this.open_project(&OpenProject, window, cx),
                 }
                 if this.workspace().is_some() {
-                    this.unfolded = Some(start.entity_id());
+                    this.folded_start_screen = Some(start.entity_id());
                 }
             },
         ));
     }
 
-    /// Tells the list of recent projects how far a book has come some time
-    /// after it is saved, since the app may never get to close it.
     fn remember_soon(&mut self, ws: &Entity<Workspace>, cx: &mut Context<Self>) {
         let saved = ws.read(cx).queue(cx).saved_revision();
-        if self.remembering.is_none() && saved.is_some() && saved != self.remembered {
-            self.remember_after(REMEMBER, cx);
+        if self.remembering.is_none() && saved.is_some() && saved != self.revision_in_recents {
+            self.remember_after(REMEMBER_AFTER_SAVE, cx);
         }
     }
 
@@ -305,20 +281,18 @@ impl RuqokuApp {
         self.remembering = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             while let Ok(false) = this.update(cx, |app, cx| app.remember_saved(cx)) {
-                cx.background_executor().timer(UNSAVED).await;
+                cx.background_executor().timer(RETRY_WHILE_UNSAVED).await;
             }
         }));
     }
 
-    /// Returns false while the book holds something that isn't saved, which
-    /// the writer may yet throw away.
     fn remember_saved(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(ws) = self.workspace().cloned() {
             let saved = ws.read(cx).queue(cx).saved_revision();
             if saved.is_none() {
                 return false;
             }
-            self.remembered = saved;
+            self.revision_in_recents = saved;
             remember(&ws, Told::Saved, cx);
         }
         self.remembering = None;
@@ -348,7 +322,7 @@ impl RuqokuApp {
                 WorkspaceEvent::Quit => this.quit(&Quit, window, cx),
             },
         ));
-        self.remembered = ws.read(cx).queue(cx).saved_revision();
+        self.revision_in_recents = ws.read(cx).queue(cx).saved_revision();
         self.remembering = None;
         self.screen_subs.push(cx.observe(ws, |this: &mut Self, ws, cx| this.remember_soon(&ws, cx)));
     }
@@ -383,7 +357,7 @@ impl RuqokuApp {
             return;
         }
         let Some(path) = Project::resolve(path).map(ProjectPath::new) else {
-            self.show_message(PromptLevel::Warning, cx.t("open.not_a_project"), None, window, cx);
+            self.show_message(cx.t("open.not_a_project"), None, window, cx);
             return;
         };
         if windows::focus_existing(&path.root, cx) {
@@ -412,7 +386,7 @@ impl RuqokuApp {
                 }
                 keep_backups(&ws, cx);
                 remember(&ws, Told::Opened(&path.folder), cx);
-                self.unfolded = None;
+                self.folded_start_screen = None;
                 self.watch_project(&ws, path.root, window, cx);
                 self.screen = Screen::Project(ws);
                 self.guide = None;
@@ -427,7 +401,7 @@ impl RuqokuApp {
                     &[("host", &info.host), ("time", &lang.format_timestamp(info.time))],
                 );
                 let detail = lang.t("open.locked_other_detail");
-                let confirmed = widgets::confirm(&msg, Some(&detail), "open.anyway", window, cx);
+                let confirmed = widgets::confirm(Confirm::Proceed, &msg, Some(&detail), "open.anyway", window, cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let open = confirmed.await;
                     let _ = this.update_in(cx, |app, window, cx| {
@@ -449,14 +423,13 @@ impl RuqokuApp {
                         ("time", &lang.format_timestamp(info.time)),
                     ],
                 );
-                self.show_message(PromptLevel::Warning, msg, None, window, cx);
+                self.show_message(msg, None, window, cx);
             }
             Err(OpenError::Locked(LockError::Busy)) => {
-                self.show_message(PromptLevel::Warning, lang.t("open.lock_busy"), None, window, cx)
+                self.show_message(lang.t("open.lock_busy"), None, window, cx)
             }
             Err(OpenError::Manifest(ManifestError::NewerFormat { written_by, .. })) => {
                 self.show_message(
-                    PromptLevel::Warning,
                     lang.t_args("open.newer", &[("version", &written_by)]),
                     None,
                     window,
@@ -464,10 +437,10 @@ impl RuqokuApp {
                 );
             }
             Err(OpenError::Manifest(e)) => {
-                self.show_message(PromptLevel::Critical, lang.t("open.corrupt"), Some(e.to_string()), window, cx)
+                self.show_message(lang.t("open.corrupt"), Some(e.to_string()), window, cx)
             }
             Err(OpenError::NotAProject) => {
-                self.show_message(PromptLevel::Warning, lang.t("open.not_a_project"), None, window, cx)
+                self.show_message(lang.t("open.not_a_project"), None, window, cx)
             }
             Err(OpenError::Recovery(e)) => {
                 let key = if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -475,10 +448,9 @@ impl RuqokuApp {
                 } else {
                     "open.recovery_failed"
                 };
-                self.show_message(PromptLevel::Critical, lang.t(key), Some(e.to_string()), window, cx);
+                self.show_message(lang.t(key), Some(e.to_string()), window, cx);
             }
             Err(e) => self.show_message(
-                PromptLevel::Critical,
                 lang.t_args("open.failed", &[("error", &e.to_string())]),
                 None,
                 window,
@@ -489,26 +461,24 @@ impl RuqokuApp {
 
     fn show_message(
         &mut self,
-        level: PromptLevel,
         msg: String,
         detail: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let ok = PromptButton::ok(cx.t("common.ok"));
-        drop(window.prompt(level, &msg, detail.as_deref(), &[ok], cx));
+        drop(window.prompt(PromptLevel::Warning, &msg, detail.as_deref(), &[ok], cx));
     }
 
     fn window_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
-        self.show_message(PromptLevel::Critical, cx.t("open.window_failed"), None, window, cx);
+        self.show_message(cx.t("open.window_failed"), None, window, cx);
     }
 
     // A compositor can refuse to raise a background window. Keep Quit
     // decisions visible, even when requested from another book's pane.
     fn close_prompt(
         &self,
-        level: PromptLevel,
         key: &'static str,
         detail: &str,
         buttons: &[PromptButton],
@@ -526,7 +496,7 @@ impl RuqokuApp {
                 message = cx.lang().t_args("quit.project_prompt", &[("title", &title), ("message", &message)]);
             }
         }
-        let ask = |w: &mut Window, cx: &mut App| w.prompt(level, &message, Some(detail), buttons, cx);
+        let ask = |w: &mut Window, cx: &mut App| w.prompt(PromptLevel::Warning, &message, Some(detail), buttons, cx);
         let rx = host.and_then(|h| h.update(cx, |_, w, cx| ask(w, cx)).ok()).unwrap_or_else(|| {
             window.activate_window();
             ask(window, cx)
@@ -540,8 +510,6 @@ impl RuqokuApp {
         }
     }
 
-    /// Takes in what is typed in the settings and the book's windows and not
-    /// saved yet. Both can still be typed in while a close is under way.
     fn commit_typed(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &self.settings {
             page.update(cx, |p, cx| p.commit_pending(window, cx));
@@ -556,7 +524,7 @@ impl RuqokuApp {
             return;
         }
         self.commit_typed(window, cx);
-        let Some(ws) = self.workspace().cloned() else { return self.approve(then, false, window, cx) };
+        let Some(ws) = self.workspace().cloned() else { return self.approve(then, Leaving::AllSaved, window, cx) };
         self.task = Some(ProjectTask::Saving(then));
         let flush = ws.update(cx, |w, cx| w.prepare_close(window, cx));
         let generation = ws.read(cx).queue(cx).submission_generation();
@@ -578,8 +546,6 @@ impl RuqokuApp {
         let Some(ProjectTask::Saving(then)) = self.task.take() else { return };
         self.commit_typed(window, cx);
         let queue = ws.read(cx).queue(cx);
-        // A failed write can mask a separate conflict on the band.
-        // Discarding the failed write must never discard that conflict.
         if let Some(path) = queue.conflicts().into_iter().next() {
             windows::activate(window, &ws.read(cx).title(cx), "quit.conflict_window", cx);
             self.guide = None;
@@ -611,7 +577,7 @@ impl RuqokuApp {
         if let Close::Quit { checked: Some(checked), .. } = &then
             && revision == Some(*checked)
         {
-            return self.approve(then, false, window, cx);
+            return self.approve(then, Leaving::AllSaved, window, cx);
         }
         let model = ws.read(cx).project().read(cx);
         let source = &model.backups;
@@ -621,7 +587,7 @@ impl RuqokuApp {
             Schedule::OnClose => true,
             Schedule::Daily => model.daily_due(true, cx).is_some(),
         }) else {
-            return self.approve(then, false, window, cx);
+            return self.approve(then, Leaving::AllSaved, window, cx);
         };
         let (source, config) = (source.clone(), config.clone());
         let folder = source.directory(&config.folder);
@@ -637,7 +603,7 @@ impl RuqokuApp {
                         let Ok(rx) = this.update_in(cx, |app, window, cx| {
                             let detail = format!("{}\n{error}", folder.display());
                             let ok = PromptButton::ok(cx.t("common.ok"));
-                            app.close_prompt(PromptLevel::Warning, "backup.cleanup", &detail, &[ok], window, cx)
+                            app.close_prompt("backup.cleanup", &detail, &[ok], window, cx)
                         }) else {
                             return;
                         };
@@ -653,7 +619,7 @@ impl RuqokuApp {
                             PromptButton::new(cx.t("backup.skip")),
                             PromptButton::cancel(cx.t("common.cancel")),
                         ];
-                        app.close_prompt(PromptLevel::Warning, "backup.failed", &detail, &buttons, window, cx)
+                        app.close_prompt("backup.failed", &detail, &buttons, window, cx)
                     }) else {
                         return;
                     };
@@ -673,7 +639,7 @@ impl RuqokuApp {
                 match decision {
                     Decision::Close if revision.is_some() && queue.saved_revision() == revision => {
                         app.restore_focus(window, cx);
-                        app.approve(then, false, window, cx);
+                        app.approve(then, Leaving::AllSaved, window, cx);
                     }
                     Decision::Close | Decision::Retry => app.flush_then(then, window, cx),
                     Decision::Cancel => app.restore_focus(window, cx),
@@ -697,14 +663,13 @@ impl RuqokuApp {
             .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
             .collect::<Vec<_>>()
             .join("\n");
-        // Of what wasn't read there is nothing to copy yet.
         let copy = !ws.read(cx).queue(cx).failing_paths().is_empty();
         let answers = [
             PromptButton::new(lang.t(if copy { "quit.save_copy" } else { "backup.retry" })),
             PromptButton::new(lang.t("quit.discard")),
             PromptButton::cancel(lang.t("common.cancel")),
         ];
-        let rx = self.close_prompt(PromptLevel::Critical, "quit.failing", &detail, &answers, window, cx);
+        let rx = self.close_prompt("quit.failing", &detail, &answers, window, cx);
         // The prompt is modal in just one window. Keep the decision
         // pending in the project that owns the failed write.
         self.task = Some(ProjectTask::Saving(then));
@@ -723,7 +688,7 @@ impl RuqokuApp {
                         // the warning, even if it was to the same file.
                         app.commit_typed(window, cx);
                         if queue.submission_generation() == generation && queue.conflicts().is_empty() {
-                            app.approve(then, true, window, cx);
+                            app.approve(then, Leaving::DiscardUnsaved, window, cx);
                         } else {
                             app.flush_then(then, window, cx);
                         }
@@ -735,16 +700,19 @@ impl RuqokuApp {
         .detach();
     }
 
-    fn approve(&mut self, then: Close, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn approve(&mut self, then: Close, leaving: Leaving, window: &mut Window, cx: &mut Context<Self>) {
         match then {
             Close::Quit { send, .. } => {
                 let queue = self.workspace().map(|ws| ws.read(cx).queue(cx));
                 let generation = queue.as_ref().map_or(0, |q| q.submission_generation());
-                let checked = if discard { None } else { queue.and_then(|q| q.saved_revision()) };
-                let _ = send.try_send(Approval { generation, discard, checked });
+                let checked = match leaving {
+                    Leaving::DiscardUnsaved => None,
+                    Leaving::AllSaved => queue.and_then(|q| q.saved_revision()),
+                };
+                let _ = send.try_send(Approval { generation, leaving, checked });
             }
-            Close::Project => self.finish_close(!windows::has_other_main(window, cx), discard, window, cx),
-            Close::Window => self.finish_close(false, discard, window, cx),
+            Close::Project => self.finish_close(!windows::has_other_main(window, cx), leaving, window, cx),
+            Close::Window => self.finish_close(false, leaving, window, cx),
         }
     }
 
@@ -755,23 +723,17 @@ impl RuqokuApp {
         if queue.submission_generation() != approval.generation {
             return false;
         }
-        // The warning told of what was still being read. Waiting for it again
-        // would only bring the warning back.
-        match approval.discard {
-            true => queue.conflicts().is_empty(),
-            false => queue.status() == SaveStatus::Saved && !ws.read(cx).has_deferred_writes(cx),
+        match approval.leaving {
+            Leaving::DiscardUnsaved => queue.conflicts().is_empty(),
+            Leaving::AllSaved => queue.status() == SaveStatus::Saved && !ws.read(cx).has_deferred_writes(cx),
         }
     }
 
-    fn finish_close(&mut self, show_start: bool, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_close(&mut self, show_start: bool, leaving: Leaving, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace().cloned() {
-            if discard {
-                // The open texts still hold what is thrown away here, so the
-                // list goes on saying what it said.
-                ws.read(cx).queue(cx).discard_failing();
-            } else {
-                // The scene can be in one of the windows closed below.
-                remember(&ws, Told::Closing, cx);
+            match leaving {
+                Leaving::DiscardUnsaved => ws.read(cx).queue(cx).discard_failing(),
+                Leaving::AllSaved => remember(&ws, Told::Closing, cx),
             }
             ws.update(cx, |w, cx| w.close_detached(cx));
         }
@@ -876,7 +838,7 @@ impl RuqokuApp {
                 }
                 SettingsEvent::ProjectRenamed => {
                     this.sync_project(window, cx);
-                    this.remember_after(UNSAVED, cx);
+                    this.remember_after(RETRY_WHILE_UNSAVED, cx);
                 }
                 SettingsEvent::Notice(msg, is_error) => {
                     if let Some(ws) = this.workspace().cloned() {
@@ -989,11 +951,10 @@ impl Render for RuqokuApp {
             (_, Some(s), _) => (s.entity_id(), s.clone().into_any_element()),
             (_, _, Screen::Start(s)) => (s.entity_id(), crate::start::screen(s, window, cx).into_any_element()),
             (_, _, Screen::Project(w)) => {
-                (self.unfolded.unwrap_or_else(|| w.entity_id()), w.clone().into_any_element())
+                (self.folded_start_screen.unwrap_or_else(|| w.entity_id()), w.clone().into_any_element())
             }
         };
         let remaining = motion::change("screen", Some(screen), motion::PAGE, window, cx);
-        // The jacket arrives in its own way.
         let on_start = matches!(&self.screen, Screen::Start(s) if s.entity_id() == screen);
         let remaining = if on_start { 0.0 } else { remaining };
         div()
@@ -1056,26 +1017,18 @@ impl gpui_kit::base::RootPlugin for InterfaceFont {
     }
 }
 
-/// The bundled families the interface sets text in, under their own names.
 const INTERFACE_FAMILIES: [&str; 5] = ["biz-udgothic", "noto-sans-jp", "noto-serif-jp", "zen-old-mincho", "klee-one"];
 
-/// The face whose Latin the interface's gothic takes, as it lies in the fonts' folder.
 const LATIN_SOURCE: &str = "noto-sans-jp/NotoSansJP-Regular.otf";
 
-/// The files of [`Typeface`]'s faces, mapped for as long as the process runs:
-/// the framework keeps every font it is given that long.
 static INTERFACE_FACES: LazyLock<Vec<MappedFile>> = LazyLock::new(|| {
     let Some(dir) = ruqoku_text::fonts::assets_dir().map(|d| d.join("fonts")) else { return Vec::new() };
     let families = ruqoku_text::fonts::BUNDLED.iter().filter(|family| INTERFACE_FAMILIES.contains(&family.id));
     let paths = families.flat_map(|family| family.files.iter().map(|(_, file)| dir.join(family.id).join(file)));
-    // Their line box is the kanji's own, so Japanese sits level with the
-    // icons and Latin beside it rather than a pixel low.
     let whole = paths.filter_map(|path| ruqoku_text::fonts::with_typo_line_metrics(&path).ok());
     whole.chain(ruqoku_text::fonts::latin_face(&dir.join(LATIN_SOURCE))).collect()
 });
 
-/// Gives the framework [`INTERFACE_FACES`] under their own family names; the
-/// editor registers the same files under private names of its own.
 fn register_interface_faces(cx: &mut App) {
     let data = INTERFACE_FACES.iter().map(|face| std::borrow::Cow::Borrowed(&**face)).collect();
     if let Err(e) = cx.text_system().add_fonts(data) {
@@ -1293,9 +1246,6 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// Lucide draws with a line 2 wide on its grid of 24, which is heavy beside
-/// the interface's thin type. Icons drawn with another line keep it. GPUI asks
-/// for an icon only once per size.
 fn thinned(svg: std::borrow::Cow<'static, [u8]>) -> std::borrow::Cow<'static, [u8]> {
     const HEAVY: &str = "stroke-width=\"2\"";
     let drawn = std::str::from_utf8(&svg).ok().filter(|s| s.contains(HEAVY));
@@ -1491,7 +1441,6 @@ mod tests {
             TriangleAlert,
             Type,
         ];
-        // Every one the sources name, too.
         fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();

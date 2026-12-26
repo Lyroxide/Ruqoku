@@ -10,7 +10,7 @@ use ruqoku_editor::Look;
 
 use super::*;
 use crate::focus::{self as presets, update_presets};
-use crate::widgets::Named;
+use crate::widgets::{Confirm, Named};
 use crate::scale::TypeScale;
 use crate::theme::rgb_of;
 
@@ -87,7 +87,6 @@ fn paper() -> &'static FocusPreset {
     &BUILT_IN[0]
 }
 
-/// What a colour resets to: Paper's, which is the theme's.
 fn paper_colour(colour: Colour, cx: &App) -> u32 {
     let worn = presets::worn(paper(), cx);
     colour.of(&worn).unwrap_or(worn.paper)
@@ -319,7 +318,7 @@ impl SettingsPage {
     /// field's blur comes after it has been replaced.
     fn keep_typed_name(&mut self, cx: &mut Context<Self>) {
         let Some(e) = &self.preset_editor else { return };
-        if self.given.untouched(&e.name, cx) {
+        if self.untyped.untouched(&e.name, cx) {
             return;
         }
         let (id, typed) = (e.id.clone(), e.name.read(cx).value().trim().to_string());
@@ -365,7 +364,7 @@ impl SettingsPage {
             return;
         };
         let msg = lang.t_args("focus.delete_confirm", &[("name", &name)]);
-        let confirmed = widgets::confirm(&msg, None, "focus.delete", window, cx);
+        let confirmed = widgets::confirm(Confirm::Destroy, &msg, None, "focus.delete", window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if confirmed.await {
                 let _ = this.update(cx, |this, cx| this.remove_preset(&id, cx));
@@ -396,14 +395,14 @@ impl SettingsPage {
         let Some(now) = presets::presets(cx).user().iter().find(|p| p.id == id).map(|p| p.name.clone()) else {
             return;
         };
-        if self.given.untouched(input, cx) {
+        if self.untyped.untouched(input, cx) {
             return;
         }
         let typed = input.read(cx).value().trim().to_string();
         if typed.is_empty() {
             input.update(cx, |s, cx| s.set_value(now, window, cx));
         } else if typed != now {
-            self.given.keep(input, cx);
+            self.untyped.keep(input, cx);
             self.edit_preset(id, cx, |p| p.name = typed);
         }
     }
@@ -462,8 +461,6 @@ impl SettingsPage {
         .detach();
     }
 
-    /// Makes the fields match the preset shown: new ones for another
-    /// preset, and what another window or Reset made of this one.
     pub(super) fn sync_preset_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.selected_preset(cx);
         // Typewriter scrolling would set the sample's first line in the
@@ -483,7 +480,7 @@ impl SettingsPage {
             self.preset_editor = Some(PresetEditor::new(&p, window, cx));
         }
         let Some(editor) = &self.preset_editor else { return };
-        self.given.follow(&editor.name, &p.name, window, cx);
+        self.untyped.follow(&editor.name, &p.name, window, cx);
         for colour in [Colour::Text, Colour::Paper, Colour::Trim, Colour::Backdrop] {
             let state = editor.picker(colour);
             if let Some(v) = colour.of(&p)
@@ -691,8 +688,7 @@ impl SettingsPage {
             let name = p.display_name(lang);
             terms.push(name.clone());
             let sel = p.id == selected.id;
-            // The band only asks how many rows there are.
-            let picture = self.drawing.then(|| {
+            let picture = self.draws_rows().then(|| {
                 let family = fonts_ui::ensure_gpui_family(p.font.as_ref().unwrap_or(&editors), cx);
                 thumbnail(c, &presets::worn(p, cx), dir.as_deref(), family)
             });

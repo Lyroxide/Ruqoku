@@ -225,12 +225,10 @@ impl Ed {
         }
     }
 
-    /// The page as last painted.
     fn page(&self, cx: &mut TestAppContext) -> PageBox {
         self.view.read_with(cx, |v, _| v.page_box()).expect("a painted page")
     }
 
-    /// The middle of the page between its first line in view and its last.
     fn middle(&self, cx: &mut TestAppContext, mode: WritingMode) -> f32 {
         let c = self.page(cx).text.center();
         match mode {
@@ -239,7 +237,6 @@ impl Ed {
         }
     }
 
-    /// Hairlines along horizontal lines of text.
     fn hairlines(&self, cx: &mut TestAppContext) -> usize {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -251,8 +248,6 @@ impl Ed {
         })
     }
 
-    /// Solid strips across the editor, short of the whole of it: the
-    /// current line's band, not the lines the page is ruled and framed with.
     fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
         self.with(cx, |w, cx| {
             frame(w, cx);
@@ -623,8 +618,6 @@ fn composition_stays_in_its_window_across_scale_and_focus_changes(cx: &mut TestA
         assert_eq!(a.with(cx, |w, _| w.scale_factor()), 1.0);
         b.ime(cx, |i, cx| {
             assert_eq!(i.marked_text_range(cx), Some(1..4));
-            // The page stands on whole pixels of the screen, so it may move
-            // by less than one when they change size.
             let now = i.panel_bounds(cx);
             let moved = [now.origin - panel.origin, now.bottom_right() - panel.bottom_right()];
             assert!(
@@ -1128,7 +1121,6 @@ fn typewriter_scrolling_keeps_the_line_in_the_middle(cx: &mut TestAppContext) {
     for (mode, next_line) in [(WritingMode::Horizontal, "down"), (WritingMode::Vertical, "left")] {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         ed.press(cx, "ctrl-home");
-        // As near to the middle as whole lines come.
         let (centre, near) = (ed.middle(cx, mode), ed.page(cx).pitch / 2.0 + 0.5);
         let at = ed.caret_line_at(cx, mode);
         assert!((at - centre).abs() <= near, "{mode:?}: the first line is at {at}, not {centre}");
@@ -1445,7 +1437,6 @@ fn another_view_editing_above_keeps_this_view_still(cx: &mut TestAppContext) {
 #[gpui::test]
 fn boundaries_follow_their_settings(cx: &mut TestAppContext) {
     setup(cx);
-    // Ruled lines are hairlines too.
     settings(cx, |s| s.ruled_lines = false);
     let (a, b) = (titled(cx, "A", "一"), titled(cx, "B", "二"));
     let ed = open(cx, &[a, b], WritingMode::Horizontal);
@@ -1910,8 +1901,6 @@ impl Ed {
         let quads: Vec<(gpui_kit::Hsla, (f32, f32, f32, f32))> = self.with(cx, |w, cx| {
             frame(w, cx);
             let k = w.scale_factor();
-            // The caret is in the accent, which may be a red of its own, and
-            // the lines of the page are in a shade of it.
             let c = cx.global::<EditorConfig>().colors();
             let others = [c.accent, c.rule, c.edge].map(ruqoku_editor::colors::hsla);
             w.painted_quads()
@@ -1973,8 +1962,6 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.5
 }
 
-/// A tint on words, as wide as they are and a hair more. On the side of their
-/// readings it may be only half of that.
 fn assert_on(mode: WritingMode, tint: LineBox, i0: f32, i1: f32, text: LineBox) {
     let before = text.b0 - tint.b0;
     let across = (0.49..1.01).contains(&before) && near(tint.b1, text.b1 + 1.0);
@@ -1982,7 +1969,6 @@ fn assert_on(mode: WritingMode, tint: LineBox, i0: f32, i1: f32, text: LineBox) 
     assert!(ok, "{mode:?}: {tint:?} should run from {i0} to {i1} on the characters of {text:?}");
 }
 
-/// A line right under horizontal text, or right of a column.
 fn assert_beside(mode: WritingMode, line: LineBox, tint: LineBox, text: LineBox) {
     let past = match mode {
         WritingMode::Horizontal => line.b0 - text.b1,
@@ -2116,7 +2102,6 @@ fn a_changed_ruby_is_marked_with_its_reading(cx: &mut TestAppContext) {
         };
         assert_through(mode, *base, red, old);
         assert_through(mode, *reading, over_old, over_old);
-        // It goes round the reading, which is on the same side of a column.
         assert_beside(mode, *beside, green, if mode == WritingMode::Vertical { over_new } else { new });
     }
 }
@@ -2244,8 +2229,6 @@ fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Selected text keeps its contrast in every theme, on either side and with
-/// any accent, and what is selected can be told from what isn't.
 #[gpui::test]
 fn selected_text_can_be_read_in_every_theme(cx: &mut TestAppContext) {
     use ruqoku_core::settings::Accent;
@@ -2562,7 +2545,6 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
         for dot in dots {
             let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - dot.a) + srgb(dot)[k] * dot.a);
             let contrast = contrast(on, paper);
-            // Quiet on purpose: it is under every name, all through the text.
             assert!(contrast >= 1.4, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
         }
     }
@@ -2574,8 +2556,6 @@ struct Wash {
 }
 
 impl Ed {
-    /// What lies along a few characters of a line, in the order of the text:
-    /// the colours under them, and the lines beside them.
     fn on_words(&self, cx: &mut TestAppContext, mode: WritingMode) -> (Vec<Wash>, Vec<Wash>) {
         let mut found: Vec<Wash> = self.with(cx, |w, cx| {
             frame(w, cx);
@@ -2601,7 +2581,6 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
     use ruqoku_core::comments::{Kind, Target};
     use ruqoku_core::doc::Pos;
     setup(cx);
-    // The margin has colours of its own.
     settings(cx, |s| {
         let notes = &mut s.head_notes;
         (notes.revisions, notes.foreshadowing, notes.links) = (false, false, false);

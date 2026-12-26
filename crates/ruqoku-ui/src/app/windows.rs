@@ -207,8 +207,6 @@ pub(super) fn focus_existing(root: &Path, cx: &mut App) -> bool {
     windows.opening.iter().any(|intent| matches!(intent, Launch::Project(p) if p.root == root))
 }
 
-/// Shows the writing history of the book in `folder`, in whichever window it
-/// is open.
 pub(super) fn show_history(folder: &Path, cx: &mut App) {
     let Some(root) = Project::resolve(folder).map(|found| ProjectPath::new(found).root) else { return };
     let mains = &cx.global::<Windows>().mains;
@@ -216,7 +214,6 @@ pub(super) fn show_history(folder: &Path, cx: &mut App) {
     cx.defer(move |cx| {
         main.update(cx, |app, w, cx| {
             let Some(ws) = app.workspace().cloned() else { return };
-            // Either would cover it.
             app.guide = None;
             app.settings = None;
             ws.update(cx, |ws, cx| ws.open_writing_history(w, cx));
@@ -306,12 +303,18 @@ pub(super) fn quit(cx: &mut App) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Leaving {
+    DiscardUnsaved,
+    AllSaved,
+}
+
 /// A discard decision, like a completed backup, applies only to the edits
 /// that were present when the decision was made.
 #[derive(Clone, Copy)]
 pub(super) struct Approval {
     pub generation: u64,
-    pub discard: bool,
+    pub leaving: Leaving,
     pub checked: Option<ProjectRevision>,
 }
 
@@ -363,7 +366,7 @@ fn prepare_quit(cx: &mut App) {
                 // No window closes and no failed write is discarded until
                 // every project has agreed, in this same foreground update.
                 for (main, approval) in mains.iter().zip(&ready) {
-                    main.update(cx, |app, w, cx| app.finish_close(false, approval.unwrap().discard, w, cx));
+                    main.update(cx, |app, w, cx| app.finish_close(false, approval.unwrap().leaving, w, cx));
                 }
                 cx.quit();
                 None

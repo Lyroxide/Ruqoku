@@ -1,7 +1,3 @@
-//! What a card shows. In 横 it is wide, with its text in lines. In 縦 it is a
-//! tall slip, its title and synopsis in columns that start at the right, and
-//! its figures level at the foot.
-
 use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, AppContext, BoxShadow, ClickEvent, Context, Div, Empty, Hsla, InteractiveElement, IntoElement,
@@ -27,7 +23,6 @@ use crate::widgets;
 
 const RADIUS: f32 = 3.0;
 
-/// Where a card is drawn this time, and how large next to its own size.
 #[derive(Clone, Copy)]
 pub(super) struct CardDraw {
     pub rect: Rect,
@@ -35,7 +30,6 @@ pub(super) struct CardDraw {
     pub drop_at: Option<DropAt>,
 }
 
-/// What there is to show of an item, as the card face settings choose.
 struct Facts {
     title: SharedString,
     untitled: bool,
@@ -47,9 +41,7 @@ struct Facts {
     custom: Option<SharedString>,
     count: Option<Count>,
     status: Option<(String, usize, usize)>,
-    /// A document without a word in it yet.
     unwritten: bool,
-    /// Whether a pane shows the document.
     open: bool,
 }
 
@@ -64,13 +56,10 @@ struct Count {
     progress: Option<TargetStatus>,
 }
 
-/// A label's colour as the theme can show it: e-paper has only its lightness.
 pub(crate) fn label_tone(color: Hsla, c: &Chrome) -> Hsla {
     c.label(color)
 }
 
-/// Part of a card that does something of its own on a double click. A single
-/// one is the card's.
 fn on_double(
     part: Stateful<Div>,
     id: &ItemId,
@@ -92,8 +81,6 @@ fn opens(_: &mut CardsView, id: &ItemId, _: &mut Window, cx: &mut Context<CardsV
 }
 
 impl CardsView {
-    /// The characters written in a card's document, or in all of them under a
-    /// folder. `None` until they are counted.
     fn card_chars(&self, id: &ItemId, cx: &mut Context<Self>) -> Option<usize> {
         let p = self.project.read(cx).project();
         let it = p.item(id)?;
@@ -170,7 +157,6 @@ impl CardsView {
         })
     }
 
-    /// A card's synopsis, or how its text begins while it has none.
     pub(super) fn card_text(&self, id: &ItemId) -> (String, bool) {
         match self.texts.get(id) {
             Some(t) if !t.synopsis.trim().is_empty() => (t.synopsis.clone(), false),
@@ -179,9 +165,6 @@ impl CardsView {
         }
     }
 
-    /// Whether the card at `draw` is written on where it lies. A slip's
-    /// columns can't be typed in, and neither can a card too small to read, so
-    /// those turn into a sheet that can.
     pub(super) fn edits_in_place(&self, draw: CardDraw) -> bool {
         !self.layout.form.is_slip() && draw.scale >= 0.8 && draw.rect.3 >= 150.0 * draw.scale
     }
@@ -204,7 +187,6 @@ impl CardsView {
         let facts = self.facts(id, c, cx)?;
         let slip = self.layout.form.is_slip();
         let selected = self.selection.contains(id);
-        // Among several chosen cards the keyboard's own stands out.
         let focal = selected && (self.selection.len() == 1 || self.cursor.as_ref() == Some(id));
         let editing = self.edited_card() == Some(id);
         let label_color = facts.label.as_ref().and_then(|l| l.color).map(|ink| label_tone(ink, c));
@@ -218,8 +200,6 @@ impl CardsView {
         } else {
             self.wide_text(id, &facts, draw, editing, c, cx)
         };
-        // How far the target is reached runs along the card's lower edge, with
-        // no track under it: a card has edge enough.
         let meter = facts.count.as_ref().and_then(|n| n.progress).map(|status| {
             let (reached, ink) = match status {
                 TargetStatus::Progress { ratio, .. } => (ratio.clamp(0.0, 1.0), c.accent),
@@ -244,7 +224,6 @@ impl CardsView {
             .rounded(radius)
             .border_1()
             .border_color(if facts.open { c.accent } else { c.border })
-            // What isn't written yet has no paper of its own.
             .bg(if facts.unwritten { c.surround } else { c.raised })
             .when(!facts.unwritten && !c.eink, |d| {
                 let shade = gpui_kit::black().opacity(if c.dark { 0.24 } else { 0.06 });
@@ -274,7 +253,6 @@ impl CardsView {
                 cx.lang().t_args("tree.n_items", &[("n", &i18n::format_int(items.len()))])
             };
             let drag = DraggedItems::new(items, name);
-            // Freeform already moves the cards themselves with the pointer.
             card = if freeform {
                 card.on_mouse_down(
                     MouseButton::Left,
@@ -288,7 +266,6 @@ impl CardsView {
             };
         }
 
-        // Off the card by a hairline, so it never reads as the card's own edge.
         let ring = (drop_at == Some(DropAt::Into) || selected).then(|| {
             let thick = if focal || drop_at.is_some() { 2.0 } else { 1.0 };
             let off = px(-1.0 - thick);
@@ -364,7 +341,6 @@ impl CardsView {
         if let Some(text) = facts.custom.clone() {
             lines.push(line().child(custom_text(id, text)));
         }
-        // The last line ends in what the card is, which opens it.
         let icon = div()
             .id(SharedString::from(format!("card-icon-{id}")))
             .flex_none()
@@ -392,7 +368,6 @@ impl CardsView {
         let body = picture.unwrap_or_else(|| {
             let (em, pitch) = cards::SLIP_SYNOPSIS;
             let (text, lead) = self.card_text(id);
-            // Twice what fits in full-width characters: Latin letters are half as long.
             let most = (fit.synopsis as f32 * fit.column / em * 2.0) as usize + 8;
             let text = cards::run_in(&text, most);
             let text = (fit.synopsis > 0 && !text.is_empty()).then(|| {
@@ -564,7 +539,6 @@ impl CardsView {
             .children(foot)
     }
 
-    /// An image item's card shows its picture where others show the synopsis.
     fn picture(
         &self,
         id: &ItemId,
@@ -658,14 +632,10 @@ fn status_text(
         .when(!named, |d| d.tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx)))
 }
 
-/// The bar where dropped cards would land, its middle at `x`.
 pub(super) fn drop_bar(x: f32, y: f32, h: f32, c: &Chrome) -> Div {
     div().absolute().left(px(x - 1.5)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent)
 }
 
-/// The cards to draw on a board that scrolls: those in sight and the one at
-/// `keep`, which is being written on. A system that reads the window out needs
-/// `all` of them in it.
 pub(super) fn drawn(rects: &[Rect], scrolled: f32, height: f32, keep: Option<usize>, all: bool) -> Vec<usize> {
     if all {
         return (0..rects.len()).collect();

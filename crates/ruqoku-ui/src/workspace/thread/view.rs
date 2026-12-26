@@ -1,8 +1,3 @@
-//! The view of one piece of foreshadowing: the passage that plants it and a
-//! passage that pays it off as two pages side by side, under a bar that goes
-//! from one thread of the book to the next. It keeps up with the notes and
-//! the texts while it is open.
-
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -31,19 +26,14 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton, Named};
-use crate::workspace::slips::Ground;
+use crate::workspace::slips::{Ground, ShownPassage};
 
-/// The two ends, by their place in [`ThreadView::ends`].
 const PLANTED: usize = 0;
 const PAYOFF: usize = 1;
 
-/// The line over a page that says which scene it is, and how much lower the
-/// small words on it stand than their middle would have them, so that they
-/// share a baseline with the title.
 const HEADING: f32 = 24.0;
 const ON_BASELINE: f32 = 2.0;
 
-/// How the pages are set: as the pane they lie over is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::workspace) struct Look {
     pub mode: WritingMode,
@@ -51,21 +41,14 @@ pub(in crate::workspace) struct Look {
 }
 
 pub(in crate::workspace) enum ThreadEvent {
-    /// Back to where the writer was.
     Close,
-    /// To the passage a note is about, with the caret.
     GoTo { doc: ItemId, note: String },
-    /// To words found further on, selected.
     Select { doc: ItemId, range: Range<Pos> },
-    /// To the text, to choose the passage that pays the thread off.
     Choose,
-    /// Another thread is shown, or it changed.
     Turned,
-    /// A page shows another part of its text.
     Looked,
 }
 
-/// What the places further on were looked for by.
 #[derive(PartialEq)]
 struct Sought {
     words: String,
@@ -75,11 +58,9 @@ struct Sought {
     edits: u64,
 }
 
-/// Where the words of a thread nothing pays off come up again.
 #[derive(Default)]
 struct Ahead {
     sought: Option<Sought>,
-    /// None until they have been looked for.
     hits: Option<Vec<Hit>>,
     _looking: Option<Task<()>>,
 }
@@ -91,27 +72,19 @@ enum Text {
 
 pub(in crate::workspace) struct ThreadView {
     pub(super) project: Entity<ProjectModel>,
-    /// The foreshadowing note followed.
     id: String,
     threads: Vec<Thread>,
     at: usize,
-    /// The payoff chosen to be shown, by its link.
     chosen: Option<String>,
     pub(super) ends: [Option<Passage>; 2],
-    /// The end the keys were in last.
-    pub(super) side: usize,
+    pub(super) last_focused_end: usize,
     pub(super) look: Look,
-    /// The look the pane gave last. The zoom may have changed here since.
-    given: Look,
+    pane_look: Look,
     pub(super) focus: FocusHandle,
-    /// How wide the view was when last drawn, and where each end's page was,
-    /// or what stands in its place.
     width: Rc<Cell<Option<Pixels>>>,
     grounds: [Rc<Cell<Bounds<Pixels>>>; 2],
-    /// How many passages were shown so far.
     pub(super) opened: u64,
     ahead: Ahead,
-    /// Moves on with every change to a text.
     edits: u64,
     _subs: Vec<Subscription>,
 }
@@ -120,12 +93,11 @@ impl EventEmitter<ThreadEvent> for ThreadView {}
 
 impl Focusable for ThreadView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        let page = self.page(self.side).or_else(|| self.page(PLANTED));
+        let page = self.page(self.last_focused_end).or_else(|| self.page(PLANTED));
         page.map_or_else(|| self.focus.clone(), |p| p.editor.read(cx).focus_handle(cx))
     }
 }
 
-/// Every thread of the book in its order, as the notes stand now.
 pub(in crate::workspace) fn threads(project: &Entity<ProjectModel>, cx: &mut App) -> Vec<Thread> {
     project.update(cx, |m, cx| {
         let planted = m.foreshadowing(cx);
@@ -147,8 +119,6 @@ pub(in crate::workspace) fn threads(project: &Entity<ProjectModel>, cx: &mut App
     })
 }
 
-/// A note as it stands in the document when that is open, where its place
-/// moves with the text. None once it was deleted there.
 fn now(m: &ProjectModel, doc: &ItemId, note: &Comment, cx: &App) -> Option<Comment> {
     match m.open_doc(doc) {
         Some(open) => open.read(cx).comments().iter().find(|c| c.id == note.id).cloned(),
@@ -156,7 +126,6 @@ fn now(m: &ProjectModel, doc: &ItemId, note: &Comment, cx: &App) -> Option<Comme
     }
 }
 
-/// The folder right under the root that a document is in, as its chapter.
 fn chapter(p: &Project, id: &ItemId, lang: Lang) -> Option<String> {
     let above: Vec<&ItemId> = p.ancestors(id).collect();
     let chapter = above.len().checked_sub(2).map(|i| above[i])?;
@@ -189,9 +158,9 @@ impl ThreadView {
             at: 0,
             chosen: None,
             ends: [None, None],
-            side: PLANTED,
+            last_focused_end: PLANTED,
             look,
-            given: look,
+            pane_look: look,
             focus: cx.focus_handle(),
             width: Rc::default(),
             grounds: Default::default(),
@@ -204,12 +173,10 @@ impl ThreadView {
         view
     }
 
-    /// The foreshadowing note followed.
     pub(in crate::workspace) fn id(&self) -> &str {
         &self.id
     }
 
-    /// Whether the keys are in the view.
     pub(in crate::workspace) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
             || [PLANTED, PAYOFF].into_iter().filter_map(|which| self.page(which)).any(|p| {
@@ -221,8 +188,6 @@ impl ThreadView {
         self.ends[which].as_ref()?.page()
     }
 
-    /// The documents of the two pages, and from where to where each is in
-    /// view.
     pub(in crate::workspace) fn in_view(&self, cx: &App) -> Vec<(ItemId, Pos, Pos)> {
         let pages = [PLANTED, PAYOFF].into_iter().filter_map(|which| self.page(which));
         let shown = pages.filter_map(|page| {
@@ -233,7 +198,6 @@ impl ThreadView {
         shown.collect()
     }
 
-    /// The two ends as the slips that lie on them know them, as last painted.
     pub(in crate::workspace) fn grounds(&self, cx: &App) -> Vec<Ground> {
         let ground = |which: usize| {
             let passage = self.ends[which].as_ref();
@@ -241,48 +205,41 @@ impl ThreadView {
             Ground {
                 nth: which,
                 bounds: self.grounds[which].get(),
-                // Nothing is written here, so no slip makes way for a caret.
                 page: page.map(|p| PageBox { caret: None, ..p }),
-                active: which == self.side,
-                passage: passage.and_then(|p| Some((p.nth, p.seen()?))),
+                active: which == self.last_focused_end,
+                passage: passage.and_then(|p| Some(ShownPassage { id: p.nth, bounds: p.seen()? })),
             }
         };
         [PLANTED, PAYOFF].map(ground).into()
     }
 
-    /// Whether an end is still being read, or was never painted.
     pub(in crate::workspace) fn is_opening(&self) -> bool {
         self.ends.iter().flatten().any(|p| matches!(p.shown, Shown::Reading))
             || self.grounds.iter().any(|g| g.get().size.width <= px(0.0))
     }
 
-    /// Whether the end `which` is a page of `item`.
     pub(in crate::workspace) fn shows(&self, which: usize, item: &ItemId) -> bool {
         self.ends[which].as_ref().is_some_and(|p| p.end.doc == *item)
     }
 
-    /// Keeps where the end `which` is, below its heading.
     fn watch(&self, which: usize) -> impl IntoElement + use<> {
         let ground = self.grounds[which].clone();
         canvas(move |bounds, _, _| ground.set(bounds), |_, _, _, _| {}).absolute().inset_0()
     }
 
-    /// How often a text changed since the view was opened.
     pub(super) fn edits(&self) -> u64 {
         self.edits
     }
 
-    /// The look the pane gave last.
-    pub(super) fn given(&self) -> Look {
-        self.given
+    pub(super) fn pane_look(&self) -> Look {
+        self.pane_look
     }
 
-    /// Follows the pane under the view when its direction or its zoom changed.
     pub(super) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
-        if self.given == look {
+        if self.pane_look == look {
             return;
         }
-        (self.given, self.look) = (look, look);
+        (self.pane_look, self.look) = (look, look);
         for which in [PLANTED, PAYOFF] {
             let Some(editor) = self.page(which).map(|p| p.editor.clone()) else { continue };
             editor.update(cx, |e, cx| {
@@ -316,12 +273,9 @@ impl ThreadView {
         }
     }
 
-    /// Takes the threads as they are in the book now. The view closes with
-    /// the note it follows.
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let threads = threads(&self.project, cx);
         let Some(at) = threads.iter().position(|t| t.id() == self.id) else {
-            // It may be in a document whose notes are being read.
             if !self.project.read(cx).reading_notes() {
                 cx.emit(ThreadEvent::Close);
             }
@@ -341,7 +295,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Follows another thread, each of its ends on a page of its own.
     pub(super) fn follow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.id != id {
             (self.id, self.chosen) = (id, None);
@@ -357,7 +310,6 @@ impl ThreadView {
         }
     }
 
-    /// Shows another of the places that pay the thread off.
     fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.threads.get(self.at).and_then(|t| t.payoffs.get(i)).map(|p| p.note.id.clone());
         if link.is_some() {
@@ -367,7 +319,7 @@ impl ThreadView {
     }
 
     fn other_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let there = self.page(1 - self.side).map(|p| p.editor.read(cx).focus_handle(cx));
+        let there = self.page(1 - self.last_focused_end).map(|p| p.editor.read(cx).focus_handle(cx));
         if let Some(there) = there {
             there.focus(window, cx);
         }
@@ -379,8 +331,6 @@ impl ThreadView {
         }
     }
 
-    /// Looks for the words of a thread that nothing pays off in the rest of
-    /// the book, in the background.
     fn look_ahead(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = self.threads.get(self.at) else { return };
         let words = ends::sought(&thread.planted.note.quote).to_string();
@@ -396,13 +346,11 @@ impl ThreadView {
         if before == Some(&sought) {
             return;
         }
-        // The places found stay while the same words are looked for again.
         let same = before.is_some_and(|b| b.words == sought.words && b.doc == sought.doc);
         let mut order = p.subtree(&p.manifest().manuscript);
         order.retain(|id| p.is_document(id));
         match order.iter().position(|id| *id == sought.doc) {
             Some(i) => drop(order.drain(..i)),
-            // Nothing in the book comes after a text outside it.
             None => order = vec![sought.doc.clone()],
         }
         let texts = order.into_iter().map(|id| {
@@ -442,7 +390,6 @@ impl ThreadView {
     }
 }
 
-/// The middle of an end that has no page to show.
 fn middle(c: &Chrome) -> Div {
     div().flex_1().min_h_0().flex().items_center().justify_center().bg(c.surround)
 }
@@ -451,8 +398,6 @@ impl ThreadView {
     fn render_bar(&self, thread: &Thread, c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let count = self.threads.len();
-        // The arrows point the way the text runs: what comes later is to the
-        // left in vertical writing, and to the right in horizontal.
         let (back, on) = match self.look.mode {
             WritingMode::Vertical => (IconName::ChevronRight, IconName::ChevronLeft),
             WritingMode::Horizontal => (IconName::ChevronLeft, IconName::ChevronRight),
@@ -508,7 +453,6 @@ impl ThreadView {
             .child(leave)
     }
 
-    /// Which end it is, the scene and its chapter, and the way there.
     fn render_heading(&self, which: usize, end: &End, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let (title, chapter) = {
@@ -537,7 +481,6 @@ impl ThreadView {
             .child(go.relative().top(px(ON_BASELINE)))
     }
 
-    /// The places that pay the thread off, when there are several.
     fn render_payoffs(&self, thread: &Thread, cx: &mut Context<Self>) -> Option<Div> {
         let shown = thread.shown(self.chosen.as_deref()).filter(|_| thread.payoffs.len() > 1)?;
         let lang = cx.lang();
@@ -580,8 +523,6 @@ impl ThreadView {
             Shown::Page(page) => div()
                 .flex_1()
                 .min_h_0()
-                // Tab goes on to the next button, as it writes nothing here,
-                // and Enter goes to the passage.
                 .capture_action(cx.listener(|_, _: &InsertTab, window, cx| {
                     window.focus_next(cx);
                     cx.stop_propagation();
@@ -615,8 +556,6 @@ impl ThreadView {
         section.child(heading).children(choice).child(body.relative().child(ground))
     }
 
-    /// The second place of a thread that no link says is paid off: where its
-    /// words come up again, and how to say which passage it is.
     fn render_open(&self, thread: &Thread, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let done = thread.planted.note.done() == Some(true);
@@ -636,7 +575,6 @@ impl ThreadView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadEvent::Choose)))
             .into_any_element();
         let why = div().flex().flex_col().gap_2().child(why).when(!rows.is_empty(), |d| {
-            // The rows' own padding lets their words stand under the line above.
             d.child(div().mx(px(-8.0)).flex().flex_col().children(rows))
         });
         middle(c).child(widgets::standstill("thread-open", heading, why, [choose], c, cx))
@@ -676,7 +614,6 @@ impl ThreadView {
     }
 }
 
-/// What an end is called.
 fn name_of(which: usize, lang: Lang) -> String {
     lang.t(if which == PLANTED { "thread.planted" } else { "thread.payoff" })
 }
@@ -686,8 +623,6 @@ impl Render for ThreadView {
         let c = chrome(cx);
         let mode = self.look.mode;
         let (width, weak) = (self.width.clone(), cx.weak_entity());
-        // Whether there is room for the pages beside each other is known only
-        // once the view is laid out.
         let probe = canvas(
             move |bounds, window, _| {
                 let stacked = |w: Option<Pixels>| ends::stacked(w.map(|w| w.as_f32()), mode);
@@ -704,8 +639,6 @@ impl Render for ThreadView {
         .inset_0();
         let Some(thread) = self.threads.get(self.at).cloned() else { return div().size_full().bg(c.bg) };
         let stacked = ends::stacked(self.width.get().map(|w| w.as_f32()), mode);
-        // The planting is where reading begins: at the right in vertical
-        // writing, at the left or over the other in horizontal.
         let pair = div()
             .flex_1()
             .min_h_0()

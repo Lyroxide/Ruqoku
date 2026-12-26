@@ -1,38 +1,23 @@
-//! How the spine shares out its height between the title and the tabs. The
-//! title gets smaller and takes more columns first. Then the tabs close up,
-//! the two panels that aren't folders become icons, and the last folders go
-//! under one tab that lists them. Nothing ever lies over anything else.
-
 use ruqoku_editor::Typeface;
 
-/// A window no taller than this counts as a low one, where the spine leaves
-/// its edges out.
 pub(super) const LOW: f32 = 800.0;
-/// The trash and the settings at the foot.
 const FOOT: f32 = 66.0;
-/// The arrow under the title, and the space above it.
 pub(super) const ARROW: f32 = 14.0;
 pub(super) const ARROW_GAP: f32 = 6.0;
 const TAB_LONGEST: f32 = 176.0;
-/// How far a tab is cut before the title gives way, and how far at all.
-const TAB_SHORT: f32 = 72.0;
-const TAB_SHORTEST: f32 = 40.0;
-/// The count of the folders that have no tab of their own.
+const TAB_LEAST_BEFORE_TITLE: f32 = 72.0;
+const TAB_LEAST: f32 = 40.0;
 pub(super) const COUNT: f32 = 18.0;
 pub(super) const COUNT_GAP: f32 = 2.0;
 pub(super) const RULE: f32 = 1.0;
-/// How much lower the subtitle starts than the title.
 pub(super) const SUB_DROP: f32 = 4.0;
-/// The mark that shows where a folder held by the pointer goes.
 pub(super) const MARK: f32 = 3.0;
 
-/// How a piece of text on the spine is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Hand {
     pub face: Typeface,
     pub em: f32,
     pub spacing: f32,
-    /// From one column to the next.
     pub pitch: f32,
 }
 
@@ -50,21 +35,16 @@ impl Hand {
     const SUBTITLE: Hand = Hand { face: Typeface::Serif, em: 13.0, spacing: 0.0, pitch: 16.0 };
 }
 
-/// What tells how much room a text takes.
 pub(super) trait Measure {
-    /// How many columns `text` takes, `length` down or without a bound, and
-    /// how long the longest is.
     fn measure(&mut self, text: &str, hand: Hand, length: Option<f32>) -> (usize, f32);
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Folder {
     pub name: String,
-    /// It keeps its tab however little room there is.
     pub stays: bool,
 }
 
-/// All that decides how the spine is laid out.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Wanted {
     pub height: f32,
@@ -73,8 +53,19 @@ pub(super) struct Wanted {
     pub title: String,
     pub folders: Vec<Folder>,
     pub others: [String; 2],
-    /// The name of the tab the last folders go under.
     pub more: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Padding {
+    pub over: f32,
+    pub under: f32,
+}
+
+impl Padding {
+    pub fn both(self) -> f32 {
+        self.over + self.under
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,19 +73,13 @@ pub(super) struct Spacing {
     pub top: f32,
     pub bottom: f32,
     pub gap: f32,
-    /// Over and under the name in a tab, and how it is set.
-    pub tab: (f32, f32),
+    pub tab: Padding,
     pub hand: Hand,
-    /// How tall a tab with an icon is.
     pub icon: f32,
-    /// Over and under the short line.
     pub rule: f32,
-    /// Over and under the title, and between it and the first tab.
-    pub title: (f32, f32),
+    pub title: Padding,
     pub after: f32,
-    /// How tall the title is at least.
     pub least: f32,
-    /// How far down the tab the mark of the folder being written in stands.
     pub here: f32,
 }
 
@@ -113,18 +98,21 @@ impl Spacing {
                 top,
                 bottom,
                 gap,
-                tab: (11.0, 10.0),
+                tab: Padding { over: 11.0, under: 10.0 },
                 hand: Hand::tab(16.0, 0.08),
                 icon: 40.0,
                 rule: 8.0,
-                title: (12.0, 11.0),
+                title: Padding { over: 12.0, under: 11.0 },
                 after: 8.0,
                 least: 90.0,
                 here: 3.0,
             };
         }
-        let (tab, hand) =
-            if low { ((6.0, 5.0), Hand::tab(15.0, 0.0)) } else { ((8.0, 7.0), Hand::tab(15.0, 0.02)) };
+        let (tab, hand) = if low {
+            (Padding { over: 6.0, under: 5.0 }, Hand::tab(15.0, 0.0))
+        } else {
+            (Padding { over: 8.0, under: 7.0 }, Hand::tab(15.0, 0.02))
+        };
         Spacing {
             top,
             bottom,
@@ -133,20 +121,18 @@ impl Spacing {
             hand,
             icon: 36.0,
             rule: 3.0,
-            title: (8.0, 7.0),
+            title: Padding { over: 8.0, under: 7.0 },
             after: 2.0,
             least: 0.0,
             here: 0.0,
         }
     }
 
-    /// What the title takes besides its text.
     fn round_title(&self) -> f32 {
-        self.title.0 + self.title.1 + ARROW_GAP + ARROW
+        self.title.both() + ARROW_GAP + ARROW
     }
 }
 
-/// Text that has its place: as tall as `height`, in at most `columns`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Set {
     pub text: String,
@@ -158,9 +144,7 @@ pub(super) struct Set {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Title {
     pub main: Set,
-    /// A 〜subtitle〜, in a small column of its own.
     pub sub: Option<Set>,
-    /// None of it was cut or left out.
     pub whole: bool,
 }
 
@@ -170,18 +154,14 @@ impl Title {
     }
 }
 
-/// The spine with every part given its height.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Fit {
     pub spacing: Spacing,
     pub title: Title,
-    /// How tall each folder's tab is, in their order. One without a height is
-    /// in the list of the tab `more`.
     pub folders: Vec<Option<f32>>,
     pub more: Option<f32>,
     pub others: [f32; 2],
-    /// The two panels that aren't folders show their icons alone.
-    pub drawn: bool,
+    pub others_as_icons: bool,
 }
 
 impl Fit {
@@ -189,7 +169,6 @@ impl Fit {
         (self.title.height() + self.spacing.round_title()).max(self.spacing.least)
     }
 
-    /// Where each folder that has a tab starts and ends, and the tab `more`.
     fn slots(&self) -> (Vec<(usize, f32, f32)>, Option<(f32, f32)>) {
         let s = &self.spacing;
         let mut y = s.top + self.title_height() + s.after + s.gap;
@@ -206,13 +185,10 @@ impl Fit {
         (folders, self.more.map(place))
     }
 
-    /// Where the tab that lists the last folders starts.
     pub fn more_top(&self) -> f32 {
         self.slots().1.map_or(0.0, |(top, _)| top)
     }
 
-    /// Which gap between the folders one held at `y` goes to, counted over
-    /// all of them, and where the mark that shows it stands.
     pub fn gap_at(&self, y: f32) -> (usize, f32) {
         let (slots, more) = self.slots();
         let mark = |edge: f32| (edge - MARK / 2.0).round();
@@ -229,13 +205,10 @@ impl Fit {
     }
 }
 
-/// How tall a title needs its text to be: a short one all of it at 17 px, a
-/// long one enough for a good start.
 fn need(title: &str) -> f32 {
     ((title.chars().count() as f32 * 17.7).ceil() + 2.0).min(108.0)
 }
 
-/// A title that ends in 〜a subtitle〜, in its two parts.
 fn split(title: &str) -> Option<(&str, &str)> {
     title.char_indices().find_map(|(at, c)| {
         let (main, sub) = (title[..at].trim_end(), &title[at..]);
@@ -244,8 +217,6 @@ fn split(title: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// The text in at most `columns` columns that are as even as they can be, if
-/// it has the room for them.
 fn even(text: &str, hand: Hand, columns: usize, room: f32, m: &mut impl Measure) -> Option<Set> {
     let set = |height| Set { text: text.to_owned(), hand, columns, height };
     if columns == 1 {
@@ -264,12 +235,10 @@ fn even(text: &str, hand: Hand, columns: usize, room: f32, m: &mut impl Measure)
     Some(set(long as f32))
 }
 
-/// The first of these sizes and numbers of columns that has the room.
 fn first(text: &str, ways: &[(f32, usize)], room: f32, m: &mut impl Measure) -> Option<Set> {
     ways.iter().find_map(|&(em, columns)| even(text, Hand::title(em, columns), columns, room, m))
 }
 
-/// The whole title in the largest type that has the room, if any has.
 fn whole(title: &str, room: f32, m: &mut impl Measure) -> Option<Title> {
     if let Some(main) = first(title, &[(23.0, 1), (21.0, 1), (19.0, 1), (17.0, 1)], room, m) {
         return Some(Title { main, sub: None, whole: true });
@@ -292,34 +261,30 @@ struct Tabs {
     folders: Vec<Option<f32>>,
     more: Option<f32>,
     others: [f32; 2],
-    drawn: bool,
+    others_as_icons: bool,
 }
 
 impl Tabs {
     fn new(w: &Wanted, level: Level, m: &mut impl Measure) -> Tabs {
         let spacing = Spacing::of(level, w.low);
-        let drawn = w.icons || level == Level::Tight;
+        let others_as_icons = w.icons || level == Level::Tight;
         let mut named = |name: &str| {
             let text = m.measure(name, spacing.hand, None).1;
-            (text + spacing.tab.0 + spacing.tab.1).min(TAB_LONGEST)
+            (text + spacing.tab.both()).min(TAB_LONGEST)
         };
         let folders = w.folders.iter().map(|f| Some(if w.icons { spacing.icon } else { named(&f.name) })).collect();
-        let others = w.others.each_ref().map(|name| if drawn { spacing.icon } else { named(name) });
-        Tabs { spacing, folders, more: None, others, drawn }
+        let others = w.others.each_ref().map(|name| if others_as_icons { spacing.icon } else { named(name) });
+        Tabs { spacing, folders, more: None, others, others_as_icons }
     }
 
-    /// What is left for the title's text.
     fn room(&self, height: f32) -> f32 {
         let s = &self.spacing;
         let tabs = self.folders.iter().flatten().chain(&self.more).chain(&self.others);
         let (count, tall) = tabs.fold((0usize, 0.0f32), |(n, tall), h| (n + 1, tall + h));
-        // Between the title, the tabs, the short line, the room to spare and
-        // the foot.
         let gaps = s.gap * (count + 3) as f32;
         height - s.top - s.bottom - s.round_title() - s.after - tall - gaps - 2.0 * s.rule - RULE - FOOT
     }
 
-    /// Cuts the longest names by `over` in all, but none to less than `least`.
     fn shorten(&mut self, over: f32, least: f32) {
         let longest = self.folders.iter().flatten().copied().fold(0.0, f32::max);
         let mut cap = longest;
@@ -332,8 +297,8 @@ impl Tabs {
     }
 
     fn with(self, title: Title) -> Fit {
-        let Tabs { spacing, folders, more, others, drawn } = self;
-        Fit { spacing, title, folders, more, others, drawn }
+        let Tabs { spacing, folders, more, others, others_as_icons } = self;
+        Fit { spacing, title, folders, more, others, others_as_icons }
     }
 }
 
@@ -353,7 +318,7 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
     let more = if w.icons {
         s.icon
     } else {
-        s.tab.0 + m.measure(&w.more, s.hand, None).1 + COUNT_GAP + COUNT + s.tab.1
+        s.tab.both() + m.measure(&w.more, s.hand, None).1 + COUNT_GAP + COUNT
     };
     while tabs.room(w.height) < need {
         let last = (0..w.folders.len()).rev().find(|&i| tabs.folders[i].is_some() && !w.folders[i].stays);
@@ -362,7 +327,7 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
         tabs.more = Some(more);
     }
     let start = need.min(60.0);
-    for (tab, title) in [(TAB_SHORT, need), (TAB_SHORT, start), (TAB_SHORTEST, start)] {
+    for (tab, title) in [(TAB_LEAST_BEFORE_TITLE, need), (TAB_LEAST_BEFORE_TITLE, start), (TAB_LEAST, start)] {
         let over = title - tabs.room(w.height);
         if over <= 0.0 {
             break;
@@ -384,7 +349,6 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
 mod tests {
     use super::*;
 
-    /// Every character is as long as it is wide, and a column breaks anywhere.
     struct Square;
 
     impl Measure for Square {
@@ -428,7 +392,7 @@ mod tests {
         let f = fit(&wanted(900.0, "鷺坂の白地図", 4), &mut Square);
         assert_eq!((f.title.main.hand.em, f.title.main.columns), (23.0, 1));
         assert_eq!(f.title.main.hand.face, Typeface::SerifBold);
-        assert!(f.folders.iter().all(Option::is_some) && f.more.is_none() && !f.drawn);
+        assert!(f.folders.iter().all(Option::is_some) && f.more.is_none() && !f.others_as_icons);
         assert_eq!(f.spacing, Spacing::of(Level::Open, false));
     }
 
@@ -438,8 +402,6 @@ mod tests {
         let long = "長い題名".repeat(12);
         for title in titles.into_iter().chain([long.as_str()]) {
             for folders in 2..16 {
-                // A window 600 px tall leaves the spine about 500, and 438
-                // under the tallest band.
                 for height in (430..1400).step_by(20) {
                     for icons in [false, true] {
                         for open in [None, Some(folders - 2)] {
@@ -468,7 +430,7 @@ mod tests {
         let w = wanted(620.0, "鷺坂の白地図", 12);
         let f = fit(&w, &mut Square);
         let hidden: Vec<usize> = (0..12).filter(|&i| f.folders[i].is_none()).collect();
-        assert!(!hidden.is_empty() && f.drawn);
+        assert!(!hidden.is_empty() && f.others_as_icons);
         let shown = *hidden.first().unwrap();
         assert_eq!(hidden, (shown..11).collect::<Vec<_>>());
     }
@@ -476,7 +438,7 @@ mod tests {
     #[test]
     fn the_tabs_close_up_before_any_becomes_an_icon() {
         let fits: Vec<Fit> = (520..1000).rev().map(|h| fit(&wanted(h as f32, "鷺坂の白地図", 5), &mut Square)).collect();
-        let stage = |f: &Fit| match (f.spacing.after < 8.0, f.drawn, f.more.is_some()) {
+        let stage = |f: &Fit| match (f.spacing.after < 8.0, f.others_as_icons, f.more.is_some()) {
             (false, false, false) => 0,
             (true, false, false) => 1,
             (true, true, false) => 2,
@@ -516,8 +478,6 @@ mod tests {
             assert_eq!(f.gap_at(bottom - 1.0).0, i + 1);
         }
         assert_eq!(f.gap_at(860.0).0, 4);
-        // Past the list of the others it goes to the very end; before that,
-        // after the last folder that has a tab.
         let mut w = wanted(620.0, "鷺坂の白地図", 12);
         w.folders.iter_mut().for_each(|f| f.stays = f.name == "原稿");
         let f = fit(&w, &mut Square);

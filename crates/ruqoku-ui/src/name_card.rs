@@ -27,7 +27,6 @@ use crate::theme::{chrome, parse_hex};
 use crate::widgets;
 
 const OPENING_CHARS: usize = 160;
-/// How much of a memo the card shows.
 const MEMO_CHARS: usize = 40;
 
 const LINGER: Duration = Duration::from_millis(300);
@@ -150,9 +149,7 @@ pub enum NameCardEvent {
     /// The writer chose the note a link points at, to go to it in the
     /// other pane.
     Follow(Target),
-    /// The writer wants to see on the band where the page's names are.
     Trace(ItemId),
-    /// The writer chose one of the page's memos, to lay it on the text.
     TakeMemo(MemoRef),
     /// A key closed the card.
     Dismissed,
@@ -164,8 +161,6 @@ pub struct NameCard {
     state: State,
     closed_at: Option<Instant>,
     keys: Option<Subscription>,
-    /// The band and the memos on the text are there, which they aren't in
-    /// focus mode.
     band: bool,
 }
 
@@ -465,8 +460,6 @@ impl NameCard {
         }
     }
 
-    /// How often the Manuscript names a page, and whether it is still being
-    /// looked for.
     fn uses(&self, page: &ItemId, cx: &mut App) -> (usize, bool) {
         let casts = self.project.update(cx, |m, cx| m.appearances_of(page, cx));
         let m = self.project.read(cx);
@@ -474,8 +467,6 @@ impl NameCard {
         (written.map(|(_, cast)| cast.places(page).len()).sum(), m.finding_names())
     }
 
-    /// What can be done from the card: open the page, and see on the band
-    /// where it is named.
     fn ways(&self, i: usize, p: &PageSummary, named: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = chrome(cx);
         let lang = cx.lang();
@@ -512,8 +503,6 @@ impl NameCard {
         div().flex().flex_wrap().ml(px(-6.0)).child(open).children(trace)
     }
 
-    /// The page's memos. A click lays one on the text, and a drag does so at
-    /// a place.
     fn memos(&self, i: usize, p: &PageSummary, cx: &mut Context<Self>) -> Option<AnyElement> {
         if p.memos.is_empty() || !self.band {
             return None;

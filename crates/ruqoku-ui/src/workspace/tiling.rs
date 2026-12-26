@@ -9,7 +9,7 @@ use ruqoku_core::workspace::PaneState;
 use ruqoku_editor::Translate;
 
 use super::Workspace;
-use crate::pane::{DraggedPane, PaneEvent};
+use crate::pane::{DraggedPane, Pane, PaneEvent};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
@@ -34,6 +34,10 @@ fn edge_at(bounds: Bounds<Pixels>, pos: Point<Pixels>) -> Option<Dir> {
         .map(|(_, edge)| edge)
 }
 
+fn takes_drops_itself(pane: &Pane) -> bool {
+    pane.is_cards() || pane.is_outline() || pane.compare().is_some()
+}
+
 impl Workspace {
     fn tile_at(&self, source: Option<EntityId>, pos: Point<Pixels>, cx: &App) -> Option<Tile> {
         let panes = self.layout.panes();
@@ -47,10 +51,7 @@ impl Workspace {
                 return Some(Tile::Move(from, target, edge));
             }
             Tile::Duplicate(target, edge?)
-        } else if pane.is_cards() || pane.is_outline() || pane.compare().is_some() {
-            // These views own their body drops, which start at the top of a
-            // pane that is alone. A header opens in place, even at the pane
-            // limit.
+        } else if takes_drops_itself(pane) {
             return (pos.y < bounds.top() + pane.header_height()).then_some(Tile::Open(target, None));
         } else {
             Tile::Open(target, edge)
@@ -61,16 +62,10 @@ impl Workspace {
         Some(tile)
     }
 
-    /// Whether the items being dragged can be dropped on the toolbar, to open
-    /// in the active pane: where its view would keep them for itself, unless
-    /// they are its own.
     fn lands_on_toolbar(&self, cx: &App) -> bool {
-        let pane = self.active_pane().read(cx);
-        let keeps = pane.is_cards() || pane.is_outline() || pane.compare().is_some();
-        keeps && !self.pressed_in_panes && !self.carries_folder()
+        takes_drops_itself(self.active_pane().read(cx)) && !self.pressed_in_panes && !self.carries_folder()
     }
 
-    /// Notes whether the pointer is pressed in the panes.
     fn press_probe(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = cx.weak_entity();
         canvas(
@@ -119,9 +114,9 @@ impl Workspace {
                 let pos = e.event.position;
                 let tile = e.bounds.contains(&pos).then(|| ws.tile_at(None, pos, cx)).flatten();
                 ws.preview_tile(tile, cx);
-                let landing = ws.lands_on_toolbar(cx);
-                if ws.landing != landing {
-                    ws.landing = landing;
+                let toolbar_takes_drop = ws.lands_on_toolbar(cx);
+                if ws.toolbar_takes_drop != toolbar_takes_drop {
+                    ws.toolbar_takes_drop = toolbar_takes_drop;
                     cx.notify();
                 }
             }))

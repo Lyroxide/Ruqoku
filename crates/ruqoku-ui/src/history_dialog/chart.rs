@@ -1,5 +1,3 @@
-//! The bars: what the manuscript gained or lost in each day, week or month.
-
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -21,13 +19,10 @@ use crate::widgets;
 
 const HEIGHT: f32 = 132.0;
 
-/// A bar is no wider than this, however few there are.
 const WIDEST: f32 = 34.0;
 
-/// The least a bar shows of a day something was written on.
 const LEAST: f32 = 2.0;
 
-/// The space left at each side of a bar in a place `width` wide.
 fn inset(width: f32) -> f32 {
     ((width - WIDEST) / 2.0).max(1.5)
 }
@@ -104,7 +99,6 @@ impl HistoryDialog {
         let focused = self.bars_focus.is_focused(window);
         let mark = at.and_then(|i| Some((i, shown.buckets.get(i)?))).map(|(i, bucket)| {
             let words = Words::of(bucket, shown.period, self.today, lang);
-            // Over the bar, or over the chart where there is none.
             let top = if bucket.manuscript_net == 0 { 1.0 } else { shown.scale.height(bucket.manuscript_net.max(0)) };
             div()
                 .id("history-bar")
@@ -148,10 +142,11 @@ impl HistoryDialog {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| this.bar = this.bar_under(ev.position).or(this.bar)),
+                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                    this.bar_cursor = this.bar_under(ev.position).or(this.bar_cursor)
+                }),
             )
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                // The pointer may have gone straight to the other plot.
                 if !over && matches!(this.pointed, Some(Spot::Bar(_))) {
                     this.point(None, cx);
                 }
@@ -197,12 +192,11 @@ impl HistoryDialog {
             }
         };
         cx.stop_propagation();
-        self.bar = Some(to);
+        self.bar_cursor = Some(to);
         cx.notify();
     }
 }
 
-/// The year of a whole one, as its heading says it.
 pub(super) fn year_of(span: Span, lang: Lang) -> Option<String> {
     match span {
         Span::PastYear => None,
@@ -210,7 +204,6 @@ pub(super) fn year_of(span: Span, lang: Lang) -> Option<String> {
     }
 }
 
-/// The dates under the bars.
 fn dates(shown: &Shown, lang: Lang, c: &Chrome) -> Div {
     let n = shown.buckets.len() as f32;
     let ticks = writing_history::ticks(shown.period, &shown.buckets).into_iter().filter_map(|i| {
@@ -262,7 +255,6 @@ fn paint(bounds: Bounds<Pixels>, shown: &Shown, at: Option<usize>, c: &Chrome, w
     }
 }
 
-/// How a bar is drawn, if there is one to draw.
 fn kind(bucket: &Bucket) -> Option<Bar> {
     match bucket.manuscript_net {
         0 => None,

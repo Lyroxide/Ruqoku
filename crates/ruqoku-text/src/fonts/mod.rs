@@ -213,16 +213,15 @@ pub const EMOJI_FILE: &str = "fonts/noto-color-emoji/NotoColorEmoji.ttf";
 pub fn with_typo_line_metrics(path: &Path) -> std::io::Result<MappedFile> {
     let file = MappedFile::open(path)?;
     let os2 = typo_os2(&file);
-    Ok(os2.and_then(|table| MappedFile::with_tables(path, &[table])).unwrap_or(file))
+    Ok(os2.and_then(|table| MappedFile::bundled_with_tables(path, &[table])).unwrap_or(file))
 }
 
-/// The face's OS/2 table with the flag [`with_typo_line_metrics`] sets.
 fn typo_os2(font: &[u8]) -> Option<(Tag, Vec<u8>)> {
+    const FS_SELECTION: std::ops::Range<usize> = 62..64;
     const USE_TYPO_METRICS: u16 = 1 << 7;
     let tag = Tag::new(b"OS/2");
     let mut os2 = FontRef::new(font).ok()?.table_data(tag)?.as_bytes().to_vec();
-    // fsSelection is the u16 at byte 62 of the table, in every version.
-    let field = os2.get_mut(62..64)?;
+    let field = os2.get_mut(FS_SELECTION)?;
     let flags = u16::from_be_bytes([field[0], field[1]]) | USE_TYPO_METRICS;
     field.copy_from_slice(&flags.to_be_bytes());
     Some((tag, os2))
@@ -245,7 +244,7 @@ pub fn latin_face(path: &Path) -> Option<MappedFile> {
     let name = dump_table(&face::private_name_table(LATIN_FAMILY)).ok()?;
     let cmap = dump_table(&Cmap::from_mappings(kept).ok()?).ok()?;
     let tables = [(Tag::new(b"name"), name), (Tag::new(b"cmap"), cmap), typo_os2(&file)?];
-    MappedFile::with_tables(path, &tables)
+    MappedFile::bundled_with_tables(path, &tables)
 }
 
 pub fn assets_dir() -> Option<PathBuf> {
@@ -276,7 +275,6 @@ struct Inner {
     by_content: HashMap<ContentKey, FaceId>,
     sources: HashMap<SourceKey, Result<FaceId, FontError>>,
     unregistered: Vec<FaceId>,
-    /// The faces there only for their ASCII, by the whole ones.
     ascii: HashMap<FaceId, FaceId>,
 }
 

@@ -52,9 +52,7 @@ pub struct DocModel {
     comment_history: CommentHistory,
     watch_from: Option<FirstEditWatch>,
     last_delta: Option<Arc<Delta>>,
-    /// Cached UTF-16 paragraph-length index at a buffer version, shared across
-    /// editor views and updated incrementally on edits.
-    lens16: RefCell<Option<(u64, Utf16Index)>>,
+    utf16_index_at_version: RefCell<Option<(u64, Utf16Index)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,15 +89,13 @@ impl DocModel {
             comment_history: CommentHistory::default(),
             watch_from: None,
             last_delta: None,
-            lens16: RefCell::new(None),
+            utf16_index_at_version: RefCell::new(None),
         }
     }
 
-    /// Runs `f` with this document's up-to-date UTF-16 paragraph index,
-    /// building it lazily once and reusing it across pane switches.
     pub(crate) fn with_utf16_index<R>(&self, f: impl FnOnce(&Utf16Index) -> R) -> R {
         let version = self.buffer.version();
-        let mut slot = self.lens16.borrow_mut();
+        let mut slot = self.utf16_index_at_version.borrow_mut();
         let fresh = slot.as_ref().is_some_and(|(v, idx)| *v == version && idx.len() == self.buffer.doc().len());
         if !fresh {
             *slot = Some((version, Utf16Index::from_doc(self.buffer.doc())));
@@ -307,7 +303,7 @@ impl DocModel {
         if let Some(d) = &delta {
             self.last_delta = Some(d.clone());
             let version = self.buffer.version();
-            let slot = self.lens16.get_mut();
+            let slot = self.utf16_index_at_version.get_mut();
             if let Some((ver, idx)) = slot.as_mut() {
                 if *ver == d.from && version == d.to {
                     for ch in d.changes() {

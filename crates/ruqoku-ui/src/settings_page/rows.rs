@@ -1,23 +1,18 @@
-//! What a tab of the settings is made of: rows, each a setting and its
-//! control, on a card under a title. Every row knows how the page's band shows
-//! it.
-
 use super::*;
 use crate::page::{Stroke, StrokeGroup};
 
-/// The room on each side of what stands on a card.
 pub(crate) const GUTTER: f32 = 18.0;
 
-/// A row as it is drawn, and as its stroke on the band is.
 pub(super) struct Shown {
     pub element: AnyElement,
     pub stroke: Stroke,
 }
 
+const LONGEST_NAME_CHARS: f32 = 22.0;
+
 impl Shown {
     fn named(name: &str, element: AnyElement) -> Shown {
-        // Twenty-two characters are as long as a setting's name gets.
-        let length = name.chars().count() as f32 / 22.0;
+        let length = name.chars().count() as f32 / LONGEST_NAME_CHARS;
         Shown { element, stroke: Stroke { length, ..Stroke::default() } }
     }
 
@@ -26,36 +21,27 @@ impl Shown {
         self
     }
 
-    /// The same row with something round it.
     pub fn within(self, draw: impl FnOnce(AnyElement) -> AnyElement) -> Shown {
         Shown { element: draw(self.element), stroke: self.stroke }
     }
 }
 
-/// Something without a name of its own: a list, a preview, a note.
 impl From<AnyElement> for Shown {
     fn from(element: AnyElement) -> Shown {
         Shown { element, stroke: Stroke { length: 1.0, ..Stroke::default() } }
     }
 }
 
-/// One row of a group, and the words a search finds it by.
 pub(super) struct Entry {
     pub terms: Vec<String>,
     pub element: Shown,
 }
 
-/// Settings that belong together, under one title and on one card. A
-/// group that isn't a card draws itself: a notice over the cards, or an
-/// editor with titles and cards of its own.
 pub(super) struct Group {
     pub title: Option<&'static str>,
     pub entries: Vec<Entry>,
     pub card: bool,
-    /// Whether the title is drawn over it. A group that draws itself draws its
-    /// own.
     pub headed: bool,
-    /// Buttons at the end of the title's line.
     pub tools: Option<AnyElement>,
 }
 
@@ -72,13 +58,10 @@ impl Group {
         Group::new(None, entries, true, true)
     }
 
-    /// Something that brings titles and cards of its own. `title` names it on
-    /// the band.
     pub fn bare(title: &'static str, entry: Entry) -> Self {
         Group::new(Some(title), vec![entry], false, false)
     }
 
-    /// Something with a title that needs no card under it.
     pub fn open(title: &'static str, entry: Entry) -> Self {
         Group::new(Some(title), vec![entry], false, true)
     }
@@ -111,8 +94,6 @@ pub(super) fn matches_terms(q: &str, terms: &[String]) -> bool {
     q.is_empty() || terms.iter().any(|t| fuzzy::contains(q, t))
 }
 
-/// Marks the rows that answer `q`: every one where the tab's own name or the
-/// group's title does, and otherwise those with words of their own that do.
 pub(super) fn mark_found(tab: &str, groups: &mut [Group], q: &str) {
     let whole = matches_terms(q, &terms_of(&[tab]));
     for g in groups {
@@ -123,7 +104,6 @@ pub(super) fn mark_found(tab: &str, groups: &mut [Group], q: &str) {
     }
 }
 
-/// The groups with only the rows a search found, and none that has none left.
 pub(super) fn only_found(groups: Vec<Group>) -> Vec<Group> {
     groups
         .into_iter()
@@ -139,26 +119,19 @@ pub(super) fn f32_changed(a: f32, b: f32) -> bool {
 }
 
 impl SettingsPage {
-    /// The width of a text field in a setting's row, and of a number's or
-    /// a date's, so the fields down the page share their edges.
     pub(crate) const TEXT_W: f32 = 320.0;
     pub(crate) const NUMBER_W: f32 = 200.0;
 
-    /// A row's height at the least: a control's, with room above and below.
     pub(crate) const ROW_H: f32 = 52.0;
 
-    /// A text field at the page's size.
     pub(crate) fn field(state: &Entity<InputState>) -> Input {
         widgets::input(state)
     }
 
-    /// The title over a group's card, on a line with the card's edge.
     pub(crate) fn group_title(text: String) -> Div {
         div().ui_list().line_height(px(24.0)).pb_2().child(text)
     }
 
-    /// A card of settings: `rows` on one surface a step off the page,
-    /// parted by hairlines that stop short of its edges.
     pub(crate) fn card(c: &Chrome, rows: impl IntoIterator<Item = AnyElement>) -> Div {
         let edge = if c.eink { c.edge } else { c.card_edge };
         let mut card = Self::panel(c).border_color(edge);
@@ -171,7 +144,6 @@ impl SettingsPage {
         card
     }
 
-    /// A card with nothing on it yet.
     pub(crate) fn panel(c: &Chrome) -> Div {
         div()
             .flex()
@@ -186,13 +158,10 @@ impl SettingsPage {
         div().flex_none().mx(px(GUTTER)).h(px(1.0)).bg(c.border_faint)
     }
 
-    /// A group of settings: its title, if it has one, over its card.
     pub(crate) fn group(c: &Chrome, title: Option<String>, rows: impl IntoIterator<Item = AnyElement>) -> Div {
         div().flex().flex_col().children(title.map(Self::group_title)).child(Self::card(c, rows))
     }
 
-    /// Draws `g`, its rows wrapped by `wrap`, which is told the place of each
-    /// in the group.
     pub(super) fn draw_group(
         c: &Chrome,
         g: Group,
@@ -223,19 +192,14 @@ impl SettingsPage {
         div().flex().flex_col().children(title).child(rows).into_any_element()
     }
 
-    /// A line of a card that isn't a setting's row, as a list's item or a
-    /// note: the rows' padding, at a row's height.
     pub(crate) fn line() -> Div {
         div().min_h(px(Self::ROW_H)).px(px(GUTTER)).py_2().flex().items_center().gap_3()
     }
 
-    /// A note on a card in place of its rows, as when there is nothing to list.
     pub(crate) fn note(c: &Chrome, text: String) -> AnyElement {
         Self::line().ui_body().text_color(c.muted).child(text).into_any_element()
     }
 
-    /// A notice over the cards that a file could not be read: what, why in
-    /// the file's own words, and what that means for changes made here.
     pub(super) fn unreadable_notice(c: &Chrome, heading: String, error: String, after: String, cx: &App) -> Div {
         let mono = gpui_kit::component::ActiveTheme::theme(cx).mono_font_family.clone();
         div()
@@ -254,19 +218,14 @@ impl SettingsPage {
             .child(div().text_color(c.muted).child(after))
     }
 
-    /// A setting's row: its label, and its control at the right, on the edge
-    /// every control down the card ends on.
     pub(crate) fn row(id: &str, label: String, control: impl IntoElement) -> AnyElement {
         Self::named_row(id, label, control).element
     }
 
-    /// [`row`](Self::row) for the page itself.
     pub(super) fn named_row(id: &str, label: String, control: impl IntoElement) -> Shown {
         Self::row_full(id, label, None, control, None)
     }
 
-    /// A row with `hint`, a line under the label that says more, and
-    /// `lead`, which stands before the control.
     pub(super) fn row_full(
         id: &str,
         label: String,
@@ -303,7 +262,6 @@ impl SettingsPage {
         Shown::named(&name, element)
     }
 
-    /// The button that puts a setting back to its default.
     pub(super) fn reset_button(
         id: &str,
         cx: &mut Context<Self>,
@@ -324,9 +282,6 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// A row whose setting can go back to its default. The reset button
-    /// comes before the control, so the control stays on the card's edge
-    /// whether the button shows or not.
     pub(super) fn row_with_reset(
         c: &Chrome,
         id: &str,
@@ -339,7 +294,6 @@ impl SettingsPage {
         Self::row_with_hint(c, id, label, None, control, changed, cx, on_reset)
     }
 
-    /// A [`row_with_reset`](Self::row_with_reset) with a line under its label.
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     pub(super) fn row_with_hint(
         c: &Chrome,
@@ -422,8 +376,6 @@ impl SettingsPage {
         Self::stepper_in(id, name, value, false, cx, on)
     }
 
-    /// A [`stepper`](Self::stepper) that shows its value, and, `disabled`,
-    /// takes no steps.
     pub(super) fn stepper_in(
         id: &str,
         name: &str,
@@ -436,8 +388,6 @@ impl SettingsPage {
         let lang = cx.lang();
         let c = chrome(cx);
         let (minus, plus) = (format!("{id}-minus"), format!("{id}-plus"));
-        // On a segmented control's track, so it reads as one control of the
-        // card's height, as the fields and segments above and below it do.
         widgets::segment_track(&c)
             .child(
                 widgets::button(SharedString::from(minus.clone()))
@@ -453,8 +403,6 @@ impl SettingsPage {
                     .id(SharedString::from(format!("{id}-value")))
                     .role(Role::Label)
                     .aria_value(value.clone())
-                    // A segment's height, so the track keeps a control's, and
-                    // room for "40 chars", so the steppers down a card line up.
                     .h(scale::SEGMENT)
                     .min_w(px(84.0))
                     .px_1()
@@ -608,7 +556,7 @@ mod tests {
     #[test]
     fn a_stroke_is_as_long_as_the_settings_name() {
         let row = |name: &str| Shown::named(name, div().into_any_element()).stroke.length;
-        assert_eq!(row("行間"), 2.0 / 22.0);
+        assert_eq!(row("行間"), 2.0 / LONGEST_NAME_CHARS);
         assert!(row("タイプライタースクロール") > row("フォント"));
     }
 }

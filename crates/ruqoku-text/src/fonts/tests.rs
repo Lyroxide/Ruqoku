@@ -143,8 +143,6 @@ fn latin_only_font(bytes: &[u8], family_name: &str) -> Vec<u8> {
     b.build()
 }
 
-/// Builds a copy of a bundled TTF with a Microsoft symbol `cmap`, which keeps
-/// `'A'` to `'Z'` in the private use area as Wingdings does.
 fn symbol_font(bytes: &[u8]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::cmap::{Cmap, CmapSubtable, EncodingRecord, PlatformId};
@@ -488,8 +486,6 @@ fn validation_reports_refusals_warnings_and_notes() {
     assert_eq!(FontIssue::VariableFont.severity(), IssueSeverity::Note);
 }
 
-/// A character is covered when the font has a glyph for it, also where the
-/// charmap answers for one it doesn't list.
 #[test]
 fn coverage_agrees_with_the_charmap() {
     let base = bundled_file("biz-udgothic", "BIZUDGothic-Regular.ttf");

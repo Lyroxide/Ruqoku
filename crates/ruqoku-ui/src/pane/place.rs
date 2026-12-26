@@ -1,12 +1,8 @@
-//! Where a pane is in the project, and the way to anywhere else, in one field
-//! on the toolbar: a chapter's name goes up to the chapter, the document's own
-//! opens the list of titles.
-
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::input::{self as text_input, Escape};
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
@@ -27,34 +23,24 @@ use crate::toolbar::fit::{self, Ruler};
 use crate::tree::{DraggedItems, TreeCommand, lock_change};
 use crate::widgets::{self, act};
 
-/// Fills the menu on the name of an item. The main window has the tree's own.
 pub(crate) type ItemMenu = Rc<dyn Fn(&ItemId, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// How tall the names in the field are.
 const NAME: f32 = 26.0;
-/// Of the field's width, the most that one chapter's name takes.
-const CHAPTER: f32 = 0.55;
+const MAX_CHAPTER_SHARE: f32 = 0.55;
 
-/// What a name above the document's leads up to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Up {
     Item(ItemId),
-    /// The list of collections, for a collection read as one text.
     Collections,
 }
 
-/// Where a pane is in the project.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Place {
-    /// What stands above, outermost first, without the top-level folder,
-    /// which the spine shows.
     pub ups: Vec<(Up, String)>,
     pub name: String,
-    /// The item that `name` is of, where it is of one.
     pub item: Option<ItemId>,
 }
 
-/// `id` and the folders above it, outermost first.
 fn chain(p: &Project, id: &ItemId, lang: i18n::Lang) -> Vec<(ItemId, String)> {
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
@@ -77,9 +63,6 @@ impl Place {
         Place { ups: Self::below_root(above), name, item: Some(item) }
     }
 
-    /// Several items: the folders they all sit in lead to them. They go by
-    /// their count alone, since called the selected items they read as the
-    /// cards chosen in the pane.
     fn of_items(p: &Project, ids: &[ItemId], lang: i18n::Lang) -> Place {
         let mut common: Option<Vec<(ItemId, String)>> = None;
         for id in ids {
@@ -104,7 +87,6 @@ impl Place {
 }
 
 impl Pane {
-    /// Where the pane is. A continuous text is where its caret is.
     pub(super) fn whereabouts(&self, cx: &App) -> Place {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
@@ -138,8 +120,6 @@ impl Pane {
         }
     }
 
-    /// Stands in the field while something is dragged that the view in the
-    /// pane would keep for itself: dropped here it opens in the pane.
     pub(super) fn landing(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let c = chrome(cx);
         let under = c.hover;
@@ -165,7 +145,6 @@ impl Pane {
             .into_any_element()
     }
 
-    /// The field, `width` wide.
     pub(super) fn place(
         &self,
         width: f32,
@@ -177,16 +156,14 @@ impl Pane {
         if let Some(t) = &self.title_edit {
             return div()
                 .w(px(width))
-                // Enter and Esc end the edit, and go no further.
-                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(widgets::keep_enter_in_field)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_title(window, cx)))
                 .child(widgets::input(&t.input).aria_label(lang.t("cmd.tree_rename")))
                 .into_any_element();
         }
         let place = self.whereabouts(cx);
         let name = if place.name.is_empty() { lang.t("tree.pane_empty") } else { place.name };
-        // The name is set larger than the words that the ruler measures.
-        let name_width = ruler.word(&name) * 17.0 / 15.0 + 8.0;
+        let name_width = ruler.title(&name) + 8.0;
         let widths: Vec<f32> = place.ups.iter().map(|(_, title)| ruler.word(title) + 8.0).collect();
         let left_out = widths.len() - fit::chapters_shown(width, &widths, name_width);
         let mut names = Vec::new();
@@ -200,7 +177,7 @@ impl Pane {
                     .aria_label(title.clone())
                     .cursor_pointer()
                     .min_w_0()
-                    .max_w(relative(CHAPTER))
+                    .max_w(relative(MAX_CHAPTER_SHARE))
                     .h(px(NAME))
                     .px_1()
                     .flex()
@@ -239,7 +216,7 @@ impl Pane {
             // A pane that is alone has no header to be taken by. A press that
             // is let through would move the window.
             .when(!self.detached, |d| {
-                d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                d.on_mouse_down(MouseButton::Left, widgets::keep_focus_on_press)
                     .on_drag(DraggedPane(cx.entity_id()), |d, _, _, cx| cx.new(|_| *d))
             });
         let field = div()
@@ -260,7 +237,6 @@ impl Pane {
                 widgets::tip("pane-title", here, lang.t("pane.go_to"))
                     .with_keys("ruqoku::QuickOpen", cx)
                     .flex_1()
-                    // The larger part of a narrow field is the document's.
                     .min_w(px(name_width.min(width * 0.45) + fit::CHEVRON)),
             );
         let Some(item) = place.item else { return field.into_any_element() };
@@ -277,8 +253,6 @@ impl Pane {
     }
 }
 
-/// The menu on the name in a pane's own window, which has no tree: what can be
-/// done with the item from there.
 fn own_menu(pane: &Entity<Pane>, item: &ItemId, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let weak = pane.downgrade();
     let lang = cx.lang();

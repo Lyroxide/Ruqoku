@@ -10,14 +10,12 @@ use crate::targets::ProjectTargets;
 use crate::text::{grapheme_boundaries, grapheme_count};
 use crate::timestamp::Day;
 
-/// The longest last line that is quoted whole, and how much of a longer one is.
-const QUOTED: usize = 44;
-const KEPT: usize = 42;
+const LONGEST_WHOLE_QUOTE: usize = 44;
+const SHORTENED_QUOTE: usize = 42;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Second {
     Words(&'static str),
-    /// Characters, the figure set large.
     Chars(usize),
 }
 
@@ -47,8 +45,6 @@ pub fn blurb(chars: usize, targets: &ProjectTargets, today: Day, lang: Lang) -> 
     Blurb { first, second, line }
 }
 
-/// The days left, and what each has to bring. None without a target and a
-/// deadline, or when there is no day left to write on.
 fn pace(chars: usize, targets: &ProjectTargets, today: Day, lang: Lang) -> Option<String> {
     let daily = targets.daily_needed(chars, today)?;
     let deadline = targets.deadline?;
@@ -78,7 +74,7 @@ pub fn last_line(doc: &Document) -> String {
         Some(speech) => speech.to_owned(),
         None => line.replace('「', "『").replace('」', "』"),
     };
-    if grapheme_count(&line) <= QUOTED { line } else { shortened(&line, KEPT) }
+    if grapheme_count(&line) <= LONGEST_WHOLE_QUOTE { line } else { shortened(&line, SHORTENED_QUOTE) }
 }
 
 /// The end of a line, `keep` characters of it, after an ellipsis; a line no
@@ -150,7 +146,6 @@ mod tests {
         }
         assert_eq!(say(10, &targets(3000, Some("2026-12-21"))).2, None, "a deadline gone by is not brought up");
         assert_eq!(say(10, &targets(3000, Some("2026-12-22"))).2, line("締切は今日です。"));
-        // 2026-12-22 is a Tuesday, so a week from it holds one Saturday.
         let mut saturdays = targets(3000, Some("2026-12-28"));
         saturdays.writing_days = WeekdaySet::from_toml_names(["sat"]);
         assert_eq!(say(1000, &saturdays).2, line("締切まで執筆日はあと1日。\n一日2,000字で間に合います。"));

@@ -1,6 +1,3 @@
-//! Drawing laid-out text: the editor's, and the vertical text of the
-//! interface.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,15 +11,12 @@ use ruqoku_text::{FaceId, GlyphKind};
 use crate::config::{self, EditorConfig};
 
 pub(crate) enum Draw {
-    /// `font: None`: the face is not loaded for painting yet, so it is placed but not painted.
     Glyph { origin: Point<Pixels>, font: Option<FontId>, glyph: u32, size: f32, color: Hsla },
     Svg { bounds: Bounds<Pixels>, key: SharedString, data: Arc<[u8]>, color: Hsla },
     EmojiText { bounds: Bounds<Pixels>, size: f32, text: SharedString, color: Hsla },
     Tofu { bounds: Bounds<Pixels>, ch: char, color: Hsla },
 }
 
-/// Where on the window a place in the text is: along the line, and across the
-/// lines in the order they are read.
 pub(crate) trait Place {
     fn point(&self, inline: f32, block: f32) -> Point<Pixels>;
 
@@ -31,13 +25,10 @@ pub(crate) trait Place {
         Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
     }
 
-    /// How much further from their words readings and emphasis marks stand
-    /// than the layout puts them.
     fn lift(&self) -> f32 {
         0.0
     }
 
-    /// What `cull` takes in across the lines. `None` where that isn't known.
     fn block_range(&self, _cull: Bounds<Pixels>) -> Option<(f32, f32)> {
         None
     }
@@ -50,8 +41,6 @@ pub(crate) struct GlyphCtx<'a, P> {
 }
 
 impl<P: Place> GlyphCtx<'_, P> {
-    /// The lines that may show of a paragraph that starts at `pb`, with some
-    /// to spare for what stands beside a line.
     pub fn lines_in_view(&self, l: &ParagraphLayout, pb: f32) -> Range<usize> {
         let Some((from, to)) = self.place.block_range(self.cull) else { return 0..l.lines.len() };
         let down = |block: f32| ((block - pb) / l.pitch.max(1.0)).max(0.0);
@@ -59,7 +48,6 @@ impl<P: Place> GlyphCtx<'_, P> {
         (down(from) as usize).saturating_sub(2).min(last)..last
     }
 
-    /// The clusters on [`Self::lines_in_view`].
     pub fn clusters_in_view(&self, l: &ParagraphLayout, pb: f32) -> Range<usize> {
         l.clusters_on(self.lines_in_view(l, pb))
     }
@@ -131,7 +119,6 @@ pub(crate) fn emit_glyphs<P: Place>(
             }
         }
     };
-    // A long paragraph is not gone through for the few lines in view.
     let seen = c.clusters_in_view(l, pb);
     for layer in [Layer::Base, Layer::Ruby, Layer::Mark] {
         emit_slice(l.glyphs_of(layer, seen.clone()));

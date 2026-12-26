@@ -1,10 +1,3 @@
-//! Settings › Appearance: light or dark, the theme worn on each side, making
-//! one, and what else of the window is a matter of taste.
-//!
-//! A theme is a pair of volumes, a light one and a dark one, and each side is
-//! chosen by itself. Until a dark one is chosen, the dark side follows the
-//! light one.
-
 mod dye;
 mod picture;
 
@@ -29,19 +22,14 @@ use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, hsla};
 use crate::widgets::{self, IconButton, Named};
 
-/// What the tab keeps from one frame to the next.
 #[derive(Default)]
 pub(super) struct Look {
     open: Option<dye::Open>,
-    /// The theme deleted last, and where on the shelf it stood.
     deleted: Option<(usize, OwnTheme)>,
-    /// How many pairs stand beside each other.
     columns: u16,
-    /// What had the keyboard before the dialog opened.
     before: Option<WeakFocusHandle>,
 }
 
-/// The narrowest a pair of volumes gets, and what parts two pairs.
 const PAIR: f32 = 150.0;
 const APART: f32 = 12.0;
 
@@ -50,7 +38,6 @@ fn columns(width: f32) -> u16 {
 }
 
 impl Look {
-    /// Sets the shelf out for a column of `width`.
     pub(super) fn fit(&mut self, width: f32) {
         self.columns = columns(width);
     }
@@ -64,8 +51,6 @@ fn on(chosen: bool) -> Toggled {
     if chosen { Toggled::True } else { Toggled::False }
 }
 
-/// The theme's name in the language of the interface. A theme somebody made
-/// has only the one its maker gave it.
 fn name(theme: &Theme, lang: Lang) -> String {
     match theme {
         Theme::BuiltIn(t) => lang.t(t.key()),
@@ -73,7 +58,6 @@ fn name(theme: &Theme, lang: Lang) -> String {
     }
 }
 
-/// How its name is read, for a reader of Japanese.
 fn reading(theme: &Theme, lang: Lang) -> &'static str {
     match theme {
         _ if lang != Lang::Ja => "",
@@ -86,7 +70,6 @@ fn shelved(s: &AppSettings) -> impl Iterator<Item = Theme> + '_ {
     BuiltIn::ALL.into_iter().map(Theme::BuiltIn).chain(s.own_themes.iter().cloned().map(Theme::Own))
 }
 
-/// Every name a theme is searched for by.
 fn theme_names(s: &AppSettings) -> Vec<String> {
     let built_in = BuiltIn::ALL.into_iter().flat_map(|t| {
         let names = Lang::ALL.into_iter().map(move |l| l.t(t.key()));
@@ -101,9 +84,8 @@ impl SettingsPage {
         let def = AppSettings::default();
         let lang = cx.lang();
 
-        // The band only asks how many rows there are.
         let empty = || div().into_any_element();
-        let schemes = if self.drawing { Self::schemes(&s, c, cx) } else { empty() };
+        let schemes = if self.draws_rows() { Self::schemes(&s, c, cx) } else { empty() };
         let brightness = Entry {
             terms: terms_of(&["settings.theme", "settings.automatic", "theme.system", "theme.light", "theme.dark"]),
             element: Shown::from(schemes).changed(s.theme != def.theme),
@@ -128,7 +110,7 @@ impl SettingsPage {
         };
 
         let worn = s.theme_dark.is_some() || s.theme_light != def.theme_light;
-        let shelf = if self.drawing { self.volumes(&s, c, cx) } else { empty() };
+        let shelf = if self.draws_rows() { self.volumes(&s, c, cx) } else { empty() };
         let mut terms = terms_of(&["settings.theme", "look.make", "look.load"]);
         terms.extend(theme_names(&s));
         let themes = Entry { terms, element: Shown::from(shelf).changed(worn) };
@@ -221,7 +203,6 @@ impl SettingsPage {
         ]
     }
 
-    /// Automatic, light and dark, each a picture of the window it gives.
     fn schemes(s: &AppSettings, c: &Chrome, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let (light, dark) = (s.colors(false), s.colors(true));
@@ -268,8 +249,6 @@ impl SettingsPage {
                     .rounded(px(5.0))
                     .border_2()
                     .border_color(edge)
-                    // An edge of one pixel round those that aren't chosen, in
-                    // the room the chosen one's takes.
                     .when(!chosen, |d| d.border_1().p(px(1.0)))
                     .bg(c.card)
                     .when(!chosen, |d| d.hover(move |d| d.border_color(firm)))
@@ -289,7 +268,6 @@ impl SettingsPage {
         row.into_any_element()
     }
 
-    /// The shelf: every theme's two volumes, a click on one wearing it.
     fn volumes(&self, s: &AppSettings, c: &Chrome, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let worn = [s.theme_of(false), s.theme_of(true)].map(|t| t.id().to_owned());
@@ -330,7 +308,6 @@ impl SettingsPage {
         let volumes = div()
             .flex()
             .justify_center()
-            // The ring round one and the badge of the other need the room.
             .gap(px(if both { 19.0 } else { 11.0 }))
             .pb(px(13.0))
             .border_b_1()
@@ -401,7 +378,6 @@ impl SettingsPage {
         let group = SharedString::from(selector.clone());
         let cover = picture::cover(theme, Colors::new(theme, dark, s.theme_black, None), c.eink)
             .when(!cx.reduce_motion(), |d| d.group_hover(group.clone(), |d| d.top(px(-3.0))));
-        // Which side it is worn on, in the corner of the ring.
         let badge = worn.then(|| {
             let icon = Icon::new(if dark { Lucide::Moon } else { Lucide::Sun });
             div()
@@ -429,7 +405,6 @@ impl SettingsPage {
             .aria_toggled(on(worn))
             .relative()
             .flex_none()
-            // The ring lies outside the cover and takes no room of its own.
             .m(px(-5.0))
             .p(px(3.0))
             .border_2()
@@ -445,8 +420,6 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// The accent: the theme's own, or a colour that wins over it, each as the
-    /// side being looked at would show it.
     fn accents(s: &AppSettings, c: &Chrome, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let theme = s.theme_of(c.dark);
@@ -521,7 +494,6 @@ impl SettingsPage {
         accents.into_any_element()
     }
 
-    /// Takes the accent beside the `at`th, of which the first is the theme's.
     fn accent_by_key(&mut self, at: usize, key: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(to) = widgets::choice_beside(key, at, &[true; Accent::ALL.len() + 1], window, cx) {
             self.set(cx, |s| s.accent = to.checked_sub(1).map(|i| Accent::ALL[i]));
@@ -529,14 +501,11 @@ impl SettingsPage {
     }
 }
 
-/// Changes how the window looks from outside the settings.
 fn change(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     update_settings(cx, f);
     crate::theme::apply(Some(window), cx);
 }
 
-/// Every theme at its smallest, the worn one marked. A click wears one on the
-/// side being looked at. The band's key shows it.
 pub(crate) fn shelf(cx: &mut App) -> AnyElement {
     let c = chrome(cx);
     let lang = cx.lang();
@@ -554,7 +523,6 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
         let id = theme.id().to_owned();
         let chosen = id == worn;
         let shown = name(&theme, lang);
-        // The one name that is wider than its swatch by more than the gaps.
         let short = if theme.is_eink() { lang.t("look.eink_short") } else { shown.clone() };
         let reading = reading(&theme, lang);
         let tip = if reading.is_empty() { shown.clone() } else { format!("{shown}（{reading}）") };
@@ -608,7 +576,6 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
     shelf.into_any_element()
 }
 
-/// Automatic, light or dark, and in the dark whether the page is plain black.
 pub(crate) fn brightness(cx: &mut App) -> AnyElement {
     let c = chrome(cx);
     let lang = cx.lang();

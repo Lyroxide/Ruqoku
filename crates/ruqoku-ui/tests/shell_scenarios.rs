@@ -43,6 +43,7 @@ use ruqoku_ui::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage};
 use ruqoku_ui::shortcuts::{Recording, Row};
 use ruqoku_ui::tree::{PaneTarget, TreeCommand, TreeEvent, TreeView};
 use ruqoku_ui::web_view::{Pictures, WebView, follow_link};
+use ruqoku_ui::widgets::{Confirm, confirm};
 use ruqoku_ui::workspace::Workspace;
 
 #[path = "shell/band.rs"]
@@ -74,7 +75,6 @@ mod toolbar;
 #[path = "shell/viewers.rs"]
 mod viewers;
 
-/// The spine's width, which the side panel stands beside.
 const SPINE: f32 = 62.0;
 
 fn setup(cx: &mut TestAppContext) {
@@ -155,8 +155,6 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     });
 }
 
-/// A switch that's off is a pale recess and one that's on fills with the dye,
-/// so the two never look alike, on paper or in the dark.
 #[gpui_kit::test]
 fn a_switch_that_is_off_is_pale_and_one_that_is_on_takes_the_dye(cx: &mut TestAppContext) {
     use ruqoku_core::settings::{Accent, ThemeChoice};
@@ -220,7 +218,6 @@ fn open(cx: &mut TestAppContext, root: &Path) -> Win {
 
 fn open_sized(cx: &mut TestAppContext, root: &Path, window_size: gpui_kit::Size<gpui_kit::Pixels>) -> Win {
     let project = Project::open_unlocked(root, Lang::En).unwrap();
-    // A new project starts with its panels closed; the tests look into them.
     if !project.workspace_path().exists() {
         let state = WorkspaceState { tree_visible: true, inspector_visible: true, ..WorkspaceState::default() };
         project.save_workspace_state(&state);
@@ -314,12 +311,10 @@ impl Win {
         });
     }
 
-    /// Clicks the tab of the top-level folder `id` on the spine.
     fn show_root(&self, cx: &mut TestAppContext, id: &ItemId) {
         self.click_on(cx, Box::leak(format!("spine-{id}").into_boxed_str()));
     }
 
-    /// Opens the application's menu under the seal and the `index`th menu in it.
     fn open_menu(&self, cx: &mut TestAppContext, index: usize) {
         self.click_on(cx, "app-menu");
         self.press(cx, &"down ".repeat(index + 1).trim_end().to_string());
@@ -1056,7 +1051,7 @@ fn named_layouts_leave_missing_references_empty(cx: &mut TestAppContext) {
     win.press(cx, "secondary-\\");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
-    win.open_menu(cx, 5); // Window
+    win.open_menu(cx, 5);
     win.press(cx, "enter");
     win.choose_finder(cx, FinderKind::SaveLayout, "Reference");
     win.press(cx, "secondary-w");
@@ -1206,7 +1201,6 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     assert_eq!(win.caret(cx, 1), (0, 9));
 
     let copy = win.pane(cx, 0);
-    // The first pane's grip, which stays at the corner whichever pane that is.
     let grip = area.origin + point(px(16.0), px(18.0));
     let top = drag(cx, grip, at(0.75, 0.1), false);
     assert!(top.contains(&at(0.1, 0.25)), "the preview includes space freed by the move");
@@ -1249,8 +1243,6 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Quick open goes to titles. Words that only stand in the text go on to the
-/// search of the project from its last row.
 #[gpui::test]
 fn quick_open_sends_words_no_title_has_to_the_search(cx: &mut TestAppContext) {
     setup(cx);
@@ -1439,8 +1431,6 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// GPUI tells a window going to the background as a blur too. What was typed
-/// is kept then, and the keys aren't left on a field that is gone.
 #[gpui::test]
 fn a_rename_ends_as_the_window_goes_to_the_background(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -1994,7 +1984,7 @@ fn the_question_dialog_answers_to_the_keyboard(cx: &mut TestAppContext) {
         let answer = Rc::new(Cell::new(None));
         let a = answer.clone();
         win.with(cx, |w, cx| {
-            let confirmed = ruqoku_ui::widgets::confirm("Delete it?", Some("For good."), "inspector.delete", w, cx);
+            let confirmed = confirm(Confirm::Destroy, "Delete it?", Some("For good."), "inspector.delete", w, cx);
             cx.spawn(async move |_| a.set(Some(confirmed.await))).detach();
         });
         cx.run_until_parked();
@@ -2340,11 +2330,9 @@ fn copy_for_posting_uses_the_chosen_site(cx: &mut TestAppContext) {
     assert!(cx.read_from_clipboard().is_none());
 
     let chooser = ask(cx);
-    // Plain text stands last of the sites.
     assert_eq!(Profile::ALL.last(), Some(&Profile::PlainText));
     win.click_on(cx, "copy-site-row");
     win.settle(cx);
-    // The menu opens over the pointer, which would choose the row it is on.
     win.point_at(cx, 1.0, 1.0);
     win.press(cx, &vec!["down"; Profile::ALL.len()].join(" "));
     win.press(cx, "enter");
@@ -2421,7 +2409,6 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
             frame(w, cx);
         });
     };
-    // Where the one with details is drawn, the second posted.
     let problems = |cx: &mut TestAppContext| {
         win.with(cx, frame);
         win.bounds_of(cx, "notice-2")
@@ -2806,7 +2793,6 @@ fn project_search_opens_matches(cx: &mut TestAppContext) {
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert_eq!(selected(cx, &pane), ((0, 12), (0, 15)), "going back, the last match of the item before");
 
-    // Mod+F takes the search from the project to this text.
     win.press(cx, "ctrl-f");
     win.type_text(cx, "猫と");
     cx.run_until_parked();
@@ -3075,7 +3061,6 @@ fn replace_in_project_leaves_what_changed_while_its_preview_was_open(cx: &mut Te
     changed_under_its_preview(cx, false);
 }
 
-/// The document is open, and shows what the sync tool wrote.
 #[gpui::test]
 fn replace_in_project_leaves_an_open_document_reloaded_under_its_preview(cx: &mut TestAppContext) {
     changed_under_its_preview(cx, true);
@@ -3217,7 +3202,6 @@ fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
     (folder, pages)
 }
 
-/// Marks each use of a name, not only the first in a document.
 fn underline_every_name(cx: &mut TestAppContext) {
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_every_name = true));
 }
@@ -5690,7 +5674,6 @@ fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContex
     let manuscript = copy(cx, std::slice::from_ref(&f.a));
     assert!(manuscript.contains("一二三"), "{manuscript:?}");
     assert_eq!(copy(cx, std::slice::from_ref(&note)), "kept", "Research alone has nothing to copy");
-    // The list chooses in one folder at a time, but a collection can have items of several.
     let taken: Vec<ItemId> = win.project(cx).read_with(cx, |m, cx| {
         m.export_texts_of(&[f.a.clone(), note.clone()], cx).into_iter().map(|(id, _)| id).collect()
     });
@@ -6190,7 +6173,6 @@ fn side_by_side_marks_removals_in_the_older_version_and_additions_in_the_newer(c
     setup(cx);
     let f = fixture();
     set_texts(&f, "甲乙丁\n同じ\n丁戊己庚", "犬");
-    // Wide enough for either half to show the whole text.
     let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
     win.open_item(cx, &f.a);
     compare_with(cx, &win, &f.a, "甲乙丙\n同じ\n丁戊己");
@@ -6236,8 +6218,6 @@ fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<Com
     (f, win, view)
 }
 
-/// Sets the sizes and spacing a test's distances were measured at, so they stay
-/// true whatever the defaults become.
 fn text_sizes(cx: &mut TestAppContext, win: &Win) {
     cx.update(|cx| {
         cx.global_mut::<EditorConfig>().update_settings(|s| {
@@ -6708,7 +6688,6 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
     for (e, para) in sides.iter().zip([160, 140]) {
         e.update(cx, |e, cx| e.scroll_to(ScrollPos { src: 0, para, into: 0.25 }, cx));
     }
-    // The page comes to rest on a whole line.
     win.wait(cx, 600);
     let places = sides.clone().map(|e| reading(cx, &e));
 
@@ -7557,8 +7536,6 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
                 (0..=n).map(|i| e.bounds_for_range(i..i, Bounds::default(), w, cx).unwrap()).collect::<Vec<_>>()
             })
         });
-        // The book is bound on the right for vertical text, so its panels
-        // change sides with the text.
         let (tree, inspector) = (SPINE + win.tree_width(cx), win.ws.read_with(cx, |ws, _| ws.inspector_width()));
         let (left, right) = match mode {
             WritingMode::Vertical => (inspector, width - tree),
@@ -7705,7 +7682,6 @@ fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestA
     win.focus_pane(cx, 0);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(NewFromTemplate), cx));
     win.settle(cx);
-    // The character sheet, the second of the app's own.
     win.click_on(cx, "template-1");
     win.settle(cx);
     assert!(!win.shown(cx, "sheet.rename"), "the app's own can only be copied");
@@ -8523,7 +8499,6 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
             p.open_cards(vec![ms.clone()], w, cx);
-            // Slips of 160.
             p.set_cards_layout(CardsLayout { width: 250.0, ..CardsLayout::default() }, cx);
             p.focus(w, cx);
         });
@@ -12321,7 +12296,6 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
     win.with(cx, frame);
     win.click_on(cx, "col-rule-field-0");
     assert!(win.a11y(cx).contains("\"Names in text\""), "a rule can look at the names a text holds");
-    // The menu opens over the pointer, which would choose the row it is on.
     win.point_at(cx, 1.0, 1.0);
     win.press(cx, &["down"; 8].join(" "));
     win.press(cx, "enter");
@@ -13230,7 +13204,6 @@ fn card_fields_follow_layout_across_arrangements_and_reopen(cx: &mut TestAppCont
 
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.click_on(cx, "cards-options");
-    // Past the three arrangements, the proportions and the spacing.
     win.press(cx, "down down down down down down right");
     assert!(win.a11y(cx).contains("Location"));
     win.press(cx, "down down down down enter");
@@ -13939,7 +13912,6 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     assert_eq!(arrow(&f.a, &f.b, cx), None);
     win.press(cx, "escape");
     let mid_y = canvas.top().as_f32() + 80.0 + cards.read_with(cx, |v, _| v.layout().card_size().1) * 0.5;
-    // The line shows between the first card's edge and the label over it.
     let edge = 30.0 + cards.read_with(cx, |v, _| v.layout().card_size().0);
     win.click_at(cx, canvas.left().as_f32() + edge + 18.0, mid_y);
     win.press(cx, "delete");
@@ -14087,7 +14059,6 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
         .find(|(id, _)| *id == created)
         .map(|(_, p)| p)
         .unwrap();
-    // Right of A, a default card's width (268) and gap (16) along.
     let expected_spot = CardPos::new(704.0, 120.0).unwrap();
     assert_eq!(created_pos, expected_spot, "new card placed at next free spot near selected card");
 
@@ -15958,8 +15929,6 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
             win.close(cx);
         }
 
-        // Settings has the seal and its search on the bar, and its name on
-        // the band under it.
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let page = cx.open_window(size(px(width), px(720.0)), |w, cx| SettingsPage::new(None, w, cx));
             let win: gpui_kit::AnyWindowHandle = page.into();

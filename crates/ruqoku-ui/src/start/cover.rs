@@ -1,6 +1,3 @@
-//! The jacket laid open: the front with the app's label, the spine, the back
-//! with the barcodes, and the obi round the foot of all three.
-
 use std::num::NonZeroUsize;
 
 use gpui_kit::base::animation::cubic_bezier;
@@ -17,7 +14,7 @@ use ruqoku_editor::{Tategaki, Translate, Typeface, tategaki};
 
 use super::room::{Room, SPINE, STRIP};
 use super::setting::{Hand, side_by_side};
-use super::{StartScreen, copy, label, new_project, shelf};
+use super::{PerLang, StartScreen, copy, label, new_project, shelf};
 use crate::actions::{OpenSettings, UserGuide};
 use crate::app;
 use crate::figure::Figure;
@@ -26,53 +23,45 @@ use crate::theme::{self, Chrome, Jacket, chrome};
 use crate::widgets::{self, IconButton};
 use crate::workspace::band;
 
-/// What is on the spine of every book here until it has a name.
 const PUBLISHER: &str = "鏤刻";
-/// The spine of the editor's window, which this one's becomes.
 const EDITOR_SPINE: f32 = crate::workspace::SPINE;
-/// The most of a title that goes on the spine.
-const ON_SPINE: usize = 12;
+const MAX_TITLE_CHARS_ON_SPINE: usize = 12;
 
-/// A title being typed, on the label.
 const NAME: Hand = Hand { face: Typeface::SerifBold, leading: 1.18, spacing: 0.0 };
 const NAME_SIZES: [f32; 8] = [64.0, 54.0, 46.0, 38.0, 32.0, 26.0, 21.0, 18.0];
 
-/// Where the parts are while the jacket arrives or is folded away.
 #[derive(Clone, Copy)]
 pub(super) struct Pose {
-    /// How much of its height the obi has still to come up.
     below: f32,
-    /// How large the seal is, and how much of its ink has come out.
-    seal: (f32, f32),
-    /// How far the bubble has popped up.
+    seal: Seal,
     burst: f32,
     folding: Option<Folding>,
 }
 
 #[derive(Clone, Copy)]
+struct Seal {
+    scale: f32,
+    opacity: f32,
+}
+
+#[derive(Clone, Copy)]
 struct Folding {
-    /// How far the obi and the spine are on their way to the editor's.
     moved: f32,
-    /// How much is left to see of what stands on the obi, and of the jacket.
-    words: f32,
-    pictures: f32,
-    /// How far the ground has turned into the page.
-    page: f32,
-    /// The editor has the spine of a vertical book on the right.
+    words_opacity: f32,
+    pictures_opacity: f32,
+    page_blend: f32,
     vertical: bool,
 }
 
 impl Pose {
-    /// The obi is slipped on, the seal pressed, and the bubble stuck on.
     pub fn arriving(t: Timeline) -> Pose {
         let press = t.at(560.0, 340.0, |t| t);
         let ease = cubic_bezier(0.3, 0.0, 0.2, 1.0);
-        // Down a little past the paper, and up again.
         let seal = if press < 0.7 {
             let down = ease(press / 0.7);
-            (1.35 - 0.365 * down, down)
+            Seal { scale: 1.35 - 0.365 * down, opacity: down }
         } else {
-            (0.985 + 0.015 * ease((press - 0.7) / 0.3), 1.0)
+            Seal { scale: 0.985 + 0.015 * ease((press - 0.7) / 0.3), opacity: 1.0 }
         };
         Pose {
             below: 1.0 - t.at(80.0, 620.0, cubic_bezier(0.2, 0.8, 0.25, 1.0)),
@@ -82,14 +71,13 @@ impl Pose {
         }
     }
 
-    /// The back is folded away, and the obi goes down to the band's height.
     pub fn leaving(t: Timeline, vertical: bool) -> Pose {
         let fade = |delay, span| t.at(delay, span, cubic_bezier(0.25, 0.1, 0.25, 1.0));
         let folding = Folding {
             moved: t.at(0.0, 460.0, cubic_bezier(0.4, 0.0, 0.15, 1.0)),
-            words: 1.0 - fade(0.0, 160.0),
-            pictures: 1.0 - fade(120.0, 300.0),
-            page: fade(140.0, 300.0),
+            words_opacity: 1.0 - fade(0.0, 160.0),
+            pictures_opacity: 1.0 - fade(120.0, 300.0),
+            page_blend: fade(140.0, 300.0),
             vertical,
         };
         Pose { folding: Some(folding), ..Pose::arriving(Timeline::ARRIVED) }
@@ -101,10 +89,9 @@ pub(super) fn jacket(s: &StartScreen, room: Room, pose: Pose, window: &Window, c
     let (j, worn) = theme::jacket(cx);
     let room = &room;
     let folding = pose.folding;
-    let pictures = folding.map_or(1.0, |f| f.pictures);
-    let ground = folding.map_or(j.ground, |f| widgets::blend_hsla(j.ground, c.bg, f.page));
+    let pictures = folding.map_or(1.0, |f| f.pictures_opacity);
+    let ground = folding.map_or(j.ground, |f| widgets::blend_hsla(j.ground, c.bg, f.page_blend));
     let (half, spine) = (room.px(room.half()), room.px(SPINE));
-    // From the obi's height to the band's, and from this spine to the editor's.
     let moved = folding.map_or(0.0, |f| f.moved);
     let on_the_way = |from: f32, to: f32| px((from + (to - from) * moved).round());
     let obi = on_the_way(room.px(room.obi).as_f32(), band::height(window, cx));
@@ -121,7 +108,7 @@ pub(super) fn jacket(s: &StartScreen, room: Room, pose: Pose, window: &Window, c
     let base = if room.front_only() {
         base
     } else {
-        let left = if folding.is_some_and(|f| f.vertical) { room.w * room.k - EDITOR_SPINE } else { 0.0 };
+        let left = if folding.is_some_and(|f| f.vertical) { room.w * room.scale - EDITOR_SPINE } else { 0.0 };
         let back = div().absolute().top_0().bottom(room.px(room.obi)).opacity(pictures);
         let back = back.right_0().left(half + spine).children(s.label().map(|l| label::element(l, room, &j, cx)));
         base.child(back).child(
@@ -143,7 +130,6 @@ pub(super) fn jacket(s: &StartScreen, room: Room, pose: Pose, window: &Window, c
     )
 }
 
-/// What is printed on paper of its own and lies on the jacket.
 pub(super) fn paper<E: Styled>(e: E, j: &Jacket, eink: bool) -> E {
     let e = e.bg(j.label).text_color(j.label_ink);
     if eink {
@@ -153,8 +139,6 @@ pub(super) fn paper<E: Styled>(e: E, j: &Jacket, eink: bool) -> E {
     }
 }
 
-/// The front, with the label of the app or, while a book is being named, the
-/// book's own.
 fn front(
     s: &StartScreen,
     room: &Room,
@@ -179,7 +163,6 @@ fn front(
         .into_any_element()
 }
 
-/// A label double ruled as on a stitched book, `tall` with its edge.
 fn plate(tall: f32, room: &Room, j: &Jacket, c: &Chrome) -> Div {
     let rule = |inset: f32, width: f32| {
         div().absolute().inset(room.px(inset)).border(room.px(width)).border_color(j.label_ink)
@@ -187,25 +170,24 @@ fn plate(tall: f32, room: &Room, j: &Jacket, c: &Chrome) -> Div {
     paper(div(), j, c.eink).relative().flex_none().h(room.px(tall)).child(rule(8.0, 3.0)).child(rule(14.0, 1.0))
 }
 
-/// The app's: its seal, how that is read, and what the app is for.
-fn sealed(tall: f32, open: f32, room: &Room, j: &Jacket, seal: (f32, f32), c: &Chrome, cx: &App) -> Div {
-    let (size, ink) = seal;
+fn sealed(tall: f32, open: f32, room: &Room, j: &Jacket, seal: Seal, c: &Chrome, cx: &App) -> Div {
+    let Seal { scale, opacity } = seal;
     let inner = tall - 56.0;
     let (w, h) = (inner / 2.0, inner);
     let seal = img(app::SEAL)
         .absolute()
-        .left(room.px((w - w * size) / 2.0))
-        .top(room.px((h - h * size) / 2.0))
-        .w(room.px(w * size))
-        .h(room.px(h * size))
-        .opacity(ink)
+        .left(room.px((w - w * scale) / 2.0))
+        .top(room.px((h - h * scale) / 2.0))
+        .w(room.px(w * scale))
+        .h(room.px(h * scale))
+        .opacity(opacity)
         .grayscale(c.eink);
     let reading = |kana: &'static str, middle: f32| {
         let n = kana.chars().count() as f32;
         let long = 18.0 * (n + 0.3 * (n - 1.0));
         tategaki(kana)
             .face(Typeface::Serif)
-            .em(room.em(18.0))
+            .em(room.type_size(18.0))
             .pitch(room.px(18.0))
             .spacing(0.3)
             .columns(1)
@@ -215,13 +197,12 @@ fn sealed(tall: f32, open: f32, room: &Room, j: &Jacket, seal: (f32, f32), c: &C
     };
     let tagline = Lang::Ja.t("app.tagline");
     let n = tagline.chars().count().max(2) as f32;
-    // From the top of the seal to its foot.
     let long = inner - 6.0;
     let em = (0.036 * open).clamp(15.0, 23.0).min(long / n);
     let line = tategaki(tagline)
         .id("cover-tagline")
         .face(Typeface::Serif)
-        .em(room.em(em))
+        .em(room.type_size(em))
         .pitch(room.px(em * 1.4))
         .spacing(((long / em - n) / (n - 1.0)).max(0.0))
         .columns(1)
@@ -250,16 +231,13 @@ fn sealed(tall: f32, open: f32, room: &Room, j: &Jacket, seal: (f32, f32), c: &C
         .child(line)
 }
 
-/// The book's own, its title set on it as it is typed.
 fn named(title: &str, tall: f32, room: &Room, j: &Jacket, c: &Chrome, cx: &mut App) -> Div {
     let inner = tall - 68.0;
     let plate = plate(tall, room, j, c).w(room.px(210.0)).py(room.px(34.0)).flex().justify_center();
     if title.is_empty() {
         let em = NAME_SIZES[0].min(inner / 2.5);
-        let ghost = tategaki("題名").face(NAME.face).em(room.em(em)).pitch(room.px(em * NAME.leading));
-        let ghost = ghost.spacing(0.4).columns(1).ink(j.label_ink.opacity(0.2));
-        // The space after the last character doesn't count.
-        return plate.items_center().child(ghost.mt(room.px(0.4 * em)));
+        let ghost = centred_column("題名", em, em * NAME.leading, 0.4, room);
+        return plate.items_center().child(ghost.ink(j.label_ink.opacity(0.2)));
     }
     let name = NAME.fit(title, &NAME_SIZES, 150.0, inner, cx);
     plate.items_start().child(
@@ -270,8 +248,17 @@ fn named(title: &str, tall: f32, room: &Room, j: &Jacket, c: &Chrome, cx: &mut A
     )
 }
 
-/// The shade along the edge where paper is folded. Electronic paper has a line
-/// instead.
+fn centred_column(text: &'static str, em: f32, pitch: f32, spacing: f32, room: &Room) -> Tategaki {
+    let space_after_last = spacing * em;
+    tategaki(text)
+        .face(Typeface::SerifBold)
+        .em(room.type_size(em))
+        .pitch(room.px(pitch))
+        .spacing(spacing)
+        .columns(1)
+        .mt(room.px(space_after_last))
+}
+
 fn crease(left: bool, wide: Pixels, depth: f32, ink: Hsla, eink: bool) -> Div {
     let strip = div().absolute().top_0().bottom_0();
     let strip = if left { strip.left_0() } else { strip.right_0() };
@@ -292,12 +279,12 @@ fn jacket_spine(s: &StartScreen, room: &Room, j: &Jacket, c: &Chrome, cx: &App) 
     let name: Tategaki = match &typed {
         Some(title) => {
             let bounds = grapheme_boundaries(title);
-            let end = bounds.get(ON_SPINE).copied().unwrap_or(title.len());
-            tategaki(title[..end].to_owned()).em(room.em(28.0)).pitch(room.px(28.0)).spacing(0.1)
+            let end = bounds.get(MAX_TITLE_CHARS_ON_SPINE).copied().unwrap_or(title.len());
+            tategaki(title[..end].to_owned()).em(room.type_size(28.0)).pitch(room.px(28.0)).spacing(0.1)
         }
         None => {
             let em = 46.0f32.min(tall / 2.5);
-            tategaki(PUBLISHER).em(room.em(em)).pitch(room.px(em)).spacing(0.22)
+            tategaki(PUBLISHER).em(room.type_size(em)).pitch(room.px(em)).spacing(0.22)
         }
     };
     div()
@@ -314,7 +301,6 @@ fn jacket_spine(s: &StartScreen, room: &Room, j: &Jacket, c: &Chrome, cx: &App) 
         .child(widgets::seal(room.px(34.0).as_f32(), c))
 }
 
-/// The obi, and the strip at its foot with what belongs to the app.
 fn round_the_foot(
     s: &StartScreen,
     room: &Room,
@@ -342,7 +328,7 @@ fn round_the_foot(
         .overflow_hidden()
         .child(
             div()
-                .opacity(pose.folding.map_or(1.0, |f| f.words))
+                .opacity(pose.folding.map_or(1.0, |f| f.words_opacity))
                 .flex()
                 .flex_col()
                 .child(copy)
@@ -355,28 +341,23 @@ fn round_the_foot(
     }
 }
 
-/// The sizes a figure can have on the spine, and that of the unit beside it.
 const FIGURES: [f32; 7] = [30.0, 26.0, 23.0, 20.0, 17.0, 15.0, 13.0];
 const UNIT: f32 = 15.0;
-/// How wide the shade in each of the obi's creases is.
 const CREASE: f32 = 8.0;
 
-/// How large `figure` can stand on the spine, clear of the creases beside it.
 fn figure_size(figure: &Figure, room: &Room) -> Pixels {
-    figure.fit(&FIGURES.map(|size| room.em(size)), room.em(UNIT), room.em(SPINE - 2.0 * CREASE))
+    figure.fit(&FIGURES.map(|size| room.type_size(size)), room.type_size(UNIT), room.type_size(SPINE - 2.0 * CREASE))
 }
 
-/// How far the book has come, on the spine of the obi.
 fn share(s: &StartScreen, room: &Room, c: &Chrome) -> Div {
     let said = match s.front().filter(|_| s.form.is_none()) {
         None => {
-            // The space after the last character doesn't count.
-            let new = tategaki("新刊").face(Typeface::SerifBold).em(room.em(30.0)).pitch(room.px(30.0));
-            div().child(new.spacing(0.3).columns(1).mt(room.px(9.0)))
+            div().child(centred_column("新刊", 30.0, 30.0, 0.3, room))
         }
         Some(book) => {
             let target = book.details.targets.manuscript.map(NonZeroUsize::get);
-            let figure = Figure::new(book.chars.min(target.unwrap_or(book.chars)), target, Lang::Ja);
+            let written = book.chars.min(target.unwrap_or(book.chars));
+            let figure = Figure::share_or_count(written, target, Lang::Ja);
             let size = figure_size(&figure, room);
             div()
                 .w_full()
@@ -384,8 +365,8 @@ fn share(s: &StartScreen, room: &Room, c: &Chrome) -> Div {
                 .flex_col()
                 .items_center()
                 .gap(room.px(6.0))
-                .child(div().text_size(room.em(15.0)).line_height(room.px(22.0)).child("原稿"))
-                .child(figure.draw(size, room.em(UNIT)))
+                .child(div().text_size(room.type_size(15.0)).line_height(room.px(22.0)).child("原稿"))
+                .child(figure.draw(size, room.type_size(UNIT)))
         }
     };
     let depth = if c.dark { 0.3 } else { 0.11 };
@@ -399,7 +380,6 @@ fn share(s: &StartScreen, room: &Room, c: &Chrome) -> Div {
         .child(said)
 }
 
-/// Half of the obi, whose parts go from right to left.
 pub(super) fn section(room: &Room) -> Div {
     div()
         .size_full()
@@ -412,20 +392,19 @@ pub(super) fn section(room: &Room) -> Div {
         .pb(room.px(room.obi_foot()))
 }
 
-/// What a half of the obi is about.
 pub(super) fn tag(text: &'static str, room: &Room, j: &Jacket) -> Div {
-    let said = tategaki(text).em(room.em(16.0)).pitch(room.px(16.0)).spacing(0.12).columns(1).ink(j.strip_ink);
+    let said = tategaki(text).em(room.type_size(16.0)).pitch(room.px(16.0)).spacing(0.12).columns(1).ink(j.strip_ink);
     div().flex_none().self_start().bg(j.strip).px(room.px(7.0)).pt(room.px(13.0)).pb(room.px(11.0)).child(said)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rank {
-    /// The one that is most likely wanted.
     Main,
     Other,
 }
 
-/// A button on the obi.
+pub(super) const WIDEST_BUTTON: PerLang = PerLang { ja: 206.0, en: 184.0 };
+
 pub(super) fn tool(id: impl Into<ElementId>, rank: Rank, room: &Room, j: &Jacket, cx: &App) -> Button {
     let c = chrome(cx);
     let (ground, ink, hover) = match rank {
@@ -448,9 +427,8 @@ pub(super) fn tool(id: impl Into<ElementId>, rank: Rank, room: &Room, j: &Jacket
         .px(room.px(18.0))
 }
 
-/// A button's label, and the icon beside it.
 pub(super) fn word(text: impl Into<SharedString>, size: f32, room: &Room) -> Div {
-    div().text_size(room.em(size)).line_height(room.px(24.0)).child(text.into())
+    div().text_size(room.type_size(size)).line_height(room.px(24.0)).child(text.into())
 }
 
 pub(super) fn icon(name: IconName, room: &Room) -> Icon {
@@ -467,11 +445,9 @@ fn quiet(id: impl Into<ElementId>, room: &Room, j: &Jacket, cx: &App) -> Button 
         .px(room.px(10.0))
 }
 
-/// Where the writing is kept, the guide, Settings and the language.
 fn strip(room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
     let lang = cx.lang();
     let half = room.px(room.half());
-    // Icons alone where the words have no room beside the languages.
     let worded = room.half() >= 430.0;
     let (guide, settings) = (lang.t("cmd.guide"), lang.t("settings.title"));
     let guide = quiet("start-guide", room, j, cx)
@@ -513,7 +489,6 @@ fn strip(room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
         .flex()
         .items_center()
         .gap(room.px(6.0))
-        // The first button's inset goes over the edge of the copy above it.
         .pl(room.px(room.margin() - 10.0))
         .pr(room.px(room.margin()))
         .child(guide)
@@ -535,7 +510,7 @@ fn strip(room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
                         .id("start-storage")
                         .role(Role::Label)
                         .aria_value(lang.t("start.storage"))
-                        .text_size(room.em(14.0))
+                        .text_size(room.type_size(14.0))
                         .truncate()
                         .child(lang.t("start.storage")),
                 ),
@@ -554,9 +529,9 @@ mod tests {
         for window in [size(px(1520.0), px(990.0)), size(px(2560.0), px(1440.0))] {
             let room = Room::new(window, false);
             for n in [0, 99, 106, 1_783, 94_429, 104_556, 999_999, 1_234_567, 12_345_678] {
-                let figure = Figure::new(n, None, Lang::Ja);
-                let width = figure.width(figure_size(&figure, &room), room.em(UNIT));
-                assert!(width <= room.em(SPINE - 2.0 * CREASE), "{figure:?} is {width:?} wide");
+                let figure = Figure::count(n, Lang::Ja);
+                let width = figure.width(figure_size(&figure, &room), room.type_size(UNIT));
+                assert!(width <= room.type_size(SPINE - 2.0 * CREASE), "{figure:?} is {width:?} wide");
             }
         }
     }

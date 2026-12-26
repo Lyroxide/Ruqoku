@@ -136,8 +136,7 @@ impl ProjectModel {
         cx.spawn(async move |this, cx| {
             let Ok((mut list, Some(version))) = read.await else { return };
             let _ = this.update(cx, |m, cx| {
-                // It was opened, or its notes changed, while they were read.
-                if m.docs.contains_key(&doc) || !m.take_comments(&doc, &version, cx) {
+                if m.docs.contains_key(&doc) || !m.accept_comments_if_current(&doc, &version, cx) {
                     return m.remove_note(&doc, &note, cx);
                 }
                 let before = list.len();

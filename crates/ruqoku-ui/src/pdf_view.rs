@@ -7,11 +7,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
     Point, Render, RenderImage, Role, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, canvas, div, fill, img, outline, point, prelude::*, px, rgb,
@@ -28,14 +28,17 @@ use crate::actions::CloseFind;
 use crate::image_view::{laid, render_image};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
-use crate::scale::TypeScale;
+use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
+use crate::toolbar::fit::{Part, Ruler};
 use crate::viewer_find::{FindBar, FindBeyond, FindTarget};
 use crate::widgets::{self, IconButton, Named};
 
 const GAP: f32 = 28.0;
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM_RANGE: (f32, f32) = (0.5, 4.0);
+const EDGE_ON_LIGHT: u32 = 0x793500;
+const EDGE_ON_DARK: u32 = 0xF7C948;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Highlight {
@@ -56,13 +59,10 @@ impl Highlight {
         }
     }
 
-    /// The lines around a match, the outer one first. Of two, one can be seen
-    /// whichever paper the PDF uses. Without colour the pale ground of the
-    /// other matches needs a line too.
     fn edges(self, c: &Chrome) -> Vec<Hsla> {
         match self {
             Self::Current if c.eink => vec![gpui_kit::black(), gpui_kit::white()],
-            Self::Current => vec![rgb(0x793500).into(), rgb(0xF7C948).into()],
+            Self::Current => vec![rgb(EDGE_ON_LIGHT).into(), rgb(EDGE_ON_DARK).into()],
             Self::Other if c.eink => vec![rgb(0x808080).into()],
             Self::Selection | Self::Other => Vec::new(),
         }
@@ -692,7 +692,16 @@ impl PdfView {
         rects
     }
 
-    pub fn header_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn header_controls(
+        &self,
+        ruler: &Ruler,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Part> {
+        const GAP: f32 = 2.0;
+        const PERCENT_WIDTH: f32 = 44.0;
+        const MARGINS: f32 = 2.0 * 4.0;
+        const RULE_WIDTH: f32 = 1.0 + MARGINS;
         let count = self.page_count();
         if count == 0 {
             return None;
@@ -704,10 +713,15 @@ impl PdfView {
         if !input.focus_handle(cx).is_focused(window) && input.value().as_ref() != value {
             self.page_input.update(cx, |s, cx| s.set_value(value, window, cx));
         }
+        let field_width = if count >= 1000 { 62.0 } else { 48.0 };
+        let of = format!("/ {count}");
+        let of_width = ruler.word(&of) + MARGINS;
+        let icons = 7.0 * scale::CONTROL.as_f32();
+        let controls_width = icons + field_width + of_width + PERCENT_WIDTH + 2.0 * RULE_WIDTH + 11.0 * GAP;
         let controls = div()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(GAP))
             .ui_small()
             .text_color(c.muted)
             .child(
@@ -723,12 +737,12 @@ impl PdfView {
             .child(
                 div()
                     .debug_selector(|| "pdf-page-input".into())
-                    .w(px(if count >= 1000 { 62.0 } else { 48.0 }))
-                    .on_action(|_: &Enter, _, _| {})
+                    .w(px(field_width))
+                    .on_action(widgets::keep_enter_in_field)
                     .on_action(cx.listener(|v, _: &Escape, window, cx| v.focus.focus(window, cx)))
                     .child(crate::widgets::input(&self.page_input).aria_label(lang.t("pdf.page"))),
             )
-            .child(div().mx_1().child(format!("/ {count}")))
+            .child(div().mx_1().child(of))
             .child(
                 widgets::bar_icon("pdf-next")
                     .debug_selector(|| "pdf-next".into())
@@ -749,7 +763,7 @@ impl PdfView {
                     }))
                     .icon_key_tip(IconName::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
             )
-            .child(div().min_w(px(44.0)).text_center().child(self.percent()))
+            .child(div().min_w(px(PERCENT_WIDTH)).text_center().child(self.percent()))
             .child(
                 widgets::bar_icon("pdf-plus")
                     .disabled(self.zoom >= ZOOM_RANGE.1)
@@ -787,12 +801,11 @@ impl PdfView {
                     .on_click(cx.listener(|v, _, _, cx| v.open_in_system_viewer(cx)))
                     .icon_tip(IconName::ExternalLink, lang.t("image.open_system")),
             );
-        Some(controls.into_any_element())
+        Some(Part::new(controls_width, controls))
     }
 
     fn render_page(&self, index: usize, cx: &App) -> impl IntoElement + use<> {
         let l = &self.layout;
-        // A PDF's paper is its own, whatever the theme.
         let sheet = div()
             .absolute()
             .left(px(l.left))
@@ -895,7 +908,6 @@ impl PdfView {
                 .on_click(cx.listener(|v, _, _, cx| v.reload(cx)))
                 .into_any_element(),
         ];
-        // The file is there, so another app may open it, with its password too.
         if !matches!(error, PdfError::Missing | PdfError::Redirected) {
             ways.push(
                 widgets::button("pdf-failed-open")

@@ -61,7 +61,6 @@ impl Color {
         Oklch::new(l, a.hypot(b), b.atan2(a).to_degrees()).color()
     }
 
-    /// This colour as a film that lets the rest of what is under it through.
     pub fn film(self, a: f32) -> Color {
         Color { a, ..self }
     }
@@ -148,27 +147,17 @@ impl Oklch {
     }
 }
 
-/// A theme that comes with the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BuiltIn {
-    /// Straw.
     #[default]
     Wara,
-    /// Thin ink, all but no colour.
     Usuzumi,
-    /// Pine needles, a warm green.
     Matsuba,
-    /// The palest indigo dye, half way to green.
     Asagi,
-    /// Cherry with grey in it.
     Sakura,
-    /// Unbleached book paper.
     Kinari,
-    /// Navy, with the band in the dye itself.
     Kon,
-    /// The kerria's yellow.
     Yamabuki,
-    /// What an e-reader would show: flat greys and ink.
     Eink,
 }
 
@@ -310,39 +299,43 @@ pub struct OwnTheme {
 /// The longest name a theme's cover has room for.
 pub const NAME_LIMIT: usize = 8;
 
-/// The traditional colours a new theme takes its first name from: the name,
-/// how it is read, and its hue.
-const TRADITIONAL: [(&str, &str, u32); 26] = [
-    ("躑躅", "つつじ", 0xE95295),
-    ("牡丹", "ぼたん", 0xE7609E),
-    ("紅", "くれない", 0xD7003A),
-    ("茜", "あかね", 0xB7282E),
-    ("柿", "かき", 0xED6D3D),
-    ("朱", "しゅ", 0xEB6101),
-    ("蜜柑", "みかん", 0xF08300),
-    ("琥珀", "こはく", 0xBF783A),
-    ("鬱金", "うこん", 0xFABF14),
-    ("芥子", "からし", 0xD0AF4C),
-    ("菜の花", "なのはな", 0xFFEC47),
-    ("鶸", "ひわ", 0xD7CF3A),
-    ("若草", "わかくさ", 0xC3D825),
-    ("萌黄", "もえぎ", 0xAACF53),
-    ("常磐", "ときわ", 0x007B43),
-    ("若竹", "わかたけ", 0x68BE8D),
-    ("青竹", "あおたけ", 0x7EBEAB),
-    ("浅葱", "あさぎ", 0x00A3AF),
-    ("縹", "はなだ", 0x2792C3),
-    ("瑠璃", "るり", 0x1E50A2),
-    ("群青", "ぐんじょう", 0x4C6CB3),
-    ("藤", "ふじ", 0xBBBCDE),
-    ("桔梗", "ききょう", 0x5654A2),
-    ("菫", "すみれ", 0x7058A3),
-    ("江戸紫", "えどむらさき", 0x745399),
-    ("菖蒲", "あやめ", 0xCC7EB1),
+#[derive(Clone, Copy)]
+struct TraditionalColor {
+    name: &'static str,
+    reading: &'static str,
+    hex: u32,
+}
+
+const TRADITIONAL: [TraditionalColor; 26] = [
+    TraditionalColor { name: "躑躅", reading: "つつじ", hex: 0xE95295 },
+    TraditionalColor { name: "牡丹", reading: "ぼたん", hex: 0xE7609E },
+    TraditionalColor { name: "紅", reading: "くれない", hex: 0xD7003A },
+    TraditionalColor { name: "茜", reading: "あかね", hex: 0xB7282E },
+    TraditionalColor { name: "柿", reading: "かき", hex: 0xED6D3D },
+    TraditionalColor { name: "朱", reading: "しゅ", hex: 0xEB6101 },
+    TraditionalColor { name: "蜜柑", reading: "みかん", hex: 0xF08300 },
+    TraditionalColor { name: "琥珀", reading: "こはく", hex: 0xBF783A },
+    TraditionalColor { name: "鬱金", reading: "うこん", hex: 0xFABF14 },
+    TraditionalColor { name: "芥子", reading: "からし", hex: 0xD0AF4C },
+    TraditionalColor { name: "菜の花", reading: "なのはな", hex: 0xFFEC47 },
+    TraditionalColor { name: "鶸", reading: "ひわ", hex: 0xD7CF3A },
+    TraditionalColor { name: "若草", reading: "わかくさ", hex: 0xC3D825 },
+    TraditionalColor { name: "萌黄", reading: "もえぎ", hex: 0xAACF53 },
+    TraditionalColor { name: "常磐", reading: "ときわ", hex: 0x007B43 },
+    TraditionalColor { name: "若竹", reading: "わかたけ", hex: 0x68BE8D },
+    TraditionalColor { name: "青竹", reading: "あおたけ", hex: 0x7EBEAB },
+    TraditionalColor { name: "浅葱", reading: "あさぎ", hex: 0x00A3AF },
+    TraditionalColor { name: "縹", reading: "はなだ", hex: 0x2792C3 },
+    TraditionalColor { name: "瑠璃", reading: "るり", hex: 0x1E50A2 },
+    TraditionalColor { name: "群青", reading: "ぐんじょう", hex: 0x4C6CB3 },
+    TraditionalColor { name: "藤", reading: "ふじ", hex: 0xBBBCDE },
+    TraditionalColor { name: "桔梗", reading: "ききょう", hex: 0x5654A2 },
+    TraditionalColor { name: "菫", reading: "すみれ", hex: 0x7058A3 },
+    TraditionalColor { name: "江戸紫", reading: "えどむらさき", hex: 0x745399 },
+    TraditionalColor { name: "菖蒲", reading: "あやめ", hex: 0xCC7EB1 },
 ];
 
 impl OwnTheme {
-    /// Where making one starts: a purple, as no theme of the app's is one.
     pub fn draft(id: String) -> OwnTheme {
         let rest = toml::Table::new();
         let mut t = OwnTheme { id, name: String::new(), hue: 325, strength: 60, paper: 35, bold: false, rest };
@@ -350,7 +343,6 @@ impl OwnTheme {
         t
     }
 
-    /// One with the colours of a theme that comes with the app, to change.
     pub fn from_built_in(theme: BuiltIn, id: String) -> OwnTheme {
         let d = theme.dyes();
         let (dye, page) = (d.dye.oklch(), d.page.oklch());
@@ -371,9 +363,12 @@ impl OwnTheme {
         if self.strength < 12 {
             return ("墨染", "すみぞめ");
         }
-        let apart = |hex: u32| ((Color::hex(hex).oklch().h - f64::from(self.hue) + 540.0).rem_euclid(360.0) - 180.0).abs();
-        let (name, reading, _) =
-            TRADITIONAL.into_iter().min_by(|a, b| apart(a.2).total_cmp(&apart(b.2))).unwrap_or(TRADITIONAL[0]);
+        let hue_apart = |color: &TraditionalColor| {
+            let hue = Color::hex(color.hex).oklch().h;
+            ((hue - f64::from(self.hue) + 540.0).rem_euclid(360.0) - 180.0).abs()
+        };
+        let nearest = TRADITIONAL.into_iter().min_by(|a, b| hue_apart(a).total_cmp(&hue_apart(b)));
+        let TraditionalColor { name, reading, .. } = nearest.unwrap_or(TRADITIONAL[0]);
         (name, reading)
     }
 
@@ -382,7 +377,7 @@ impl OwnTheme {
         if self.name == "墨染" {
             return "すみぞめ";
         }
-        TRADITIONAL.iter().find(|(name, ..)| *name == self.name).map_or("", |(_, reading, _)| reading)
+        TRADITIONAL.iter().find(|color| color.name == self.name).map_or("", |color| color.reading)
     }
 
     /// A yellow strong enough to be one: a duller yellow is a brown.
@@ -471,14 +466,12 @@ impl OwnTheme {
         name.trim_end().to_owned()
     }
 
-    /// An id none of the `taken` ones is.
     pub fn fresh_id<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
         let last = taken.into_iter().filter_map(|id| id.strip_prefix("own")?.parse::<u64>().ok()).max();
         format!("own{}", last.unwrap_or(0).saturating_add(1))
     }
 }
 
-/// The colours of a kind of note.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteColors {
     /// Lines and dots.
@@ -491,7 +484,6 @@ pub struct NoteColors {
     pub text: Color,
 }
 
-/// The seal's ink and the paper its character is left in, as in the logo.
 const VERMILION: Color = Color::hex(0xC8372D);
 const SEAL_PAPER: Color = Color::hex(0xF8F3EA);
 
@@ -518,7 +510,6 @@ pub struct Colors {
     /// Marks and what is out of reach.
     pub ink3: Color,
 
-    /// The desk under cards.
     pub board: Color,
     pub spine: Color,
     /// A menu, a dialog, a card.
@@ -596,7 +587,7 @@ impl Colors {
         let accent = accent.filter(|_| !eink);
         let mut c = if dark { Self::dark(dyes, black, accent) } else { Self::light(dyes, accent) };
         if eink {
-            c.print(black);
+            c.flatten_for_eink(black);
         }
         c
     }
@@ -604,7 +595,6 @@ impl Colors {
     /// The squares of the writing history, from a day nothing was written on
     /// to one that doubled its target.
     pub fn depths(&self) -> [Color; DEPTHS] {
-        // The recess of a choice is all but the colour of a dark dialog.
         let bare = if self.dark { self.dye.mixed(0.10, self.raised) } else { self.track };
         let part = |share: f32| self.chart.mixed(share, bare);
         let twice = if self.eink { self.ink } else { self.chart.mixed(0.58, self.ink) };
@@ -702,8 +692,6 @@ impl Colors {
     fn dark(d: Dyes, black: bool, accent: Option<Color>) -> Colors {
         let (page, ink) = if black { (Color::BLACK, Color::hex(0xECEBEC)) } else { (d.night, Color::hex(0xF8F6F8)) };
         let dye = d.glow;
-        // A colour chosen for its look on paper stands out from the dark as well
-        // as it did there.
         let accent = accent.map_or(dye, |a| {
             let a = a.oklch();
             Oklch::new(a.l.max(0.76), a.c.min(0.15), a.h).color()
@@ -774,9 +762,7 @@ impl Colors {
         }
     }
 
-    /// Flat greys and ink in place of tints and films, and what is chosen
-    /// turned round, white on black.
-    fn print(&mut self, black: bool) {
+    fn flatten_for_eink(&mut self, black: bool) {
         let grey = |v: u32| Color::hex(v * 0x010101);
         self.eink = true;
         let (grain, flat) = if self.dark { (grey(0x5C), grey(0x3F)) } else { (grey(0xB4), grey(0xD3)) };
@@ -863,7 +849,6 @@ pub struct Jacket {
     pub lighter: Color,
     pub darker: Color,
     pub pale: Color,
-    /// Writing on the ground.
     pub ink: Color,
     /// The label with the seal and the one with the barcodes.
     pub label: Color,
@@ -941,7 +926,6 @@ impl Jacket {
                 burst_ink: c.on_primary,
                 ..light
             },
-            // Under a band in the dye the jacket is the pale one.
             (false, false) if bold => Jacket {
                 ground: tint(0.13),
                 lighter: tint(0.40),
@@ -960,7 +944,6 @@ impl Jacket {
     }
 }
 
-/// A theme to wear, the app's or one somebody made.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Theme {
     BuiltIn(BuiltIn),
@@ -1091,7 +1074,6 @@ mod tests {
                     let got = top.contrast(ground);
                     assert!(got >= least, "{theme:?} dark={dark} black={black}: {name} is {got:.2}");
                 };
-                // The writing on the ground itself is a large name.
                 at("the spine", j.ink, j.ground, 3.0);
                 at("the label", j.label_ink, j.label, 9.0);
                 at("the strip", j.strip_ink, j.strip, 7.0);

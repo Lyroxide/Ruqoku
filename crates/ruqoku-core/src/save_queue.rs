@@ -124,7 +124,6 @@ impl Content {
         }
     }
 
-    /// Whether both write the same file.
     fn same_text(&self, other: &Content) -> bool {
         match (self, other) {
             (Content::Text { doc: a, blank: x }, Content::Text { doc: b, blank: y }) => a == b && x == y,
@@ -160,10 +159,8 @@ pub enum WriteError {
     FolderRemoved,
     #[error("the write did not finish in time")]
     TimedOut,
-    /// There is nothing to write yet: what it needs is still being read.
     #[error("it could not be read in time")]
     NotRead,
-    /// A deleted memo was asked back, and is still only in memory.
     #[error("the memo could not be put back")]
     NotRestored,
     #[error("the file was changed outside Ruqoku")]
@@ -303,7 +300,6 @@ pub struct Found {
 #[derive(Clone)]
 pub struct Version {
     path: PathBuf,
-    /// What had been noted when the reading began.
     epoch: u64,
     held: Held,
 }
@@ -311,7 +307,6 @@ pub struct Version {
 #[derive(Clone)]
 enum Held {
     File(Seen, Option<fsx::Identity>),
-    /// Not on disk yet: what the queue was about to write.
     Queued(Content),
 }
 
@@ -336,7 +331,6 @@ impl Version {
         matches!(self.held, Held::Queued(_))
     }
 
-    /// Whether the file held text of another encoding.
     pub(crate) fn not_utf8(&self) -> bool {
         matches!(self.held, Held::File(Seen::Present { utf8: false, .. }, _))
     }
@@ -378,6 +372,10 @@ impl Fingerprints {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn last_seen(&self, path: &Path) -> Option<Seen> {
+        self.lock().seen.get(path).cloned()
+    }
+
     fn set(&self, path: &Path, seen: Option<Seen>) {
         self.lock().note(path, seen);
     }
@@ -391,8 +389,6 @@ impl Fingerprints {
         self.set(path, Some(seen_of(read)));
     }
 
-    /// Whether a file read for a search was last seen as UTF-8 with this size
-    /// and time, so that it need not be hashed.
     pub(crate) fn seems_unchanged(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
         let Ok(modified) = meta.modified() else { return false };
         matches!(
@@ -401,13 +397,7 @@ impl Fingerprints {
         )
     }
 
-    /// Notes a file read since `epoch` without telling every view what it
-    /// holds, as for a search or a count, or on a background thread, and
-    /// gives the version it was. Another program's is left for a rescan to
-    /// take: noted here, it would pass for the text the views still show, and
-    /// the next edit in one of them would go over it. The caller has
-    /// validated the text and says whether it is UTF-8.
-    pub(crate) fn looked(
+    pub(crate) fn look_without_accepting(
         &self,
         path: &Path,
         epoch: u64,
@@ -438,8 +428,6 @@ impl Fingerprints {
         }
     }
 
-    /// Takes a version read from the file as what Ruqoku has seen, unless
-    /// something else was noted of the file since it was read.
     fn accept(&self, path: &Path, epoch: u64, seen: &Seen, identity: Option<fsx::Identity>) -> Accepted {
         let mut b = self.lock();
         if b.seen.get(path).is_some_and(|known| known.same_content(seen)) {
@@ -455,8 +443,6 @@ impl Fingerprints {
         Accepted::New
     }
 
-    /// Asks for another look at a file whose version a scan found but could
-    /// not take, when what was noted meanwhile is another version.
     pub(crate) fn look_again(&self, found: &Found) {
         let mut b = self.lock();
         if !b.seen.get(&found.path).is_some_and(|known| known.same_content(&found.seen)) {
@@ -486,8 +472,6 @@ impl Fingerprints {
         matches!(self.lock().seen.get(path), Some(Seen::Unreadable))
     }
 
-    /// Whether the file held these bytes when last seen; no bytes also for a
-    /// file that was not there.
     fn holds(&self, path: &Path, bytes: &[u8]) -> bool {
         match self.lock().seen.get(path) {
             Some(Seen::Present { len, hash, .. }) => {
@@ -536,7 +520,7 @@ impl Fingerprints {
                 b.identities.insert(to.to_owned(), id);
             }
         }
-        let old = self.lock().seen.get(from).cloned();
+        let old = self.last_seen(from);
         self.set(from, Some(Seen::Absent));
         self.set(to, old);
     }
@@ -566,11 +550,8 @@ impl Fingerprints {
         self.peek_at(path, path)
     }
 
-    /// [`Self::peek`] among many files with no word that this one changed:
-    /// one of the size and time last seen is not read.
     pub(crate) fn peek_quickly(&self, path: &Path) -> io::Result<Option<Found>> {
-        // On its own, so that no other file waits for this one's drive.
-        let known = self.lock().seen.get(path).cloned();
+        let known = self.last_seen(path);
         if let Some(Seen::Present { len, modified: Some(modified), .. }) = known
             && let Ok(meta) = std::fs::metadata(path)
             && meta.len() == len
@@ -584,7 +565,7 @@ impl Fingerprints {
     /// Compare a file moved by another program with the content last
     /// read at its old location, without accepting either change yet.
     pub(crate) fn peek_at(&self, previous: &Path, path: &Path) -> io::Result<Option<Found>> {
-        let known = self.lock().seen.get(previous).cloned();
+        let known = self.last_seen(previous);
         let read = match fsx::read_with_meta(path) {
             Ok(r) => Some(r),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -618,7 +599,7 @@ impl Fingerprints {
     /// was is not taken for an edit, and an edit that leaves the size and
     /// the time as they were still is one.
     pub fn check(&self, path: &Path) -> OnDisk {
-        let Some(seen) = self.lock().seen.get(path).cloned() else { return OnDisk::Unchanged };
+        let Some(seen) = self.last_seen(path) else { return OnDisk::Unchanged };
         let meta = match std::fs::metadata(path) {
             Ok(m) => Some(m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,

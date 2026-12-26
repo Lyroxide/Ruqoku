@@ -1,6 +1,3 @@
-//! What a memo looks like and what can be done with it, wherever it lies: on
-//! its card in the details, on the page, or tucked into the band.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::{
@@ -16,11 +13,8 @@ use crate::project::Thumb;
 use crate::theme::Chrome;
 use crate::widgets::{self, IconButton};
 
-/// A memo on its way from one place to another. Whatever stands for a memo
-/// can be dragged with this, and the workspace follows it.
 pub(crate) struct CarriedMemo(pub MemoRef);
 
-/// What can be asked of a memo, on whichever of its places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoAct {
     /// Onto the page, or to the front of what is there.
@@ -37,22 +31,18 @@ pub enum MemoAct {
     Delete,
 }
 
-/// A picture on a memo, as far as it has been read.
 #[derive(Clone, Debug)]
 pub(crate) struct Picture {
     pub thumb: Thumb,
-    /// Its height over its width.
     pub tall: f32,
 }
 
 impl Picture {
-    /// One that is still being read, or can't be.
     pub fn without_image(thumb: Thumb) -> Self {
         Picture { thumb, tall: 0.6 }
     }
 }
 
-/// How far a memo's paper stands off what is under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lift {
     Card,
@@ -60,8 +50,6 @@ pub(crate) enum Lift {
     Held,
 }
 
-/// The paper of a memo, with its edge and its shadow. On e-paper the edge is
-/// ink and nothing casts a shadow.
 pub(crate) fn sheet<E: Styled>(e: E, lift: Lift, focused: bool, c: &Chrome) -> E {
     let e = e.bg(c.memo).rounded(px(2.0)).text_color(c.fg);
     let edge = |width: f32, color| BoxShadow::new(px(0.0), px(0.0), color).spread_radius(px(width));
@@ -78,8 +66,6 @@ pub(crate) fn sheet<E: Styled>(e: E, lift: Lift, focused: bool, c: &Chrome) -> E
     e.shadow(vec![shadow, if focused { edge(1.5, c.accent) } else { edge(1.0, c.memo_line) }])
 }
 
-/// A picture on a memo, to be given its size. It is dimmed a little in the
-/// dark, where white paper would glare.
 pub(crate) fn picture(p: &Picture, c: &Chrome) -> Div {
     let frame = div().relative().flex_none().rounded(px(1.0)).border_1().border_color(c.memo_line).bg(c.well);
     match &p.thumb {
@@ -106,8 +92,6 @@ pub(crate) fn picture(p: &Picture, c: &Chrome) -> Div {
     }
 }
 
-/// A picture pinned to a memo, to be given its size. A click shows it large,
-/// and the button that comes up in its corner takes it off.
 pub(crate) fn pinned(
     p: &Picture,
     i: usize,
@@ -152,7 +136,6 @@ pub(crate) fn pinned(
         )
 }
 
-/// The start of a memo on one line, or what it is when it has no words.
 pub(crate) fn gist(text: &str, pictures: bool, most: usize, lang: Lang) -> String {
     let line = in_one_line(text, most);
     match (line.is_empty(), pictures) {
@@ -171,8 +154,6 @@ fn in_one_line(text: &str, most: usize) -> String {
     }
 }
 
-/// The menu of a memo. `tucked` says where it is when it is out, and
-/// `several` that more than one lies on the page.
 pub(crate) fn memo_menu(
     menu: PopupMenu,
     tucked: Option<bool>,

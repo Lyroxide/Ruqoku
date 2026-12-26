@@ -1,7 +1,3 @@
-//! While the writer types, what stands round the page steps back: the
-//! toolbar, the spine and the figures on the band. It all comes back once the
-//! typing stops, or as soon as the pointer moves.
-
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Pixels, Point, Task, Window};
@@ -9,17 +5,13 @@ use gpui_kit::{Context, Pixels, Point, Task, Window};
 use super::Workspace;
 use crate::theme::chrome;
 
-/// How long after the last change to the text everything comes back.
 const QUIET: Duration = Duration::from_millis(2500);
-/// How long it takes to go or come.
 const TURN: Duration = Duration::from_millis(250);
-/// What stays of the ink meanwhile.
 const FAINT: f32 = 0.75;
 
 pub(super) struct Writing {
     on: bool,
     ink: f32,
-    /// Since when the ink has been changing, and from what.
     turning: Option<(Instant, f32)>,
     pointer: Option<Point<Pixels>>,
     rest: Option<Task<()>>,
@@ -39,7 +31,6 @@ impl Writing {
         }
     }
 
-    /// Moves the ink on to where it is at `now`; true while it still changes.
     fn step(&mut self, now: Instant, still: bool) -> bool {
         let Some((since, from)) = self.turning else { return false };
         let to = if self.on { FAINT } else { 1.0 };
@@ -55,13 +46,10 @@ impl Writing {
 }
 
 impl Workspace {
-    /// How much of its ink the chrome round the page shows, from 0 to 1.
     pub(super) fn writing_fade(&self) -> f32 {
         self.writing.ink
     }
 
-    /// The text in front of the writer changed. On electronic paper nothing
-    /// fades, since each change of grey repaints the panel.
     pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
         if self.focus_mode.is_some() || chrome(cx).eink {
             return;
@@ -88,7 +76,6 @@ impl Workspace {
         }
     }
 
-    /// Called as the workspace is drawn.
     pub(super) fn step_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let still = cx.reduce_motion();
         if self.writing.step(cx.background_executor().now(), still) {
@@ -111,7 +98,6 @@ mod tests {
         assert!(w.step(start + TURN / 2, false));
         let half = w.ink;
         assert!(half > FAINT && half < 1.0);
-        // Turned back half way, it goes on from where it is.
         w.turn(false, start + TURN / 2);
         assert!(w.step(start + TURN / 2, false));
         assert_eq!(w.ink, half);
@@ -132,7 +118,6 @@ mod tests {
     fn what_stands_round_the_page_fades_while_the_text_changes(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{AppContext, InputEvent, Modifiers, MouseMoveEvent, WindowHandle, point, px};
 
-        /// The ink once it has had the time to change.
         fn ink(window: WindowHandle<Workspace>, cx: &mut gpui_kit::TestAppContext) -> f32 {
             for _ in 0..2 {
                 draw(window, cx);

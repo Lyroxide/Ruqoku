@@ -84,8 +84,6 @@ impl ShapeCache {
         found
     }
 
-    /// What is known of a run, without counting it as used: an old one that
-    /// moved up could fill the young ones and drop the rest of the old.
     fn peek(&self, face: FaceId, dir: Dir, text: &str) -> Option<Arc<[SGlyph]>> {
         let bucket = (face, dir);
         [&self.young, &self.old].into_iter().find_map(|g| g.get(&bucket)?.get(text)).cloned()
@@ -99,7 +97,6 @@ impl ShapeCache {
             self.young_entries = 0;
             self.young_bytes = 0;
         }
-        // Another thread may have shaped it in the meantime.
         if self.young.entry((face, dir)).or_default().insert(text, v).is_none() {
             self.young_entries += 1;
             self.young_bytes += bytes;

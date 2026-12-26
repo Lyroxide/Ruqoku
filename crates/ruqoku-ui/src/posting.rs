@@ -1,6 +1,3 @@
-//! "Copy for posting": the text in a site's notation and what the site's rules
-//! find in it, to read before it goes to the clipboard.
-
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -28,11 +25,8 @@ use crate::scale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, Named};
 
-/// How many lines of the text the dialog shows, plenty to check its notation
-/// by without laying out a whole book.
 const SHOWN_LINES: usize = 200;
 
-/// What is copied.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Taken {
     /// One document, without those inside it.
@@ -41,14 +35,17 @@ pub enum Taken {
     All(Subject),
 }
 
+pub struct Scope {
+    pub name: String,
+    pub taken: Taken,
+}
+
 pub enum ChooserEvent {
     Picked { profile: Profile, taken: Taken, notes: CommentExport },
-    /// Leave for a problem in the text.
     Show(Jump),
     Dismissed,
 }
 
-/// The text as it would be copied now.
 struct Shown {
     lines: Vec<SharedString>,
     chars: usize,
@@ -57,13 +54,10 @@ struct Shown {
 
 pub struct Chooser {
     project: Entity<ProjectModel>,
-    /// What can be copied, each with its name, first what was chosen when the
-    /// dialog opened.
-    scopes: Vec<(String, Taken)>,
+    scopes: Vec<Scope>,
     scope: usize,
     site: usize,
     notes: CommentExport,
-    /// The documents of the scope, once read.
     parts: Option<Arc<Vec<Part>>>,
     shown: Option<Result<Shown, String>>,
     work: Task<()>,
@@ -83,7 +77,7 @@ impl Chooser {
     /// site copied for `last`.
     pub fn new(
         project: Entity<ProjectModel>,
-        scopes: Vec<(String, Taken)>,
+        scopes: Vec<Scope>,
         last: Option<Profile>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -107,9 +101,8 @@ impl Chooser {
         Profile::ALL[self.site]
     }
 
-    /// The names of what can be copied.
     pub fn scopes(&self) -> Vec<&str> {
-        self.scopes.iter().map(|(name, _)| name.as_str()).collect()
+        self.scopes.iter().map(|s| s.name.as_str()).collect()
     }
 
     /// The first lines of the text, once it is made.
@@ -144,15 +137,14 @@ impl Chooser {
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        let taken = self.scopes[self.scope].1.clone();
+        let taken = self.scopes[self.scope].taken.clone();
         cx.emit(ChooserEvent::Picked { profile: self.profile(), taken, notes: self.notes });
     }
 
-    /// Reads the documents of the scope, then writes them out.
     fn read(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.parts = None;
-        let (taken, notes, lang) = (self.scopes[self.scope].1.clone(), self.notes, cx.lang());
+        let (taken, notes, lang) = (self.scopes[self.scope].taken.clone(), self.notes, cx.lang());
         let sources = self.project.update(cx, |m, cx| sources(m, &taken, cx));
         let read = cx.background_spawn(async move { read(sources, notes, lang) });
         self.work = cx.spawn(async move |this, cx| {
@@ -170,8 +162,6 @@ impl Chooser {
         });
     }
 
-    /// Writes the documents out for the site. The last text stays in view
-    /// until the next is made.
     fn make(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(parts) = self.parts.clone() else { return };
@@ -191,7 +181,6 @@ impl Chooser {
         });
     }
 
-    /// What the site's rules find, each with a way to it.
     fn render_check(&self, shown: &Shown, c: &Chrome, cx: &Context<Self>) -> Div {
         let lang = cx.lang();
         let line = |icon: AssetIcon, ink: Hsla, text: String| {
@@ -238,7 +227,7 @@ impl Render for Chooser {
         let site = widgets::menu_choice("copy-site", sites, self.profile(), cx, |this, site, _, cx| {
             this.choose_site(site, cx)
         });
-        let scopes = self.scopes.iter().enumerate().map(|(i, (name, _))| (i, name.clone())).collect();
+        let scopes = self.scopes.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
         let scope = widgets::menu_choice("copy-scope", scopes, self.scope, cx, |this, scope, _, cx| {
             this.choose_scope(scope, cx)
         });
@@ -290,10 +279,11 @@ impl Render for Chooser {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.copy(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.copy(cx),
+                cx,
+            ))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ChooserEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ChooserEvent::Dismissed)))
             .child(widgets::header(
@@ -328,7 +318,6 @@ impl Render for Chooser {
 /// A document to copy, with its text and notes still to be read.
 pub type Source = (ItemId, ExportText, ExportComments);
 
-/// A document to copy, as it was read.
 pub struct Part {
     pub id: ItemId,
     pub doc: Document,
@@ -368,7 +357,6 @@ pub fn read(sources: Vec<Source>, notes: CommentExport, lang: Lang) -> Result<Ve
     Ok(parts)
 }
 
-/// A document's notes, each at the words it is about in `doc`.
 pub(crate) fn read_notes(notes: ExportComments, doc: &Document, lang: Lang) -> Result<Vec<Comment>, String> {
     match notes {
         ExportComments::Open(list) => list,

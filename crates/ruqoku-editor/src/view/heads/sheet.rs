@@ -1,5 +1,3 @@
-//! Setting the notes in the margin out on the page, and drawing them.
-
 use std::sync::Arc;
 
 use gpui_kit::{App, BorderStyle, Bounds, Hsla, Pixels, px, quad};
@@ -9,48 +7,39 @@ use ruqoku_core::theme::{Color, Colors};
 use ruqoku_text::ParagraphLayout;
 
 use super::Shown;
-use super::drawing::{DOT, Margin, NUMBER_BACK, NUMBERED, Thread, ring};
+use super::drawing::{DOT, Dash, Margin, NUMBER_BACK, NUMBERED, Thread, ring};
 use super::leaders::{self, Lead, Zone};
 use super::placing::{LINE, MARK, Spot, TAG, same_line};
 use super::plan::{Note, NoteId, Part, Plan, Topic, part};
 use super::writing::{Hand, Label, Paper, Pen};
 use crate::colors::hsla;
 use crate::tategaki::extent;
-use crate::view::geom::whole;
+use crate::view::geom::snap_ties_down;
 use crate::view::page::Page;
 
-/// How far past its label a note's thread starts, and with a number there.
 const PAST_LABEL: f32 = 9.0;
 const PAST_LABEL_NUMBERED: f32 = 12.0;
 
-/// A note or a mark on its way to the screen.
 pub struct Stand {
-    /// The middle of its thread, or of what names its kind.
     over: f32,
     stem: Option<f32>,
     across: (f32, f32),
     along: (f32, f32),
-    /// What of a written note shows.
     part: Option<Part>,
-    /// A written note's label and its lines.
     written: Option<(Label, Arc<ParagraphLayout>)>,
 }
 
-/// What one frame of the margin is drawn from.
 #[derive(Clone, Copy)]
 pub struct Sheet<'a> {
     pub plan: &'a Plan,
     pub stands: &'a [Stand],
     pub page: &'a Page,
-    /// How much of the view shows lines.
     pub view: f32,
     pub thread: &'a Thread,
     pub hand: &'a Hand,
     pub colors: &'a Colors,
 }
 
-/// Draws the notes that have their places. The ones in `lit` are lit, and
-/// `pointed` is under the pointer.
 pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut App) -> Margin {
     let Sheet { plan, stands, page, view, thread, hand, colors } = *sheet;
     let lit = |n: &Note| lit.contains(&n.id);
@@ -63,9 +52,8 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
     let pen = Pen { paper, cull, fonts: &fonts, scale: thread.scale };
     let mut out = Margin::default();
 
-    // Under the pointer, a note that shows all there is of it.
     for (s, at) in plan.spots.iter().zip(stands) {
-        let bare = pointed == Some(&first(s).id) && s.lines == first(s).whole;
+        let bare = pointed == Some(&first(s).id) && s.lines == first(s).line_count;
         if let Some(part) = at.part.filter(|p| bare && p.all) {
             let b = paper.rect((part.from, part.to), at.along);
             let film = hsla(colors.hover.over(colors.page));
@@ -87,7 +75,7 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
         .collect();
     let turns = leaders::turns(&leads, &zone);
     for piece in leaders::pieces(&leads, &turns, &zone) {
-        let dash = piece.kind.and_then(|k| k.dash(colors));
+        let dash = piece.kind.map_or(Dash::Whole, |k| k.dash(colors));
         thread.draw(&mut out, &piece, thread_ink(piece.kind, colors), dash);
     }
     let line = |t: Topic| hsla(t.colors(colors).map_or(colors.ink3, |k| k.line));
@@ -120,7 +108,7 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
         notes.sort_unstable();
         let notes: Vec<&Note> = notes.into_iter().map(|n| &plan.notes[n]).collect();
         let dot = |n: &&Note| match n.number {
-            Some(_) => (n.passage - zone.towards * NUMBER_BACK, NUMBERED),
+            Some(_) => (n.passage - zone.sign_towards_text * NUMBER_BACK, NUMBERED),
             None => (n.passage, DOT),
         };
         let dots: Vec<(f32, f32)> = notes.iter().map(dot).collect();
@@ -158,11 +146,10 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
 }
 
 fn zone(page: &Page, mode: WritingMode) -> Zone {
-    let (first, towards) = if mode == WritingMode::Vertical { (9.0, 1.0) } else { (16.0, -1.0) };
-    Zone { edge: page.head.foot, depth: page.head.zone, first, towards }
+    let (first, sign_towards_text) = if mode == WritingMode::Vertical { (9.0, 1.0) } else { (16.0, -1.0) };
+    Zone { edge: page.head.foot, depth: page.head.zone, first, sign_towards_text }
 }
 
-/// What the name of a folded synopsis takes across columns.
 pub fn name_mark(hand: &Hand, cx: &mut App) -> f32 {
     let name = Topic::Synopsis.letter(cx);
     (extent(&hand.mark(&name, cx)) + 14.0).ceil()
@@ -189,11 +176,14 @@ pub fn stand(
     let stem = note.want.stem.map(|s| thread.middle(s + past_the_edge));
     let wide = if spot.folded { note.want.folded.unwrap_or(MARK) } else { TAG };
     let over = thread.middle(spot.pos + past_the_edge + wide / 2.0);
-    // A thread that would only just turn runs straight.
     let over = stem.filter(|s| (over - s).abs() < 1.5).unwrap_or(over);
     if spot.folded {
-        let mark = thread.round(MARK);
-        let name = if note.topic == Topic::Synopsis { thread.round(name_mark(hand, cx)) } else { mark };
+        let mark = thread.size_sharing_the_middle(MARK);
+        let name = if note.topic == Topic::Synopsis {
+            thread.size_sharing_the_middle(name_mark(hand, cx))
+        } else {
+            mark
+        };
         let (across, along) = if vertical { (name, mark) } else { (mark, name) };
         return Stand {
             over,
@@ -206,7 +196,7 @@ pub fn stand(
     }
     let from = over - TAG / 2.0;
     let length = page.head.length;
-    let top = whole(foot - length, thread.scale);
+    let top = snap_ties_down(foot - length, thread.scale);
     let label = note.label(false, cx);
     let written = (hand.label(&label, cx), hand.body(&note.text, length, Some(spot.lines), cx));
     Stand {
@@ -219,8 +209,6 @@ pub fn stand(
     }
 }
 
-/// Where a note's thread leaves it: past its label over columns, before it
-/// beside lines. One whose label is out of view starts at the margin's edge.
 fn thread_start(note: &Note, at: &Stand, zone: &Zone, mode: WritingMode) -> f32 {
     let Some((label, _)) = at.written.as_ref().filter(|_| at.part.is_some_and(|p| p.tag)) else {
         return zone.edge;
@@ -232,7 +220,6 @@ fn thread_start(note: &Note, at: &Stand, zone: &Zone, mode: WritingMode) -> f32 
     }
 }
 
-/// A thread at rest is fainter than its note, but not one that several share.
 fn thread_ink(kind: Option<Topic>, c: &Colors) -> Hsla {
     let faint = |line: Color| line.film(0.7).over(c.page);
     hsla(match kind.and_then(|t| Some((t, t.colors(c)?.line))) {
@@ -242,8 +229,6 @@ fn thread_ink(kind: Option<Topic>, c: &Colors) -> Hsla {
     })
 }
 
-/// Draws the round mark that stands for `notes`, or the name of a synopsis,
-/// and returns the ink its letters are in.
 fn draw_mark(out: &mut Margin, b: Bounds<Pixels>, notes: &[&Note], lit: bool, c: &Colors) -> Hsla {
     let topic = notes[0].topic;
     let colored = topic.colors(c).filter(|_| notes.iter().all(|n| n.topic == topic));
@@ -260,8 +245,6 @@ fn draw_mark(out: &mut Margin, b: Bounds<Pixels>, notes: &[&Note], lit: bool, c:
     letters
 }
 
-/// The notes and marks that show, for the pointer and for whoever can't see
-/// them.
 pub(super) fn shown(plan: &Plan, stands: &[Stand], paper: &Paper, view: f32) -> Vec<Shown> {
     let show = |(s, at): (&Spot, &Stand)| {
         let note = &plan.notes[s.notes[0]];
@@ -273,8 +256,8 @@ pub(super) fn shown(plan: &Plan, stands: &[Stand], paper: &Paper, view: f32) -> 
         Some(Shown {
             notes: s.notes.iter().map(|&n| plan.notes[n].id.clone()).collect(),
             folded: s.folded,
-            lines: (if s.folded { 0 } else { s.lines }, note.whole),
-            more: s.folded || s.lines < note.whole || at.part.is_some_and(|p| !p.all),
+            lines: (if s.folded { 0 } else { s.lines }, note.line_count),
+            more: s.folded || s.lines < note.line_count || at.part.is_some_and(|p| !p.all),
             across: at.across,
             along: at.along,
             bounds: paper.rect((from, to), at.along),

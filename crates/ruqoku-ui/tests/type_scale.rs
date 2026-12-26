@@ -8,11 +8,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Sizes that aren't the interface's: a picture of a page and a web page's
-/// own text. Each is a file and the text of its line.
-const ALLOWED: &[(&str, &str)] = &[
-    ("settings_page/presets.rs", ".text_size(px(14.0))"),
-    ("web_view.rs", ".text_size(px(size))"),
+struct AllowedLine {
+    file: &'static str,
+    text: &'static str,
+}
+
+const ALLOWED: &[AllowedLine] = &[
+    AllowedLine { file: "settings_page/presets.rs", text: ".text_size(px(14.0))" },
+    AllowedLine { file: "web_view.rs", text: ".text_size(px(size))" },
 ];
 
 const BANNED: &[&str] = &[
@@ -57,7 +60,7 @@ fn the_chrome_sets_text_only_from_the_scale() {
                 if !code.contains(banned) {
                     continue;
                 }
-                let allowed = ALLOWED.iter().any(|(f, l)| rel.ends_with(f) && code.contains(l));
+                let allowed = ALLOWED.iter().any(|a| rel.ends_with(a.file) && code.contains(a.text));
                 if !allowed {
                     found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
                 }

@@ -1,7 +1,3 @@
-//! How the notes in the margin are written: a line that says what kind of
-//! note it is, and the note itself in the pencil's hand, in columns beside
-//! vertical text and in lines beside horizontal text.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,15 +11,13 @@ use super::placing::{LINE, TAG};
 use crate::config::{self, EditorConfig};
 use crate::glyphs::{Draw, GlyphCtx, Place, emit_glyphs};
 use crate::scale;
-use crate::tategaki::{extent, set};
+use crate::tategaki::{ROUNDED_DOWN, extent, set};
 use crate::typeface::Typeface;
-use crate::view::geom::whole;
+use crate::view::geom::snap_ties_down;
 
-/// Between the parts of a label, in characters.
 const APART: f32 = 0.6;
+const MARK_LETTER_SPACING: f32 = 0.02;
 
-/// Where the margin and its writing are in the window. Places on it run
-/// across the lines from `across`, and along a line from `along`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paper {
     pub mode: WritingMode,
@@ -32,7 +26,6 @@ pub struct Paper {
 }
 
 impl Paper {
-    /// The window itself: across is down, and along is to the right.
     pub const WINDOW: Paper = Paper { mode: WritingMode::Horizontal, across: 0.0, along: 0.0 };
 
     pub fn point(&self, across: f32, along: f32) -> Point<Pixels> {
@@ -48,7 +41,6 @@ impl Paper {
     }
 }
 
-/// The type of the margin.
 pub struct Hand {
     mode: WritingMode,
     body: Style,
@@ -56,7 +48,6 @@ pub struct Hand {
     mark: Style,
 }
 
-/// What a note is, in short parts.
 #[derive(Clone)]
 pub struct Label {
     parts: Vec<(Arc<ParagraphLayout>, f32)>,
@@ -82,7 +73,7 @@ impl Hand {
             mode,
             body: style(mode, Typeface::Pencil, scale::BODY, LINE, 0.0),
             label: style(mode, Typeface::Gothic, scale::COUNT, TAG, 0.04),
-            mark: style(WritingMode::Horizontal, Typeface::Gothic, scale::COUNT, TAG, 0.02),
+            mark: style(WritingMode::Horizontal, Typeface::Gothic, scale::COUNT, TAG, MARK_LETTER_SPACING),
         }
     }
 
@@ -90,8 +81,6 @@ impl Hand {
         self.mode
     }
 
-    /// The note itself, in lines at most `length` long. More than `lines` of
-    /// them end in an ellipsis.
     pub fn body(
         &self,
         text: &SharedString,
@@ -99,8 +88,7 @@ impl Hand {
         lines: Option<usize>,
         cx: &mut App,
     ) -> Arc<ParagraphLayout> {
-        // Half a pixel to spare, as a box measured in whole pixels has.
-        let style = Style { line_length: length + 0.5, ..self.body.clone() };
+        let style = Style { line_length: length + ROUNDED_DOWN, ..self.body.clone() };
         set(text, &style, lines, cx)
     }
 
@@ -118,12 +106,10 @@ impl Hand {
         label
     }
 
-    /// The letters in a round mark, upright in either writing mode.
     pub fn mark(&self, text: &SharedString, cx: &mut App) -> Arc<ParagraphLayout> {
         set(text, &self.mark, None, cx)
     }
 
-    /// The faces as the framework knows them, once everything is laid out.
     pub fn fonts(&self, cx: &mut App) -> HashMap<FaceId, FontId> {
         config::register_pending_fonts(cx);
         let faces = [&self.body, &self.label, &self.mark].into_iter().flat_map(|s| &s.chain);
@@ -131,8 +117,6 @@ impl Hand {
     }
 }
 
-/// Laid-out lines on the paper: `across` is where the band of the first one
-/// starts.
 struct Lines {
     paper: Paper,
     across: f32,
@@ -149,11 +133,9 @@ pub struct Pen<'a> {
     pub paper: Paper,
     pub cull: Bounds<Pixels>,
     pub fonts: &'a HashMap<FaceId, FontId>,
-    /// The screen's pixels to one of the view's.
     pub scale: f32,
 }
 
-/// The colours of a note's writing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inks {
     pub label: Hsla,
@@ -161,15 +143,12 @@ pub struct Inks {
 }
 
 impl Pen<'_> {
-    /// Writes `l` with the characters of its first line starting at `across`.
     fn write(&self, out: &mut Vec<Draw>, l: &ParagraphLayout, (across, along): (f32, f32), ink: Hsla, cx: &mut App) {
         let place = Lines { paper: self.paper, across: across - (l.pitch - l.size), along };
         let ctx = GlyphCtx { place, cull: self.cull, fonts: self.fonts };
         emit_glyphs(out, l, 0.0, |_| ink, &ctx, cx);
     }
 
-    /// Writes a note whose box starts at `(across, along)`. Its lines have
-    /// their characters in the middle.
     pub fn note(
         &self,
         out: &mut Vec<Draw>,
@@ -180,14 +159,13 @@ impl Pen<'_> {
         cx: &mut App,
     ) {
         for (part, at) in &label.parts {
-            let middle = whole(across + (TAG - part.size) / 2.0, self.scale);
+            let middle = snap_ties_down(across + (TAG - part.size) / 2.0, self.scale);
             self.write(out, part, (middle, along + at), inks.label, cx);
         }
-        let middle = whole(across + TAG + (LINE - body.size) / 2.0, self.scale);
+        let middle = snap_ties_down(across + TAG + (LINE - body.size) / 2.0, self.scale);
         self.write(out, body, (middle, along), inks.body, cx);
     }
 
-    /// Writes one line in the middle of `within`, a part of the window.
     pub fn centred(
         &self,
         out: &mut Vec<Draw>,
@@ -197,8 +175,7 @@ impl Pen<'_> {
         cx: &mut App,
     ) {
         let middle = within.center();
-        // The space after the last letter isn't part of what is centred.
-        let wide = extent(l) - 0.02 * l.size;
+        let wide = extent(l) - MARK_LETTER_SPACING * l.size;
         let at = (middle.y.as_f32() - l.size / 2.0, middle.x.as_f32() - wide / 2.0);
         Pen { paper: Paper::WINDOW, ..*self }.write(out, l, at, ink, cx);
     }

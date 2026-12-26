@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
@@ -26,7 +26,6 @@ use crate::widgets;
 use crate::widgets::Named;
 
 const ROW: f32 = 30.0;
-/// The tallest the rows grow before they scroll.
 const TALL: f32 = 300.0;
 
 type Outcome = Result<Vec<(Imported, usize)>, String>;
@@ -328,7 +327,6 @@ impl Render for ImportDialog {
             .child(widgets::named_row("import-source-row", lang.t("import.source"), source, &c))
             .child(widgets::named_row("import-split-row", lang.t("import.split"), split, &c))
             .children(pattern)
-            // Enter imports from a tick that has the keyboard, too.
             .child(
                 widgets::field_row("", middle_dots, &c)
                     .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx))),
@@ -375,14 +373,14 @@ impl Render for ImportDialog {
         let panel = widgets::dialog("import-dialog", title.clone(), widgets::DIALOG, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.confirm(cx),
+                cx,
+            ))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ImportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ImportEvent::Cancel)))
-            // The field passes Enter on once it has taken it; nothing below may act on it.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,

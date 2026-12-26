@@ -1,12 +1,9 @@
-//! The notes in the margin, and where they lead.
-
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::comments::Kind;
 use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::workspace::InspectorTab;
 
-/// The first pane's notes, written out however narrow it is.
 fn notes(cx: &mut TestAppContext, win: &Win) -> Vec<(Vec<String>, Bounds<gpui_kit::Pixels>)> {
     win.with(cx, frame);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
@@ -27,7 +24,6 @@ fn open_with_notes(cx: &mut TestAppContext, f: &Fixture, item: &ItemId) -> Win {
     let win = open(cx, &f.root);
     win.open_item(cx, item);
     win.settle(cx);
-    // The other documents' notes are read a little later.
     win.wait(cx, 1000);
     win.settle(cx);
     win
@@ -63,7 +59,6 @@ fn a_link_in_the_margin_says_where_it_leads_and_leads_there(cx: &mut TestAppCont
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     let tree = win.a11y(cx);
     assert!(tree.contains("Link 1 “古い鍵” in A"), "one to a note says so: {tree}");
-    // It has a number if its line has the other links too.
     assert!(["\"Link A\"", "\"Link 3 A\""].iter().any(|said| tree.contains(said)), "one to a scene: {tree}");
     press(cx, &win, &links[2].id);
     assert!(win.items(cx).contains(&Some(f.a.clone())), "{:?}", win.items(cx));

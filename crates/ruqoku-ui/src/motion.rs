@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::Theme;
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::{Animation, App, Global, Styled, Window, px};
 use ruqoku_editor::EditorConfig;
@@ -57,16 +58,12 @@ pub fn rise<E: Styled>(element: E, remaining: f32) -> E {
     element.relative().top(px(10.0 * remaining)).opacity(1.0 - 0.8 * remaining)
 }
 
-/// Several movements that set off together, each at its own pace. Where
-/// nothing moves, everything has arrived already.
 #[derive(Clone, Copy)]
 pub struct Timeline(Option<Duration>);
 
 impl Timeline {
     pub const ARRIVED: Timeline = Timeline(None);
 
-    /// Where the movements that set off at `start` are now. The last arrives
-    /// after `span`; until then the view is drawn again with every frame.
     pub fn since(start: Instant, span: Duration, window: &mut Window, cx: &App) -> Timeline {
         let elapsed = cx.background_executor().now().saturating_duration_since(start);
         if cx.reduce_motion() || elapsed >= span {
@@ -76,8 +73,6 @@ impl Timeline {
         Timeline(Some(elapsed))
     }
 
-    /// How far, from 0 to 1, a movement is that waits `delay` and then takes
-    /// `span`, both in milliseconds.
     pub fn at(&self, delay: f32, span: f32, ease: impl Fn(f32) -> f32) -> f32 {
         match self.0 {
             None => 1.0,
@@ -86,14 +81,10 @@ impl Timeline {
     }
 }
 
-/// What the system asks for, kept while the theme's paper holds everything
-/// still.
 struct Resting(bool);
 
 impl Global for Resting {}
 
-/// E-paper leaves a ghost of whatever moves across it, so on a theme made for
-/// it nothing does.
 pub fn rest_on_paper(eink: bool, cx: &mut App) {
     match (eink, cx.has_global::<Resting>()) {
         (true, false) => {
@@ -108,15 +99,12 @@ pub fn rest_on_paper(eink: bool, cx: &mut App) {
     }
 }
 
-/// Lets the carets of the kit's fields blink only where the one in the text
-/// does. The kit forgets it whenever its theme changes, and the system can ask
-/// for less motion at any time.
 pub fn rest_carets(cx: &mut App) {
     let config = cx.global::<EditorConfig>();
     let blink = config.settings().caret_blink && !config.colors().eink && !cx.reduce_motion();
     let caret = if blink { CursorBlink::default() } else { CursorBlink::steady() };
-    if gpui_kit::base::Theme::global(cx).cursor_blink != caret {
-        gpui_kit::base::Theme::global_mut(cx).cursor_blink = caret;
+    if Theme::global(cx).cursor_blink != caret {
+        Theme::update(cx, |theme| theme.cursor_blink = caret);
     }
 }
 

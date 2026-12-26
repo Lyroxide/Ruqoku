@@ -1,26 +1,20 @@
-//! Where text is in the window, for what the host lays over it.
-
 use ruqoku_core::doc::Pos;
 
 use super::*;
 
 impl Ed {
-    /// What of a paragraph's bytes is in view.
     fn boxes(&self, cx: &mut TestAppContext, mode: WritingMode, bytes: std::ops::Range<usize>) -> Vec<LineBox> {
         let range = Pos::new(0, bytes.start)..Pos::new(0, bytes.end);
         let boxes = self.view.update(cx, |v, cx| v.boxes_in_view(0, &range, cx));
         boxes.into_iter().map(|b| line_box(mode, b)).collect()
     }
 
-    /// The cell of a character of the first paragraph, and what stands beside
-    /// its line.
     fn cell(&self, cx: &mut TestAppContext, mode: WritingMode, off: usize) -> Option<(LineBox, Vec<LineBox>)> {
         let at = DocPos::new(0, Pos::new(0, off));
         let (cell, beside) = self.view.update(cx, |v, cx| v.cell_in_view(at, cx))?;
         Some((line_box(mode, cell), beside.into_iter().map(|b| line_box(mode, b)).collect()))
     }
 
-    /// How many characters a line has.
     fn line_length(&self, cx: &mut TestAppContext, mode: WritingMode) -> usize {
         let (text, caret) = (line_box(mode, self.page(cx).text), line_box(mode, self.caret_rect(cx)));
         ((text.i1 - text.i0) / (caret.i1 - caret.i0)).round() as usize

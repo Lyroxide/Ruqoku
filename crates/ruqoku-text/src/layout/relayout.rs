@@ -1,27 +1,11 @@
-//! A paragraph laid out again after an edit, from the layout it had before.
-//!
-//! The lines before the edit stay as they are up to the last whose end the
-//! text of the edit may have had a say in. From there the lines are set
-//! again, one window of the text after another, until one starts where a line
-//! started before the edit: everything after that is as it was, and only
-//! moves. The result is the layout the whole text would get, to the last bit.
-//!
-//! That rests on [`settled`] places, where the text before and the text after
-//! have no part in each other's setting. Windows start and end at them, and
-//! the runs that are shaped again meet the old ones there.
-
 use super::*;
 
-/// How many bytes past the edit are shaped at first. About half the time the
-/// lines of prose fall in again with the old ones within that.
-const AHEAD: usize = 1024;
+const FIRST_WINDOW_BYTES: usize = 1024;
 /// How many bytes a paragraph has for this to be any faster than to lay it
 /// out whole.
 pub const LONG: usize = 3 * 1024;
 
-/// Whether the text on either side of `b` is segmented, grouped and broken
-/// into lines without regard to the other: a line may always break there.
-pub(super) fn settled(s: &str, b: usize) -> bool {
+pub(super) fn is_independent_break(s: &str, b: usize) -> bool {
     let mut before = s[..b].chars().rev();
     let (Some(prev), Some(next)) = (before.next(), s[b..].chars().next()) else { return true };
     if breaks_after(prev) && breaks_before(next) {
@@ -30,16 +14,12 @@ pub(super) fn settled(s: &str, b: usize) -> bool {
     prev == ' ' && next.is_ascii_alphabetic() && before.next().is_some_and(|c| c.is_ascii_alphabetic())
 }
 
-/// [`settled`], and not within a span.
-fn loose(para: &Paragraph, b: usize) -> bool {
+fn is_independent_break_outside_spans(para: &Paragraph, b: usize) -> bool {
     let span = para.spans.partition_point(|s| s.end <= b);
-    para.spans.get(span).is_none_or(|s| s.start >= b) && settled(&para.text, b)
+    para.spans.get(span).is_none_or(|s| s.start >= b) && is_independent_break(&para.text, b)
 }
 
-/// What is the same in two versions of a paragraph. The rest starts and ends
-/// outside every span.
 struct Same {
-    /// Bytes at the start and at the end.
     head: usize,
     tail: usize,
 }
@@ -70,63 +50,49 @@ impl Same {
                 head = head.min(s.start);
             }
         }
-        // The two overlap where the edit repeats what is beside it, and
-        // where it is of spans alone.
         Same { head, tail: tail.min(a.len().min(b.len()) - head) }
     }
 }
 
-/// Where to set a paragraph from.
 struct Window {
-    /// Where the text shaped for it starts, far enough before the first line
-    /// for the readings that overhang that.
     byte: usize,
-    /// How many clusters come before that.
     clusters: usize,
-    /// The first line to set, and where it starts.
     line: usize,
     start: usize,
 }
 
 impl Window {
-    /// The lines `old` has up to the edit stay.
     fn new(old: &ParagraphLayout, was: &Paragraph, same: &Same) -> Window {
-        // The runs up to here end before the cluster the edit may have grown.
-        let untouched = was.text[..same.head].char_indices().rev().map(|(i, _)| i).find(|&i| settled(&was.text, i));
+        let mut untouched_chars = was.text[..same.head].char_indices().rev().map(|(i, _)| i);
+        let untouched = untouched_chars.find(|&i| is_independent_break(&was.text, i));
         let shaped_alike = last_run(&old.trail.runs, was, untouched.unwrap_or(0));
-        let line = old.trail.looked.iter().position(|&l| l as usize > shaped_alike).unwrap_or(0);
+        let line = old.trail.decided_up_to.iter().position(|&l| l as usize > shaped_alike).unwrap_or(0);
         let byte = if line < 2 { 0 } else { last_run(&old.trail.runs, was, old.lines[line - 2].start + 1) };
         let clusters = old.clusters.partition_point(|c| (c.start as usize) < byte);
         Window { byte, clusters, line, start: old.lines[line].start }
     }
 }
 
-/// The last of the runs to start before `limit`, at a [`loose`] place.
 fn last_run(runs: &[u32], para: &Paragraph, limit: usize) -> usize {
     let before = &runs[..runs.partition_point(|&r| (r as usize) < limit)];
-    before.iter().rev().map(|&r| r as usize).find(|&r| loose(para, r)).unwrap_or(0)
+    before.iter().rev().map(|&r| r as usize).find(|&r| is_independent_break_outside_spans(para, r)).unwrap_or(0)
 }
 
-/// Where a window over the text up to `least` can end.
 fn window_end(para: &Paragraph, least: usize) -> usize {
     let len = para.text.len();
-    (least..len).find(|&b| para.text.is_char_boundary(b) && loose(para, b)).unwrap_or(len)
+    (least..len).find(|&b| para.text.is_char_boundary(b) && is_independent_break_outside_spans(para, b)).unwrap_or(len)
 }
 
-/// The lines set again, in the places they have in the paragraph.
 #[derive(Default)]
 struct Fresh {
     lines: Vec<Line>,
     clusters: Vec<ClusterBox>,
     rubies: Vec<RubyBox>,
-    /// By layer.
     glyphs: [Vec<PGlyph>; 3],
     trail: Trail,
 }
 
 impl Fresh {
-    /// Adds the lines of a window, which count from its start. `spans` come
-    /// before it.
     fn add(&mut self, window: &Window, spans: usize, part: ParagraphLayout) {
         let byte = window.byte as u32;
         self.lines.extend(part.lines.into_iter().map(|l| Line {
@@ -140,8 +106,8 @@ impl Fresh {
         for g in part.glyphs {
             self.glyphs[g.layer as usize].push(PGlyph { cluster: g.cluster + window.clusters as u32, ..g });
         }
-        let in_paragraph = |b: u32| if b == TO_THE_END { b } else { b + byte };
-        self.trail.looked.extend(part.trail.looked.into_iter().map(in_paragraph));
+        let in_paragraph = |b: u32| if b == END_OF_TEXT { b } else { b + byte };
+        self.trail.decided_up_to.extend(part.trail.decided_up_to.into_iter().map(in_paragraph));
         self.trail.runs.retain(|&r| r < byte);
         self.trail.runs.extend(part.trail.runs.into_iter().map(in_paragraph));
     }
@@ -161,7 +127,7 @@ impl Engine {
         if para.text.len() < LONG {
             return self.layout(para, style);
         }
-        self.relayout_ahead(para, style, was, old, AHEAD)
+        self.relayout_ahead(para, style, was, old, FIRST_WINDOW_BYTES)
     }
 
     fn relayout_ahead(
@@ -172,7 +138,7 @@ impl Engine {
         old: Arc<ParagraphLayout>,
         mut ahead: usize,
     ) -> ParagraphLayout {
-        let fits = old.trail.looked.len() == old.lines.len()
+        let fits = old.trail.decided_up_to.len() == old.lines.len()
             && old.lines.last().is_some_and(|l| l.end == was.text.len())
             && (old.pitch, old.size) == (style.pitch, style.size);
         if !fits || para.text.is_empty() {
@@ -199,18 +165,15 @@ impl Engine {
                     .collect(),
             };
             let set = self.shape_paragraph(Shaper::new(&self.cache), &text, style, false);
-            // Runs are cut from left to right, so where one starts that did
-            // before, and only the text after the edit has a say, the rest
-            // are the same too.
-            let rejoin = set.base.runs.iter().copied().find(|&r| {
+            let starts_where_an_old_run_did = |&r: &u32| {
                 let at = window.byte + r as usize;
                 let prev = para.text[..at].chars().next_back().map_or(0, char::len_utf8);
                 at >= unedited + prev
                     && old.trail.runs.binary_search(&(was_at(at) as u32)).is_ok()
-                    && loose(para, at)
-            });
-            // A reading before that place may overhang the two units after it.
-            let alike = rejoin.map_or(usize::MAX, |r| set.unit_at(r as usize) + 2);
+                    && is_independent_break_outside_spans(para, at)
+            };
+            let rejoin = set.base.runs.iter().copied().find(starts_where_an_old_run_did);
+            let alike = rejoin.map_or(usize::MAX, |r| set.unit_at(r as usize) + OVERHANG_UNITS);
             let unit = set.unit_at(window.start - window.byte);
             let (ends, old_line) = set_lines(&text, &set, style, unit, to == len, |unit| {
                 let start = (unit >= alike).then(|| was_at(window.byte + set.byte_at(unit)))?;
@@ -244,8 +207,6 @@ impl Engine {
     }
 }
 
-/// The ends of the lines from unit `first` on, as far as the text of a window
-/// tells, or up to a unit that `rejoins` an old line.
 fn set_lines(
     text: &Paragraph,
     set: &Unbroken,
@@ -254,10 +215,9 @@ fn set_lines(
     whole: bool,
     rejoins: impl Fn(usize) -> Option<usize>,
 ) -> (Vec<End>, Option<usize>) {
-    // The last run may go on past the window.
-    let mut sure = set.base.runs.last().map_or(0, |&r| r as usize);
-    if let Some(s) = text.spans.iter().find(|s| s.start < sure && sure < s.end) {
-        sure = s.start;
+    let mut final_up_to = set.base.runs.last().map_or(0, |&r| r as usize);
+    if let Some(s) = text.spans.iter().find(|s| s.start < final_up_to && final_up_to < s.end) {
+        final_up_to = s.start;
     }
     let breaker = Breaker::new(&text.text, set, style);
     let mut ends = Vec::new();
@@ -267,7 +227,7 @@ fn set_lines(
             return (ends, Some(line));
         }
         let end = breaker.line(unit);
-        if !whole && (end.looked > set.units.len() || set.byte_at(end.looked) > sure) {
+        if !whole && (end.decided_up_to > set.units.len() || set.byte_at(end.decided_up_to) > final_up_to) {
             break;
         }
         unit = end.unit;
@@ -276,8 +236,6 @@ fn set_lines(
     (ends, None)
 }
 
-/// Puts the lines set again in the place of the old ones, from the `first`
-/// line and run up to those they rejoin the old at, and moves the rest.
 fn splice(
     mut l: ParagraphLayout,
     fresh: Fresh,
@@ -295,7 +253,6 @@ fn splice(
     let run_of = |byte: usize| l.trail.runs.partition_point(|&r| (r as usize) < byte);
     let runs = run_of(first.1)..run_of(last.1);
 
-    // Each difference wraps, so that adding it can also take away.
     let bytes = para.text.len().wrapping_sub(was.text.len());
     let down = (lines.start + fresh.lines.len()).wrapping_sub(lines.end);
     let along = (clusters.start + fresh.clusters.len()).wrapping_sub(clusters.end);
@@ -316,8 +273,8 @@ fn splice(
         }
     }
     if bytes != 0 {
-        let looked = l.trail.looked[lines.end..].iter_mut().filter(|l| **l != TO_THE_END);
-        for at in looked.chain(&mut l.trail.runs[runs.end..]) {
+        let decided_up_to = l.trail.decided_up_to[lines.end..].iter_mut().filter(|l| **l != END_OF_TEXT);
+        for at in decided_up_to.chain(&mut l.trail.runs[runs.end..]) {
             *at = at.wrapping_add(bytes as u32);
         }
     }
@@ -330,7 +287,6 @@ fn splice(
         }
     }
 
-    // From the last layer to the first, so that the places of the others hold.
     for (layer, own) in [Layer::Base, Layer::Ruby, Layer::Mark].into_iter().zip(fresh.glyphs).rev() {
         let place = |c: usize| l.glyphs.partition_point(|g| (g.layer, g.cluster as usize) < (layer, c));
         let (start, end, stop) = (place(clusters.start), place(clusters.end), place(usize::MAX));
@@ -343,7 +299,7 @@ fn splice(
     }
     l.clusters.splice(clusters, fresh.clusters);
     l.rubies.splice(rubies, fresh.rubies);
-    l.trail.looked.splice(lines.clone(), fresh.trail.looked);
+    l.trail.decided_up_to.splice(lines.clone(), fresh.trail.decided_up_to);
     l.trail.runs.splice(runs, fresh.trail.runs);
     l.lines.splice(lines, fresh.lines);
     l
@@ -389,8 +345,6 @@ mod tests {
             (0..pieces).map(|_| self.pick(from)).collect()
         }
 
-        /// Up to `most` characters of `s`, mostly from around one of the
-        /// `seams`.
         fn range(&mut self, s: &str, most: usize, seams: &[usize]) -> Range<usize> {
             let on = |s: &str, at: usize| (0..=at.min(s.len())).rev().find(|&b| s.is_char_boundary(b)).unwrap_or(0);
             let start = match self.roll(3) {
@@ -410,8 +364,6 @@ mod tests {
             }
         }
 
-        /// A paragraph of `texts`, with a span at every other character if it
-        /// is to be `annotated`.
         fn paragraph(&mut self, texts: &[&str], pieces: usize, annotated: bool) -> Paragraph {
             let text = self.text(texts, pieces);
             let mut spans = Vec::new();
@@ -449,8 +401,6 @@ mod tests {
         "葛\u{E0100}", "𠮷", "ﾊﾞ", "ไทยภาษา", "한국", "…", "→", "℃", "\u{E000}",
     ];
 
-    /// One edit of the kind a writer makes, more often than not where a line
-    /// or a run of text starts.
     fn edited(p: &Paragraph, old: &ParagraphLayout, dice: &mut Dice, texts: &[&str]) -> Paragraph {
         let runs = old.trail.runs.iter().map(|&r| r as usize);
         let seams: Vec<usize> = runs.chain(old.lines.iter().map(|l| l.start)).chain([0]).collect();
@@ -503,12 +453,10 @@ mod tests {
         first(&again.glyphs, &whole.glyphs, "glyph", what);
         first(&again.rubies, &whole.rubies, "ruby", what);
         first(&again.trail.runs, &whole.trail.runs, "run", what);
-        first(&again.trail.looked, &whole.trail.looked, "looked", what);
+        first(&again.trail.decided_up_to, &whole.trail.decided_up_to, "decided_up_to", what);
         assert!(again == whole, "{what}");
     }
 
-    /// Each edit starts from the layout the one before it left, so anything
-    /// an edit left wrong would also show in the next.
     fn edit_in_a_row(mode: WritingMode) {
         let e = Engine::new(Arc::new(FontRegistry::bundled().unwrap()));
         let texts: [(&str, &[&str], usize); 5] =
@@ -525,7 +473,7 @@ mod tests {
                 let mut old = Arc::new(e.layout(&was, &st));
                 for i in 0..200 {
                     let p = edited(&was, &old, &mut dice, pieces);
-                    let ahead = [1, 60, 300, AHEAD][dice.roll(4)];
+                    let ahead = [1, 60, 300, FIRST_WINDOW_BYTES][dice.roll(4)];
                     let again = e.relayout_ahead(&p, &st, &was, old, ahead);
                     let what = format!("{mode:?} {name} at {chars}, edit {i} with {ahead} ahead");
                     assert_same(&again, &e.layout(&p, &st), &p, &what);
@@ -571,8 +519,6 @@ mod tests {
         }
     }
 
-    /// A line and a run of text start between two of these readings. How far
-    /// the second overhangs the character they share still depends on the first.
     #[test]
     fn a_reading_changed_before_the_start_of_a_line_moves_the_one_after_it() {
         let e = Engine::new(Arc::new(FontRegistry::bundled().unwrap()));
@@ -595,8 +541,6 @@ mod tests {
         }
     }
 
-    /// A window ends and runs are cut at these places, as if the segmenter
-    /// started afresh there.
     #[test]
     fn a_line_may_break_at_every_settled_place() {
         let mut dice = Dice(99);
@@ -607,11 +551,11 @@ mod tests {
                 let s = dice.text(texts, 2000);
                 let breaks: Vec<usize> = seg.segment_str(&s).collect();
                 let graphemes = text::grapheme_boundaries(&s);
-                for b in (1..s.len()).filter(|&b| s.is_char_boundary(b) && settled(&s, b)) {
+                for b in (1..s.len()).filter(|&b| s.is_char_boundary(b) && is_independent_break(&s, b)) {
                     settled_places += 1;
                     assert!(graphemes.binary_search(&b).is_ok());
                     let i = breaks.binary_search(&b).unwrap_or_else(|_| panic!("{strictness:?}: {:?}", &s[..b]));
-                    let end = (b + 300..s.len()).find(|&e| s.is_char_boundary(e) && settled(&s, e));
+                    let end = (b + 300..s.len()).find(|&e| s.is_char_boundary(e) && is_independent_break(&s, e));
                     let Some(end) = end else { continue };
                     let window: Vec<usize> = seg.segment_str(&s[b..end]).map(|at| at + b).collect();
                     assert_eq!(window, breaks[i..i + window.len()], "{strictness:?}: {:?}", &s[b..end]);

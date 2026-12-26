@@ -10,7 +10,6 @@ use ruqoku_text::fonts::LATIN_FAMILY;
 
 use crate::config::EditorConfig;
 
-/// The bundled family whose Latin the gothics take.
 const LATIN_FROM: &str = "noto-sans-jp";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

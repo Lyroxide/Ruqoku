@@ -32,7 +32,6 @@ pub(super) struct InvisibleDraw {
     pub polylines: Vec<Vec<Point<Pixels>>>,
 }
 
-/// A wavy line along the text.
 pub(super) struct Wave {
     pub from: Point<Pixels>,
     pub to: Point<Pixels>,
@@ -43,12 +42,8 @@ pub(super) struct Wave {
 pub(super) struct Frame {
     /// The editor's background, or with a look the paper.
     pub bg: Option<(Bounds<Pixels>, Hsla)>,
-    /// Whether paper laid on a backdrop casts a shadow on it.
     pub casts_shadow: bool,
-    /// The part of the view that shows lines, and whole ones at rest.
     pub clip: Bounds<Pixels>,
-    /// The ruled lines and the two that frame the page, under everything
-    /// else on it.
     pub rules: Vec<(Bounds<Pixels>, Hsla)>,
     pub ink: Hsla,
     pub selection: Hsla,
@@ -61,26 +56,21 @@ pub(super) struct Frame {
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
     pub links: Vec<super::links::LinkMark>,
-    /// Straight lines over the text.
     pub lines: Vec<(Bounds<Pixels>, Hsla)>,
     pub waves: Vec<Wave>,
-    /// The words the notes in the margin are about.
     pub passages: Vec<Passage>,
     pub margin: Option<Margin>,
     pub caret: Option<(Bounds<Pixels>, Hsla)>,
     pub vertical: bool,
-    /// The screen's pixels to one of the view's.
     pub scale: f32,
     pub pending_layout: bool,
 }
 
 impl Frame {
-    /// Lays a colour under the text.
     pub fn fill(&mut self, b: Bounds<Pixels>, color: impl Into<Background>) {
         self.quads.push((b, color.into()));
     }
 
-    /// Lays a note's colour under the words it is about.
     pub fn wash(&mut self, b: Bounds<Pixels>, color: Hsla, texture: Texture) {
         match texture {
             Texture::Flat => self.fill(b, color),
@@ -262,8 +252,6 @@ fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, co
     }
 }
 
-/// Square dots with as much left out between them, each on whole pixels of
-/// the screen.
 fn paint_name(window: &mut Window, b: Bounds<Pixels>, color: Hsla, vertical: bool) {
     let scale = window.scale_factor();
     let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);

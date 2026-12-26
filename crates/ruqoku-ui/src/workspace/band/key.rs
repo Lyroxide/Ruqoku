@@ -1,6 +1,3 @@
-//! The key to the band: what each mark on it stands for, and what the writer
-//! may want to change while looking at it.
-
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::{
     AnyElement, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, Stateful,
@@ -24,13 +21,10 @@ use crate::widgets;
 use crate::workspace::{Workspace, WorkspaceEvent};
 
 const WIDTH: f32 = 296.0;
-/// What the key keeps from the band and from the window's edge.
 const AWAY: f32 = 8.0;
 
 type Sample = fn(&mut Brush<'_>, &Chrome);
 
-/// The marks in the order a reader meets them, each drawn as the band does it
-/// on a piece of the band.
 const MARKS: [(&str, Sample); 9] = [
     ("band.key_narration", |b, c| {
         for (x, height) in [(8.0, 22.0), (17.0, 14.0), (26.0, 22.0)] {
@@ -71,12 +65,10 @@ impl Band {
     pub(super) fn open_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        (self.key, self.pointer) = (Some(focus), None);
+        (self.key, self.pointer_off_names) = (Some(focus), None);
         cx.notify();
     }
 
-    /// Takes the key away, for what `next` opens in its place or to go back to
-    /// the text.
     fn close_key(
         &mut self,
         window: &Window,
@@ -85,15 +77,13 @@ impl Band {
     ) {
         if self.key.take().is_some() {
             cx.notify();
-            self.on_workspace(window, cx, move |ws, window, cx| {
+            self.defer_on_workspace(window, cx, move |ws, window, cx| {
                 ws.restore_focus(window, cx);
                 next(ws, window, cx);
             });
         }
     }
 
-    /// The key over the band, `height` tall, on the side the spine is on. A
-    /// press anywhere else puts it away.
     pub(super) fn render_key(
         &self,
         height: f32,
@@ -107,7 +97,7 @@ impl Band {
         let card = card
             .absolute()
             .bottom(px(height + AWAY))
-            .when_else(self.seen.right, |d| d.right(px(AWAY)), |d| d.left(px(AWAY)))
+            .when_else(self.seen.bound_right, |d| d.right(px(AWAY)), |d| d.left(px(AWAY)))
             .max_h((room.height - px(height + 2.0 * AWAY)).max(px(0.0)));
         let veil = div()
             .id("band-key-backdrop")
@@ -207,7 +197,6 @@ impl Band {
     }
 }
 
-/// A piece of the band with a mark on it.
 fn piece(sample: Sample, c: &Chrome) -> Div {
     let ink = c.clone();
     let mark = canvas(

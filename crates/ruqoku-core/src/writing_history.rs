@@ -374,7 +374,6 @@ impl WritingHistory {
         starts.iter().zip(ends).map(|(&start, last)| self.bucket(start, last, basis)).collect()
     }
 
-    /// The days from `start` to `last` added up.
     pub fn bucket(&self, start: Day, last: Day, basis: CountBasis) -> Bucket {
         let mut b = Bucket::empty(start);
         for t in self.days.range(start..=last).map(|(_, t)| t) {

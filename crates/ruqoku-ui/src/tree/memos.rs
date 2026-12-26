@@ -1,7 +1,3 @@
-//! The paper mark on the row of an item that has memos: a click or a drag
-//! takes one out onto the page. The notes are read in the background as their
-//! rows come into view.
-
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
@@ -22,15 +18,11 @@ use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets::{self, act};
 
-/// How much of a memo is kept to tell it from the others.
-const KEPT: usize = 200;
-/// How much of it a menu shows.
-const SHOWN: usize = 26;
+const CHARS_KEPT: usize = 200;
+const CHARS_IN_MENU: usize = 26;
 
-/// The start of a memo that has something on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Start {
-    /// Its place in the notes, empty memos counted.
     index: usize,
     text: String,
     pictures: bool,
@@ -42,31 +34,35 @@ fn starts(notes: &str) -> Vec<Start> {
         .enumerate()
         .filter_map(|(index, part)| {
             let memo = parse(part);
-            let text: String = memo.text.trim_start().chars().take(KEPT).collect();
+            let text: String = memo.text.trim_start().chars().take(CHARS_KEPT).collect();
             let pictures = !memo.images.is_empty();
             (pictures || !text.is_empty()).then_some(Start { index, text, pictures })
         })
         .collect()
 }
 
+#[derive(PartialEq, Eq)]
+enum Notes {
+    Reading,
+    Read(Vec<Start>),
+}
+
 #[derive(Default)]
 pub(super) struct Marks {
-    /// The memos of the items whose rows have been in view. `None` while an
-    /// item's notes are being read.
-    of: HashMap<ItemId, Option<Vec<Start>>>,
-    /// The memos that lie on the page or in the band.
+    notes: HashMap<ItemId, Notes>,
     out: HashSet<MemoRef>,
 }
 
 impl Marks {
     fn of(&self, id: &ItemId) -> &[Start] {
-        self.of.get(id).and_then(|found| found.as_deref()).unwrap_or_default()
+        match self.notes.get(id) {
+            Some(Notes::Read(starts)) => starts,
+            Some(Notes::Reading) | None => &[],
+        }
     }
 }
 
 impl TreeView {
-    /// Which memos are out, so that a row whose memos all are shows an empty
-    /// outline in place of the paper.
     pub(crate) fn set_memos_out(&mut self, out: HashSet<MemoRef>, cx: &mut Context<Self>) {
         if self.memos.out != out {
             self.memos.out = out;
@@ -75,12 +71,11 @@ impl TreeView {
     }
 
     pub(super) fn notes_changed(&mut self, id: &ItemId, notes: &str, cx: &mut Context<Self>) {
-        let now = starts(notes);
-        // An item whose row has not been in view is read when it is.
-        if let Some(known) = self.memos.of.get_mut(id)
-            && known.as_ref() != Some(&now)
+        let now = Notes::Read(starts(notes));
+        if let Some(known) = self.memos.notes.get_mut(id)
+            && *known != now
         {
-            *known = Some(now);
+            *known = now;
             cx.notify();
         }
     }
@@ -89,17 +84,16 @@ impl TreeView {
         let p = self.project.read(cx).project();
         let files: Vec<_> = rows
             .iter()
-            .filter(|(id, _)| !self.memos.of.contains_key(id) && p.item(id).is_some())
+            .filter(|(id, _)| !self.memos.notes.contains_key(id) && p.item(id).is_some())
             .map(|(id, _)| (id.clone(), p.plain_file(id, TextKind::Notes)))
             .collect();
         if files.is_empty() {
             return;
         }
         for (id, _) in &files {
-            self.memos.of.insert(id.clone(), None);
+            self.memos.notes.insert(id.clone(), Notes::Reading);
         }
         let read = cx.background_spawn(async move {
-            // Notes that can't be read have no mark. The details say why.
             let found = |notes: String| starts(&notes);
             files.into_iter().map(|(id, file)| (id, file.read().map(found).unwrap_or_default())).collect::<Vec<_>>()
         });
@@ -107,9 +101,8 @@ impl TreeView {
             let read = read.await;
             let _ = this.update(cx, |tree: &mut TreeView, cx| {
                 for (id, found) in read {
-                    // What was written meanwhile is newer than what was read.
-                    if let Some(known) = tree.memos.of.get_mut(&id).filter(|known| known.is_none()) {
-                        *known = Some(found);
+                    if let Some(known) = tree.memos.notes.get_mut(&id).filter(|known| **known == Notes::Reading) {
+                        *known = Notes::Read(found);
                     }
                 }
                 cx.notify();
@@ -118,7 +111,6 @@ impl TreeView {
         .detach();
     }
 
-    /// The mark on the row of `id`, if it has memos.
     pub(super) fn memo_mark(&self, id: &ItemId, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         let memos = self.memos.of(id);
         let first = MemoRef::new(id.clone(), memos.first()?.index);
@@ -149,7 +141,6 @@ impl TreeView {
                 .border_color(edge)
                 .cursor_grab()
                 .hover(move |d| d.bg(hover))
-                // The row under it is neither chosen nor opened.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -185,7 +176,6 @@ impl TreeView {
         Some(widgets::tip(name, mark, lang.t("tree.memo_out")).flex_none().into_any_element())
     }
 
-    /// The memos of `id` in its row's menu, for the keyboard.
     pub(super) fn memo_menu(
         tree: &WeakEntity<TreeView>,
         id: &ItemId,
@@ -216,14 +206,12 @@ impl TreeView {
     }
 }
 
-/// An entry for each memo of `id`, by its first words. Those that are out are
-/// ticked; one of them comes to the front.
 fn memo_items(tree: &WeakEntity<TreeView>, marks: &Marks, id: &ItemId, lang: Lang, mut menu: PopupMenu) -> PopupMenu {
     for memo in marks.of(id) {
         let at = MemoRef::new(id.clone(), memo.index);
         let out = marks.out.contains(&at);
         menu = menu.item(
-            PopupMenuItem::new(gist(&memo.text, memo.pictures, SHOWN, lang))
+            PopupMenuItem::new(gist(&memo.text, memo.pictures, CHARS_IN_MENU, lang))
                 .checked(out)
                 .on_click(act(tree, move |_, _, cx| cx.emit(TreeEvent::TakeMemo(at.clone())))),
         );
@@ -241,7 +229,6 @@ mod tests {
         assert!(starts(" \n").is_empty());
         let notes = format!("{SEPARATOR}石段は百十八段{SEPARATOR}  鍵は真鍮");
         let found: Vec<(usize, String)> = starts(&notes).into_iter().map(|m| (m.index, m.text)).collect();
-        // The empty one before them keeps its number.
         assert_eq!(found, [(1, "石段は百十八段".to_owned()), (2, "鍵は真鍮".to_owned())]);
     }
 

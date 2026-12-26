@@ -8,7 +8,7 @@ use crate::{
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription, Window, div,
@@ -218,8 +218,12 @@ enum Operation {
     Delete,
 }
 
-/// How many lines of the document the dialog shows when it is saved as a
-/// template.
+impl Operation {
+    fn takes_a_name(self) -> bool {
+        matches!(self, Operation::Rename | Operation::Duplicate)
+    }
+}
+
 const PREVIEW_LINES: usize = 60;
 
 pub struct Dialog {
@@ -233,13 +237,8 @@ pub struct Dialog {
     library_incomplete: bool,
     selected: Option<usize>,
     options: CaptureOptions,
-    /// An operation begun with its button, which waits for a name or for a
-    /// yes.
     pending: Option<Operation>,
-    /// Whether the document being saved was called for from the list of
-    /// templates to make a document from, which it goes back to.
-    returns: bool,
-    /// The first lines of the document being saved.
+    returns_to_list: bool,
     text: String,
     error: Option<String>,
     focus: FocusHandle,
@@ -300,7 +299,7 @@ impl Dialog {
             selected,
             options: CaptureOptions::default(),
             pending: None,
-            returns: false,
+            returns_to_list: false,
             text: String::new(),
             error: None,
             focus,
@@ -312,7 +311,6 @@ impl Dialog {
         this
     }
 
-    /// Whether the list starts with a place for a new template.
     fn makes_new(&self) -> bool {
         self.mode != Mode::Create
     }
@@ -338,7 +336,6 @@ impl Dialog {
     }
 
     fn step(&mut self, down: bool, w: &mut Window, cx: &mut Context<Self>) {
-        // The place for a new one comes before the others.
         let first = usize::from(self.makes_new());
         let n = first + self.count();
         if n == 0 {
@@ -349,7 +346,6 @@ impl Dialog {
         self.select(next.checked_sub(first), w, cx);
     }
 
-    /// The name to type first, chosen whole so that typing replaces it.
     fn ask_name(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.name.update(cx, |s, cx| {
             if let Some(name) = name {
@@ -360,27 +356,24 @@ impl Dialog {
         });
     }
 
-    /// From the list of templates to saving the document in hand as one.
     fn save_as_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Document;
-        self.returns = true;
+        self.returns_to_list = true;
         self.sheets = self.project.read(cx).project().manifest().templates.clone();
         self.text = self.source_text(cx);
         self.select(None, window, cx);
         self.ask_name(None, window, cx);
     }
 
-    /// Back to the list, at the template of `key`.
     fn return_to_list(&mut self, key: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Create;
-        self.returns = false;
+        self.returns_to_list = false;
         self.sheets = self.project.read(cx).project().document_templates();
         let index = self.sheets.iter().position(|t| Some(t.key.as_str()) == key).unwrap_or(0);
         self.select(Some(index), window, cx);
         self.focus.focus(window, cx);
     }
 
-    /// The name of what is being saved.
     fn title(&self, cx: &Context<Self>) -> String {
         let p = self.project.read(cx).project();
         if self.mode == Mode::Project {
@@ -389,25 +382,21 @@ impl Dialog {
         self.source.as_ref().and_then(|id| p.item(id)).map(|it| it.title.clone()).unwrap_or_default()
     }
 
-    /// The first lines of the document being saved.
     fn source_text(&self, cx: &Context<Self>) -> String {
         let body = self.source_document(cx).and_then(|id| self.project.read(cx).current_body(id, cx).ok());
         let text = body.map(|doc| doc.plain_text()).unwrap_or_default();
         text.lines().take(PREVIEW_LINES).collect::<Vec<_>>().join("\n")
     }
 
-    /// The document that can be saved as a template.
     fn source_document(&self, cx: &Context<Self>) -> Option<&ItemId> {
         self.source.as_ref().filter(|id| self.project.read(cx).project().is_document(id))
     }
 
-    /// Escape and Cancel take back an operation that waits for an answer, and
-    /// close the dialog when there is none.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             self.select(self.selected, window, cx);
             self.focus.focus(window, cx);
-        } else if self.returns {
+        } else if self.returns_to_list {
             self.return_to_list(None, window, cx);
         } else {
             cx.emit(Closed(None));
@@ -420,12 +409,10 @@ impl Dialog {
             return;
         }
         let begun = self.pending == Some(op);
-        let naming = matches!(op, Operation::Rename | Operation::Duplicate);
-        if self.selected.is_some() && !begun && !naming {
+        if self.selected.is_some() && !begun && !op.takes_a_name() {
             self.pending = Some(op);
             self.focus.focus(window, cx);
         } else if self.mode == Mode::Create && !begun {
-            // Its name is asked for only now; elsewhere it is always in view.
             self.pending = Some(op);
             self.error = None;
             let copy = self.name.read(cx).value().to_string();
@@ -433,14 +420,15 @@ impl Dialog {
             self.ask_name(copy, window, cx);
         } else {
             match self.save(op, cx) {
-                Ok(key) if self.mode == Mode::Create || self.returns => {
+                Ok(key) if self.mode == Mode::Create || self.returns_to_list => {
                     self.return_to_list(key.as_deref(), window, cx);
                 }
                 Ok(_) => cx.emit(Closed(None)),
                 Err(error) => {
                     self.error = Some(error);
-                    // A name can be mended where it is; a yes is asked again.
-                    self.pending = self.pending.filter(|_| naming);
+                    if !op.takes_a_name() {
+                        self.pending = None;
+                    }
                 }
             }
         }
@@ -589,7 +577,6 @@ impl Dialog {
     }
 }
 
-/// What stands before a template's name.
 fn icon_of(sheet: &DocumentTemplate) -> AssetIcon {
     match sheet.key.as_str() {
         "blank" => AssetIcon::File,
@@ -632,7 +619,6 @@ impl Dialog {
             .into_any_element()
     }
 
-    /// The templates, the app's own above the writer's.
     fn list(&self, c: &Chrome, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mut rows: Vec<AnyElement> = Vec::new();
         if self.makes_new() {
@@ -677,12 +663,10 @@ impl Dialog {
             .children(adds)
     }
 
-    /// The text a new document starts with, or that of the one being saved.
     fn preview(&self) -> String {
         self.selected.and_then(|i| self.sheets.get(i)).map_or_else(|| self.text.clone(), |sheet| sheet.preview())
     }
 
-    /// The buttons that work on the chosen template, at the footer's start.
     fn operations(&self, cx: &Context<Self>) -> Div {
         let builtin = self.selected.and_then(|i| self.sheets.get(i)).is_some_and(|t| t.builtin());
         let ops = [
@@ -782,15 +766,12 @@ impl Render for Dialog {
             .on_action(cx.listener(|this, _: &ChooserDown, w, cx| this.step(true, w, cx)))
             .on_action(cx.listener(|this, _: &ChooserCancel, w, cx| this.cancel(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.cancel(w, cx)))
-            .on_action(cx.listener(|this, _: &ChooserConfirm, w, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(w) {
-                    this.run(this.pending.unwrap_or(Operation::Save), w, cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, window, cx| this.run(this.pending.unwrap_or(Operation::Save), window, cx),
+                cx,
+            ))
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,

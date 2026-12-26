@@ -22,16 +22,11 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets;
 use crate::widgets::Named;
 
-/// The heights of an item's row and of a line of an excerpt, and the space
-/// above the first row and under the last.
 const ITEM: f32 = 40.0;
 const LINE: f32 = 40.0;
 const MARGIN: f32 = 6.0;
-/// How far an excerpt stands in from its item's box.
 const INDENT: f32 = 26.0;
-/// The tallest the rows grow before they scroll.
 const TALL: f32 = 560.0;
-/// The room an excerpt is sure to have along its line.
 const ROOM: f32 = 760.0;
 
 pub struct PreviewItem {
@@ -249,7 +244,6 @@ impl ReplacePreview {
             Tick::Listed(_) => (false, Vec::new()),
         };
         let marks = marks.into_iter().filter(|(r, _)| !r.is_empty());
-        // Beside the first line of an excerpt that goes on to a second.
         let beside = || div().flex_none().h(px(LINE)).flex().items_center().ui_small().text_color(c.muted);
         let said = match &l.tick {
             Tick::Listed(why) => Some(why.clone()),
@@ -291,8 +285,6 @@ impl ReplacePreview {
     }
 }
 
-/// How tall the rows of `items` come to, or the tallest they may be: about as
-/// tall, as nothing is laid out yet.
 fn tall(items: &[PreviewItem]) -> f32 {
     let mut sum = 2.0 * MARGIN;
     for it in items {
@@ -323,10 +315,11 @@ impl Render for ReplacePreview {
         let panel = widgets::dialog("replace-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.confirm(cx),
+                cx,
+            ))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(PreviewEvent::Cancel)))
             .child(widgets::header(
                 &c,
@@ -339,7 +332,6 @@ impl Render for ReplacePreview {
                     .relative()
                     .h(px(self.tall))
                     .min_h_0()
-                    // Enter replaces from a tick that has the keyboard, too.
                     .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
                     .child(rows.size_full().py(px(MARGIN)))
                     .vertical_scrollbar(&self.scroll),

@@ -25,7 +25,7 @@ use crate::notices::{Line, Notices};
 use crate::pane::{Around, Pane, PaneEvent};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
-use crate::toolbar::fit::{Part, Ruler, Turn};
+use crate::toolbar::fit::{GiveWayOrder, Part, Ruler};
 use crate::widgets::IconButton;
 use crate::{app, placement, theme, widgets};
 
@@ -402,7 +402,6 @@ enum Request {
     Return,
     BringAllBack,
     Moved,
-    /// Show an item in this window as the main one would.
     Open(ItemId),
 }
 
@@ -445,7 +444,6 @@ impl PaneWindow {
         Self { project, pane, notices, bounds: placement::state_of(window), finder: None, _subs: subs }
     }
 
-    /// The list of titles, over this window and for its pane.
     fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let finder = cx.new(|cx| Finder::new(FinderKind::Items, &self.project, window, cx));
         let sub = cx.subscribe_in(&finder, window, |this: &mut Self, _, ev: &FinderEvent, window, cx| {
@@ -459,7 +457,6 @@ impl PaneWindow {
                 FinderEvent::Search(words) => {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.clone(), None)));
                 }
-                // The list has every command, and some need the main window.
                 FinderEvent::Run(id) => match cx.build_action(id, None) {
                     Ok(action) if window.is_action_available(&*action, cx) => window.dispatch_action(action, cx),
                     _ => main_only(&(), window, cx),
@@ -477,8 +474,6 @@ impl PaneWindow {
         Workspace::find_in_pane(&self.pane, replace, None, None, window, cx);
     }
 
-    /// Whether the texts are saved. That they are goes without saying in a
-    /// window with little room; that they are not does not.
     fn save_part(&self, c: &theme::Chrome, window: &Window, cx: &App) -> Part {
         const LONGEST: f32 = 180.0;
         let status = self.project.read(cx).queue().status();
@@ -496,13 +491,12 @@ impl PaneWindow {
         };
         let part = Part::new(width, shown().max_w(px(width)));
         if calm {
-            part.or_nothing(Turn::Readout)
+            part.or_nothing(GiveWayOrder::Readout)
         } else {
-            part.or(Turn::Tool, 16.0, shown().w(px(16.0)).overflow_hidden())
+            part.or(GiveWayOrder::Tool, 16.0, shown().w(px(16.0)).overflow_hidden())
         }
     }
 
-    /// The project's search stands in the main window; the words go there.
     fn search_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (words, opts) = Workspace::leave_bar(&self.pane, window, cx);
         self.pane.update(cx, |_, cx| cx.emit(PaneEvent::SearchProject(words.unwrap_or_default(), opts)));
@@ -530,7 +524,6 @@ impl Render for PaneWindow {
         }
         let c = theme::chrome(cx);
         let bar = {
-            // What the … menu has too, so it can go from a narrow window.
             let back = widgets::bar_icon("return-pane")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Return)))
                 .icon_key_tip(
@@ -540,10 +533,10 @@ impl Render for PaneWindow {
                     cx,
                 );
             let around = Around {
-                first: vec![Part::new(scale::CONTROL.as_f32(), back).or_nothing(Turn::Tool)],
+                first: vec![Part::new(scale::CONTROL.as_f32(), back).or_nothing(GiveWayOrder::Tool)],
                 readout: vec![self.save_part(&c, window, cx)],
                 last: Vec::new(),
-                ink: 1.0,
+                opacity: 1.0,
                 item_menu: None,
                 landing: false,
             };
@@ -588,7 +581,6 @@ impl Render for PaneWindow {
             .on_action(cx.listener(|this, _: &Find, w, cx| this.find(false, w, cx)))
             .on_action(cx.listener(|this, _: &Replace, w, cx| this.find(true, w, cx)))
             .on_action(cx.listener(|this, _: &FindInProject, w, cx| this.search_project(w, cx)))
-            // What a text field leaves to its window, as in the main one.
             .on_action(cx.listener(|this, _: &text_input::Search, w, cx| this.find(false, w, cx)))
             .on_action(cx.listener(|this, _: &text_input::Replace, w, cx| match keymap::platform(cx) {
                 Platform::Mac => this.search_project(w, cx),

@@ -3,6 +3,7 @@
 //! left to right, so this goes through the same engine as the manuscript.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -19,7 +20,6 @@ use crate::config::{self, EditorConfig};
 use crate::glyphs::{self, GlyphCtx, Place};
 use crate::typeface::Typeface;
 
-/// How the columns stand between their top and their bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
@@ -72,7 +72,6 @@ impl Tategaki {
         self
     }
 
-    /// The size of a character.
     pub fn em(mut self, size: Pixels) -> Self {
         self.size = size;
         self
@@ -84,7 +83,6 @@ impl Tategaki {
         self
     }
 
-    /// Space after each character, in ems.
     pub fn spacing(mut self, em: f32) -> Self {
         self.spacing = em;
         self
@@ -115,6 +113,13 @@ impl Tategaki {
         (l.line_count(), px(extent(&l).ceil()))
     }
 
+    /// Where `range` of the text lies when it is set `length` down: a column,
+    /// and from where to where along it.
+    pub fn range_rects(&self, range: Range<usize>, length: Pixels, cx: &App) -> Vec<(usize, f32, f32)> {
+        let style = self.layout_style(Some(length.as_f32()), cx);
+        lay(cx.global::<EditorConfig>().engine(), &self.text, &style).range_rects(range)
+    }
+
     fn pitch_px(&self) -> f32 {
         self.pitch.map_or_else(|| (self.size.as_f32() * 1.4).round(), |p| p.as_f32())
     }
@@ -127,9 +132,7 @@ impl Tategaki {
             size: self.size.as_f32(),
             pitch: self.pitch_px(),
             letter_spacing: self.spacing,
-            // Half a pixel to spare, so a box rounded down to whole pixels
-            // still holds the text it was measured for.
-            line_length: length.map_or(1e6, |l| l + 0.5),
+            line_length: length.map_or(1e6, |l| l + ROUNDED_DOWN),
             strictness: settings.strictness,
             hanging: false,
             tcy: Tcy::TwoDigits,
@@ -144,16 +147,17 @@ impl Styled for Tategaki {
     }
 }
 
-/// Text already set, by what it says and how it is set.
+/// GPUI rounds a box to whole pixels, down by up to half a one, and it still
+/// has to hold the text it was measured for.
+pub(crate) const ROUNDED_DOWN: f32 = 0.5;
+
 #[derive(Default)]
-struct Set(HashMap<(SharedString, u64, usize), Arc<ParagraphLayout>>);
+struct LayoutCache(HashMap<(SharedString, u64, usize), Arc<ParagraphLayout>>);
 
-impl Global for Set {}
+impl Global for LayoutCache {}
 
-/// Rather more than one window shows at a time.
 const KEPT: usize = 3000;
 
-/// `text` in at most `columns` lines, as it was set before if it was.
 pub(crate) fn set(
     text: &SharedString,
     style: &Style,
@@ -161,12 +165,12 @@ pub(crate) fn set(
     cx: &mut App,
 ) -> Arc<ParagraphLayout> {
     let key = (text.clone(), style.key(), columns.unwrap_or(usize::MAX));
-    if let Some(l) = cx.try_global::<Set>().and_then(|s| s.0.get(&key)) {
+    if let Some(l) = cx.try_global::<LayoutCache>().and_then(|s| s.0.get(&key)) {
         return l.clone();
     }
     let engine = cx.global::<EditorConfig>().engine().clone();
     let layout = Arc::new(cut(text, columns, |t| lay(&engine, t, style)));
-    let kept = cx.default_global::<Set>();
+    let kept = cx.default_global::<LayoutCache>();
     if kept.0.len() >= KEPT {
         kept.0.clear();
     }
@@ -174,29 +178,26 @@ pub(crate) fn set(
     layout
 }
 
-/// The text as the engine sets it, but with a number like 94,429 turned as one:
-/// the engine takes the two digits before the comma for a pair, which stands
-/// upright in one cell. It leaves alone a pair that a span ends in the middle
-/// of, so each digit beside a comma or a point gets a span of its own, whose
-/// mark is not drawn.
 fn lay(engine: &Engine, text: &str, style: &Style) -> ParagraphLayout {
-    let bytes = text.as_bytes();
-    let digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
-    let point = |i: usize| i > 0 && matches!(bytes.get(i), Some(b',' | b'.')) && digit(i - 1) && digit(i + 1);
-    let spans: Vec<Span> = (0..bytes.len())
-        .filter(|&i| digit(i) && (point(i + 1) || (i > 0 && point(i - 1))))
-        .map(|i| Span::new(i, i + 1, SpanKind::Emphasis(Mark::Standard)))
-        .collect();
-    let marked = !spans.is_empty();
+    let spans = emphasis_that_stops_digit_pairing(text);
+    let has_marks_to_drop = !spans.is_empty();
     let mut layout = engine.layout(&Paragraph { text: text.to_owned(), spans }, style);
-    if marked {
+    if has_marks_to_drop {
         layout.glyphs.retain(|g| g.layer == Layer::Base);
     }
     layout
 }
 
-/// The text laid out, cut short with an ellipsis where it takes more columns
-/// than it may.
+fn emphasis_that_stops_digit_pairing(text: &str) -> Vec<Span> {
+    let bytes = text.as_bytes();
+    let digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let point = |i: usize| i > 0 && matches!(bytes.get(i), Some(b',' | b'.')) && digit(i - 1) && digit(i + 1);
+    (0..bytes.len())
+        .filter(|&i| digit(i) && (point(i + 1) || (i > 0 && point(i - 1))))
+        .map(|i| Span::new(i, i + 1, SpanKind::Emphasis(Mark::Standard)))
+        .collect()
+}
+
 fn cut(text: &str, columns: Option<usize>, lay: impl Fn(&str) -> ParagraphLayout) -> ParagraphLayout {
     let whole = lay(text);
     let Some(n) = columns.filter(|n| whole.lines.len() > *n) else { return whole };
@@ -210,22 +211,18 @@ fn cut(text: &str, columns: Option<usize>, lay: impl Fn(&str) -> ParagraphLayout
     }
 }
 
-/// How long the longest line is.
 pub(crate) fn extent(l: &ParagraphLayout) -> f32 {
     l.lines.iter().map(|line| line.extent).fold(0.0, f32::max)
 }
 
 struct Columns {
-    /// The top right corner, on whole pixels of the screen.
     corner: Point<Pixels>,
-    /// The engine leaves room for ruby on the right of each column; here the
-    /// characters stand in the middle.
-    shift: f32,
+    half_ruby_gap: f32,
 }
 
 impl Place for Columns {
     fn point(&self, inline: f32, block: f32) -> Point<Pixels> {
-        point(self.corner.x - px(block - self.shift), self.corner.y + px(inline))
+        point(self.corner.x - px(block - self.half_ruby_gap), self.corner.y + px(inline))
     }
 }
 
@@ -265,7 +262,7 @@ impl Element for Tategaki {
                 AvailableSpace::Definite(h) if columns != Some(1) => Some(h.as_f32()),
                 _ => None,
             });
-            let style = Style { line_length: length.map_or(1e6, |l| l + 0.5), ..unbound.clone() };
+            let style = Style { line_length: length.map_or(1e6, |l| l + ROUNDED_DOWN), ..unbound.clone() };
             let l = set(&text, &style, columns, cx);
             let natural: Size<Pixels> = size(px(l.line_count() as f32 * pitch), px(extent(&l).ceil()));
             size(known.width.unwrap_or(natural.width), known.height.unwrap_or(natural.height))
@@ -313,7 +310,7 @@ impl Element for Tategaki {
         };
         let place = Columns {
             corner: point(snap(bounds.right()), snap(bounds.top() + px(down))),
-            shift: (l.pitch - l.size) / 2.0,
+            half_ruby_gap: (l.pitch - l.size) / 2.0,
         };
         let mut draws = Vec::with_capacity(l.glyphs.len());
         let cull = window.content_mask().bounds.dilate(self.size * 2.0);
@@ -331,7 +328,6 @@ mod tests {
     use ruqoku_text::layout::Line;
     use ruqoku_text::{FontRegistry, GlyphKind};
 
-    /// Five characters to a column, one byte each.
     fn five(text: &str) -> ParagraphLayout {
         let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
         let lines = (0..chars.len() - 1)
@@ -378,7 +374,6 @@ mod tests {
             tcy: Tcy::TwoDigits,
             standard_mark: ExplicitMark::SesameFilled,
         };
-        // The digits that share a cell, and how many characters are turned.
         let set = |text: &str| -> (String, usize) {
             let l = lay(&engine, text, &style);
             assert!(l.glyphs.iter().all(|g| g.layer == Layer::Base), "{text} has marks");

@@ -1,8 +1,3 @@
-//! What the margin holds from one frame to the next: the notes near the view
-//! and their places. What is in view stays where it is while the view moves
-//! and more notes come near. An edit that moves the notes against each other
-//! finds them all new places.
-
 use std::collections::HashMap;
 
 use gpui_kit::SharedString;
@@ -32,7 +27,6 @@ impl Topic {
     }
 }
 
-/// A comment of one of the documents shown, or the synopsis of one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NoteId {
     pub src: usize,
@@ -43,36 +37,31 @@ pub struct NoteId {
 pub struct Note {
     pub id: NoteId,
     pub topic: Topic,
-    /// Whether it is resolved or paid off, for the kinds that can be.
     pub done: Option<bool>,
     pub text: SharedString,
-    /// Where along the line its passage starts.
     pub passage: f32,
-    /// Which it is of the several of its kind on one line.
     pub number: Option<usize>,
-    /// How many lines all of it takes.
-    pub whole: usize,
-    /// Where the line it belongs to starts, or the title.
+    pub line_count: usize,
     pub row: f32,
     pub want: Want,
 }
 
-/// Places in it are across the lines from `base`.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub mode: WritingMode,
-    /// How long a line of a note is.
     pub length: f32,
     pub bounds: Bounds,
-    /// Where the first of the lines that were looked through starts, and
-    /// where the last one ends.
-    pub base: f32,
+    pub origin: f32,
     pub end: f32,
     pub notes: Vec<Note>,
     pub spots: Vec<Spot>,
 }
 
-/// What rounding may move a place by in a long text.
+enum StillHeld {
+    All(Vec<Spot>),
+    InView(Vec<Spot>),
+}
+
 const NUDGE: f32 = 0.2;
 
 fn about(a: f32, b: f32) -> bool {
@@ -84,46 +73,40 @@ impl Plan {
         self.notes.iter().map(|n| n.want).collect()
     }
 
-    /// Finds the notes their places. `view` is the part of the text that is
-    /// on the screen.
     pub fn settled(mut self, before: Option<&Plan>, view: (f32, f32)) -> Plan {
         let wants = self.wants();
         self.spots = match before.and_then(|b| self.held(b, &wants, view)) {
-            Some((spots, true)) => spots,
-            Some((spots, false)) => place(&wants, &self.bounds, spots),
+            Some(StillHeld::All(spots)) => spots,
+            Some(StillHeld::InView(spots)) => place(&wants, &self.bounds, spots),
             None => place(&wants, &self.bounds, Vec::new()),
         };
         self
     }
 
-    /// The places from `before` that still hold: all of them, or those in
-    /// view if the view moved on to other notes. `None` if the notes both
-    /// know changed or moved against each other.
-    fn held(&self, before: &Plan, wants: &[Want], view: (f32, f32)) -> Option<(Vec<Spot>, bool)> {
+    fn held(&self, before: &Plan, wants: &[Want], view: (f32, f32)) -> Option<StillHeld> {
         let (new, old) = (&self.bounds, &before.bounds);
         if (self.mode, self.length, new.marks, new.pitch) != (before.mode, before.length, old.marks, old.pitch) {
             return None;
         }
-        // The text before them may have grown.
         let known_then: HashMap<&NoteId, &Note> = before.notes.iter().map(|o| (&o.id, o)).collect();
         let grown = self.notes.iter().find_map(|n| {
             let o = known_then.get(&n.id)?;
-            Some(self.base + n.want.at - before.base - o.want.at)
+            Some(self.origin + n.want.at - before.origin - o.want.at)
         })?;
-        let both = (self.base.max(before.base + grown) - 0.5)..(self.end.min(before.end + grown) - 0.5);
+        let both = (self.origin.max(before.origin + grown) - 0.5)..(self.end.min(before.end + grown) - 0.5);
         let known = |p: &Plan, by: f32| -> Vec<usize> {
-            (0..p.notes.len()).filter(|&i| both.contains(&(p.base + p.notes[i].row + by))).collect()
+            (0..p.notes.len()).filter(|&i| both.contains(&(p.origin + p.notes[i].row + by))).collect()
         };
         let (now, then) = (known(self, 0.0), known(before, grown));
         let same = |i: usize, j: usize| {
             let (n, o) = (&self.notes[i], &before.notes[j]);
-            let as_much = (n.want.rank, n.want.lines, n.want.folded) == (o.want.rank, o.want.lines, o.want.folded);
-            n.id == o.id && as_much && about(self.base + n.want.at, before.base + o.want.at + grown)
+            let as_much = (n.want.folds, n.want.lines, n.want.folded) == (o.want.folds, o.want.lines, o.want.folded);
+            n.id == o.id && as_much && about(self.origin + n.want.at, before.origin + o.want.at + grown)
         };
         if now.len() != then.len() || !now.iter().zip(&then).all(|(&i, &j)| same(i, j)) {
             return None;
         }
-        let edge = |a: f32, b: f32| about(self.base + a, before.base + b + grown);
+        let edge = |a: f32, b: f32| about(self.origin + a, before.origin + b + grown);
         let all = now.len() == self.notes.len()
             && then.len() == before.notes.len()
             && edge(new.from, old.from)
@@ -133,11 +116,11 @@ impl Plan {
             let notes = s.notes.iter().map(is_now).collect::<Option<Vec<usize>>>()?;
             let strayed = s.pos - before.notes[s.notes[0]].want.at;
             let spot = Spot { pos: wants[notes[0]].at + strayed, notes, kept: !all, ..s.clone() };
-            let from = self.base + spot.pos;
+            let from = self.origin + spot.pos;
             let in_view = from < view.1 && from + spot.length(wants) > view.0;
             (all || in_view).then_some(spot)
         });
-        Some((spots.collect(), all))
+        Some(if all { StillHeld::All(spots.collect()) } else { StillHeld::InView(spots.collect()) })
     }
 
     pub fn note(&self, id: &NoteId) -> Option<&Note> {
@@ -145,11 +128,8 @@ impl Plan {
     }
 }
 
-/// Numbers the notes of one kind that belong to one line, so that each can be
-/// found at its words.
 pub fn number(notes: &mut [Note]) {
     const TOPICS: usize = Topic::Illustration as usize + 1;
-    // In the order of the text, so those of one line follow each other.
     for line in notes.chunk_by_mut(|a, b| same_line(a.want.stem, b.want.stem)) {
         let (mut all, mut before) = ([0; TOPICS], [0; TOPICS]);
         for n in line.iter() {
@@ -163,17 +143,14 @@ pub fn number(notes: &mut [Note]) {
     }
 }
 
-/// What of a written note shows: whole lines, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub from: f32,
     pub to: f32,
-    /// Whether the line that names its kind shows.
     pub tag: bool,
     pub all: bool,
 }
 
-/// What shows of a note that starts at `from` in a view as wide as `view`.
 pub fn part(from: f32, lines: usize, view: f32) -> Option<Part> {
     let shows = |a: f32, b: f32| a >= -0.75 && b <= view + 0.75;
     let line = |k: usize| from + TAG + k as f32 * LINE;
@@ -186,17 +163,17 @@ pub fn part(from: f32, lines: usize, view: f32) -> Option<Part> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::placing::Folds;
     use super::*;
 
     const PITCH: f32 = 44.0;
 
-    /// The notes of the lines `from..to`, two to every third line.
     fn plan(from: usize, to: usize, first_line: f32) -> Plan {
         let notes = (from..to).filter(|l| l % 3 == 0).flat_map(|l| {
             let row = (l - from) as f32 * PITCH;
             (0..2).map(move |k| {
                 let stem = row + 12.0;
-                let want = Want { at: stem - TAG / 2.0, stem: Some(stem), rank: 1, lines: 3, folded: None };
+                let want = Want { at: stem - TAG / 2.0, stem: Some(stem), folds: Folds::Last, lines: 3, folded: None };
                 Note {
                     id: NoteId { src: 0, comment: Some(format!("{l}-{k}")) },
                     topic: Topic::Revision,
@@ -204,7 +181,7 @@ mod tests {
                     text: "".into(),
                     passage: 0.0,
                     number: None,
-                    whole: 3,
+                    line_count: 3,
                     row,
                     want,
                 }
@@ -214,13 +191,13 @@ mod tests {
         let base = first_line + from as f32 * PITCH;
         let end = first_line + to as f32 * PITCH;
         let mode = WritingMode::Vertical;
-        Plan { mode, length: 130.0, bounds, base, end, notes: notes.collect(), spots: Vec::new() }
+        Plan { mode, length: 130.0, bounds, origin: base, end, notes: notes.collect(), spots: Vec::new() }
     }
 
     fn places(p: &Plan, view: (f32, f32)) -> Vec<(NoteId, f32, usize, bool)> {
         let wants = p.wants();
-        let seen = |s: &&Spot| p.base + s.pos < view.1 && p.base + s.pos + s.length(&wants) > view.0;
-        let place = |s: &Spot| (p.notes[s.notes[0]].id.clone(), p.base + s.pos, s.lines, s.folded);
+        let seen = |s: &&Spot| p.origin + s.pos < view.1 && p.origin + s.pos + s.length(&wants) > view.0;
+        let place = |s: &Spot| (p.notes[s.notes[0]].id.clone(), p.origin + s.pos, s.lines, s.folded);
         p.spots.iter().filter(seen).map(place).collect()
     }
 

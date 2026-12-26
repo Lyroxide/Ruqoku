@@ -14,7 +14,6 @@ use super::links::{Meant, Pointed};
 use super::{DocPos, EditorView};
 use crate::glyphs::GlyphCtx;
 
-/// How a name in the text is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameLine {
     /// Not at all: its page is named earlier in the document. Under the
@@ -73,17 +72,14 @@ impl NameAt {
     }
 }
 
-/// Where a document first names each page, as far as it has been read.
 #[derive(Default)]
 pub(super) struct FirstUses {
     stamp: u64,
-    /// How many of its paragraphs have been read.
     read: usize,
     at: HashMap<ItemId, Pos>,
 }
 
 impl FirstUses {
-    /// Forgets the document from paragraph `para` on, where it changed.
     pub(super) fn forget_from(&mut self, para: usize) {
         if para < self.read {
             self.read = para;
@@ -105,8 +101,6 @@ impl FirstUses {
     }
 }
 
-/// How many paragraphs a frame reads for first uses. A jump far ahead takes
-/// a few frames to catch up, rather than one long one.
 const READ_AT_ONCE: usize = 400;
 
 impl EditorView {
@@ -126,8 +120,6 @@ impl EditorView {
         names.into_iter().filter(|m| m.line != NameLine::Unseen).collect()
     }
 
-    /// Reads document `src` for the first uses of names, down to paragraph
-    /// `last`. False while there is more to read.
     pub(super) fn read_first_uses(&mut self, src: usize, last: usize, cx: &App) -> bool {
         let stamp = self.names.stamp();
         self.first_uses.resize_with(self.sources.len(), FirstUses::default);
@@ -142,8 +134,6 @@ impl EditorView {
         self.first_uses[src].read >= to
     }
 
-    /// How the name at `at` is marked, if at all: `None` where names are not
-    /// underlined.
     pub(super) fn name_line(&self, m: &NameMatch, at: DocPos, shown: bool, every: bool) -> Option<NameLine> {
         if self.traced.as_ref().is_some_and(|pages| m.names.iter().any(|n| pages.contains(&n.page))) {
             return Some(NameLine::Solid);
@@ -196,8 +186,6 @@ impl EditorView {
     }
 }
 
-/// How thick the line under a name is, in whole pixels of the screen. Dots
-/// of a single one would hardly be seen.
 fn thickness(g: &Geom, line: NameLine) -> f32 {
     let wanted = if line == NameLine::Solid { 2.0 } else { 1.5 };
     g.thick_after((wanted * g.scale).ceil().max(2.0))
@@ -259,7 +247,7 @@ pub(super) fn emit_names(
         if c.cull.intersects(&bounds) {
             if line == NameLine::Solid {
                 let (b0, b1) = g.marked(em);
-                f.fill(g.band(i0, i1, (pb + b0, pb + b1), scroll), film);
+                f.fill(g.strip(i0, i1, (pb + b0, pb + b1), scroll), film);
             }
             let (names, hit_area) = (names.clone(), hit_area(g, l, ln, i0, i1, pb, scroll));
             f.names.push(NameMark { start, end, names, line, bounds, hit_area });

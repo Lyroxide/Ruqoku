@@ -1,7 +1,3 @@
-//! Memos that are out of the details: slips of paper on the page, and ends
-//! that show above the edge of the band. A slip lies on whole lines, makes way
-//! for the others, and turns to glass while the caret is under it.
-
 mod columns;
 mod draw;
 mod ends;
@@ -25,37 +21,30 @@ use ruqoku_core::project::{ItemId, TextKind, WritingMode};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{PageBox, Translate};
 
+pub(super) use self::place::ShownPassage;
 use self::place::{Desk, Laid, PICTURE, PICTURE_GAP, Page, Rect, SOURCE, STRIP, Want};
 use self::zoom::Zoom;
 use super::Workspace;
 use super::deferred::Deferred;
-use crate::inspector::{CarriedMemo, MemoAct, Written};
+use crate::inspector::{CarriedMemo, MemoAct, MemosRead, Written};
 use crate::notices::{NoticeAction, NoticeKind};
 
-/// From one line to the next where the page has none of its own.
 const PITCH: f32 = 44.0;
-/// How long the page must have been still before the slips go onto its lines
-/// again after it was scrolled.
-const STILL: Duration = Duration::from_millis(160);
-/// How long the pointer rests on a slip of glass before it clears.
-const REST: Duration = Duration::from_millis(180);
+const SCROLL_SETTLE: Duration = Duration::from_millis(160);
+const GLASS_HOVER_DELAY: Duration = Duration::from_millis(180);
 
-/// The far corner of a slip, by which it is pulled to a size.
 pub(super) struct PulledMemo(MemoRef);
 
-/// What a memo is being held over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Over {
     Page,
     Band,
-    /// The details, where its card is.
-    Home,
+    Details,
 }
 
 struct Held {
     memo: MemoRef,
     pointer: Point<Pixels>,
-    /// Where on the slip it was taken hold of, if it was one already.
     grab: Option<Point<Pixels>>,
     over: Over,
 }
@@ -67,36 +56,23 @@ struct Pulled {
     was: Option<OwnSize>,
 }
 
-/// What a memo that is out keeps from one frame to the next.
 struct Hands {
-    /// All of its slip, the writing and the buttons too.
     whole: FocusHandle,
-    /// The strip a slip is moved by, or the end that shows above the band.
     strip: FocusHandle,
-    /// How far writing in columns has been scrolled, and where the caret was
-    /// at the time.
     scrolled: f32,
     caret: Option<usize>,
-    /// Writing in lines scrolls by itself.
     scroll: ScrollHandle,
-    picking: Rc<Cell<Option<usize>>>,
+    drag_anchor: Rc<Cell<Option<usize>>>,
 }
 
-/// A page the slips can lie on, as last painted: a pane's, or an end of the
-/// thread that is shown in place of the panes.
 pub(super) struct Ground {
-    /// Which pane or which end it is.
     pub nth: usize,
     pub bounds: Bounds<Pixels>,
-    /// None until its text has been painted, and where there is none.
     pub page: Option<PageBox>,
-    /// It is the one the keys go to.
     pub active: bool,
-    /// The words it was opened to show, with a number of their own.
-    pub passage: Option<(u64, Bounds<Pixels>)>,
+    pub passage: Option<ShownPassage<Bounds<Pixels>>>,
 }
 
-/// Everything the places of the slips depend on, whatever order they lie in.
 #[derive(PartialEq)]
 struct Room {
     desk: Desk,
@@ -104,51 +80,47 @@ struct Room {
 }
 
 #[derive(Default)]
+struct ScrollSettle {
+    line_phases: Vec<f32>,
+    timer: Option<Task<()>>,
+    settled: bool,
+}
+
+#[derive(Default)]
 pub(super) struct Slips {
-    /// Where the panes are in the window.
     area: Rc<Cell<Bounds<Pixels>>>,
-    /// The page the slips were laid on last.
     desk: Desk,
-    /// Where its lines were seen last while they moved, the wait until they
-    /// rest, and that they now do.
-    lines: Vec<f32>,
-    resting: Option<Task<()>>,
-    rested: bool,
+    scroll: ScrollSettle,
     waited: bool,
     room: Option<Room>,
     laid: HashMap<MemoRef, Rect>,
     hands: HashMap<EntityId, Hands>,
-    sets: columns::Sets,
-    /// Where on a slip the button of the mouse went down.
+    layouts: columns::LayoutCache,
     grab: Option<(MemoRef, Point<Pixels>)>,
     held: Option<Held>,
     pulled: Option<Pulled>,
-    /// The caret has moved since a slip was last touched, so that those it
-    /// comes under turn to glass.
-    glass: bool,
+    caret_moved_since_touch: bool,
     under: Vec<MemoRef>,
     caret: Option<(ItemId, usize, usize)>,
     rest: Option<Task<()>>,
-    /// The slip that was asked for, which jumps once to show itself.
     called: Option<(MemoRef, Instant)>,
-    /// The tucked memo that is being read.
     peek: Option<MemoRef>,
     zoom: Option<(Entity<Zoom>, Subscription)>,
     deleted: Deletions,
-    /// Deleted memos that wait for the others of their item to be read, to go
-    /// back among them.
     pub(super) restoring: Deferred,
 }
 
-/// How far the writing on a memo and its pictures reach across the lines,
-/// when each line may be so long.
-fn reach(sets: &columns::Sets, written: &Written, mode: WritingMode, length: f32, cx: &App) -> f32 {
+fn round_to_eighth_pixel(length: f32) -> f32 {
+    (length * 8.0).round() / 8.0
+}
+
+fn reach(layouts: &columns::LayoutCache, written: &Written, mode: WritingMode, length: f32, cx: &App) -> f32 {
     let pictures: f32 = written
         .pictures
         .iter()
         .map(|p| PICTURE_GAP + if mode == WritingMode::Vertical { PICTURE } else { length * p.tall })
         .sum();
-    SOURCE + sets.of(&written.input, mode, length, cx).width() + pictures
+    SOURCE + layouts.of(&written.input, mode, length, cx).width() + pictures
 }
 
 impl Workspace {
@@ -174,7 +146,6 @@ impl Workspace {
         self.inspector.update(cx, |i, cx| i.show_match(item, line, range, cards, focus, window, cx));
     }
 
-    /// The memos that are out, and whether each is tucked into the band.
     pub fn memos_out(&self) -> &[OutMemo] {
         &self.state.memos
     }
@@ -200,7 +171,7 @@ impl Workspace {
                     self.slips.room = None;
                 }
                 self.state.memos.push(entry);
-                self.slips.glass = false;
+                self.slips.caret_moved_since_touch = false;
                 self.slips.called = Some((at.clone(), cx.background_executor().now()));
             }
             MemoAct::Home => self.state.memos.retain(|o| o.memo != *at),
@@ -219,7 +190,6 @@ impl Workspace {
         self.keep_focus(window, cx);
     }
 
-    /// Takes a memo's entry off the list, or makes it one.
     fn lift_out(&mut self, at: &MemoRef) -> OutMemo {
         match self.state.memos.iter().position(|o| o.memo == *at) {
             Some(i) => self.state.memos.remove(i),
@@ -227,8 +197,6 @@ impl Workspace {
         }
     }
 
-    /// Into the band. A slip keeps its place on the page for when it comes
-    /// out again.
     fn tuck(&mut self, at: &MemoRef) {
         match self.state.memos.iter_mut().find(|o| o.memo == *at) {
             Some(o) => (o.tucked, o.waiting) = (true, false),
@@ -251,15 +219,13 @@ impl Workspace {
         });
     }
 
-    /// Brings back the memo a notice said was deleted, once the others of its
-    /// item are read. Until it is among them it can still be asked for.
     pub(super) fn undo_memo(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gone) = self.slips.deleted.want(key) else { return };
         let (at, text) = (gone.memo.clone(), gone.text.clone());
         if self.project.read(cx).project().item(&at.item).is_none() {
             return;
         }
-        if let Some(read) = self.inspector.update(cx, |i, cx| i.read_memos(&at.item, window, cx)) {
+        if let MemosRead::Reading(read) = self.inspector.update(cx, |i, cx| i.read_memos(&at.item, window, cx)) {
             let work = cx.spawn_in(window, async move |ws, cx| {
                 let read = read.await;
                 let _ = ws.update_in(cx, |ws, window, cx| match read {
@@ -279,8 +245,6 @@ impl Workspace {
         self.memos_moved(window, cx);
     }
 
-    /// Says that a deleted memo could not go back, and lets the writer try
-    /// again.
     fn offer_undo(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(gone) = self.slips.deleted.get(key) else { return };
         if self.project.read(cx).project().item(&gone.memo.item).is_none() {
@@ -288,15 +252,12 @@ impl Workspace {
         }
         let (text, action) = (cx.t("memo.not_restored"), Some(NoticeAction::UndoMemo(key)));
         self.notices.update(cx, |n, cx| {
-            // Closing tries again while this still stands.
             if !n.list().iter().any(|n| n.text == text && n.action == action) {
                 n.post_with(text, Vec::new(), NoticeKind::Error, true, action, cx);
             }
         });
     }
 
-    /// The deleted memos that were asked back and could not go, each with the
-    /// file of the notes it goes among.
     pub(super) fn not_restored(&self, cx: &App) -> Vec<(u64, PathBuf)> {
         let p = self.project.read(cx).project();
         let gone = self.slips.deleted.wanted().filter(|d| !d.text.is_empty() && p.item(&d.memo.item).is_some());
@@ -319,16 +280,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Gives the keys to the picture that lies over the page. False when
-    /// there is none.
     pub(super) fn focus_zoom(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((zoom, _)) = &self.slips.zoom else { return false };
         zoom.read(cx).focus_handle(cx).focus(window, cx);
         true
     }
 
-    /// Takes the picture away once the keys went to the text under it, which
-    /// would be written on unseen.
     pub(super) fn check_zoom(&mut self, window: &Window, cx: &App) {
         if self.slips.zoom.is_none() {
             return;
@@ -340,7 +297,6 @@ impl Workspace {
         }
     }
 
-    /// Tells the details which memos are out. One being carried is, too.
     pub(super) fn tell_memos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.slips.held.as_ref().map(|h| h.memo.clone());
         let rest = self.state.memos.iter().filter(|o| Some(&o.memo) != held.as_ref());
@@ -355,8 +311,6 @@ impl Workspace {
         self.schedule_window_save(cx);
     }
 
-    /// What is written on a memo that is out has changed, or was read. One
-    /// that has gone from its notes meanwhile goes from the page as well.
     pub(super) fn memos_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let inspector = self.inspector.read(cx);
         let before = self.state.memos.len();
@@ -373,7 +327,7 @@ impl Workspace {
             .filter_map(|o| Some(self.inspector.read(cx).written(&o.memo)?.input.entity_id()))
             .collect();
         self.slips.hands.retain(|key, _| live.contains(key));
-        self.slips.sets.retain(&live);
+        self.slips.layouts.retain(&live);
         cx.notify();
     }
 
@@ -384,7 +338,7 @@ impl Workspace {
             scrolled: 0.0,
             caret: None,
             scroll: ScrollHandle::new(),
-            picking: Rc::default(),
+            drag_anchor: Rc::default(),
         })
     }
 
@@ -392,8 +346,6 @@ impl Workspace {
         self.slips.hands.values().any(|h| h.whole.contains_focused(window, cx) || h.strip.is_focused(window))
     }
 
-    /// Gives the keys back to the text when what had them is no longer drawn,
-    /// or no shortcut would work.
     fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = cx.weak_entity();
         window.on_next_frame(move |window, _| {
@@ -416,9 +368,6 @@ impl Workspace {
         }
     }
 
-    /// A memo that can be shown, with what is written on it. None while its
-    /// notes are being read, and once its item was put in the trash, unless
-    /// the writer looks at the item there.
     fn on_page(&self, at: &MemoRef, cx: &App) -> Option<Written> {
         let (project, inspector) = (self.project.read(cx).project(), self.inspector.read(cx));
         if project.item(&at.item).is_none() || project.in_trash(&at.item) && !inspector.items().contains(&at.item) {
@@ -427,8 +376,6 @@ impl Workspace {
         inspector.written(at)
     }
 
-    /// The panes that show text, or the ends of a thread while one is
-    /// followed. The panes aren't drawn then.
     fn pages(&self, cx: &App) -> Vec<Ground> {
         let mut pages = match self.thread_view() {
             Some(view) => view.read(cx).grounds(cx),
@@ -447,7 +394,6 @@ impl Workspace {
         pages
     }
 
-    /// The pages as the slips over them know them, as last painted.
     fn desk(&self, mode: WritingMode, cx: &App) -> Desk {
         let area = self.slips.area.get();
         let vertical = mode == WritingMode::Vertical;
@@ -458,23 +404,20 @@ impl Workspace {
         };
         let pages = self.pages(cx).into_iter().map(|ground| {
             let pane = rect(ground.bounds);
-            let passage = ground.passage.map(|(id, at)| (id, rect(at)));
+            let passage = ground.passage.map(|p| ShownPassage { id: p.id, bounds: rect(p.bounds) });
             let Some(b) = ground.page.filter(|b| b.mode == mode && b.pitch >= 1.0) else {
-                let first = if vertical { pane.x } else { pane.y };
-                return Page { pitch: PITCH, first: first.rem_euclid(PITCH), text: pane, pane, caret: None, passage };
+                let line_phase = if vertical { pane.x } else { pane.y }.rem_euclid(PITCH);
+                return Page { pitch: PITCH, line_phase, text: pane, pane, caret: None, passage };
             };
             let edge = if vertical { area.right().as_f32() - b.first_line } else { b.first_line - area.top().as_f32() };
-            // Whole lines away it is the same ruling, and an eighth of a
-            // pixel is no movement.
-            let first = (edge.rem_euclid(b.pitch) * 8.0).round() / 8.0;
-            let first = if first >= b.pitch { 0.0 } else { first };
+            let line_phase = round_to_eighth_pixel(edge.rem_euclid(b.pitch));
+            let line_phase = if line_phase >= b.pitch { 0.0 } else { line_phase };
             let caret = b.caret.filter(|_| ground.active).map(rect);
-            Page { pitch: b.pitch, first, text: rect(b.text), pane, caret, passage }
+            Page { pitch: b.pitch, line_phase, text: rect(b.text), pane, caret, passage }
         });
         Desk { vertical, w: area.size.width.as_f32(), h: area.size.height.as_f32(), pages: pages.collect() }
     }
 
-    /// The page among those of [`Self::desk`] that a new slip belongs to.
     fn page_of(&self, item: &ItemId, cx: &App) -> usize {
         let (panes, pages) = (self.layout.panes(), self.pages(cx));
         let shows = |g: &Ground| match self.thread_view() {
@@ -492,15 +435,10 @@ impl Workspace {
         self.slips.area.get().size.width <= px(0.0) || opening
     }
 
-    /// Finds the slips their places. They are only worked out again when the
-    /// page, a slip's size or a chosen place changed, so that one that made
-    /// way for another doesn't jump about with the caret.
     fn lay_slips(&mut self, mode: WritingMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.waits_for_page(cx) {
             return;
         }
-        // Text that was just opened has its page after this frame. Until then
-        // the slips stay as they are.
         let unpainted = self.pages(cx).iter().any(|g| g.page.is_none());
         if unpainted && !self.slips.waited {
             self.slips.waited = true;
@@ -511,17 +449,15 @@ impl Workspace {
         let mut desk = self.desk(mode, cx);
         let alike = desk.alike(&self.slips.desk);
         if alike {
-            // A slip that is off a passage stays where it is when the reader
-            // scrolls on from there.
             for (now, was) in desk.pages.iter_mut().zip(&self.slips.desk.pages) {
                 now.passage = was.passage;
             }
         }
-        if !alike || std::mem::take(&mut self.slips.rested) {
-            self.slips.lines = desk.lines();
+        if !alike || std::mem::take(&mut self.slips.scroll.settled) {
+            self.slips.scroll.line_phases = desk.line_phases();
         } else {
             for (now, was) in desk.pages.iter_mut().zip(&self.slips.desk.pages) {
-                now.first = was.first;
+                now.line_phase = was.line_phase;
             }
         }
         self.slips.desk = desk.clone();
@@ -529,7 +465,7 @@ impl Workspace {
             self.find_room(&desk, mode, window, cx);
         }
         let under = self.slips.laid.iter().filter(|(_, r)| desk.caret_under(r)).map(|(m, _)| m.clone());
-        self.slips.under = if self.slips.glass { under.collect() } else { Vec::new() };
+        self.slips.under = if self.slips.caret_moved_since_touch { under.collect() } else { Vec::new() };
     }
 
     fn find_room(&mut self, desk: &Desk, mode: WritingMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -541,7 +477,7 @@ impl Workspace {
             }
             let Some(written) = self.on_page(&entry.memo, cx) else { continue };
             let mut spot = *entry.spot(mode);
-            let size = desk.size(&mut spot, |length| reach(&self.slips.sets, &written, mode, length, cx));
+            let size = desk.size(&mut spot, |length| reach(&self.slips.layouts, &written, mode, length, cx));
             let page = self.page_of(&entry.memo.item, cx);
             let caret = desk.pages.get(page).and_then(|p| p.caret);
             let near = caret.map_or(0.0, |c| if desk.vertical { c.x } else { c.y });
@@ -549,7 +485,6 @@ impl Workspace {
             wants.push((i, Want { size, at: spot.at, foot: spot.foot, page, near }));
         }
         if let Some(pulled) = &self.slips.pulled {
-            // Its near corner stays put, and the others wait until it is let go.
             let size = wants.iter().find(|(i, _)| self.state.memos[*i].memo == pulled.memo).map(|(_, w)| w.size);
             if let (Some((w, h)), Some(rect)) = (size, self.slips.laid.get_mut(&pulled.memo)) {
                 (rect.w, rect.h) = (w, h);
@@ -598,21 +533,18 @@ impl Workspace {
         }
     }
 
-    /// Whether the page as it was just painted is no longer the one the slips
-    /// were laid on.
     fn page_moved(&self, mode: WritingMode, cx: &App) -> bool {
         if self.state.memos.is_empty() || self.waits_for_page(cx) {
             return false;
         }
         let now = self.desk(mode, cx);
-        now.lines() != self.slips.lines || self.slips_turn(&now)
+        now.line_phases() != self.slips.scroll.line_phases || self.slips_turn(&now)
     }
 
-    /// Whether other slips than those that did have the caret under them, or
-    /// the page has a new shape.
     fn slips_turn(&self, now: &Desk) -> bool {
         let s = &self.slips;
-        !now.alike(&s.desk) || s.glass && s.laid.iter().any(|(m, r)| now.caret_under(r) != s.under.contains(m))
+        let caret_went_under_or_out = || s.laid.iter().any(|(m, r)| now.caret_under(r) != s.under.contains(m));
+        !now.alike(&s.desk) || s.caret_moved_since_touch && caret_went_under_or_out()
     }
 
     fn follow_page(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
@@ -620,21 +552,19 @@ impl Workspace {
         if self.slips_turn(&now) {
             cx.notify();
         }
-        let lines = now.lines();
-        if lines != self.slips.lines {
-            self.slips.lines = lines;
-            self.slips.resting = Some(cx.spawn(async move |ws, cx| {
-                cx.background_executor().timer(STILL).await;
+        let line_phases = now.line_phases();
+        if line_phases != self.slips.scroll.line_phases {
+            self.slips.scroll.line_phases = line_phases;
+            self.slips.scroll.timer = Some(cx.spawn(async move |ws, cx| {
+                cx.background_executor().timer(SCROLL_SETTLE).await;
                 let _ = ws.update(cx, |ws, cx| {
-                    ws.slips.rested = true;
+                    ws.slips.scroll.settled = true;
                     cx.notify();
                 });
             }));
         }
     }
 
-    /// Lies over the panes to see where they are and what became of the page
-    /// under the slips. It is painted after them.
     fn watch_page(&self, mode: WritingMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (area, view, ws) = (self.slips.area.clone(), cx.entity_id(), cx.weak_entity());
         let glass = !self.slips.under.is_empty();
@@ -667,21 +597,18 @@ impl Workspace {
         .inset_0()
     }
 
-    /// The caret of the active pane moved, or its text did.
     pub(super) fn slips_looked(&mut self, cx: &mut Context<Self>) {
         let caret = self.active_pane().read(cx).caret(cx).map(|(id, c)| (id, c.para, c.off));
         if caret != self.slips.caret {
             self.slips.caret = caret;
             self.slips.rest = None;
             if !self.slips.laid.is_empty() {
-                self.slips.glass = true;
+                self.slips.caret_moved_since_touch = true;
                 cx.notify();
             }
         }
     }
 
-    /// A slip of glass clears once the pointer has come to rest on it.
-    /// Brushing the mouse across it does nothing.
     fn over_glass(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let area = self.slips.area.get();
         let x = if self.slips.desk.vertical { area.right() - at.x } else { at.x - area.left() };
@@ -690,9 +617,9 @@ impl Workspace {
             self.slips.rest = None;
         } else if self.slips.rest.is_none() {
             self.slips.rest = Some(cx.spawn(async move |ws, cx| {
-                cx.background_executor().timer(REST).await;
+                cx.background_executor().timer(GLASS_HOVER_DELAY).await;
                 let _ = ws.update(cx, |ws, cx| {
-                    ws.slips.glass = false;
+                    ws.slips.caret_moved_since_touch = false;
                     ws.slips.rest = None;
                     cx.notify();
                 });
@@ -700,18 +627,15 @@ impl Workspace {
         }
     }
 
-    /// The top left corner of what lies at `r`, in the window.
     fn corner(&self, r: &Rect) -> Point<Pixels> {
         let area = self.slips.area.get();
         let left = if self.slips.desk.vertical { area.right() - px(r.right()) } else { area.left() + px(r.x) };
         point(left, area.top() + px(r.y))
     }
 
-    /// A press on a slip. It comes to the front, and the caret stays in the
-    /// text unless it was on a slip already.
     fn touch(&mut self, at: &MemoRef, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.slips.grab = self.slips.laid.get(at).map(|r| (at.clone(), pointer - self.corner(r)));
-        self.slips.glass = false;
+        self.slips.caret_moved_since_touch = false;
         if !self.slips_focused(window, cx) {
             window.prevent_default();
         }
@@ -719,7 +643,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Moves a slip by a line, or makes it one larger or smaller.
     fn nudge(&mut self, at: &MemoRef, (dx, dy): (f32, f32), resize: bool, cx: &mut Context<Self>) {
         let Some(r) = self.slips.laid.get(at).copied() else { return };
         let mode = self.binding(cx);
@@ -764,7 +687,7 @@ impl Workspace {
             let grab = self.slips.grab.take().filter(|(m, _)| *m == memo).map(|(_, at)| at);
             self.slips.held = Some(Held { memo, pointer, grab, over });
             self.slips.peek = None;
-            self.slips.glass = false;
+            self.slips.caret_moved_since_touch = false;
             cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
             if self.slips_focused(window, cx) {
                 self.restore_focus(window, cx);
@@ -775,7 +698,7 @@ impl Workspace {
         if let Some(held) = &mut self.slips.held {
             (held.pointer, held.over) = (pointer, over);
         }
-        self.inspector.update(cx, |i, cx| i.set_taking(over == Over::Home, cx));
+        self.inspector.update(cx, |i, cx| i.set_taking(over == Over::Details, cx));
         cx.notify();
     }
 
@@ -785,19 +708,18 @@ impl Workspace {
         if at.y > area.bottom() {
             Over::Band
         } else if self.state.inspector_visible && beside && at.y >= area.top() {
-            Over::Home
+            Over::Details
         } else {
             Over::Page
         }
     }
 
-    /// The slip in the hand as it would lie under the pointer.
     fn carried(&self, mode: WritingMode, cx: &App) -> Option<(Spot, Rect)> {
         let held = self.slips.held.as_ref()?;
         let written = self.on_page(&held.memo, cx)?;
         let entry = self.state.memos.iter().find(|o| o.memo == held.memo);
         let mut spot = entry.map(|o| *o.spot(mode)).unwrap_or_default();
-        let reach = |length: f32| reach(&self.slips.sets, &written, mode, length, cx);
+        let reach = |length: f32| reach(&self.slips.layouts, &written, mode, length, cx);
         let (w, h) = self.slips.desk.size(&mut spot, reach);
         let corner = held.pointer - held.grab.unwrap_or(point(px(w / 2.0), px(STRIP / 2.0)));
         let area = self.slips.area.get();
@@ -824,8 +746,6 @@ impl Workspace {
         }
     }
 
-    /// The button of the mouse went up: what was carried or pulled stays as
-    /// it is.
     pub(super) fn let_go_of_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slips.grab = None;
         if self.slips.held.is_none() && self.slips.pulled.is_none() {
@@ -844,7 +764,7 @@ impl Workspace {
         if let Some(Held { memo, over, .. }) = self.slips.held.take() {
             self.inspector.update(cx, |i, cx| i.set_taking(false, cx));
             match over {
-                Over::Home => self.state.memos.retain(|o| o.memo != memo),
+                Over::Details => self.state.memos.retain(|o| o.memo != memo),
                 Over::Band => self.tuck(&memo),
                 Over::Page => {
                     let mut entry = self.lift_out(&memo);
@@ -863,12 +783,10 @@ impl Workspace {
         self.memos_moved(window, cx);
     }
 
-    /// Whether a memo is being carried or pulled to a size.
     pub(super) fn holds_memo(&self) -> bool {
         self.slips.held.is_some() || self.slips.pulled.is_some()
     }
 
-    /// Everything goes back to where it was before the memo was taken hold of.
     pub(super) fn put_memo_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = self.binding(cx);
         if let Some(pulled) = self.slips.pulled.take()

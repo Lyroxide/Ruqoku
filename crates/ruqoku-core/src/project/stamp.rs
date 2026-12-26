@@ -1,15 +1,8 @@
-//! Item icons made of one character. A stamp is stored where an icon's name
-//! is, as the character itself. No drawn icon has a name that short, so an
-//! app that knows only the drawn ones shows the item's usual icon and keeps
-//! the character in the file.
-
 use super::Item;
 
-/// Stands for a folder whose name has no letter to stamp.
 const NAMELESS: char = '？';
 
 impl Item {
-    /// The character on the item's stamp, when its icon is one.
     pub fn stamp(&self) -> Option<char> {
         stamp_of(self.icon.as_deref()?)
     }
@@ -19,12 +12,12 @@ impl Item {
 pub fn stamp_of(icon: &str) -> Option<char> {
     let mut chars = icon.chars();
     let c = chars.next()?;
-    (chars.next().is_none() && printable(c)).then_some(c)
+    (chars.next().is_none() && stands_alone(c)).then_some(c)
 }
 
 /// The character typed last in `text`, for a field that makes a stamp of it.
 pub fn typed_stamp(text: &str) -> Option<char> {
-    text.trim().chars().rfind(|c| printable(*c))
+    text.trim().chars().rfind(|c| stands_alone(*c))
 }
 
 /// The characters of `title` a stamp can be made of, each once and at most
@@ -56,9 +49,7 @@ pub fn stamps<'a>(titles: impl IntoIterator<Item = &'a str>, taken: impl IntoIte
     titles.into_iter().map(stamp).collect()
 }
 
-/// Not a space, a control character, or a mark that only shows on the
-/// character before it.
-fn printable(c: char) -> bool {
+fn stands_alone(c: char) -> bool {
     !c.is_whitespace()
         && !c.is_control()
         && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{3099}' | '\u{309A}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')

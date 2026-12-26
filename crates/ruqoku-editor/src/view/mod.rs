@@ -34,9 +34,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId, HoverListenerMode,
-    IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, SharedString, Subscription, Window, div,
-    prelude::*,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId,
+    HoverListenerMode, IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 
 use ruqoku_core::assists;
@@ -182,12 +182,9 @@ pub struct EditorView {
     find: Option<find::Find>,
     changes: changes::Changes,
     names: Arc<NameIndex>,
-    /// The pages whose names are marked wherever they are written.
     traced: Option<Arc<HashSet<ruqoku_core::project::ItemId>>>,
-    /// Each document's synopsis, for the head of its text.
     synopses: Vec<Option<SharedString>>,
     heads: heads::Heads,
-    /// Where each document first names each page.
     first_uses: Vec<names::FirstUses>,
     painted_names: Vec<NameMark>,
     painted_links: Vec<links::LinkMark>,
@@ -375,7 +372,6 @@ impl EditorView {
                     if !v.is_focused {
                         return;
                     }
-                    // Every change on electronic paper leaves a ghost.
                     let cfg = cx.global::<EditorConfig>();
                     let blink = cfg.settings().caret_blink && !cfg.colors().eink && !cx.reduce_motion();
                     if v.last_input.elapsed() < BLINK || !blink {
@@ -506,8 +502,6 @@ impl EditorView {
         }
     }
 
-    /// Keeps the text at the view's leading edge in place when rows above it
-    /// change.
     fn after_splice(&mut self, src: usize, s: Splice, anchor: Option<usize>) {
         if anchor.is_some_and(|a| s.at + s.removed <= a) {
             self.move_on(s.new_extent - s.old_extent);
@@ -517,8 +511,16 @@ impl EditorView {
         }
     }
 
+    fn layers_that_need_the_text_drawn(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        [self.margin_layer(cx).into_any_element(), self.way_back(cx).into_any_element()]
+    }
+
+    fn keeps_its_place(&self) -> bool {
+        self.autoscroll.is_none()
+    }
+
     fn anchor_row(&self) -> Option<usize> {
-        (self.scroll > 0.0 && self.autoscroll.is_none()).then(|| self.rows.at(self.scroll))
+        (self.scroll > 0.0 && self.keeps_its_place()).then(|| self.rows.at(self.scroll))
     }
 
     fn anchor_change(&mut self, row: usize, count: usize, f: impl FnOnce(&mut Rows)) {
@@ -530,7 +532,6 @@ impl EditorView {
         }
     }
 
-    /// Follows the text in view when what is before it grows by `by`.
     fn move_on(&mut self, by: f32) {
         self.scroll += by;
         self.reading.moved_on(by);
@@ -632,7 +633,7 @@ impl EditorView {
         self.autoscroll = None;
         self.reading.stop();
         self.reading.let_go();
-        self.reading.opening = false;
+        self.reading.scroll_must_show_caret = false;
     }
 
     /// The place at the view's leading edge: its top in horizontal writing,
@@ -694,17 +695,17 @@ impl EditorView {
     pub fn restore_caret(&mut self, sel: ViewSelection, scroll: f32, cx: &mut Context<Self>) {
         self.set_selection(sel, cx);
         let placed = sel != ViewSelection::default();
-        self.reading.placed = placed;
+        self.reading.caret_was_placed = placed;
         if !self.typewriter(cx) {
             self.set_scroll(scroll);
-            self.reading.opening = placed;
+            self.reading.scroll_must_show_caret = placed;
         }
     }
 
     /// Leaves the view just opened at the scroll it was given, though the
     /// caret isn't in it: the reader was here a moment ago.
     pub fn stay_where_left(&mut self) {
-        self.reading.opening = false;
+        self.reading.scroll_must_show_caret = false;
     }
 
     /// The zoom a new view starts at, before anyone listens for changes.
@@ -821,7 +822,7 @@ impl EditorView {
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
         self.halt(cx);
-        self.reading.placed = true;
+        self.reading.caret_was_placed = true;
         self.pointed.forget();
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
@@ -1006,6 +1007,7 @@ impl Render for EditorView {
         if let Some(p) = &self.comment {
             root = root.child(p.clone());
         }
-        div().size_full().relative().child(root).child(self.margin_layer(cx)).child(self.way_back(cx))
+        let text = root;
+        div().size_full().relative().child(text).children(self.layers_that_need_the_text_drawn(cx))
     }
 }

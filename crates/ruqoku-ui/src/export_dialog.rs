@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -38,11 +38,8 @@ use crate::widgets::{self, IconButton, Named};
 const SEPARATOR_PRESETS: [&str; 5] = ["", "＊　＊　＊", "◇　◇　◇", "＊＊＊", "――――"];
 
 const ROW: f32 = 30.0;
-/// The most rows of files shown before they scroll.
 const ROWS: f32 = 5.0;
-/// How wide the column of what will be written is.
 const PREVIEW: f32 = 296.0;
-/// A window under this height has its rows closer together.
 const SHORT: f32 = 720.0;
 /// How many lines of the chosen file the preview shows of its opening.
 const OPENING_LINES: usize = 40;
@@ -272,8 +269,6 @@ impl ExportDialog {
         }
     }
 
-    /// Shows the file after the one shown, or the one before it. In a field
-    /// the arrows are the field's.
     fn step_file(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let Some(p) = self.preview.as_ref().filter(|_| self.focus.is_focused(window)) else { return cx.propagate() };
         let last = p.files.as_ref().map_or(0, |files| files.len()).saturating_sub(1);
@@ -612,7 +607,6 @@ impl Render for ExportDialog {
             // between it and the opening under it.
             .h(px((rows as f32).clamp(1.0, ROWS) * ROW))
             .flex_none()
-            // A row's ground reaches past the words above it and under it.
             .mx(px(-8.0))
             .child(list);
         // The chosen file's opening as it will be written, so the
@@ -678,8 +672,6 @@ impl Render for ExportDialog {
             cx,
             |this, v, _, cx| this.choose(cx, |choice| choice.opts.separator_blank_lines = v),
         );
-        // Settled once, for the odd site or tool that needs them, so both are
-        // in one menu.
         let endings = [(false, false), (true, false), (false, true), (true, true)].map(|(crlf, bom)| {
             let encoding = if bom { lang.t("export.bom") } else { "UTF-8".into() };
             ((crlf, bom), format!("{} · {encoding}", if crlf { "CRLF" } else { "LF" }))
@@ -698,8 +690,6 @@ impl Render for ExportDialog {
         );
         let height = window.viewport_size().height;
         let short = height < px(SHORT);
-        // What a name's marks stand for is said under the field, or where
-        // there is no room for that, when it is pointed at.
         let template = widgets::input(&self.template).aria_label(lang.t("export.names"));
         let hint = lang.t("export.names_hint");
         let names = if short {
@@ -749,11 +739,9 @@ impl Render for ExportDialog {
         );
         let separator_line =
             crate::widgets::input(&self.separator).aria_label(lang.t("export.line")).suffix(presets).into_any_element();
-        // The way back to the project's own stands beside the name, where it
-        // moves nothing as it comes and goes.
         let restore = |id: &'static str, changed: bool, reset: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             changed.then(|| {
-                div().absolute().top(px(4.0)).left(px(widgets::FIELD_NAME - scale::MINI.as_f32())).child(
+                div().absolute().top(px(4.0)).left(px(widgets::FIELD_NAME_WIDTH - scale::MINI.as_f32())).child(
                     widgets::mini_icon(id)
                         .on_click(cx.listener(move |this, _, window, cx| reset(this, window, cx)))
                         .icon_tip(IconName::Undo, lang.t("export.restore_separator")),
@@ -770,8 +758,6 @@ impl Render for ExportDialog {
             self.choice.opts.separator_line != self.choice.project.separator_line,
             |this, window, cx| this.set_separator(this.choice.project.separator_line.clone(), window, cx),
         ));
-        // What to export, then how its text is written, then how it's put
-        // into files. A short window has them all in view still.
         let gap = px(if short { 3.0 } else { 9.0 });
         let group = |heading: &str| {
             div().flex().flex_col().gap(gap).pt(px(if short { 0.0 } else { 5.0 })).child(
@@ -814,21 +800,20 @@ impl Render for ExportDialog {
             .child(options);
         let title = lang.t("cmd.export");
         let panel = widgets::dialog("export-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
-            // Every pixel of a short window goes to the form.
             .max_h(height - px(24.0))
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::page_key))
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.confirm(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.confirm(cx),
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &ChooserUp, window, cx| this.step_file(-1, window, cx)))
             .on_action(cx.listener(|this, _: &ChooserDown, window, cx| this.step_file(1, window, cx)))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ExportEvent::Cancel)))
-            // The fields pass Enter on once they have taken it; nothing below may act on it.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,

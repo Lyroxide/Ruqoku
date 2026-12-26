@@ -1,5 +1,3 @@
-//! The arrows between cards on the freeform board.
-
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -21,7 +19,6 @@ use crate::scale;
 use crate::theme::Chrome;
 use crate::widgets::{self, act};
 
-/// How long an arrow's head is, and how far the arrow keeps from its cards.
 const ARROW_HEAD: f32 = 8.0;
 const ARROW_GAP: f32 = 9.0;
 const LABEL_HEIGHT: f32 = 22.0;
@@ -236,8 +233,6 @@ impl CardsView {
         )
     }
 
-    // Grow with the cards when zooming in. Below 100%, shrink half as
-    // quickly, so a label can still be made out in the 25% overview.
     fn arrow_scale(&self) -> f32 {
         let zoom = self.freeform.zoom;
         if zoom < 1.0 { (1.0 + zoom) * 0.5 } else { zoom }
@@ -370,7 +365,6 @@ impl CardsView {
         } else {
             x - width * 0.5
         };
-        // Over the line where that runs across, and on it where it climbs.
         let top = if side || (!raised && dy.abs() > dx.abs()) {
             y - height * 0.5
         } else if !raised {
@@ -391,8 +385,6 @@ impl CardsView {
             .h(px(height))
             .px(px((5.0 * zoom).round()))
             .rounded(px(3.0 * zoom))
-            // The board's own ground, so a line never runs through a word.
-            // One in front of the cards is raised with an edge of its own.
             .border_1()
             .border_color(if active { c.accent } else { c.surround })
             .bg(if raised { c.raised } else { c.surround })
@@ -482,7 +474,6 @@ fn paint_arrow(window: &mut Window, origin: Point<Pixels>, line: CardArrow, ink:
     let mut shaft = PathBuilder::stroke(px(if active { 2.2 } else { 1.4 }));
     shaft.move_to(at(x, y));
     shaft.line_to(at(end_x, end_y));
-    // Two strokes that meet at the tip, open towards where it comes from.
     let head = (len * 0.5).min(ARROW_HEAD);
     let (bx, by) = (end_x - head * ux, end_y - head * uy);
     let mut tip = PathBuilder::stroke(px(if active { 2.2 } else { 1.6 }));

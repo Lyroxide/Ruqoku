@@ -1,7 +1,5 @@
-//! "Take snapshot with title": asks for the title.
-
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Subscription, Window,
@@ -64,14 +62,14 @@ impl Render for SnapshotPrompt {
         let panel = widgets::dialog("snapshot-prompt", title.clone(), widgets::DIALOG, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.focus.is_focused(window) { this.take(cx) } else { cx.propagate() }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &self.focus,
+                |this: &mut Self, _, cx| this.take(cx),
+                cx,
+            ))
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)))
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)))
-            // The field passes Enter on once it has taken it; nothing below may act on it.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,

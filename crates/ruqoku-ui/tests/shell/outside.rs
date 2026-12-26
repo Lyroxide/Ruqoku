@@ -1,18 +1,12 @@
-//! Files that another program writes while Ruqoku reads them, counts them or
-//! asks about them.
-
 use super::*;
 use ruqoku_core::comments::{self, Comment, Kind};
 
-/// Lets what was begun go on for `n` steps, any of which another program can
-/// come between.
 fn steps(cx: &mut TestAppContext, n: usize) {
     for _ in 0..n {
         cx.executor().tick();
     }
 }
 
-/// Tells the window that `paths` were written, in the midst of what goes on.
 fn rescan(cx: &mut TestAppContext, win: &Win, paths: &[&Path]) {
     let paths = paths.iter().map(|p| p.to_path_buf()).collect();
     let batch = ruqoku_core::watch::Batch { paths, everything: false };
@@ -33,7 +27,6 @@ fn conflicts(cx: &mut TestAppContext, win: &Win) -> Vec<PathBuf> {
     win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts())
 }
 
-/// The files under `folder` with what they hold and when they were written.
 fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).unwrap() {
@@ -99,7 +92,6 @@ fn a_document_opens_with_the_text_and_the_notes_its_files_have_by_then(cx: &mut 
         let noted = attachments(&f, &f.b).join("comments.toml");
         let win = open(cx, &f.root);
         let (project, all) = (win.project(cx), win.manuscript(cx));
-        // The whole manuscript is read at once, for one page.
         win.with(cx, |w, cx| win.ws.update(cx, |ws, cx| ws.open_in(0, &all, true, w, cx)));
         steps(cx, n);
         let opened = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.open_doc(&f.b).cloned());
@@ -125,7 +117,6 @@ fn a_document_opens_with_the_text_and_the_notes_its_files_have_by_then(cx: &mut 
     assert!(overtaken > 1, "the other program came between {overtaken} times");
 }
 
-/// A program that syncs can leave a file half written for a while.
 #[gpui::test]
 fn notes_that_were_half_written_when_they_were_read_are_read_again(cx: &mut TestAppContext) {
     setup(cx);
@@ -164,7 +155,6 @@ fn notes_that_were_half_written_when_they_were_read_are_read_again(cx: &mut Test
     assert!(overtaken > 1, "the other program came between {overtaken} times");
 }
 
-/// More documents are opened than are kept once they are hidden.
 #[gpui::test]
 fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
     setup(cx);
@@ -172,12 +162,10 @@ fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let mut all = vec![f.a.clone(), f.b.clone()];
     for n in 1..=9 {
-        // Each lies inside the one before the last, whose text has a folder then.
         let place = Place::LastIn(all[n - 1].clone());
         all.push(p.create_item(ItemKind::Text, &format!("C{n}"), place).unwrap());
     }
     p.queue().flush(Duration::from_secs(5)).unwrap();
-    // Not how Ruqoku writes them.
     fs::write(p.text_path(&all[4]), "一行目\r\n\r\n二行目").unwrap();
     let missing = p.text_path(&all[5]);
     if missing.exists() {
@@ -186,7 +174,6 @@ fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
     drop(p);
     let win = open(cx, &f.root);
     let before = files(&f.root.join("原稿"));
-    // Each by itself, all of them on one page, and by themselves again.
     let page = win.manuscript(cx);
     for id in all.iter().chain([&page]).chain(&all[..3]) {
         win.open_item(cx, id);
@@ -252,7 +239,6 @@ fn what_joins_the_trash_is_not_deleted_before_it_was_asked_about(cx: &mut TestAp
 
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&f.b), cx));
     tree.update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new())));
-    // B is still being counted.
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&f.a), cx));
     assert_eq!(asked(cx), of(cx, 2, 5), "A joined it");
 
@@ -277,7 +263,6 @@ fn what_joins_the_trash_is_not_deleted_before_it_was_asked_about(cx: &mut TestAp
     win.close(cx);
 }
 
-/// A child is put inside a document while that is read for a copy.
 #[gpui::test]
 fn a_copy_never_comes_without_the_text_of_what_is_in_it(cx: &mut TestAppContext) {
     setup(cx);
@@ -305,7 +290,6 @@ fn a_copy_never_comes_without_the_text_of_what_is_in_it(cx: &mut TestAppContext)
     }
 }
 
-/// 猫と犬 in Shift_JIS.
 const THEIRS: &[u8] = b"\x94\x4C\x82\xC6\x8C\xA2\r\n";
 
 #[gpui::test]
@@ -335,7 +319,6 @@ fn their_version_in_another_encoding_opens_as_it_would_from_the_file(cx: &mut Te
     win.close(cx);
 }
 
-/// Ruby for names is worked out from the texts as the writer went through them.
 #[gpui::test]
 fn names_get_no_ruby_in_a_text_that_changed_under_their_review(cx: &mut TestAppContext) {
     use ruqoku_core::project::PageNames;

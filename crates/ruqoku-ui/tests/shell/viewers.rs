@@ -1,5 +1,3 @@
-//! The viewers beside the text: versions compared, pictures, PDFs and web pages.
-
 use super::*;
 
 fn toggle_writing_mode(cx: &mut TestAppContext, win: &Win) {
@@ -41,7 +39,6 @@ fn versions_stand_one_over_the_other_in_a_narrow_pane(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// How many change numbers stand inside `selector`.
 fn numbers_in(cx: &mut TestAppContext, win: &Win, selector: &'static str) -> usize {
     let within = win.bounds_of(cx, selector);
     win.with(cx, |w, cx| {
@@ -68,7 +65,6 @@ fn each_change_has_its_number_in_both_versions(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     set_texts(&f, NEWER, "犬");
-    // Wide enough for either half to show the whole text.
     let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
     win.open_item(cx, &f.a);
     let view = compare_with(cx, &win, &f.a, OLDER);
@@ -197,7 +193,7 @@ fn a_pdf_is_searched_from_the_toolbar_and_read_again_when_it_comes_back(cx: &mut
 
     win.flush(cx);
     let path = win.project(cx).read_with(cx, |m, _| m.project().item_path(&id));
-    win.rescan_files(cx, [path.clone()]); // The project's own write.
+    win.rescan_files(cx, [path.clone()]);
     let kept = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     win.rescan_files(cx, [path.clone()]);
@@ -218,7 +214,7 @@ fn a_page_whose_copy_is_gone_still_leads_to_the_original(cx: &mut TestAppContext
     win.open_item(cx, &id);
     win.flush(cx);
     let page = attachments(&f, &id).join("page.html");
-    win.rescan_files(cx, [page.clone()]); // The project's own write.
+    win.rescan_files(cx, [page.clone()]);
     fs::remove_file(&page).unwrap();
     win.rescan_files(cx, [page]);
     assert!(win.shown(cx, "web-failed") && win.shown(cx, "web-failed-capture"));

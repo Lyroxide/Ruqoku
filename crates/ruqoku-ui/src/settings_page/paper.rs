@@ -1,6 +1,3 @@
-//! The picture or colour behind the ordinary editor's page in a project. The image controls
-//! also edit a Focus Mode preset, but never both at once.
-
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::{ObjectFit, StyledImage, Task, img};
 use ruqoku_core::focus::{Backdrop, Fit};

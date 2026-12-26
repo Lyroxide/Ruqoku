@@ -1,11 +1,8 @@
-//! Cards, lanes, the outline and the collections overview.
-
 use super::*;
 use ruqoku_core::cards::{CardArrangement, GridMove};
 use ruqoku_core::settings::GridDirection;
 use ruqoku_ui::cards::CardsView;
 
-/// A board of scenes alone in its window, in a book of its own.
 struct Board {
     _dir: tempfile::TempDir,
     win: Win,
@@ -13,8 +10,6 @@ struct Board {
     cards: Entity<CardsView>,
 }
 
-/// Opens the board of a new book set in `mode`, with the scenes S1 to S`n`,
-/// after [`setup`].
 fn board(cx: &mut TestAppContext, mode: WritingMode, n: usize) -> Board {
     cx.update(|cx| cx.set_reduce_motion(true));
     let dir = tempfile::TempDir::new().unwrap();
@@ -65,13 +60,11 @@ impl Board {
         self.win.settle(cx);
     }
 
-    /// The scenes chosen, by their first places.
     fn chosen(&self, cx: &mut TestAppContext) -> Vec<Option<usize>> {
         let chosen = self.cards.read_with(cx, |v, _| v.selection());
         chosen.iter().map(|id| self.scenes.iter().position(|s| s == id)).collect()
     }
 
-    /// The order the scenes stand in now, by their first places.
     fn order(&self, cx: &mut TestAppContext) -> Vec<Option<usize>> {
         let order = self.cards.read_with(cx, |v, _| v.cards().to_vec());
         order.iter().map(|id| self.scenes.iter().position(|s| s == id)).collect()
@@ -88,18 +81,15 @@ impl Board {
         })
     }
 
-    /// Whether a title or a synopsis is being written.
     fn writing(&self, cx: &mut TestAppContext) -> (bool, bool) {
         self.cards.read_with(cx, |v, _| (v.title_input().is_some(), v.synopsis_input().is_some()))
     }
 
-    /// Takes the middle of card `i` to `to` and lets go.
     fn drag(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
         self.carry(cx, i, to);
         self.let_go(cx, to);
     }
 
-    /// Takes the middle of card `i` to `to`, still in the hand.
     fn carry(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
         let start = self.card(cx, i).center();
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
@@ -160,7 +150,6 @@ fn a_horizontal_book_s_cards_are_wide_until_the_book_turns(cx: &mut TestAppConte
     assert!(first.size.width > first.size.height, "a wide card: {first:?}");
     assert!(second.left() > first.right());
 
-    // Turning the text turns the book, and its cards with it.
     b.win.open_item(cx, &b.scenes[0]);
     b.win.focus_pane(cx, 0);
     b.win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
@@ -189,7 +178,6 @@ fn a_long_board_draws_only_the_cards_in_sight(cx: &mut TestAppContext) {
     assert!(b.drawn(cx, last), "the board scrolls to the card the keys reach");
     assert!(!b.drawn(cx, 0));
 
-    // A screen reader finds every card, in sight or not.
     gpui_kit::VisualTestContext::from_window(b.win.window, cx).simulate_accessibility_activation();
     let tree = b.win.a11y(cx);
     assert!(b.drawn(cx, 0) && b.drawn(cx, last));
@@ -277,7 +265,6 @@ fn a_slip_opens_into_a_level_sheet_to_be_written_on(cx: &mut TestAppContext) {
     b.win.press(cx, "left");
     assert_eq!(b.chosen(cx), [Some(1)], "the keys are the board's again");
 
-    // The other of the two texts is a click away.
     b.win.press(cx, "f2 tab");
     b.win.settle(cx);
     b.win.click_on(cx, "card-sheet-title");
@@ -393,7 +380,6 @@ fn the_fill_of_a_target_under_the_pointer_is_as_wide_as_the_number(cx: &mut Test
         })
     };
     let before = fills(cx);
-    // Over the number, and where the cell is empty.
     for x in [cell.right() - px(10.0), cell.left() + px(4.0)] {
         b.win.point_at(cx, x.as_f32(), cell.center().y.as_f32());
         let new: Vec<_> = fills(cx).into_iter().filter(|q| !before.contains(q)).collect();
@@ -434,7 +420,6 @@ fn a_new_card_lies_clear_of_the_memos_and_the_other_cards(cx: &mut TestAppContex
     b.win.ws(cx, |ws, w, cx| ws.show_memo(b.scenes[1].clone(), 0, w, cx));
     b.win.settle(cx);
 
-    // The place that follows the first card is under the memo.
     let (slip, canvas) = (b.win.bounds_of(cx, "slip-0"), b.win.bounds_of(cx, "cards-freeform-canvas"));
     let (zoom, pan) = b.cards.read_with(cx, |v, _| (v.freeform_zoom(), v.freeform_pan()));
     let corner = point(slip.right() - px(20.0), slip.top()) - canvas.origin;

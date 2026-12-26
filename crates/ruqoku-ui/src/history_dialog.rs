@@ -1,6 +1,3 @@
-//! The Writing history window: how many days in a row, the bars of the
-//! manuscript by day, week or month, a year of squares and a table of days.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -35,37 +32,29 @@ mod squares;
 mod table;
 mod words;
 
-/// The column at the left of the chart and of the squares, for the figures and
-/// the names of the weekdays, and the space after it.
 const GUTTER: f32 = 38.0;
 const GUTTER_GAP: f32 = 8.0;
 
-/// The small print round the chart and the squares sits on lines this high.
 const LINE: f32 = 16.0;
 
 pub enum HistoryEvent {
     Close,
 }
 
-/// A bar or a square, one of which can be pointed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
     Bar(usize),
     Day(Day),
 }
 
-/// What the chart and the squares show, worked out once for the period and the
-/// year that were chosen.
 struct Shown {
     period: Period,
     buckets: Vec<Bucket>,
     target: Option<usize>,
     scale: Scale,
     squares: Squares,
-    /// How deep each of the days shown is coloured.
-    depths: Vec<u8>,
-    /// Whether a full square means a target that was met.
-    targeted: bool,
+    day_depths: Vec<u8>,
+    depth_is_share_of_target: bool,
 }
 
 impl Shown {
@@ -81,15 +70,12 @@ impl Shown {
             buckets,
             target,
             squares,
-            depths: squares.days().map(depth).collect(),
-            targeted: measure.targeted,
+            day_depths: squares.days().map(depth).collect(),
+            depth_is_share_of_target: measure.targeted,
         }
     }
 }
 
-/// The Writing history window: streaks, averages, a chart by day,
-/// week or month, a year of squares and a table of days, in the project's
-/// primary count.
 pub struct HistoryDialog {
     focus: FocusHandle,
     title: String,
@@ -103,18 +89,14 @@ pub struct HistoryDialog {
     span: Span,
     shown: Option<Rc<Shown>>,
     pointed: Option<Spot>,
-    /// Where the arrow keys stand among the bars and among the squares: on the
-    /// last one until they are used.
-    bar: Option<usize>,
-    day: Option<Day>,
+    bar_cursor: Option<usize>,
+    day_cursor: Option<Day>,
     bars_focus: FocusHandle,
     squares_focus: FocusHandle,
-    /// Where the bars and the squares were last drawn.
     bars_at: Rc<Cell<Bounds<Pixels>>>,
     squares_at: Rc<Cell<Bounds<Pixels>>>,
     status: Option<(String, bool)>,
     body: ScrollHandle,
-    /// The part of the body the keyboard brought into view.
     revealed: Option<usize>,
     rows: UniformListScrollHandle,
     _reading: Task<()>,
@@ -157,8 +139,8 @@ impl HistoryDialog {
             span: Span::PastYear,
             shown: None,
             pointed: None,
-            bar: None,
-            day: None,
+            bar_cursor: None,
+            day_cursor: None,
             bars_focus: cx.focus_handle().tab_stop(true),
             squares_focus: cx.focus_handle().tab_stop(true),
             bars_at: Rc::default(),
@@ -178,7 +160,7 @@ impl HistoryDialog {
 
     pub fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
         self.period = period;
-        self.bar = None;
+        self.bar_cursor = None;
         self.refresh();
         cx.notify();
     }
@@ -191,7 +173,7 @@ impl HistoryDialog {
 
     pub fn set_span(&mut self, span: Span, cx: &mut Context<Self>) {
         self.span = span;
-        self.bar = None;
+        self.bar_cursor = None;
         self.refresh();
         let (_, last) = span.days(self.today);
         let row = self.days.iter().position(|(day, _)| *day <= last).unwrap_or(0);
@@ -220,18 +202,14 @@ impl HistoryDialog {
         }
     }
 
-    /// The bar the arrow keys stand on.
     fn bar_at(&self, shown: &Shown) -> usize {
-        self.bar.unwrap_or(usize::MAX).min(shown.buckets.len().saturating_sub(1))
+        self.bar_cursor.unwrap_or(usize::MAX).min(shown.buckets.len().saturating_sub(1))
     }
 
-    /// The square the arrow keys stand on.
     fn day_at(&self, shown: &Shown) -> Day {
-        self.day.filter(|d| shown.squares.index(*d).is_some()).unwrap_or(shown.squares.last())
+        self.day_cursor.filter(|d| shown.squares.index(*d).is_some()).unwrap_or(shown.squares.last())
     }
 
-    /// The bar or the square to read out: where the keys stand while they are
-    /// in use, else the one under the pointer.
     fn spot(&self, shown: &Shown, window: &Window) -> Option<Spot> {
         if window.last_input_was_keyboard() {
             if self.bars_focus.is_focused(window) {
@@ -244,8 +222,6 @@ impl HistoryDialog {
         self.pointed
     }
 
-    /// Page Up and Page Down go through the years, from the bars and from the
-    /// squares.
     fn turn_year(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let to = match ev.keystroke.key.as_str() {
             "pageup" => self.earlier(),
@@ -314,8 +290,6 @@ impl HistoryDialog {
             ))
     }
 
-    /// What stands under the title: the figures, the bars, the squares and the
-    /// table, or why there are none.
     fn contents(&self, room: Pixels, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let c = chrome(cx);
@@ -333,8 +307,6 @@ impl HistoryDialog {
     }
 }
 
-/// The heading of the chart and of the squares, with what belongs to it at the
-/// other end of the line.
 fn section(title: Div, end: impl IntoElement) -> Div {
     div()
         .flex_none()
@@ -348,7 +320,6 @@ fn section(title: Div, end: impl IntoElement) -> Div {
         .child(end)
 }
 
-/// Which of `n` equal parts the point at `share` of the whole is in.
 fn part(share: f32, n: usize) -> Option<usize> {
     (0.0..1.0).contains(&share).then(|| ((share * n as f32) as usize).min(n.saturating_sub(1))).filter(|_| n > 0)
 }
@@ -358,7 +329,6 @@ impl Render for HistoryDialog {
         let lang = cx.lang();
         let c = chrome(cx);
         let title = lang.t("cmd.open_writing_history");
-        // The body's second and third parts, below the fold of a small window.
         let revealed = if !window.last_input_was_keyboard() {
             None
         } else if self.bars_focus.is_focused(window) {

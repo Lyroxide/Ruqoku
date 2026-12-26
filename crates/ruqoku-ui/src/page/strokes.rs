@@ -1,18 +1,9 @@
-//! Where the strokes on a page's band stand, how much of the band fits in a
-//! window, and what the frame on it goes round.
-
-/// How closely the band is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fit {
-    /// The width of a stroke, the space after it, and the space after a group
-    /// of them.
     pub stroke: f32,
     pub gap: f32,
     pub group: f32,
-    /// The room on each side of a tab.
     pub pad: f32,
-    /// A narrow window has no room for the strokes, and a narrower one none for
-    /// the names beside the icons.
     pub strokes: bool,
     pub names: bool,
 }
@@ -21,7 +12,6 @@ const fn set(stroke: f32, gap: f32, group: f32, pad: f32) -> Fit {
     Fit { stroke, gap, group, pad, strokes: true, names: true }
 }
 
-/// From the roomiest to the closest.
 const FITS: [Fit; 6] = [
     set(3.0, 2.0, 7.0, 13.0),
     set(2.0, 2.0, 6.0, 13.0),
@@ -31,16 +21,18 @@ const FITS: [Fit; 6] = [
     Fit { strokes: false, names: false, ..set(1.0, 1.0, 4.0, 16.0) },
 ];
 
-/// The space between two tabs.
 pub(crate) const BETWEEN: f32 = 2.0;
-/// A tab's icon, and the space between it and the name.
 pub(crate) const ICON: f32 = 17.0;
 pub(crate) const ICON_GAP: f32 = 7.0;
 
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Run {
+    pub lefts: Vec<f32>,
+    pub width: f32,
+}
+
 impl Fit {
-    /// Where each stroke of a run in these groups starts, and how wide the run
-    /// is.
-    pub fn lefts(&self, groups: &[usize]) -> (Vec<f32>, f32) {
+    pub fn run(&self, groups: &[usize]) -> Run {
         let mut lefts = Vec::with_capacity(groups.iter().sum());
         let mut end: f32 = 0.0;
         for n in groups.iter().filter(|n| **n > 0) {
@@ -51,34 +43,28 @@ impl Fit {
                 end = left + self.stroke;
             }
         }
-        (lefts, end)
+        Run { lefts, width: end }
     }
 
     fn tab_width(&self, name: f32, groups: &[usize]) -> f32 {
-        let run = if self.strokes { self.lefts(groups).1 } else { 0.0 };
+        let run = if self.strokes { self.run(groups).width } else { 0.0 };
         let named = if self.names { ICON + ICON_GAP + name } else { ICON };
         2.0 * self.pad + run.max(named)
     }
 }
 
-/// The roomiest setting of tabs, each the width of its name and the sizes of
-/// its groups, that is no wider than `room`.
 pub(crate) fn fit(tabs: &[(f32, Vec<usize>)], room: f32) -> Fit {
     let between = BETWEEN * tabs.len().saturating_sub(1) as f32;
     let width = |f: &Fit| between + tabs.iter().map(|(name, groups)| f.tab_width(*name, groups)).sum::<f32>();
     FITS.into_iter().find(|f| width(f) <= room).unwrap_or(FITS[FITS.len() - 1])
 }
 
-/// The tallest a stroke gets.
 pub(crate) const TALL: f32 = 18.0;
 
-/// How tall a stroke for something `length` long is, of a longest of 1.
 pub(crate) fn height(length: f32) -> f32 {
     (5.0 + (TALL - 5.0) * length.clamp(0.0, 1.0)).round()
 }
 
-/// The first and the last row that show in `view`, a row being its top and its
-/// bottom. One counts once half of it shows, or half a line of a tall one.
 pub(crate) fn seen(rows: &[Option<(f32, f32)>], view: (f32, f32)) -> Option<(usize, usize)> {
     let shows = |(top, bottom): (f32, f32)| {
         let overlap = bottom.min(view.1) - top.max(view.0);
@@ -89,9 +75,6 @@ pub(crate) fn seen(rows: &[Option<(f32, f32)>], view: (f32, f32)) -> Option<(usi
     Some((first, shown.next_back().unwrap_or(first)))
 }
 
-/// Where the frame round strokes `first` to `last` starts and how wide it is.
-/// It stands clear of them by up to 5 px, and never over the strokes next to
-/// them.
 pub(crate) fn frame(lefts: &[f32], stroke: f32, first: usize, last: usize) -> (f32, f32) {
     const AIR: f32 = 5.0;
     let end = |i: usize| lefts[i] + stroke;
@@ -107,10 +90,10 @@ mod tests {
 
     #[test]
     fn strokes_stand_apart_in_their_groups() {
-        let (lefts, width) = FITS[0].lefts(&[2, 0, 1]);
+        let Run { lefts, width } = FITS[0].run(&[2, 0, 1]);
         assert_eq!(lefts, [0.0, 5.0, 15.0]);
         assert_eq!(width, 18.0);
-        assert_eq!(FITS[0].lefts(&[]), (vec![], 0.0));
+        assert_eq!(FITS[0].run(&[]), Run::default());
     }
 
     #[test]
@@ -144,7 +127,7 @@ mod tests {
 
     #[test]
     fn the_frame_never_touches_the_next_stroke() {
-        let (lefts, _) = FITS[0].lefts(&[2, 3]);
+        let Run { lefts, .. } = FITS[0].run(&[2, 3]);
         assert_eq!(frame(&lefts, 3.0, 0, 1), (-5.0, 18.0));
         assert_eq!(frame(&lefts, 3.0, 1, 2), (3.0, 17.0));
         assert_eq!(frame(&lefts, 3.0, 4, 4), (lefts[4] - 2.0, 10.0));

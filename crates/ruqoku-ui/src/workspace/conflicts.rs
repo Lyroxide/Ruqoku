@@ -37,8 +37,6 @@ const RECOVERY_HEIGHTS: Heights = Heights { in_horizontal_writing: 330.0, in_ver
 
 const CONFLICT_HEIGHTS: Heights = Heights { in_horizontal_writing: 430.0, in_vertical_writing: 520.0 };
 
-/// Room for the name of each text, two lines on what is marked in it, and a
-/// few of its own.
 const LEAST_HEIGHT: f32 = 240.0;
 
 impl Workspace {
@@ -209,8 +207,6 @@ impl Workspace {
                         .child(status.flex_none().text_color(c.muted)),
                 )
                 .child(framed(diff, RECOVERY_HEIGHTS, c, cx));
-            // One text is answered at the dialog's foot, where answers stand;
-            // of several, each has its own under it.
             if only {
                 foot = Some(widgets::footer_bar(c).justify_end().child(answers));
             } else {
@@ -218,7 +214,6 @@ impl Workspace {
             }
             body = body.child(section);
         }
-        // Nothing but an answer closes it, so its header has no button for that.
         let panel = dialog_panel("recovery", title.clone(), &focus, c)
             .on_action(|_: &ChooserCancel, _, _| {})
             .on_action(|_: &Escape, _, _| {})
@@ -242,7 +237,6 @@ impl Workspace {
         let p = path.clone();
         let compared = cx.background_spawn(async move {
             let theirs = std::fs::read(&p).unwrap_or_default();
-            // Theirs can be in another encoding, and reads as it would open.
             let [mine, theirs] = [mine, theirs].map(|bytes| match kind {
                 Some(kind) => reader_for(kind)(&decode_text(kind, bytes)),
                 None => plain_lines(&String::from_utf8_lossy(&bytes)),
@@ -317,7 +311,6 @@ impl Workspace {
                     ws.restore_focus(window, cx);
                 })),
         );
-        // Tab goes from the texts to the answers, and only then here.
         let close = widgets::bar_icon("compare-close")
             .tab_index(1)
             .on_click(cx.listener(|ws, _, window, cx| ws.close_conflict(window, cx)))
@@ -355,8 +348,6 @@ fn plain_lines(text: &str) -> Document {
     Document::from_plain(text.strip_suffix('\n').unwrap_or(&text))
 }
 
-/// The two texts in a box as tall as they read well in, or less where the
-/// window is short.
 fn framed(diff: &Entity<DiffView>, heights: Heights, c: &Chrome, cx: &App) -> Div {
     let height = match diff.read(cx).keyboard_editor().read(cx).mode() {
         WritingMode::Horizontal => heights.in_horizontal_writing,
@@ -372,14 +363,10 @@ fn framed(diff: &Entity<DiffView>, heights: Heights, c: &Chrome, cx: &App) -> Di
         .child(diff.clone())
 }
 
-/// The two answers of a dialog at the end of their line, `first` at the very
-/// end. Tab comes to `first` first.
 fn answers(first: Button, other: Button) -> Div {
     div().flex().flex_row_reverse().gap_2().child(first).child(other)
 }
 
-/// What stands between a dialog's header and its foot. The texts in it give
-/// way before it scrolls.
 fn dialog_texts(id: &'static str) -> Stateful<Div> {
     widgets::dialog_body(id).gap(px(14.0)).line_height(px(24.0))
 }

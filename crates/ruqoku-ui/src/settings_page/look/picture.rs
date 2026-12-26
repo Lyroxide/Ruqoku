@@ -1,6 +1,3 @@
-//! Pictures of a theme, in its own colours: the window in small, and the
-//! volume its cover makes.
-
 use gpui_kit::{
     Bounds, BoxShadow, ContentMask, Div, ParentElement, Pixels, Styled, Window, canvas, div, fill, point, prelude::*,
     px, size,
@@ -10,7 +7,6 @@ use ruqoku_editor::{Typeface, tategaki};
 
 use crate::theme::{Chrome, hsla};
 
-/// A rectangle of a picture, in the picture's own measure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     x: f32,
@@ -27,25 +23,19 @@ const fn bar(x: f32, y: f32, w: f32, h: f32, fill: Color) -> Shape {
 }
 
 const WINDOW: (f32, f32) = (240.0, 150.0);
-/// How far down the page each of its lines goes.
 const LINES: [f32; 16] =
     [58.0, 71.0, 71.0, 46.0, 71.0, 71.0, 30.0, 71.0, 71.0, 64.0, 71.0, 22.0, 71.0, 71.0, 52.0, 71.0];
-/// The lines on the band, and which of them the frame is round.
 const BAND: [f32; 28] = [
     9.0, 13.0, 7.0, 13.0, 11.0, 13.0, 5.0, 13.0, 13.0, 8.0, 12.0, 13.0, 6.0, 13.0, 10.0, 13.0, 13.0, 7.0, 13.0, 9.0,
     12.0, 13.0, 4.0, 13.0, 11.0, 13.0, 8.0, 13.0,
 ];
 const FRAMED: std::ops::Range<usize> = 6..15;
 
-/// The caret's line on the band. The accent is lost against a band in the dye
-/// itself, where white is what shows.
 fn now(c: &Colors) -> Color {
     let bold = !c.dark && !c.eink && c.obi_ink.oklch().l > 0.9;
     if bold { Color::WHITE } else { c.accent }
 }
 
-/// The window with a vertical manuscript open: the spine, notes over the text,
-/// the lines of it, a passage marked, the caret and the band.
 fn window_shapes(c: &Colors) -> Vec<Shape> {
     let mut shapes = vec![
         bar(0.0, 0.0, 240.0, 150.0, c.page),
@@ -70,7 +60,6 @@ fn window_shapes(c: &Colors) -> Vec<Shape> {
     ]);
     shapes.extend(LINES.iter().enumerate().map(|(i, h)| {
         let x = 206.0 - i as f32 * 12.0;
-        // Two of them are headings, shorter and in the full ink.
         if i == 0 || i == 6 {
             bar(x, 43.0, 5.0, h / 2.0, c.ink)
         } else {
@@ -91,10 +80,8 @@ fn window_shapes(c: &Colors) -> Vec<Shape> {
 }
 
 const COVER: (f32, f32) = (50.0, 74.0);
-/// How much of the cover the band goes round.
 const BELT: f32 = 19.0;
 
-/// A volume bound on the right, with its band round the foot.
 fn cover_shapes(c: &Colors) -> Vec<Shape> {
     let top = COVER.1 - BELT;
     let mut shapes = vec![
@@ -111,7 +98,6 @@ fn cover_shapes(c: &Colors) -> Vec<Shape> {
     shapes
 }
 
-/// Paints `shapes`, measured in `units`, across `at`, and only within `mask`.
 fn paint(shapes: &[Shape], at: Bounds<Pixels>, units: (f32, f32), mask: Bounds<Pixels>, window: &mut Window) {
     let (kx, ky) = (at.size.width.as_f32() / units.0, at.size.height.as_f32() / units.1);
     let thin = px(1.0 / window.scale_factor());
@@ -119,7 +105,6 @@ fn paint(shapes: &[Shape], at: Bounds<Pixels>, units: (f32, f32), mask: Bounds<P
         for s in shapes {
             let corner = point(at.left() + px(s.x * kx), at.top() + px(s.y * ky));
             let corner = point(window.pixel_snap(corner.x), window.pixel_snap(corner.y));
-            // Bars of one kind are equally wide, whichever pixel each starts on.
             let wide = window.pixel_snap(px(s.w * kx)).max(thin);
             let tall = window.pixel_snap(px(s.h * ky)).max(thin);
             let mut quad = fill(Bounds::new(corner, size(wide, tall)), hsla(s.fill)).corner_radii(px(s.round));
@@ -131,8 +116,6 @@ fn paint(shapes: &[Shape], at: Bounds<Pixels>, units: (f32, f32), mask: Bounds<P
     });
 }
 
-/// The window in small, as wide as it is given: in `whole`'s colours, or with
-/// its second half in `rest`'s.
 pub(super) fn small(whole: Colors, rest: Option<Colors>, c: &Chrome) -> Div {
     let picture = canvas(
         |_, _, _| {},
@@ -152,7 +135,6 @@ pub(super) fn small(whole: Colors, rest: Option<Colors>, c: &Chrome) -> Div {
         .border_1()
         .border_color(c.border_faint)
         .child(picture.absolute().inset_0())
-        // The seal is a picture of its own, in the colours of the theme shown.
         .child(
             div()
                 .absolute()
@@ -164,8 +146,6 @@ pub(super) fn small(whole: Colors, rest: Option<Colors>, c: &Chrome) -> Div {
         )
 }
 
-/// A name as it is set on a cover: the size of its characters, from one column
-/// to the next, and the space between two characters.
 fn lettering(name: &str) -> (f32, f32, f32) {
     match name.chars().count() {
         0..=2 => (16.0, 18.0, 0.04),
@@ -174,7 +154,6 @@ fn lettering(name: &str) -> (f32, f32, f32) {
     }
 }
 
-/// A theme's cover on one side. `flat` draws it without its shadow.
 pub(super) fn cover(theme: &Theme, colors: Colors, flat: bool) -> Div {
     let picture = canvas(
         |_, _, _| {},
@@ -197,7 +176,6 @@ pub(super) fn cover(theme: &Theme, colors: Colors, flat: bool) -> Div {
         .items_start()
         .justify_center();
     name = if theme.is_eink() {
-        // Broken where the word is, not where the cover ends.
         name.child(column("電子").columns(1)).child(column("ペーパー").columns(1))
     } else if long {
         name.child(column(theme.name()).columns(2).h(px(47.0)))
@@ -218,7 +196,6 @@ pub(super) fn cover(theme: &Theme, colors: Colors, flat: bool) -> Div {
         .child(name)
 }
 
-/// A page over its band: a theme at its smallest.
 pub(super) fn swatch(colors: &Colors) -> Div {
     div()
         .relative()

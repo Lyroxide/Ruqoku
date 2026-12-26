@@ -1,5 +1,3 @@
-//! Dialogs, writing history, compare and notices.
-
 use super::*;
 use ruqoku_core::workspace::MIN_WINDOW;
 use ruqoku_ui::notices::Line;
@@ -18,7 +16,6 @@ fn speak(cx: &mut TestAppContext, win: &Win, lang: Lang) {
     win.settle(cx);
 }
 
-/// `dialog` is wholly in the window, and each of `buttons` wholly in it.
 fn fits(cx: &mut TestAppContext, win: &Win, dialog: &'static str, buttons: &[&'static str]) {
     let window = win.with(cx, |w, _| w.viewport_size());
     let panel = win.bounds_of(cx, dialog);
@@ -218,7 +215,6 @@ fn a_notice_stands_over_the_band_and_offers_to_undo(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Undo takes back the last change, so only the notice of that one offers it.
 #[gpui::test]
 fn a_notice_offers_to_undo_nothing_but_the_last_change(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -241,7 +237,6 @@ fn a_notice_offers_to_undo_nothing_but_the_last_change(cx: &mut TestAppContext) 
     win.settle(cx);
     assert_eq!(offers(cx), [false, false]);
 
-    // Pressed in the moment before the notice loses it.
     let undo = NoticeAction::UndoTree(first.unwrap());
     let ms = win.manuscript(cx);
     project.update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms)))).unwrap();
@@ -251,8 +246,6 @@ fn a_notice_offers_to_undo_nothing_but_the_last_change(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-/// The keys are moved to a notice, as with Tab, which is read and answered at
-/// leisure, and go back to the text once it is gone.
 #[gpui::test]
 fn a_notice_with_the_keys_on_it_stays_and_then_gives_them_back(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -294,7 +287,6 @@ fn a_notice_with_the_keys_on_it_stays_and_then_gives_them_back(cx: &mut TestAppC
     win.wait(cx, 20_000);
     assert_eq!(left(cx), 0, "it goes by itself once the keys have left it");
 
-    // What it offered goes as another change is made.
     post(cx, "丁");
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "戊"))).unwrap();
     win.settle(cx);
@@ -371,7 +363,6 @@ fn the_text_for_posting_is_read_and_checked_before_it_is_copied(cx: &mut TestApp
     win.close(cx);
 }
 
-/// B lies inside A, which is open.
 fn one_inside_the_other(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();

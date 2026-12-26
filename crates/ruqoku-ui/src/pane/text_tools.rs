@@ -1,7 +1,3 @@
-//! The tools the toolbar has for a text: which notes stand in its margin, how
-//! its lines are set, and which way they run. The first two open menus that
-//! stay while the writer ticks and drags, with the page changing behind them.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::Disableable;
@@ -19,18 +15,15 @@ use super::{Pane, PaneEvent};
 use crate::fonts_ui;
 use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
-use crate::settings_page::update_settings;
+use crate::settings_page::{save_settings, update_settings};
 use crate::theme::{Chrome, chrome};
 use crate::toolbar::dropdown;
-use crate::toolbar::fit::{Part, Ruler, Turn};
+use crate::toolbar::fit::{GiveWayOrder, Part, Ruler};
 use crate::widgets::{self, IconButton, Named, act};
 
-/// How wide the menu for the type is.
 const PANEL: f32 = 348.0;
-/// The room round what it holds, past the menu's own.
 const INSET: (f32, f32) = (12.0, 10.0);
 
-/// What the margin shows, in the order the menu lists it.
 const NOTES: [(&str, &str, fn(&mut HeadNotes) -> &mut bool); 4] = [
     ("head-notes-synopsis", "head_notes.synopsis", |n| &mut n.synopsis),
     ("head-notes-revisions", "head_notes.revisions", |n| &mut n.revisions),
@@ -38,14 +31,10 @@ const NOTES: [(&str, &str, fn(&mut HeadNotes) -> &mut bool); 4] = [
     ("head-notes-links", "head_notes.links", |n| &mut n.links),
 ];
 
-/// The margin of the page in a pane, as the menus choose it.
 #[derive(Clone, Copy)]
 struct Margin {
-    /// The one it has, whether the writer chose it or not.
     now: HeadMargin,
-    /// The one it would have if nothing were chosen.
     unchosen: HeadMargin,
-    /// A low one is for the notes over vertical lines.
     vertical: bool,
 }
 
@@ -59,19 +48,15 @@ impl Margin {
         Margin { now: chosen.unwrap_or(unchosen), unchosen, vertical }
     }
 
-    /// Each margin with its name, and whether it can be chosen here.
     fn options(self, lang: Lang) -> [(HeadMargin, String, bool); 3] {
         HeadMargin::ALL.map(|m| (m, lang.t(m.key()), self.vertical || m != HeadMargin::Low))
     }
 
-    /// Choosing what the page has by itself leaves it to the page, which then
-    /// goes by its size again.
     fn choose(self, margin: HeadMargin, cx: &mut App) {
-        toggle(cx, |s| s.head_notes.margin = (margin != self.unchosen).then_some(margin));
+        change_and_refresh_menus(cx, |s| s.head_notes.margin = (margin != self.unchosen).then_some(margin));
     }
 }
 
-/// How the lines are set, by the sliders that set it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Measure {
     Size,
@@ -92,7 +77,6 @@ impl Measure {
         }
     }
 
-    /// The least, the most and the step between.
     fn range(self) -> (f32, f32, f32) {
         match self {
             Measure::Size => (10.0, 48.0, 1.0),
@@ -132,22 +116,18 @@ impl Measure {
     }
 }
 
-/// How many characters a line has room for, where that is fewer than the
-/// longest line that is set.
 fn cut_short(room: f32, a: &ModeAppearance, zoom: f32) -> Option<u32> {
     let pitch = a.size * zoom * (1.0 + a.letter_spacing);
     let fits = (room / pitch).round();
     (fits >= 1.0 && fits < a.line_length as f32).then_some(fits as u32)
 }
 
-fn toggle(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
+fn change_and_refresh_menus(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
     update_settings(cx, f);
-    // The application's menu shows some of these ticked too.
     crate::menus::install(cx);
 }
 
 impl Pane {
-    /// The tools of the text in `editor`, in their order on the toolbar.
     pub(super) fn text_parts(&self, editor: &Entity<EditorView>, ruler: &Ruler, cx: &mut Context<Self>) -> Vec<Part> {
         let lang = cx.lang();
         let (mode, zoom, locked) = {
@@ -165,7 +145,7 @@ impl Pane {
                     this.toggle_mode_lock(cx);
                 }))
                 .icon_key_tip(icon, lang.t("cmd.toggle_mode_lock"), "ruqoku::ToggleModeLock", cx);
-            parts.push(Part::new(scale::CONTROL.as_f32(), button).or_rows(Turn::Rare, move |menu, _, cx| {
+            parts.push(Part::new(scale::CONTROL.as_f32(), button).or_rows(GiveWayOrder::Rare, move |menu, _, cx| {
                 menu.item(
                     widgets::menu_item(cx.t("cmd.toggle_mode_lock"), "ruqoku::ToggleModeLock", cx)
                         .checked(locked)
@@ -190,7 +170,7 @@ impl Pane {
             for (id, key, field) in NOTES {
                 let on = *field(&mut notes);
                 rows = rows.child(dropdown::tick(id, lang.t(key), on, cx, move |_, cx| {
-                    toggle(cx, |s| {
+                    change_and_refresh_menus(cx, |s| {
                         let on = field(&mut s.head_notes);
                         *on = !*on;
                     })
@@ -205,14 +185,12 @@ impl Pane {
             });
             rows.child(dropdown::rule(cx)).child(dropdown::choices(lang.t("head_notes.margin"), margins.ok(), cx))
         });
-        Part::new(ruler.drop(&name, false), panel).or_rows(Turn::Tool, move |menu, window, cx| {
+        Part::new(ruler.drop(&name, false), panel).or_rows(GiveWayOrder::Tool, move |menu, window, cx| {
             let pane = folded.clone();
             menu.submenu(name.clone(), window, cx, move |menu, _, cx| head_notes_rows(&pane, menu, cx))
         })
     }
 
-    /// The size and spacing of the text as it is drawn, zoom and all, over
-    /// what sets them.
     fn type_part(&self, mode: WritingMode, zoom: f32, ruler: &Ruler, lang: Lang, cx: &mut Context<Self>) -> Part {
         let (size, spacing) = {
             let a = cx.global::<EditorConfig>().settings().appearance(mode);
@@ -235,20 +213,19 @@ impl Pane {
         };
         let rows = pane.clone();
         Part::new(ruler.drop(&whole, false), menu(&whole))
-            .or(Turn::Word, ruler.drop(&short, false), menu(&short))
-            .or_rows(Turn::Tool, move |popup, window, cx| {
+            .or(GiveWayOrder::Word, ruler.drop(&short, false), menu(&short))
+            .or_rows(GiveWayOrder::Tool, move |popup, window, cx| {
                 let pane = rows.clone();
                 popup.submenu(cx.t("type_menu.title"), window, cx, move |menu, _, cx| type_rows(&pane, menu, cx))
             })
     }
 
-    /// The writing-mode toggle, as a pair whose current half is raised.
     pub(super) fn mode_part(&self, mode: WritingMode, ruler: &Ruler, cx: &mut Context<Self>) -> Part {
         let lang = cx.lang();
         let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
         let width = ruler.word(&lang.t("mode.toggle_v")) + ruler.word(&lang.t("mode.toggle_h")) + 4.0 * 12.0 + 5.0;
         let pane = cx.entity().downgrade();
-        Part::new(width, self.mode_button(mode, cx)).or_rows(Turn::View, move |menu, _, cx| {
+        Part::new(width, self.mode_button(mode, cx)).or_rows(GiveWayOrder::View, move |menu, _, cx| {
             let mut menu = menu.separator();
             for (m, name) in [(WritingMode::Vertical, "mode.vertical"), (WritingMode::Horizontal, "mode.horizontal")] {
                 menu = menu.item(PopupMenuItem::new(cx.t(name)).checked(m == mode).disabled(locked).on_click(act(
@@ -296,14 +273,13 @@ impl Pane {
     }
 }
 
-/// The margin's notes in the … menu, where the toolbar has no room for theirs.
 fn head_notes_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let margin = Margin::of(pane, cx);
     let mut notes = cx.global::<EditorConfig>().settings().head_notes;
     let menu = NOTES.into_iter().fold(menu, |menu, (_, key, field)| {
         let on = *field(&mut notes);
         menu.item(PopupMenuItem::new(cx.t(key)).checked(on).on_click(move |_, _, cx| {
-            toggle(cx, |s| *field(&mut s.head_notes) = !on)
+            change_and_refresh_menus(cx, |s| *field(&mut s.head_notes) = !on)
         }))
     });
     let menu = menu.separator().label(cx.t("head_notes.margin"));
@@ -313,7 +289,6 @@ fn head_notes_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<Po
     })
 }
 
-/// What a menu can do for the type: the zoom, and the way to the settings.
 fn type_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let zoom = |label: &str, command: &str, by: Option<f32>, cx: &App| {
         widgets::menu_item(cx.t(label), command, cx).on_click(act(pane, move |p, window, cx| {
@@ -334,7 +309,6 @@ fn type_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<PopupMen
         )
 }
 
-/// The font, the sizes and the marks of a pane's writing mode.
 struct TypePanel {
     pane: WeakEntity<Pane>,
     mode: WritingMode,
@@ -356,8 +330,7 @@ impl TypePanel {
                     cx.global_mut::<EditorConfig>().update_settings(|s| measure.put(s.appearance_mut(mode), value));
                     cx.refresh_windows();
                 }
-                // The file is written once, when the knob is let go.
-                SliderEvent::Release(_) => update_settings(cx, |_| {}),
+                SliderEvent::Release(_) => save_settings(cx),
             }));
             (measure, slider)
         });
@@ -410,7 +383,6 @@ impl TypePanel {
         grid
     }
 
-    /// How many characters the lines of the pane have room for.
     fn cut_short(&self, a: &ModeAppearance, cx: &App) -> Option<u32> {
         let pane = self.pane.upgrade()?;
         let editor = pane.read(cx).editor()?.read(cx);
@@ -434,7 +406,6 @@ impl Render for TypePanel {
                 .flex()
                 .items_center()
                 .gap_2()
-                // Room for the longest name and value of either language.
                 .child(div().flex_none().w(px(120.0)).whitespace_nowrap().ui_body().child(label.clone()))
                 .child(div().flex_1().min_w_0().child(Slider::new(state).accessibility_label(label)))
                 .child(small(c.fg).w(px(60.0)).whitespace_nowrap().text_right().child(measure.text(&appearance, lang)))
@@ -464,7 +435,7 @@ impl Render for TypePanel {
         });
         let fonts = self.fonts(&appearance, &c, cx);
         let tick = |id, key, on, change: fn(&mut AppSettings)| {
-            dropdown::tick(id, lang.t(key), on, cx, move |_, cx| toggle(cx, change))
+            dropdown::tick(id, lang.t(key), on, cx, move |_, cx| change_and_refresh_menus(cx, change))
         };
         let every_name = s.underline_names.then(|| {
             let row = tick("type-every-name", "settings.underline_every_name", s.underline_every_name, |s| {
@@ -473,7 +444,6 @@ impl Render for TypePanel {
             div().pl(px(15.0)).child(row.text_color(c.muted))
         });
         let ticks = div()
-            // The words of the rows start under the sliders' names.
             .mx(px(-8.0))
             .child(tick("type-typewriter", "type_menu.typewriter", s.typewriter_scrolling, |s| {
                 s.typewriter_scrolling = !s.typewriter_scrolling

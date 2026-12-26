@@ -386,8 +386,6 @@ impl WorkspaceState {
         state
     }
 
-    /// A session in which something can't be read, without it: one value that
-    /// is damaged costs only itself.
     fn readable_part(s: &str) -> WorkspaceState {
         use serde_json::{Map, Value};
         let Ok(mut entries) = serde_json::from_str::<Map<String, Value>>(s) else { return Self::default() };
@@ -498,7 +496,6 @@ mod tests {
         let width = WorkspaceState::default().inspector_width;
         assert_eq!(word, WorkspaceState { inspector_width: width, ..whole.clone() });
 
-        // Of a pane, too, only what is damaged goes.
         let text = serde_json::to_string(&session.layout).unwrap().replacen("\"item\":\"", "\"item\":\"../", 1);
         let layout = read("layout", serde_json::from_str(&text).unwrap()).layout().unwrap();
         assert_eq!(layout.panes()[0], &PaneState { item: None, ..session.layout().unwrap().panes()[0].clone() });

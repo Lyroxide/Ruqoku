@@ -1,7 +1,3 @@
-//! The bar along the top of every window: the seal, which holds the whole
-//! application's menu, what the window puts beside it, and the window's own
-//! buttons. It has no hairline, since the page goes on under it.
-
 pub(crate) mod dropdown;
 pub(crate) mod fit;
 
@@ -16,10 +12,8 @@ use crate::scale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
-/// The room between the seal and what stands after it.
 const AFTER_SEAL: f32 = 9.0;
 
-/// How wide a bar's parts can be together in `window`.
 pub(crate) fn room(window: &Window) -> f32 {
     let edges = gpui_kit::component::window_paddings(window);
     let controls = if cfg!(target_os = "macos") { 0.0 } else { 3.0 * WINDOW_CONTROL_W };
@@ -27,10 +21,11 @@ pub(crate) fn room(window: &Window) -> f32 {
     (window.viewport_size().width - edges.left - edges.right).as_f32() - taken
 }
 
-/// The room before the seal, clear of the system's own buttons and edges.
+const MACOS_TRAFFIC_LIGHTS: f32 = 80.0;
+
 fn start_pad(window: &Window) -> f32 {
     match (cfg!(target_os = "macos"), window.is_fullscreen()) {
-        (true, false) => 80.0,
+        (true, false) => MACOS_TRAFFIC_LIGHTS,
         (_, true) => 12.0,
         (false, false) => 7.0,
     }
@@ -47,14 +42,12 @@ fn start_pad(window: &Window) -> f32 {
 /// by pointer. GPUI Kit's own buttons stay on Windows, where the system
 /// hit-tests them, and macOS keeps its traffic lights.
 pub fn bar(menu: bool, parts: impl IntoElement, window: &mut Window, cx: &mut App) -> gpui_kit::component::TitleBar {
-    bar_in_ink(menu, 1.0, parts, window, cx)
+    bar_with_opacity(menu, 1.0, parts, window, cx)
 }
 
-/// [`bar`] with the seal and the window's buttons in `ink`, one being all of
-/// it. The parts see to their own.
-pub(crate) fn bar_in_ink(
+pub(crate) fn bar_with_opacity(
     menu: bool,
-    ink: f32,
+    opacity: f32,
     parts: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
@@ -82,20 +75,17 @@ pub(crate) fn bar_in_ink(
         .flex()
         .items_center()
         .pl(px(start_pad(window)))
-        .child(div().flex_none().opacity(ink).child(seal))
+        .child(div().flex_none().opacity(opacity).child(seal))
         .child(
             div().flex_1().min_w_0().h_full().flex().items_center().gap(px(fit::GAP)).ml(px(AFTER_SEAL)).child(parts),
         )
         .when(cfg!(target_os = "linux"), |d| {
-            d.child(div().flex_none().h_full().opacity(ink).child(WindowControls(crate::theme::chrome(cx))))
+            d.child(div().flex_none().h_full().opacity(opacity).child(WindowControls(crate::theme::chrome(cx))))
         });
     let bar = gpui_kit::component::TitleBar::new().h(px(widgets::TOOLBAR)).pl_0().border_b_0();
     if cfg!(target_os = "linux") { bar.window_controls(false).child(row) } else { bar.child(row) }
 }
 
-/// The bar over the start screen's jacket: only the window's buttons, in the
-/// jacket's ink, with a little of its ground about them to keep the pattern
-/// off.
 pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::component::TitleBar {
     let mut c = crate::theme::chrome(cx);
     (c.fg, c.hover, c.selected) = (j.ink, j.ink.opacity(0.16), j.ink.opacity(0.28));
@@ -109,7 +99,6 @@ pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::compo
     if !cfg!(target_os = "linux") {
         return bar;
     }
-    // A shadow alone, so the ground fades into the pattern without an edge.
     let clear = j.ground.opacity(0.85);
     let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), clear).blur_radius(px(6.0)).spread_radius(px(6.0));
     let behind = if c.eink {
@@ -121,11 +110,8 @@ pub(crate) fn over_jacket(j: &crate::theme::Jacket, cx: &App) -> gpui_kit::compo
     bar.window_controls(false).child(div().flex_1().w_0().h_full().flex().justify_end().child(controls))
 }
 
-/// The width of each of the window's buttons at the bar's end.
 const WINDOW_CONTROL_W: f32 = 46.0;
 
-/// The window's minimize, maximize or restore, and close buttons, the
-/// bar's full height, the last flush with the window's edge.
 #[derive(IntoElement)]
 struct WindowControls(Chrome);
 
@@ -210,8 +196,6 @@ pub(crate) mod testing {
 
     use crate::workspace::Workspace;
 
-    /// A window on a new project whose one document is open and has the
-    /// keyboard. The folder holds the project while the test runs.
     pub(crate) fn opened(cx: &mut TestAppContext) -> (tempfile::TempDir, WindowHandle<Workspace>, ItemId) {
         let dir = tempfile::tempdir().unwrap();
         let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();

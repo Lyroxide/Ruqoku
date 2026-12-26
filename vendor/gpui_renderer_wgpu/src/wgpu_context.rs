@@ -123,13 +123,12 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
     }
 }
 
-/// Which kinds of adapter a context may be created on.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Accept {
     Any,
     NotSoftware,
-    RealGpu,
+    UntilNotRealGpu,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -138,7 +137,7 @@ impl Accept {
         match self {
             Accept::Any => true,
             Accept::NotSoftware => kind != wgpu::DeviceType::Cpu,
-            Accept::RealGpu => {
+            Accept::UntilNotRealGpu => {
                 matches!(kind, wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu)
             }
         }
@@ -162,15 +161,6 @@ impl WgpuContext {
         Self::new_with_options(instance, surface, config, compositor_gpu, Accept::Any)
     }
 
-    /// Whether to look for a GPU through Vulkan alone before starting OpenGL as well. A device
-    /// chosen by ID may only be reachable through OpenGL.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn tries_vulkan_first() -> bool {
-        Self::device_id_filter().is_none()
-    }
-
-    /// The context on a real GPU that presents through Vulkan. OpenGL adapters rank below those,
-    /// so this picks the adapter that `new` would. It fails when another kind ranks first.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn new_on_real_gpu(
         instance: wgpu::Instance,
@@ -178,7 +168,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, Accept::RealGpu)
+        Self::new_with_options(instance, surface, config, compositor_gpu, Accept::UntilNotRealGpu)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -615,9 +605,8 @@ impl WgpuContext {
             let info = adapter.get_info();
 
             if !accept.allows(info.device_type) {
-                // The adapter of the compositor comes first even if it is a virtual one.
-                if accept == Accept::RealGpu {
-                    anyhow::bail!("{} is not a real GPU", info.name);
+                if accept == Accept::UntilNotRealGpu {
+                    anyhow::bail!("{} ranks next and is not a real GPU", info.name);
                 }
                 log::info!(
                     "Skipping {:?} adapter: {} ({:?})",

@@ -1,6 +1,3 @@
-//! What applying the freeform board's order would do to the manuscript, shown
-//! before it is done.
-
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::Disableable;
@@ -15,7 +12,7 @@ use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::keymap::context::CHOOSER;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use crate::actions::{ChooserCancel, ChooserConfirm};
+use crate::actions::ChooserCancel;
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
@@ -126,7 +123,6 @@ impl CardsView {
                             .text_color(c.muted)
                             .child(i18n::format_int(new_idx + 1)),
                     )
-                    // What stays where it is steps back, so the moves stand out.
                     .child(
                         div()
                             .flex_1()
@@ -168,14 +164,11 @@ impl CardsView {
         let panel = widgets::dialog("cards-apply-order-panel", title.clone(), widgets::DIALOG_SMALL, c)
             .key_context(CHOOSER)
             .track_focus(&preview.focus)
-            .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if this.freeform.order_preview.as_ref().is_some_and(|p| p.focus.is_focused(window)) {
-                    this.confirm_apply_order(window, cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
+            .on_action(widgets::confirm_unless_button_focused(
+                &preview.focus,
+                |this: &mut Self, window, cx| this.confirm_apply_order(window, cx),
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &ChooserCancel, window, cx| this.cancel_apply_order(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_apply_order(window, cx)))
             .child(widgets::header(c, title, close, cx))

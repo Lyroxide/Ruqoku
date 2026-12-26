@@ -164,7 +164,6 @@ impl EditorView {
         let Some(g) = self.geom.clone() else { return (p, self.aff) };
         let Some(l) = self.layout_of(p.src, p.pos.para, cx) else { return (p, self.aff) };
         let c = l.caret(p.pos.off, self.aff);
-        // Two lines stay in view, to read on from.
         let page = dir * ((g.viewport / g.style.pitch).round() - 2.0).max(1.0) * g.style.pitch;
         let start = self.rows.start(self.rows.para_row(p.src, p.pos.para));
         let block =
@@ -177,16 +176,11 @@ impl EditorView {
         (DocPos::new(s, Pos::new(i, off)), aff)
     }
 
-    /// Where a point is in the text: along the line, and on the block axis,
-    /// counted from the middle of the gap before a line, since that is where
-    /// one line gives way to the next. Past the last line that shows it is
-    /// still that line, and in what a look leaves blank before the first one
-    /// still the first. On the blank page before the text it is before zero.
     fn text_under(&self, pos: Point<Pixels>, g: &Geom) -> (f32, f32) {
         let (inline, _) = g.unmap(pos, 0.0);
         let across = g.across(pos).min(g.viewport - g.style.pitch / 2.0);
         let across = if g.page.is_none() { across.max(0.0) } else { across };
-        let block = across - g.lead + self.scroll;
+        let block = across - g.first_band_at + self.scroll;
         (inline, if block < 0.0 { block } else { (block - g.half_gap()).max(0.0) })
     }
 

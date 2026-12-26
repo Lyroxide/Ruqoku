@@ -2797,8 +2797,7 @@ fn instance_range(range: Range<usize>) -> Range<u32> {
 
 /// Creates the first context and a surface for `window`, through Vulkan alone if it can.
 /// Starting an OpenGL driver as well takes about 60 ms and keeps about 100 MB of its libraries
-/// in memory, so it waits until no real GPU can present through Vulkan. `otherwise` then picks
-/// from the adapters of both.
+/// in memory, so it waits until no real GPU can present through Vulkan.
 #[cfg(not(target_family = "wasm"))]
 fn create_context<W>(
     window: &W,
@@ -2815,17 +2814,14 @@ fn create_context<W>(
 where
     W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
 {
-    if WgpuContext::tries_vulkan_first() {
-        let instance =
-            WgpuContext::instance_on(wgpu::Backends::VULKAN, Some(Box::new(window.clone())));
-        let on_vulkan = create_surface(&instance, raw_window_handle).and_then(|surface| {
-            WgpuContext::new_on_real_gpu(instance, &surface, config, compositor_gpu)
-                .map(|context| (context, surface))
-        });
-        match on_vulkan {
-            Ok(created) => return Ok(created),
-            Err(error) => log::info!("No GPU through Vulkan alone ({error:#}), trying OpenGL too"),
-        }
+    let instance = WgpuContext::instance_on(wgpu::Backends::VULKAN, Some(Box::new(window.clone())));
+    let on_vulkan = create_surface(&instance, raw_window_handle).and_then(|surface| {
+        WgpuContext::new_on_real_gpu(instance, &surface, config, compositor_gpu)
+            .map(|context| (context, surface))
+    });
+    match on_vulkan {
+        Ok(created) => return Ok(created),
+        Err(error) => log::info!("No GPU through Vulkan alone ({error:#}), trying OpenGL too"),
     }
     let instance = WgpuContext::instance(Some(Box::new(window.clone())));
     let surface = create_surface(&instance, raw_window_handle)

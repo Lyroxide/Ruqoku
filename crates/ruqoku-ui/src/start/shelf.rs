@@ -1,6 +1,3 @@
-//! The back half of the obi: the other books, one to a column as on the flap
-//! of a paperback, and the ways to begin or open another.
-
 use std::path::PathBuf;
 
 use gpui_kit::component::IconName;
@@ -25,19 +22,14 @@ use crate::scale::TypeScale;
 use crate::theme::{Chrome, Jacket, chrome};
 use crate::widgets;
 
-/// The titles on the list, and the small line beside each.
 const TITLE: Hand = Hand { face: Typeface::Serif, leading: 1.3, spacing: 0.0 };
 const TITLE_SIZE: f32 = 19.0;
 const NOTE_SIZE: f32 = 14.0;
 const NOTE_PITCH: f32 = 20.0;
-/// Over and under a book's column, and beside it.
 const INSET: (f32, f32) = (8.0, 9.0);
-/// The column that says how many more there are.
-const MORE: f32 = 46.0;
-/// The most books a menu names itself.
-const NAMED: usize = 8;
+const MORE_COLUMN_WIDTH: f32 = 46.0;
+const MAX_BOOKS_IN_MENU: usize = 8;
 
-/// The sample's title where there is no other book to name.
 const STORY: Hand = Hand { face: Typeface::SerifBold, leading: 1.3, spacing: 0.0 };
 const STORY_SIZE: f32 = 30.0;
 const SYNOPSIS: (f32, f32) = (17.0, 33.0);
@@ -47,10 +39,8 @@ pub(super) fn back(s: &StartScreen, room: &Room, j: &Jacket, cx: &mut Context<St
     let lang = cx.lang();
     let others = s.others();
     let whole = s.form.is_some() || s.front().is_some();
-    // How wide the longest of the three buttons is.
-    let acts_wide = if lang == Lang::Ja { 206.0 } else { 184.0 };
-    let tagged = if room.small_print() { 16.0 + 14.0 + room.gap() } else { 0.0 };
-    let free = room.half() - 2.0 * room.margin() - tagged - acts_wide - room.gap();
+    let tagged = if room.shows_small_print() { 16.0 + 14.0 + room.gap() } else { 0.0 };
+    let free = room.half() - 2.0 * room.margin() - tagged - cover::WIDEST_BUTTON.of(lang) - room.gap();
     let known = s.front().is_some_and(|b| *b.title == *sample::title());
     let (name, list) = if !others.is_empty() {
         ("書きかけの物語", Some(books(others, free, room, &c, cx)))
@@ -88,13 +78,12 @@ pub(super) fn back(s: &StartScreen, room: &Room, j: &Jacket, cx: &mut Context<St
                 .on_click(cx.listener(|s, _, window, cx| s.show_sample(window, cx))),
         );
     section(room)
-        .when(room.small_print() && !name.is_empty(), |d| d.child(tag(name, room, j)))
+        .when(room.shows_small_print() && !name.is_empty(), |d| d.child(tag(name, room, j)))
         .children(list)
         .child(div().flex_1())
         .child(acts)
 }
 
-/// The sample, for whoever has nothing else to go on with.
 fn story(free: f32, room: &Room, cx: &mut App) -> AnyElement {
     let tall = room.copy();
     let title = STORY.fit(sample::title(), &[STORY_SIZE, 26.0, 22.0], free.max(40.0), tall, cx);
@@ -111,7 +100,7 @@ fn story(free: f32, room: &Room, cx: &mut App) -> AnyElement {
                 tategaki(sample::synopsis())
                     .id("cover-synopsis")
                     .face(Typeface::Serif)
-                    .em(room.em(size))
+                    .em(room.type_size(size))
                     .pitch(room.px(pitch))
                     .columns(columns as usize)
                     .h(room.px(tall)),
@@ -120,7 +109,6 @@ fn story(free: f32, room: &Room, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// As many of the books as there is room for, the newest on the right.
 fn books(others: Vec<Book>, free: f32, room: &Room, c: &Chrome, cx: &mut Context<StartScreen>) -> AnyElement {
     let start = cx.weak_entity();
     let today = Timestamp::now().local_date();
@@ -138,7 +126,7 @@ fn books(others: Vec<Book>, free: f32, room: &Room, c: &Chrome, cx: &mut Context
         .iter()
         .zip(&titles)
         .zip(&widths)
-        .map(|((book, title), wide)| column(book, title, *wide, tall, today, &start, room, c, cx))
+        .map(|((book, title), wide)| column(book, title, *wide, tall, today, room, cx))
         .collect();
     let hidden = others[shown..].to_vec();
     div()
@@ -151,18 +139,15 @@ fn books(others: Vec<Book>, free: f32, room: &Room, c: &Chrome, cx: &mut Context
         .into_any_element()
 }
 
-/// The width of a book's column, whose title takes so many.
 fn width(columns: usize) -> f32 {
     2.0 * INSET.1 + (columns.max(1) as f32 * TITLE_SIZE * TITLE.leading).ceil() + 3.0 + NOTE_PITCH + 1.0
 }
 
-/// How many books of these widths have room, the column for the rest of them
-/// included.
 fn fitting(widths: &[f32], free: f32) -> usize {
     if widths.iter().sum::<f32>() <= free {
         return widths.len();
     }
-    let mut taken = MORE;
+    let mut taken = MORE_COLUMN_WIDTH;
     widths
         .iter()
         .take_while(|wide| {
@@ -172,23 +157,21 @@ fn fitting(widths: &[f32], free: f32) -> usize {
         .count()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn column(
     book: &Book,
     title: &[String],
     wide: f32,
     tall: f32,
     today: Day,
-    start: &WeakEntity<StartScreen>,
     room: &Room,
-    c: &Chrome,
     cx: &mut Context<StartScreen>,
 ) -> AnyElement {
+    let (c, start) = (chrome(cx), cx.weak_entity());
     let lang = cx.lang();
     let id = SharedString::from(format!("recent-{}", book.path.display()));
     let small = if c.dark || c.eink { 1.0 } else { 0.88 };
     let faint = if book.here { 1.0 } else if c.dark || c.eink { 0.9 } else { 0.74 };
-    let note = |text: String| tategaki(text).em(room.em(NOTE_SIZE)).pitch(room.px(NOTE_PITCH)).columns(1);
+    let note = |text: String| tategaki(text).em(room.type_size(NOTE_SIZE)).pitch(room.px(NOTE_PITCH)).columns(1);
     let content = div()
         .flex()
         .flex_row_reverse()
@@ -209,7 +192,7 @@ fn column(
     let opened = if book.here { opened(book.opened, today, lang) } else { lang.t("start.missing") };
     let tip = format!("{}\n{}\n{opened}", book.title, book.path.display());
     let selector = id.clone();
-    let button = plain(id.clone(), wide - 1.0, room, c, cx)
+    let button = plain(id.clone(), wide - 1.0, room, &c, cx)
         .debug_selector(move || selector.to_string())
         .accessibility_label(format!("{} ({opened}, {})", book.title, lang.format_chars(book.chars)))
         .child(content);
@@ -225,14 +208,13 @@ fn column(
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| about(menu, &book, &start, cx));
         widgets::tip(id.clone(), button, tip)
     };
-    let (book, start) = (book.clone(), start.clone());
-    ruled(SharedString::from(format!("{id}-column")), c)
+    let book = book.clone();
+    ruled(SharedString::from(format!("{id}-column")), &c)
         .child(button)
         .context_menu(move |menu, _, cx| about(menu, &book, &start, cx))
         .into_any_element()
 }
 
-/// The column that stands for the books there is no room for.
 fn more(
     hidden: Vec<Book>,
     tall: f32,
@@ -243,7 +225,7 @@ fn more(
 ) -> AnyElement {
     let said = format!("ほか{}作", hidden.len());
     let start = start.clone();
-    let button = plain("start-more".into(), MORE - 1.0, room, c, cx)
+    let button = plain("start-more".into(), MORE_COLUMN_WIDTH - 1.0, room, c, cx)
         .debug_selector(|| "start-more".into())
         .accessibility_label(cx.lang().t_args("cover.more_books", &[("n", &format_int(hidden.len()))]))
         .child(TITLE.column(&said, TITLE_SIZE, room).h(room.px(tall)))
@@ -253,13 +235,11 @@ fn more(
     ruled("start-more-column".into(), c).child(button).into_any_element()
 }
 
-/// A column's box, with the rule on its left.
 fn ruled(id: SharedString, c: &Chrome) -> Stateful<Div> {
     let ink = if c.eink { c.obi_ink } else { c.obi_ink.opacity(0.32) };
     div().id(id).flex_none().border_l_1().border_color(ink)
 }
 
-/// A button without an edge or a ground of its own, as tall as the copy.
 fn plain(id: SharedString, wide: f32, room: &Room, c: &Chrome, cx: &App) -> Button {
     let hover = c.obi_open.opacity(if c.eink { 1.0 } else { 0.6 });
     widgets::button(id)
@@ -277,7 +257,6 @@ fn plain(id: SharedString, wide: f32, room: &Room, c: &Chrome, cx: &App) -> Butt
         .h(room.px(room.copy()))
 }
 
-/// What can be done with a book besides opening it.
 pub(super) fn about(menu: PopupMenu, book: &Book, start: &WeakEntity<StartScreen>, cx: &App) -> PopupMenu {
     let lang = cx.lang();
     let path = book.path.clone();
@@ -314,8 +293,6 @@ pub(super) fn about(menu: PopupMenu, book: &Book, start: &WeakEntity<StartScreen
     menu.item(removal(lang.t("start.remove"), path, start))
 }
 
-/// Takes a book off the list. The screen gets the keys, since the button that
-/// had them may go with the book.
 fn removal(label: String, path: PathBuf, start: &WeakEntity<StartScreen>) -> PopupMenuItem {
     let start = start.clone();
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -324,7 +301,6 @@ fn removal(label: String, path: PathBuf, start: &WeakEntity<StartScreen>) -> Pop
     })
 }
 
-/// Books as a menu, for those that have no column of their own.
 pub(super) fn listing(
     mut menu: PopupMenu,
     books: &[Book],
@@ -332,10 +308,10 @@ pub(super) fn listing(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    if books.len() > NAMED {
-        let (rest, start) = (books[NAMED..].to_vec(), start.clone());
+    if books.len() > MAX_BOOKS_IN_MENU {
+        let (rest, start) = (books[MAX_BOOKS_IN_MENU..].to_vec(), start.clone());
         let label = cx.lang().t_args("cover.more_books", &[("n", &format_int(rest.len()))]);
-        return listing(menu, &books[..NAMED], &start.clone(), window, cx)
+        return listing(menu, &books[..MAX_BOOKS_IN_MENU], &start.clone(), window, cx)
             .submenu(label, window, cx, move |menu, window, cx| listing(menu, &rest, &start, window, cx));
     }
     for book in books {
@@ -360,7 +336,6 @@ pub(super) fn listing(
     })
 }
 
-/// When a book was last open, as it is printed beside its title.
 fn ago(book: &Book, today: Day) -> String {
     let day = book.opened.local_date();
     if !book.here {
@@ -376,7 +351,6 @@ fn ago(book: &Book, today: Day) -> String {
     }
 }
 
-/// When a book was last open, in the interface's words.
 pub(super) fn opened(at: Timestamp, today: Day, lang: Lang) -> String {
     let day = at.local_date();
     let (h, m, _) = at.to_local().to_hms();
@@ -400,7 +374,7 @@ mod tests {
         let all = widths.iter().sum::<f32>();
         assert_eq!(fitting(&widths, all), 3);
         assert_eq!(fitting(&widths, all - 1.0), 2, "the third makes room for the column that names it");
-        assert_eq!(fitting(&widths, widths[0] + MORE), 1);
+        assert_eq!(fitting(&widths, widths[0] + MORE_COLUMN_WIDTH), 1);
         assert_eq!(fitting(&widths, 20.0), 0);
         assert_eq!(fitting(&[], 0.0), 0);
     }

@@ -1,5 +1,3 @@
-//! The side panels: what the search found, and the collections.
-
 use super::details::wide;
 use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent};
@@ -13,7 +11,6 @@ fn write_notes(f: &Fixture, id: &ItemId, notes: &str) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
 }
 
-/// Another document at the end of the manuscript.
 fn add_scene(f: &Fixture, title: &str, text: &str) -> ItemId {
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let manuscript = p.manifest().manuscript.clone();
@@ -27,14 +24,12 @@ fn search_panel(cx: &mut TestAppContext, win: &Win) -> Entity<SearchPanel> {
     win.ws.read_with(cx, |ws, _| ws.search().clone())
 }
 
-/// F3 with the keyboard in the pane.
 fn find_next(cx: &mut TestAppContext, win: &Win, pane: usize) {
     win.focus_pane(cx, pane);
     win.press(cx, "f3");
     win.settle(cx);
 }
 
-/// Looks for `words` in the project and opens the first of the results.
 fn look_for(cx: &mut TestAppContext, win: &Win, words: &str) {
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, words);
@@ -332,8 +327,6 @@ fn a_memo_that_is_found_is_shown_on_its_card_while_that_is_in_sight(cx: &mut Tes
     win.close(cx);
 }
 
-/// The collections of a project of its own, with more documents than the panel
-/// lists at once and a character, whose portrait is under them.
 fn at_the_collections(cx: &mut TestAppContext, width: f32, height: f32) -> (tempfile::TempDir, Win, &'static str) {
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();

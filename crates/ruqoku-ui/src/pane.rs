@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Div, Empty, Entity, EntityId, EventEmitter, ExternalPaths,
@@ -53,7 +53,7 @@ use crate::project::{DocState, ProjectEvent, ProjectModel};
 use crate::theme::chrome;
 use crate::tree::TreeCommand;
 use crate::viewer_find::{FindBeyond, FindTarget};
-use crate::widgets::{self, HoverPill, Named};
+use crate::widgets::{self, Confirm, HoverPill, Named};
 use gpui_kit::assets::IconName as AssetIcon;
 
 pub(crate) use bar::Around;
@@ -96,7 +96,6 @@ pub enum PaneEvent {
     /// The range of the search in the text was switched to the project,
     /// which looks for the same words, and in the same way if that is known.
     SearchProject(String, Option<QueryOptions>),
-    /// A command on one item, from the menu on its name in the toolbar.
     Run(TreeCommand, ItemId),
     Trash(ItemId),
     OpenEditorSettings,
@@ -185,7 +184,6 @@ impl Viewer {
         }
     }
 
-    /// What the band says of the item.
     fn summary(&self, cx: &App) -> Vec<String> {
         match self {
             Viewer::Image(v) => v.read(cx).summary(),
@@ -219,9 +217,7 @@ pub struct Pane {
     mode: Option<WritingMode>,
     zoom: f32,
     carets: HashMap<ItemId, CaretState>,
-    /// The documents left since the pane was made, which come back as they
-    /// were left even where the caret is out of view.
-    left: HashSet<ItemId>,
+    visited: HashSet<ItemId>,
     cards_layout: CardsLayout,
     card_face: CardFace,
     cards_board: CardsBoardState,
@@ -234,9 +230,7 @@ pub struct Pane {
     can_close: bool,
     detached: bool,
     find: Option<find::FindBar>,
-    /// Whether the project's search stands beside the page.
     search_beside: bool,
-    /// What of the text is selected, counted.
     selected: SelectionCounts,
     board_filter: Option<board_filter::FilterBar>,
     /// In focus mode, its appearance; the pane then shows only the text.
@@ -342,7 +336,7 @@ impl Pane {
             mode: state.mode,
             zoom: if state.zoom > 0.0 { state.zoom.clamp(0.5, 3.0) } else { 1.0 },
             carets: state.carets.clone(),
-            left: HashSet::new(),
+            visited: HashSet::new(),
             cards_layout: workspace.cards.clamped(),
             card_face: workspace.card_face.clone(),
             cards_board: CardsBoardState {
@@ -488,7 +482,6 @@ impl Pane {
         }
     }
 
-    /// Called as the window is drawn, before the pane is.
     pub(crate) fn set_search_beside(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.search_beside = beside;
         match self.viewer() {
@@ -808,7 +801,7 @@ impl Pane {
     fn remember_caret(&mut self, cx: &App) {
         if matches!(self.content, PaneContent::Editor { .. }) {
             let here = self.caret(cx);
-            self.left.extend(here.iter().map(|(id, _)| id.clone()));
+            self.visited.extend(here.iter().map(|(id, _)| id.clone()));
             self.carets.extend(here);
         }
     }
@@ -1680,7 +1673,7 @@ impl Pane {
     fn show_editor(&mut self, id: ItemId, model: Entity<DocModel>, window: &mut Window, cx: &mut Context<Self>) {
         let lock = self.project.read(cx).project().item(&id).and_then(|it| it.mode_lock);
         let editor = self.build_editor(vec![model], lock, self.carets.get(&id).copied(), window, cx);
-        if self.left.contains(&id) {
+        if self.visited.contains(&id) {
             editor.update(cx, |e, _| e.stay_where_left());
         }
         self.content = PaneContent::Editor { item: id, editor: Some(editor) };
@@ -1786,8 +1779,6 @@ impl Pane {
                 cx.emit(PaneEvent::Looked);
             }
             EditorEvent::Traced(at) => {
-                // The band says more of the name than the card does. Focus
-                // mode has no band.
                 if at.is_some() && self.look.is_none() {
                     self.close_name_card(cx);
                 }
@@ -2127,9 +2118,6 @@ impl Pane {
         (doc_stats, sel_stats)
     }
 
-    /// The counts of what is selected, and in how many documents it is. The
-    /// band asks whenever it is drawn, and so as often as the pointer moves
-    /// over it.
     fn count_selection(&mut self, editor: &Entity<EditorView>, cx: &App) -> (Counts, usize) {
         let e = editor.read(cx);
         let ranges = e.selected_ranges(cx);
@@ -2245,9 +2233,8 @@ impl Pane {
         if let Some(t) = &self.target_edit {
             return div()
                 .w(px(110.0))
-                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(widgets::keep_enter_in_field)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_target(window, cx)))
-                // It stands in a row of the band, which is no taller.
                 .child(Styled::h(crate::widgets::input(&t.input), px(26.0)).aria_label(lang.t("target.document")))
                 .into_any_element();
         }
@@ -2318,6 +2305,7 @@ impl Pane {
         let id = model.read(cx).item().clone();
         let lang = cx.lang();
         let confirmed = widgets::confirm(
+            Confirm::Proceed,
             &lang.t("doc.rewrite_utf8_confirm"),
             Some(&lang.t("doc.rewrite_utf8_detail")),
             "doc.rewrite_utf8",
@@ -2342,7 +2330,6 @@ impl Pane {
         .detach();
     }
 
-    /// Unlocks the document the caret is in, as its lock on the toolbar offers.
     fn unlock(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor() else { return };
         let id = editor.read(cx).caret_source().read(cx).item().clone();
@@ -2481,9 +2468,7 @@ impl Pane {
         let root = root.overflow_hidden().children(header).child(
             canvas(
                 move |b, window, _| {
-                    // In a narrow window the inspector overlays the pane.
-                    // Keep the board and its filter inside its visible part.
-                    let b = if planning { b.intersect(&window.content_mask().bounds) } else { b };
+                    let b = if planning { uncovered(b, window) } else { b };
                     let previous = bounds.replace(b);
                     if planning && previous.size.width != b.size.width {
                         window.on_next_frame(move |_, cx| cx.notify(view));
@@ -2656,4 +2641,8 @@ fn retain_existing(e: &mut NavEntry, p: &Project) -> bool {
             }
         },
     }
+}
+
+fn uncovered(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    bounds.intersect(&window.content_mask().bounds)
 }

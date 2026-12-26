@@ -71,7 +71,6 @@ pub enum TreeEvent {
     Run(TreeCommand, Vec<ItemId>),
     ExpansionChanged,
     CreatedCollection(String),
-    /// An icon is wanted for these items.
     PickIcon(Vec<ItemId>),
     /// A memo is to lie on the page.
     TakeMemo(MemoRef),
@@ -169,7 +168,6 @@ const HOVER_EXPAND: Duration = Duration::from_millis(600);
 const SCROLL_BAND: f32 = 24.0;
 const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
 const ROW_HEIGHT: f32 = widgets::LIST_ROW;
-/// The space over a folder that isn't the first row.
 const FOLDER_GAP: f32 = 8.0;
 
 struct Renaming {
@@ -182,7 +180,7 @@ pub struct TreeView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
     focus: FocusHandle,
-    menu_target: FocusHandle,
+    cursor_row_menu_anchor: FocusHandle,
     expanded: HashSet<ItemId>,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
@@ -195,17 +193,13 @@ pub struct TreeView {
     /// rows so the tree says which of them the inspector and the pane are on.
     inspected: Option<ItemId>,
     renaming: Option<Renaming>,
-    /// The top-level folder it lists: the heading of the panel, and the first
-    /// of [`TreeView::rows`].
     root: ItemId,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
     rows_at: Option<u64>,
-    /// The height of each row but the folder's own, with the space over it.
     heights: Rc<Vec<Size<Pixels>>>,
     scroll: VirtualListScrollHandle,
-    /// How tall the heading is, so that its line runs on from the page's.
-    head: f32,
+    heading_height: f32,
     memos: memos::Marks,
     filter: Entity<InputState>,
     filter_text: String,
@@ -261,7 +255,6 @@ impl TreeView {
                     this.root = p.manifest().manuscript.clone();
                     this.rows_at = None;
                 }
-                // What has gone to another folder would stay chosen unseen.
                 let here = |id: &ItemId| p.root_of(id).as_ref() == Some(&this.root);
                 this.cursor = this.cursor.take().filter(here);
                 this.anchor = this.anchor.take().filter(here);
@@ -280,7 +273,7 @@ impl TreeView {
             project,
             notices,
             focus: cx.focus_handle(),
-            menu_target: cx.focus_handle(),
+            cursor_row_menu_anchor: cx.focus_handle(),
             expanded: open,
             selection: Vec::new(),
             cursor: None,
@@ -295,7 +288,7 @@ impl TreeView {
             rows_at: None,
             heights: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
-            head: widgets::PANEL_HEAD,
+            heading_height: widgets::PANEL_HEAD,
             memos: memos::Marks::default(),
             filter,
             filter_text: String::new(),
@@ -318,7 +311,6 @@ impl TreeView {
         &self.filter
     }
 
-    /// The top-level folder the panel lists.
     pub fn root(&self) -> &ItemId {
         &self.root
     }
@@ -335,7 +327,7 @@ impl TreeView {
         let here = self.current.clone().filter(|c| p.root_of(c).as_ref() == Some(root));
         let mut id = here.unwrap_or_else(|| root.clone());
         if !self.filtering() {
-            let shown: HashSet<ItemId> = self.rows(cx).iter().map(|(r, _)| r.clone()).collect();
+            let shown: HashSet<ItemId> = self.rows_with_heading(cx).iter().map(|(r, _)| r.clone()).collect();
             let p = self.project.read(cx).project();
             while !shown.contains(&id)
                 && let Some(folder) = p.item(&id).and_then(|it| it.parent.clone())
@@ -348,7 +340,6 @@ impl TreeView {
         self.scroll_to(&id, cx);
     }
 
-    /// Whether the panel now lists another folder than before.
     fn turn_to(&mut self, root: &ItemId, cx: &mut Context<Self>) -> bool {
         if self.root == *root || !self.project.read(cx).project().roots().contains(root) {
             return false;
@@ -362,7 +353,7 @@ impl TreeView {
     }
 
     pub fn visible_rows(&mut self, cx: &App) -> Vec<(ItemId, usize)> {
-        self.rows(cx).to_vec()
+        self.rows_with_heading(cx).to_vec()
     }
 
     fn badge(cx: &App) -> TreeBadge {
@@ -413,8 +404,6 @@ impl TreeView {
         if let Some(id) = item {
             self.unfold(&id, cx);
             let p = self.project.read(cx).project();
-            // The panel may be open on another folder, to look something up
-            // while writing. It stays there.
             if p.root_of(&id).as_ref() == Some(&self.root) {
                 let inside =
                     self.selection.iter().any(|s| *s == id || p.members(std::slice::from_ref(s)).contains(&id));
@@ -435,10 +424,9 @@ impl TreeView {
         }
     }
 
-    /// How tall the panel's heading is.
-    pub(crate) fn set_head(&mut self, head: f32, cx: &mut Context<Self>) {
-        if self.head != head {
-            self.head = head;
+    pub(crate) fn set_heading_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        if self.heading_height != height {
+            self.heading_height = height;
             cx.notify();
         }
     }
@@ -459,7 +447,11 @@ impl TreeView {
         self.project.update(cx, |p, cx| p.command(cx, f))
     }
 
-    fn rows(&mut self, cx: &App) -> &[(ItemId, usize)] {
+    fn listed_rows(&mut self, cx: &App) -> &[(ItemId, usize)] {
+        &self.rows_with_heading(cx)[1..]
+    }
+
+    fn rows_with_heading(&mut self, cx: &App) -> &[(ItemId, usize)] {
         let p = self.project.read(cx).project();
         if self.rows_at != Some(p.revision()) {
             struct Walk<'a> {
@@ -528,14 +520,11 @@ impl TreeView {
         cx.notify();
     }
 
-    /// Leaves chosen only what the list shows, as a command would take the rest with it unseen.
-    /// The keys go to a row that is still chosen. With none left they stay with the item they
-    /// were on, which is chosen again when the filter is cleared.
     fn keep_to_rows(&mut self, cx: &mut Context<Self>) {
         if self.selection.is_empty() {
             return;
         }
-        self.rows(cx);
+        self.rows_with_heading(cx);
         let shown: HashSet<&ItemId> = self.rows.iter().map(|(r, _)| r).collect();
         let before = self.selection.len();
         self.selection.retain(|id| shown.contains(id));
@@ -551,16 +540,14 @@ impl TreeView {
         }
     }
 
-    /// What a command takes: what is chosen, and nothing the list doesn't show.
     fn chosen(&mut self, cx: &mut Context<Self>) -> Vec<ItemId> {
         self.keep_to_rows(cx);
         self.selection(cx)
     }
 
-    /// The row the keys are on, unless the filter hides it.
     fn cursor_row(&mut self, cx: &App) -> Option<ItemId> {
         let c = self.cursor.clone()?;
-        (!self.filtering() || self.rows(cx).iter().any(|(r, _)| *r == c)).then_some(c)
+        (!self.filtering() || self.rows_with_heading(cx).iter().any(|(r, _)| *r == c)).then_some(c)
     }
 
     pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -573,9 +560,7 @@ impl TreeView {
 
     fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.filter_text.trim().to_string();
-        // The folder the panel lists heads it whether or not anything matches.
-        let root = self.root.clone();
-        let rows: Vec<_> = self.rows(cx).iter().filter(|(r, _)| *r != root).cloned().collect();
+        let rows = self.listed_rows(cx).to_vec();
         if rows.is_empty() {
             return;
         }
@@ -612,8 +597,6 @@ impl TreeView {
         cx.notify();
     }
 
-    /// The folder `id` was closed. It is chosen itself when all that was chosen went out of
-    /// sight in it.
     fn closed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         self.expansion_changed(cx);
         let chosen = !self.selection.is_empty();
@@ -624,8 +607,7 @@ impl TreeView {
     }
 
     fn scroll_to(&mut self, id: &ItemId, cx: &App) {
-        // The folder itself is the panel's heading, over the list.
-        if let Some(i) = self.rows(cx).iter().skip(1).position(|(r, _)| r == id) {
+        if let Some(i) = self.listed_rows(cx).iter().position(|(r, _)| r == id) {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
@@ -681,7 +663,7 @@ impl TreeView {
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
-        let rows = self.rows(cx);
+        let rows = self.rows_with_heading(cx);
         let (Some(a), Some(b)) =
             (rows.iter().position(|(r, _)| *r == anchor), rows.iter().position(|(r, _)| r == id))
         else {
@@ -717,7 +699,6 @@ impl TreeView {
         if self.selection.contains(id) { self.selection(cx) } else { vec![id.clone()] }
     }
 
-    /// Turns to the folder `id` is in and opens the ones above it.
     fn reveal(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         if let Some(root) = self.project.read(cx).project().root_of(id) {
             self.turn_to(&root, cx);
@@ -756,8 +737,6 @@ impl TreeView {
         cx.emit(TreeEvent::SelectionChanged);
     }
 
-    /// What the panel's own commands go by: the row the keys are on or the document being written
-    /// in, as long as it is in the folder listed, and else that folder.
     pub(crate) fn anchor_here(&self, cx: &App) -> ItemId {
         let p = self.project.read(cx).project();
         let here = |id: &&ItemId| p.root_of(id).as_ref() == Some(&self.root);
@@ -798,7 +777,6 @@ impl TreeView {
         self.create_placed(kind, place, None, window, cx);
     }
 
-    /// Creates an item in the folder listed.
     fn create_here(&mut self, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
         let anchor = self.anchor_here(cx);
         self.create(kind, Some(anchor), window, cx);
@@ -835,8 +813,7 @@ impl TreeView {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
-        // A field in a row that isn't drawn would take the keys unseen.
-        if self.rows(cx).iter().any(|(r, _)| r == id) {
+        if self.rows_with_heading(cx).iter().any(|(r, _)| r == id) {
             self.scroll_to(id, cx);
         } else {
             self.show_item(id, window, cx);
@@ -904,10 +881,10 @@ impl TreeView {
         if ids.is_empty() {
             return;
         }
-        let idx = self.rows(cx).iter().position(|(r, _)| ids.contains(r));
+        let idx = self.rows_with_heading(cx).iter().position(|(r, _)| ids.contains(r));
         match self.command(cx, |s| s.move_to_trash(&ids)) {
             Ok(()) => {
-                let rows = self.rows(cx);
+                let rows = self.rows_with_heading(cx);
                 let next = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
                 match next {
                     Some(n) => self.select_only(&n, cx),
@@ -945,7 +922,6 @@ impl TreeView {
         self.step_back(true, cx);
     }
 
-    /// Undoes the last change to the tree, or does it again.
     pub(crate) fn step_back(&mut self, again: bool, cx: &mut Context<Self>) {
         let r = self.project.update(cx, |p, cx| p.undo_tree(again, cx));
         self.show_outcome(r, cx);
@@ -961,7 +937,6 @@ impl TreeView {
             None => return,
             Some(Ok(o)) => {
                 let p = self.project.read(cx).project();
-                // What happened to another top-level folder shows on its tab.
                 let elsewhere = |s: &ItemId| *s != self.root && p.item(s).is_some_and(|it| it.kind == ItemKind::Root);
                 if let Some(s) =
                     o.subject.filter(|s| p.item(s).is_some() && !elsewhere(s) && (*s == self.root || !p.in_trash(s)))
@@ -986,7 +961,6 @@ impl TreeView {
         let root = p.item(id).is_some_and(|it| it.kind == ItemKind::Root);
         let Some(place) = p.nudge_place(id, nudge) else { return };
         match self.command(cx, |p| p.move_items(std::slice::from_ref(id), place)) {
-            // A top-level folder moves along the spine. The panel stays as it is.
             Ok(()) if root => {}
             Ok(()) => {
                 self.reveal(id, cx);
@@ -998,7 +972,6 @@ impl TreeView {
         cx.notify();
     }
 
-    /// Moves a top-level folder to the `gap`th gap between them.
     pub(crate) fn move_root(&mut self, id: &ItemId, gap: usize, cx: &mut Context<Self>) {
         let Some(place) = self.project.read(cx).project().root_place(id, gap) else { return };
         if let Err(e) = self.command(cx, |p| p.move_items(std::slice::from_ref(id), place)) {
@@ -1048,11 +1021,9 @@ impl TreeView {
         if !b.contains(&pos) {
             return;
         }
-        // The space over a folder is the place before it.
         let fraction = 1.0 - (b.bottom() - pos.y).as_f32() / ROW_HEIGHT;
         let p = self.project.read(cx).project();
         let Some(it) = p.item(id) else { return };
-        // A top-level folder only has a place on the spine.
         let from_spine = ev
             .dragged_item()
             .downcast_ref::<DraggedItems>()
@@ -1299,7 +1270,6 @@ impl TreeView {
     fn drag_over_tree(&mut self, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
         if !b.contains(&pos) {
             self.edge_step = 0.0;
-            // The heading, over the list, looks after itself.
             if self.drop.as_ref().is_some_and(|(id, _)| *id != self.root) {
                 self.drop = None;
                 self.hover = None;
@@ -1346,7 +1316,7 @@ impl TreeView {
 
     fn step(&mut self, d: isize, extend: bool, cx: &mut Context<Self>) {
         let cursor = self.cursor.clone();
-        let rows = self.rows(cx);
+        let rows = self.rows_with_heading(cx);
         if rows.is_empty() {
             return;
         }
@@ -1368,7 +1338,7 @@ impl TreeView {
         let Some(s) = self.cursor.clone() else { return };
         let filtering = self.filtering();
         let first = if filtering {
-            let rows = self.rows(cx);
+            let rows = self.rows_with_heading(cx);
             let i = rows.iter().position(|(r, _)| *r == s);
             i.and_then(|i| rows.get(i + 1).filter(|(_, d)| *d > rows[i].1)).map(|(r, _)| r.clone())
         } else {
@@ -1488,15 +1458,10 @@ impl TreeView {
     }
 }
 
-/// What a top-level folder's menu does its own way when it opens on the
-/// spine, where the panel may be closed or list another folder.
 #[derive(Clone)]
 pub(crate) struct OnSpine {
-    /// Opens the panel on the folder, to show what is about to be made in it.
     pub open: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// Renames the folder on its tab.
     pub rename: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// Where the commands go that the workspace answers.
     pub focus: FocusHandle,
 }
 
@@ -1607,7 +1572,6 @@ pub(crate) fn context_menu(
             spine,
             move |t, w, cx| t.create_at(&i1, ItemKind::Text, w, cx),
         )));
-    // In a top-level folder a new document is a child already.
     if one && !root && p.item(id).is_some_and(|it| it.kind.can_have_children()) {
         let parent = id.clone();
         menu = menu.item(PopupMenuItem::new(lang.t("sheet.child")).on_click(making(tree, spine, move |t, w, cx| {
@@ -1824,7 +1788,6 @@ pub(crate) fn context_menu(
     menu
 }
 
-/// A menu click that makes something in a folder and names it in the panel.
 fn making(
     tree: &WeakEntity<TreeView>,
     spine: Option<&OnSpine>,
@@ -1916,7 +1879,7 @@ impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let count = self.rows(cx).len() - 1;
+        let count = self.listed_rows(cx).len();
         let list = v_virtual_list(cx.entity(), "tree-rows", self.heights.clone(), |this, range, window, cx| {
             this.render_rows(range, window, cx)
         })
@@ -1951,7 +1914,7 @@ impl Render for TreeView {
             };
             div().px(px(22.0)).py(px(20.0)).ui_body().text_color(c.muted).child(lang.t(what))
         });
-        let (focus, menu_target) = (self.focus.clone(), self.menu_target.clone());
+        let (focus, row_menu) = (self.focus.clone(), self.cursor_row_menu_anchor.clone());
         let forwarding = std::cell::Cell::new(false);
         div()
             .id("tree-view")
@@ -1964,7 +1927,7 @@ impl Render for TreeView {
                     cx.propagate();
                     return;
                 }
-                menu_target.dispatch_action(action, window, cx);
+                row_menu.dispatch_action(action, window, cx);
                 forwarding.set(false);
             })
             .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.step(-1, false, cx)))

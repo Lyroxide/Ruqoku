@@ -1,17 +1,13 @@
-//! A new project is named on the cover itself: the form is on the obi, and its
-//! title is set on the label and the spine as it is typed.
-
 use std::path::PathBuf;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Enter, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, Context, Div, Entity, IntoElement, ParentElement, PathPromptOptions, Role, SharedString,
     Stateful, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{CreateError, DocumentTarget, Project, ProjectBlueprint, Template, WritingMode, sample};
 use ruqoku_core::rqbn;
 use ruqoku_core::settings::paths;
@@ -20,19 +16,15 @@ use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::cover::{self, Rank, tool};
 use super::room::Room;
-use super::{StartEvent, StartScreen};
+use super::{PerLang, StartEvent, StartScreen};
 use crate::theme::{self, Chrome, Jacket, chrome};
 use crate::widgets;
 
-/// The episode target that is typed in rather than chosen.
 const CUSTOM: usize = 1;
 
-/// How wide the names of the rows are, in each language.
-const NAMES: (f32, f32) = (92.0, 104.0);
-/// The width at which the template and the writing mode share a row.
-const TOGETHER: (f32, f32) = (570.0, 700.0);
+const NAME_WIDTH: PerLang = PerLang { ja: 92.0, en: 104.0 };
+const SHARED_ROW_MIN_WIDTH: PerLang = PerLang { ja: 570.0, en: 700.0 };
 const ROW: f32 = 36.0;
-/// How far the ring round the field reaches past it.
 const RING: f32 = 4.0;
 
 pub(super) struct NewForm {
@@ -46,7 +38,6 @@ pub(super) struct NewForm {
     template: Template,
     pub(super) mode: WritingMode,
     error: Option<(&'static str, String)>,
-    /// The number on the label is this moment's, and the project gets it.
     pub(super) begun: Timestamp,
     _subs: Vec<Subscription>,
 }
@@ -59,8 +50,6 @@ impl StartScreen {
         self.show_form(Template::WebNovel, window, cx);
     }
 
-    /// Starts a project with the sample in it, or puts the sample in the one
-    /// being named.
     pub(super) fn show_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.form else { return self.show_form(Template::Sample, window, cx) };
         f.template = Template::Sample;
@@ -130,7 +119,6 @@ impl StartScreen {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The project is there already while the jacket folds away.
         if self.leaving.is_some() {
             return;
         }
@@ -175,8 +163,7 @@ impl StartScreen {
 pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> AnyElement {
     let c = chrome(cx);
     let lang = cx.lang();
-    let of = |(ja, en): (f32, f32)| if lang == Lang::Ja { ja } else { en };
-    let (names, together) = (Some(of(NAMES)), of(TOGETHER));
+    let names = Some(NAME_WIDTH.of(lang));
     let half = if room.form_across() { room.w } else { room.half() };
     let title = f.title.read(cx).value().trim().to_owned();
     let blank = title.is_empty();
@@ -188,15 +175,15 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         (Template::Sample, lang.t("template.sample")),
     ];
     let chosen = f.personal.is_none().then_some(f.template);
-    let templates = segments("new-template", lang.t("new.template"), templates, chosen, room, &c, cx, |f, v, _, _| {
+    let templates = segments("new-template", lang.t("new.template"), templates, chosen, room, cx, |f, v, _, _| {
         f.template = v;
         f.personal = None;
     });
     let modes =
         [(WritingMode::Vertical, lang.t("mode.vertical")), (WritingMode::Horizontal, lang.t("mode.horizontal"))];
-    let modes = segments("new-mode", lang.t("new.mode"), modes, Some(f.mode), room, &c, cx, |f, v, _, _| f.mode = v);
+    let modes = segments("new-mode", lang.t("new.mode"), modes, Some(f.mode), room, cx, |f, v, _, _| f.mode = v);
     let template = row(lang.t("new.template"), names, room).child(templates);
-    if half - 2.0 * room.margin() >= together {
+    if half - 2.0 * room.margin() >= SHARED_ROW_MIN_WIDTH.of(lang) {
         let mode = row(lang.t("new.mode"), None, room).child(modes);
         rows.push(div().flex_none().flex().items_center().gap(room.px(26.0)).child(template).child(mode));
     } else {
@@ -205,7 +192,8 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
     if !f.library.is_empty() {
         rows.push(library_row(f, names, room, cx));
     }
-    let warning = || div().flex_none().text_size(room.em(14.0)).line_height(room.px(21.0)).text_color(c.obi_warning);
+    let warning =
+        || div().flex_none().text_size(room.type_size(14.0)).line_height(room.px(21.0)).text_color(c.obi_warning);
     if f.library_incomplete {
         rows.push(warning().child(lang.t("sheet.unreadable")));
     }
@@ -239,7 +227,6 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         .gap_y(room.px(8.0))
         .children(target)
         .child(div().flex_none().ml_auto().flex().gap(room.px(12.0)).child(cancel).child(create));
-    // Once a title is typed, the book doesn't lack one any more.
     let error = f.error.as_ref().filter(|(key, _)| blank || *key != "new.error_title").map(|(key, error)| {
         let text = lang.t_args(key, &[("error", error)]);
         warning().mb(room.px(4.0)).child(widgets::readout("new-error", text, true))
@@ -256,7 +243,6 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         .flex()
         .flex_col()
         .child(
-            // Only what doesn't fit scrolls: the buttons stay where they are.
             div()
                 .id("new-project-rows")
                 .flex_1()
@@ -271,18 +257,24 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
                 .justify_between()
                 .gap(room.px(8.0))
                 .children(rows)
-                // The last row is as far from these as they are from each
-                // other.
-                .child(div().flex_none()),
+                .child(gap_after_last_row()),
         )
         .children(error)
         .child(last)
         .into_any_element()
 }
 
-/// A row of the form: what is asked, and beside it the answer.
+fn gap_after_last_row() -> Div {
+    div().flex_none()
+}
+
 fn row(name: String, wide: Option<f32>, room: &Room) -> Div {
-    let name = div().flex_none().text_size(room.em(15.0)).line_height(room.px(24.0)).whitespace_nowrap().child(name);
+    let name = div()
+        .flex_none()
+        .text_size(room.type_size(15.0))
+        .line_height(room.px(24.0))
+        .whitespace_nowrap()
+        .child(name);
     let name = match wide {
         Some(wide) => name.min_w(room.px(wide)),
         None => name,
@@ -290,11 +282,9 @@ fn row(name: String, wide: Option<f32>, room: &Room) -> Div {
     div().flex_none().min_h(room.px(ROW)).flex().items_center().gap(room.px(12.0)).child(name)
 }
 
-/// A field on the obi. A line of its own takes Enter, which would be typed
-/// over what is selected if nothing above the field took it.
 fn field(input: Input, high: f32, room: &Room, c: &Chrome) -> Div {
     let input = input.bg(c.raised).text_color(c.fg);
-    div().on_action(|_: &Enter, _, _| {}).child(Styled::h(input, room.px(high)))
+    div().on_action(widgets::keep_enter_in_field).child(Styled::h(input, room.px(high)))
 }
 
 fn name_row(f: &NewForm, names: Option<f32>, room: &Room, c: &Chrome, cx: &mut Context<StartScreen>) -> Div {
@@ -302,14 +292,13 @@ fn name_row(f: &NewForm, names: Option<f32>, room: &Room, c: &Chrome, cx: &mut C
     let input = widgets::input(&f.title)
         .aria_label(name.clone())
         .px(room.px(14.0))
-        .text_size(room.em(22.0))
+        .text_size(room.type_size(22.0))
         .line_height(room.px(30.0))
         .face(Typeface::Serif, cx);
     let input = field(input, 46.0, room, c).debug_selector(|| "new-title".into()).flex_1().min_w_0();
     row(name, names, room).child(input)
 }
 
-/// The folder the project will be in, by the name it will have.
 fn place_row(
     f: &NewForm,
     title: &str,
@@ -345,9 +334,8 @@ fn place_row(
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                // The end is the part being named.
                 .text_ellipsis_start()
-                .text_size(room.em(16.0))
+                .text_size(room.type_size(16.0))
                 .line_height(room.px(24.0))
                 .child(folder),
         )
@@ -355,7 +343,6 @@ fn place_row(
     row(name, names, room).child(answer)
 }
 
-/// The writer's own templates, and what the chosen one says of itself.
 fn library_row(f: &NewForm, names: Option<f32>, room: &Room, cx: &mut Context<StartScreen>) -> Div {
     let lang = cx.lang();
     let mut options = vec![(None, lang.t("sheet.none"))];
@@ -371,7 +358,7 @@ fn library_row(f: &NewForm, names: Option<f32>, room: &Room, cx: &mut Context<St
         }
     });
     let about = f.personal.map(|i| {
-        let about = div().flex_1().min_w_0().truncate().text_size(room.em(14.0)).line_height(room.px(21.0));
+        let about = div().flex_1().min_w_0().truncate().text_size(room.type_size(14.0)).line_height(room.px(21.0));
         about.child(f.library[i].description.clone())
     });
     row(lang.t("sheet.library"), names, room)
@@ -389,7 +376,7 @@ fn target_row(f: &NewForm, names: Option<f32>, room: &Room, c: &Chrome, cx: &mut
         (CUSTOM, lang.t("sheet.custom")),
     ];
     let choice =
-        segments("episode-target", name.clone(), targets, Some(f.preset), room, c, cx, |f, v, window, cx| {
+        segments("episode-target", name.clone(), targets, Some(f.preset), room, cx, |f, v, window, cx| {
             f.preset = v;
             if v == CUSTOM {
                 f.custom.update(cx, |s, cx| s.focus(window, cx));
@@ -398,25 +385,23 @@ fn target_row(f: &NewForm, names: Option<f32>, room: &Room, c: &Chrome, cx: &mut
     row(lang.t("cover.episode"), names, room).min_w_0().flex_shrink_1().flex_wrap().child(choice).when(
         f.preset == CUSTOM,
         |d| {
-            let input = widgets::input(&f.custom).aria_label(name).text_size(room.em(15.0));
+            let input = widgets::input(&f.custom).aria_label(name).text_size(room.type_size(15.0));
             let input = field(input.line_height(room.px(20.0)), 32.0, room, c);
             d.child(input.debug_selector(|| "episode-custom".into()).flex_none().w(room.px(76.0)))
         },
     )
 }
 
-/// Choices side by side on the obi, whose own ink the others take.
-#[allow(clippy::too_many_arguments)]
 fn segments<T: Copy + PartialEq + 'static>(
     id: &'static str,
     name: String,
     options: impl IntoIterator<Item = (T, String)>,
     current: Option<T>,
     room: &Room,
-    c: &Chrome,
     cx: &mut Context<StartScreen>,
     choose: fn(&mut NewForm, T, &mut Window, &mut Context<StartScreen>),
 ) -> Stateful<Div> {
+    let c = chrome(cx);
     let (thumb, chosen_ink) = if c.eink { (c.selected, c.selected_ink) } else { (c.thumb, c.fg) };
     let hover = theme::over(c.obi.opacity(0.55), c.obi_open);
     let options = options.into_iter().enumerate().map(|(i, (v, label))| {
@@ -474,6 +459,7 @@ mod tests {
     use ruqoku_core::project::{CaptureOptions, ItemKind, Place};
     use ruqoku_core::recent::{MAX_RECENT, RecentList};
     use ruqoku_core::settings::AppSettings;
+    use ruqoku_core::i18n::Lang;
     use ruqoku_editor::{EditorConfig, keymap};
     use ruqoku_text::FontRegistry;
 
@@ -532,7 +518,6 @@ mod tests {
         window.update(cx, |_, w, cx| title.update(cx, |s, cx| s.set_value("Draft", w, cx))).unwrap();
         choose(cx, Lang::Ja);
         assert_eq!(title.read_with(cx, |s, _| s.value().to_string()), "Draft");
-        // The languages must remain within reach of a writer of many books.
         window.update(cx, |s, w, cx| s.cancel(w, cx)).unwrap();
         cx.update(|cx| {
             let mut recent = RecentList::default();

@@ -1,6 +1,3 @@
-//! The synopses that stand in the margin at the head of the texts a pane
-//! shows.
-
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{AppContext, Context, SharedString, Task};
@@ -9,21 +6,15 @@ use ruqoku_core::project::{ItemId, PlainFile, TextKind};
 
 use super::Pane;
 
-/// Up to this many are read before the text is drawn, which then has its
-/// margin from the start. The many of a long text come as they are read.
-const AT_ONCE: usize = 8;
+const MOST_READ_BEFORE_DRAWING: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Synopses {
-    /// Of the documents shown, empty where there is none, and of any other
-    /// that got a new one since.
     known: HashMap<ItemId, SharedString>,
     reading: Option<Task<()>>,
 }
 
 impl Synopses {
-    /// Takes what was read in the background. One that changed meanwhile is
-    /// already known, and newer than its file was.
     fn take(&mut self, read: Vec<(ItemId, SharedString)>) {
         for (id, text) in read {
             self.known.entry(id).or_insert(text);
@@ -43,8 +34,6 @@ fn read(files: Vec<(ItemId, PlainFile)>) -> Vec<(ItemId, SharedString)> {
 }
 
 impl Pane {
-    /// Gives the editor the synopsis of each document it shows, and reads
-    /// those it hasn't had yet.
     pub(super) fn feed_synopses(&mut self, cx: &mut Context<Self>) {
         let items = self.source_items(cx);
         let shown: HashSet<&ItemId> = items.iter().collect();
@@ -55,7 +44,7 @@ impl Pane {
             unread.map(|id| (id.clone(), p.plain_file(id, TextKind::Synopsis))).collect()
         };
         self.synopses.reading = None;
-        if files.len() <= AT_ONCE {
+        if files.len() <= MOST_READ_BEFORE_DRAWING {
             self.synopses.known.extend(read(files));
         } else {
             let read = cx.background_spawn(async move { read(files) });
@@ -70,9 +59,6 @@ impl Pane {
         self.show_synopses(cx);
     }
 
-    /// The writer, or an undo, changed the synopsis of `id`. It is kept
-    /// whatever the pane shows: from the cards it may go back to the text it
-    /// had before.
     pub(super) fn synopsis_changed(&mut self, id: &ItemId, text: &str, cx: &mut Context<Self>) {
         self.synopses.known.insert(id.clone(), SharedString::from(text.to_owned()));
         if self.source_items(cx).contains(id) {

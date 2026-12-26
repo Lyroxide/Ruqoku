@@ -1,5 +1,3 @@
-//! The toolbar, the panes' headers and the find bar.
-
 use super::details::{focus_on, focused_is, has_keys, set_mode};
 use super::*;
 use ruqoku_core::cards::CardArrangement;
@@ -7,7 +5,6 @@ use ruqoku_core::settings::HeadMargin;
 use ruqoku_editor::HeadMode;
 use ruqoku_ui::workspace::WorkspaceEvent;
 
-/// What can stand on a toolbar, whatever it is for.
 const PARTS: [&str; 32] = [
     "app-menu",
     "app-seal",
@@ -43,8 +40,6 @@ const PARTS: [&str; 32] = [
     "window-minimize",
 ];
 
-/// The parts drawn, from the left. Fails where one is over another or out of
-/// the window.
 fn parts(cx: &mut TestAppContext, win: &Win, width: f32, what: &str) -> Vec<&'static str> {
     let mut drawn = Vec::new();
     for part in PARTS {
@@ -76,7 +71,6 @@ fn read_aloud(cx: &mut TestAppContext, win: &Win) {
     win.settle(cx);
 }
 
-/// What the toolbar's menus change goes into a file, here one in `dir`.
 fn keep_settings_in(cx: &mut TestAppContext, dir: &tempfile::TempDir) {
     let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
     cx.update(|cx| cx.set_global(files));
@@ -97,7 +91,6 @@ fn right_click_on(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
     win.settle(cx);
 }
 
-/// The row of an open menu that has the words of `key`.
 fn menu_row(cx: &mut TestAppContext, key: &str) -> &'static str {
     Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
 }
@@ -303,7 +296,6 @@ fn the_type_menu_sets_the_lines_of_its_writing_mode(cx: &mut TestAppContext) {
     win.settle(cx);
     assert!(win.shown(cx, "type-panel"));
     let (up, down) = (WritingMode::Vertical, WritingMode::Horizontal);
-    // The first font listed that isn't the one in use.
     let families = cx.update(|cx| cx.global::<EditorConfig>().engine().fonts.families());
     let other = families.iter().position(|family| family.id != before.appearance(down).font).expect("two fonts");
     win.click_on(cx, Box::leak(format!("type-font-{other}").into_boxed_str()));
@@ -373,7 +365,6 @@ fn the_view_menu_goes_through_the_four_views(cx: &mut TestAppContext) {
     assert_eq!(choose("down"), (Some(ViewKind::Continuous), vec![f.a.clone()]));
     assert_eq!(choose("down down"), (Some(ViewKind::Editor), vec![f.a.clone()]));
     assert_eq!(choose("down down down"), (Some(ViewKind::Cards), vec![ms.clone()]), "among its neighbours");
-    // The manuscript has no editor to go to, so its row is passed over.
     assert_eq!(choose("down down down"), (Some(ViewKind::Outline), vec![ms.clone()]));
     assert_eq!(choose("down down"), (Some(ViewKind::Cards), vec![ms.clone()]));
     assert_eq!(choose("down"), (Some(ViewKind::Continuous), vec![ms.clone()]));
@@ -420,7 +411,6 @@ fn panes_side_by_side_have_headers_of_their_own(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "pane-header"), "one pane alone is named on the toolbar");
     win.press(cx, "ctrl-\\");
     win.settle(cx);
-    // What both have is found in the second, which is drawn last.
     let (header, second) = (win.bounds_of(cx, "pane-header"), win.pane(cx, 1));
     for part in ["pane-grip", "pane-name", "pane-lock-tip", "pane-more-tip", "pane-close-tip"] {
         let b = win.bounds_of(cx, part);
@@ -524,7 +514,6 @@ fn one_search_goes_from_the_text_to_the_project_and_back(cx: &mut TestAppContext
     assert!(!pane.read_with(cx, |p, _| p.find_open()) && !win.shown(cx, "find-bar"), "and the bar closes");
     assert_eq!(search.read_with(cx, |s, _| s.results().len()), 2);
 
-    // Opening a result marks its matches without a second bar.
     win.press(cx, "enter enter");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
@@ -599,7 +588,6 @@ fn a_panes_own_window_has_the_same_toolbar(cx: &mut TestAppContext) {
     assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.a.clone()));
     assert_eq!(win.items(cx), [Some(f.a.clone())]);
 
-    // The press closes the window it is in.
     click_unparked(cx, window, "return-pane-tip");
     win.settle(cx);
     assert!(win.detached(cx).is_empty());
@@ -618,7 +606,6 @@ fn a_panes_own_window_leads_to_the_panels_of_the_main_one(cx: &mut TestAppContex
     let (window, pane) = win.open_window(cx, &f.b);
     let child = Win { window, ws: win.ws.clone() };
     resize(cx, &child, 1100.0);
-    // The main window is behind, with its panel closed.
     let leave = |cx: &mut TestAppContext| {
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
         win.settle(cx);
@@ -741,8 +728,6 @@ fn a_menu_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// A row that can be ticked, one that opens a menu and one that does neither
-/// are three things to somebody who only hears them.
 #[gpui::test]
 fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
     setup(cx);
@@ -777,7 +762,6 @@ fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
     assert!(on(cx, &first), "the keys are on the first row of what was opened");
     win.press(cx, "left");
     assert!(on(cx, &view), "and then on the row it was opened from");
-    // The pointer can be on a row of the one while the other has the keys.
     let row = menu_row(cx, "cmd.toggle_tree");
     let at = win.bounds_of(cx, row).center();
     win.point_at(cx, at.x.as_f32(), at.y.as_f32());
@@ -811,13 +795,12 @@ fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContex
     let before = text(cx, &doc);
     win.type_text(cx, "雨");
     assert_ne!(text(cx, &doc), before);
-    win.open_menu(cx, 1); // Edit, which starts with Undo.
+    win.open_menu(cx, 1);
     win.press(cx, "enter");
     win.settle(cx);
     assert_eq!(text(cx, &doc), before, "undone in the text");
     assert!(win.editor_focused(cx, 0), "which has the keyboard again");
 
-    // The same with another menu open, which the press on the seal closes.
     win.type_text(cx, "雨");
     assert_ne!(text(cx, &doc), before);
     let view = menu_row(cx, "pane.view_cards");
@@ -833,8 +816,6 @@ fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContex
     win.close(cx);
 }
 
-/// From the keyboard the seal is reached over other controls, and it has the
-/// keys itself as its menus open.
 #[gpui::test]
 fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -857,15 +838,13 @@ fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
 
     win.press(cx, "enter");
     win.settle(cx);
-    win.press(cx, "down down right enter"); // Edit, which starts with Undo.
+    win.press(cx, "down down right enter");
     win.settle(cx);
     assert_eq!(text(cx, &doc), before, "undone in the text");
     assert!(win.editor_focused(cx, 0), "which has the keys again");
     win.close(cx);
 }
 
-/// Work in the tree is undone in the tree. Once it was worked in, the menus
-/// mean no text that had the keyboard before it.
 #[gpui::test]
 fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
@@ -879,7 +858,6 @@ fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppCon
     assert_ne!(written, before);
     let seal = say(cx, "menu.app");
     let undo_from_the_menu = |cx: &mut TestAppContext| {
-        // Backwards, as from the tree no text lies on that way.
         for _ in 0..200 {
             if focused_is(cx, win.window, &seal) {
                 break;
@@ -892,7 +870,7 @@ fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppCon
         assert!(focused_is(cx, win.window, &seal));
         win.press(cx, "enter");
         win.settle(cx);
-        win.press(cx, "down down right enter"); // Edit, which starts with Undo.
+        win.press(cx, "down down right enter");
         win.settle(cx);
     };
 
@@ -909,20 +887,16 @@ fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppCon
     win.press(cx, "escape escape");
     win.settle(cx);
 
-    // The way over the tree alone changes nothing.
     win.focus_pane(cx, 0);
     undo_from_the_menu(cx);
     assert_eq!(text(cx, &doc), before, "undone in the text");
     win.close(cx);
 }
 
-/// A menu isn't drawn where its element has gone from under it. It would keep
-/// the keyboard unseen, and be there again when the element came back.
 #[gpui::test]
 fn a_menu_closes_when_what_it_is_on_moves_away(cx: &mut TestAppContext) {
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
-    // Bound at the right, where the spine goes with the edge of the window.
     let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
     let win = open_sized(cx, &root, size(px(1280.0), px(990.0)));
     let (project, tree) = (win.project(cx), win.tree(cx));

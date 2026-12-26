@@ -1,8 +1,3 @@
-//! Following one piece of foreshadowing: the passage that plants it and the
-//! passage that pays it off, side by side in place of the panes. The panes
-//! wait undrawn and are as they were once the thread is let go, which going
-//! anywhere else does as well.
-
 mod ends;
 mod passage;
 mod view;
@@ -26,17 +21,13 @@ use crate::widgets;
 
 pub(super) struct Following {
     view: Entity<ThreadView>,
-    /// Where the keys were before, and whether that was in the active pane.
     before: Option<FocusHandle>,
     in_pane: bool,
-    /// What the panes were on, and after how many changes to the texts.
     left: Whereabouts,
     edits: u64,
     _sub: Subscription,
 }
 
-/// What the panes are on. Once it differs the writer went somewhere, from
-/// whichever part of the window.
 #[derive(Clone, Debug, PartialEq)]
 struct Whereabouts {
     active: usize,
@@ -48,7 +39,6 @@ struct PaneOn {
     pane: EntityId,
     subject: Option<Subject>,
     view: Option<ViewKind>,
-    /// None while the text is being read.
     selected: Option<ViewSelection>,
 }
 
@@ -69,8 +59,6 @@ impl Whereabouts {
             && self.panes.iter().zip(&before.panes).all(|(now, then)| now.is_as(then))
     }
 
-    /// Takes the carets from `now` in the panes that are on the same text. They
-    /// move along with it when it is changed in another window.
     fn carry_carets(&mut self, now: &Whereabouts) {
         for (then, now) in self.panes.iter_mut().zip(&now.panes) {
             if then.pane == now.pane && then.subject == now.subject {
@@ -80,8 +68,6 @@ impl Whereabouts {
     }
 }
 
-/// Closes the thread before each of these commands, which are about the text
-/// in the pane or go somewhere from it.
 macro_rules! leaving {
     ($root:expr, $cx:expr, $($command:ty),+ $(,)?) => {{
         let root = $root;
@@ -93,23 +79,18 @@ macro_rules! leaving {
 }
 
 impl Workspace {
-    /// The foreshadowing note followed, if one is.
     pub(super) fn following(&self, cx: &App) -> Option<String> {
         self.thread.as_ref().map(|t| t.view.read(cx).id().to_string())
     }
 
-    /// The view that shows the thread followed, in place of the panes.
     pub(super) fn thread_view(&self) -> Option<&Entity<ThreadView>> {
         self.thread.as_ref().map(|t| &t.view)
     }
 
-    /// The documents of the two ends, and what of each is in view.
     pub(super) fn thread_in_view(&self, cx: &App) -> Option<Vec<(ItemId, Pos, Pos)>> {
         self.thread.as_ref().map(|t| t.view.read(cx).in_view(cx))
     }
 
-    /// Shows both ends of a piece of foreshadowing. Asked for the one shown
-    /// already, it goes back to the panes.
     pub(super) fn open_thread(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.following(cx).as_deref() == Some(id) {
             self.leave_thread(window, cx);
@@ -119,7 +100,7 @@ impl Workspace {
             return;
         }
         self.leave_for_chrome(window, cx);
-        self.trace_kept(None, cx);
+        self.toggle_kept_trace(None, cx);
         if let Some(t) = &self.thread {
             let view = t.view.clone();
             return view.update(cx, |v, cx| v.follow(id.to_string(), window, cx));
@@ -137,8 +118,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Follows the foreshadowing at the caret, from the passage that plants it
-    /// or from one that pays it off.
     pub(super) fn follow_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.thread_at_caret(cx) {
             Some(id) => self.open_thread(&id, window, cx),
@@ -160,8 +139,6 @@ impl Workspace {
         here.iter().find_map(|note| ends::thread_of(&threads, note)).map(|t| t.id().to_string())
     }
 
-    /// Lets the thread go, and gives the keys back to where they were if they
-    /// are in it. False when none was followed.
     pub(super) fn leave_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(t) = self.thread.take() else { return false };
         if t.view.read(cx).has_keys(window, cx) {
@@ -177,21 +154,19 @@ impl Workspace {
         true
     }
 
-    /// Gives the keys to the thread followed. False when there is none.
     pub(super) fn focus_thread(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(t) = &self.thread else { return false };
         t.view.read(cx).focus_handle(cx).focus(window, cx);
         true
     }
 
-    /// Lets the thread go once the writer went elsewhere.
     pub(super) fn check_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             return;
         }
         let (look, now) = (self.thread_look(cx), self.whereabouts(cx));
         let Some(t) = &mut self.thread else { return };
-        let (edits, given) = (t.view.read(cx).edits(), t.view.read(cx).given());
+        let (edits, pane_look) = (t.view.read(cx).edits(), t.view.read(cx).pane_look());
         if t.edits != edits {
             t.edits = edits;
             t.left.carry_carets(&now);
@@ -201,9 +176,8 @@ impl Workspace {
             let pane = p.read(cx);
             pane.pane_focused(window, cx) || pane.focus_handle(cx).is_focused(window)
         });
-        // The tools over the page give the pane the keys when they turn it to
-        // the other direction, which the thread follows.
-        if moved || (keys_in_pane && given == look) {
+        let turned_by_tools = pane_look != look;
+        if moved || (keys_in_pane && !turned_by_tools) {
             self.leave_thread(window, cx);
             // This is asked while the window is drawn. The band hears of it
             // after that.
@@ -213,7 +187,6 @@ impl Workspace {
         }
     }
 
-    /// The two ends, where the panes stand otherwise.
     pub(super) fn render_thread(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.thread.as_ref()?.view.clone();
         let look = self.thread_look(cx);
@@ -227,7 +200,6 @@ impl Workspace {
         Some(area.child(stand_in.absolute().size_0()).child(view).into_any_element())
     }
 
-    /// Has the commands that are about the panes close the thread first.
     pub(super) fn leaving_thread(&self, root: Div, cx: &Context<Self>) -> Div {
         if self.thread.is_none() {
             return root;
@@ -295,8 +267,6 @@ impl Workspace {
         }
     }
 
-    /// The direction the text of the band runs in, and the size of the text in
-    /// the active pane.
     fn thread_look(&mut self, cx: &App) -> Look {
         let mode = self.binding(cx);
         Look { mode, zoom: self.active_pane().read(cx).layout_state().zoom }

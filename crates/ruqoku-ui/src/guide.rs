@@ -1,7 +1,3 @@
-//! The offline guide follows the site's chapters, minus the install page. A
-//! page of it is set a section at a time, so that its band can tell which are
-//! on the screen.
-
 mod text;
 
 use std::ops::Range;
@@ -67,7 +63,6 @@ struct Topic {
     slug: &'static str,
     title: &'static str,
     description: &'static str,
-    /// What comes before the first section, and that as it reads.
     lead: &'static str,
     intro: String,
     sections: Vec<Section>,
@@ -99,19 +94,15 @@ fn topics(lang: Lang) -> Vec<Topic> {
     topics
 }
 
-/// Something the search found: a section of a page, or what stands over the
-/// page's first one.
 struct Hit {
     topic: usize,
     section: usize,
     lead: bool,
-    /// The text round what was found, and where in it that is.
     quote: String,
     marked: Option<Range<usize>>,
 }
 
 impl Hit {
-    /// The page it is on, and the section to open that at.
     fn place(&self) -> (usize, Option<usize>) {
         (self.topic, (!self.lead).then_some(self.section))
     }
@@ -136,8 +127,6 @@ fn search(topics: &[Topic], query: &str) -> Vec<Hit> {
     hits
 }
 
-/// What Enter opens: the page whose title has the words, or else the first
-/// section that was found.
 fn best(topics: &[Topic], hits: &[Hit], query: &str) -> Option<(usize, Option<usize>)> {
     let titled = hits.iter().find(|hit| text::holds(query, &[topics[hit.topic].title]));
     titled.map(|hit| (hit.topic, None)).or_else(|| hits.first().map(Hit::place))
@@ -149,13 +138,10 @@ fn linked(topics: &[Topic], url: &str) -> Option<usize> {
     topics.iter().position(|t| t.slug == slug)
 }
 
-/// How wide a page's text is set.
 const MEASURE: f32 = 720.0;
-/// The space over a section's heading.
 const BETWEEN: f32 = 30.0;
 
 pub(crate) struct Guide {
-    /// The language the topics are in.
     lang: Lang,
     topics: Vec<Topic>,
     active: usize,
@@ -163,13 +149,10 @@ pub(crate) struct Guide {
     search: Entity<InputState>,
     results: Option<Vec<Hit>>,
     body: page::Body,
-    /// Whether a project is open, whose menus the bar then has.
     project: bool,
-    /// The open page: its lead, if it has one, and its sections.
     lead: Option<Entity<TextViewState>>,
     sections: Vec<Entity<TextViewState>>,
-    /// The length of a section whose stroke is as long as they get.
-    whole: f32,
+    full_stroke_length: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,8 +174,6 @@ impl Guide {
                 }
             }),
         ];
-        // Beside the few longest sections every other would be a dot, so half
-        // of that is long enough for a whole stroke.
         let longest = topics.iter().flat_map(|t| &t.sections).map(|s| s.plain.len()).max().unwrap_or(1);
         let mut guide = Self {
             lang,
@@ -205,22 +186,19 @@ impl Guide {
             project,
             lead: None,
             sections: Vec::new(),
-            whole: longest as f32 / 2.0,
+            full_stroke_length: longest as f32 / 2.0,
             _subscriptions: subscriptions,
         };
         guide.set_type(cx);
         guide
     }
 
-    /// Lays the open page's text out anew.
     fn set_type(&mut self, cx: &mut Context<Self>) {
         let topic = &self.topics[self.active];
         self.lead = (!topic.lead.is_empty()).then(|| cx.new(|cx| TextViewState::markdown(topic.lead, cx)));
         self.sections = topic.sections.iter().map(|s| cx.new(|cx| TextViewState::markdown(s.body, cx))).collect();
     }
 
-    /// Turns the page into the app's language, which another window may have
-    /// changed.
     fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
         if self.lang == lang {
             return;
@@ -237,18 +215,14 @@ impl Guide {
         self.topics[self.active].chapter
     }
 
-    /// The pages of a chapter, and where they are among all of them.
     fn pages(&self, chapter: usize) -> impl Iterator<Item = (usize, &Topic)> {
         self.topics.iter().enumerate().filter(move |(_, t)| t.chapter == chapter)
     }
 
-    /// The number of a page's first stroke in its chapter.
     fn start(&self, topic: usize) -> usize {
         self.pages(self.topics[topic].chapter).take_while(|(i, _)| *i < topic).map(|(_, t)| t.sections.len()).sum()
     }
 
-    /// Opens a chapter at the first thing the search found in it, or at its
-    /// start.
     fn open_chapter(&mut self, chapter: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut hits = self.results.iter().flatten();
         let found = hits.find(|hit| self.topics[hit.topic].chapter == chapter).map(Hit::place);
@@ -274,7 +248,6 @@ impl Guide {
         cx.notify();
     }
 
-    /// Opens a page, at one of its sections or at its top.
     fn show(&mut self, topic: usize, section: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != topic {
             self.active = topic;
@@ -286,7 +259,6 @@ impl Guide {
         }
     }
 
-    /// Answers a press on the band.
     fn go(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             Go::Tab(chapter) if self.results.is_none() && chapter == self.chapter() => {
@@ -315,7 +287,6 @@ impl Guide {
         let page = self.body.scroll.bounds().size.height * 0.85;
         let tab = self.results.is_none() && self.tabs[self.chapter()].is_focused(window);
         let count = self.topics.len();
-        // The other keys on a tab are the band's.
         match ev.keystroke.key.as_str() {
             "up" if tab => self.show((self.active + count - 1) % count, None, window, cx),
             "down" if tab => self.show((self.active + 1) % count, None, window, cx),
@@ -336,11 +307,10 @@ impl Guide {
         cx.stop_propagation();
     }
 
-    /// A chapter's strokes: a group for each page, a stroke for each section.
     fn strokes(&self, chapter: usize) -> Vec<StrokeGroup> {
         let group = |(t, topic): (usize, &Topic)| {
             let strokes = topic.sections.iter().enumerate().map(|(s, section)| Stroke {
-                length: (section.plain.len() as f32 / self.whole).sqrt().min(1.0),
+                length: (section.plain.len() as f32 / self.full_stroke_length).sqrt().min(1.0),
                 changed: false,
                 found: self.results.iter().flatten().filter(|h| (h.topic, h.section) == (t, s)).count(),
             });
@@ -349,7 +319,6 @@ impl Guide {
         self.pages(chapter).map(group).collect()
     }
 
-    /// What the search found, by chapter.
     fn found(&self, hits: &[Hit], c: &Chrome, cx: &mut Context<Self>) -> Div {
         let list = div().flex().flex_col().gap(px(28.0));
         if hits.is_empty() {
@@ -370,8 +339,6 @@ impl Guide {
                 .child(Icon::new(chapter.icon.clone()).with_size(scale::ICON))
                 .child(widgets::heading(cx.t(chapter.key), cx));
             let last = rows.len() - 1;
-            // The line between two rows is outside them, as the edge of a row
-            // is its focus ring.
             let rows = rows.into_iter().enumerate().map(|(i, row)| {
                 let row = row.when(i == 0, |d| d.rounded_t(px(2.0))).when(i == last, |d| d.rounded_b(px(2.0)));
                 div().when(i > 0, |d| d.border_t_1().border_color(c.border_faint)).child(row)
@@ -391,8 +358,6 @@ impl Guide {
         list.children(chapters)
     }
 
-    /// Hit number `n`: the section, the page it is on, and the text round what
-    /// was found.
     fn found_row(&self, n: usize, hit: &Hit, c: &Chrome, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
         let topic = &self.topics[hit.topic];
         let heading = if hit.lead { topic.title } else { topic.sections[hit.section].heading };
@@ -440,7 +405,6 @@ impl Guide {
             .on_click(cx.listener(move |this, _, window, cx| this.show(at, section, window, cx)))
     }
 
-    /// The pages of the open chapter, under the band.
     fn topic_row(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let chapter = self.chapter();
         let mut row = div()
@@ -502,13 +466,11 @@ impl Guide {
                 StyleRefinement::default().ui_list().font_weight(FontWeight::NORMAL).line_height(relative(1.6))
             })
             .with_list_style(StyleRefinement::default().text_color(c.fg))
-            // A table is its rows and the lines between them.
             .with_table(StyleRefinement::default().bg(none).border_0().border_b_1())
             .with_table_head(StyleRefinement::default().bg(none).ui_count().text_color(c.muted))
             .with_table_cell(StyleRefinement::default().px(px(10.0)).py(px(8.0)).border_color(none))
     }
 
-    /// A piece of the page's text, whose links open other pages here.
     fn prose(state: &Entity<TextViewState>, style: &TextViewStyle, cx: &Context<Self>) -> TextView {
         let guide = cx.entity().downgrade();
         TextView::new(state).selectable(true).scrollable(false).style(style.clone()).on_link_click(
@@ -567,7 +529,6 @@ impl Render for Guide {
         self.set_lang(cx.lang(), cx);
         let remaining =
             motion::change("guide-section", self.results.is_none().then_some(self.active), motion::PANEL, window, cx);
-        // Where a section is, a rising page would get wrong.
         let remaining = if self.body.is_waiting() { 0.0 } else { remaining };
         let c = chrome(cx);
         let chapter = self.chapter();
@@ -594,7 +555,6 @@ impl Render for Guide {
             .focus_visible(move |s| s.border_color(accent));
         let topics =
             (self.results.is_none() && CHAPTERS[chapter].pages.len() > 1).then(|| self.topic_row(&c, cx));
-        // The band's shadow falls on what is next under it.
         let shade = topics.is_none().then(|| page::shade(&c)).flatten();
         let tabs = CHAPTERS
             .iter()
@@ -678,7 +638,6 @@ mod tests {
         let ja = topics(Lang::Ja);
         let hits = search(&ja, "ルビ");
         assert!(hits.iter().any(|h| ja[h.topic].slug == "writing"));
-        // No page is named after it, so Enter opens the first section found.
         assert_eq!(best(&ja, &hits, "ルビ"), Some(hits[0].place()));
     }
 
@@ -751,7 +710,6 @@ mod tests {
                 assert_eq!(guide.topics[guide.active].slug, "writing");
                 guide.go(Go::Group(2), w, cx);
                 assert_eq!(guide.topics[guide.active].slug, "views");
-                // Its strokes come after those of the pages before it.
                 let before: usize =
                     guide.topics[1..guide.active].iter().map(|topic| topic.sections.len()).sum();
                 assert_eq!(guide.start(guide.active), before);
@@ -814,8 +772,6 @@ mod tests {
             .unwrap();
     }
 
-    /// On e-paper what is chosen lies on black, with white writing. A row that
-    /// only has the keys keeps its writing, so it must keep its ground.
     #[gpui_kit::test]
     fn a_result_reached_with_tab_has_a_ring_and_can_be_read(cx: &mut gpui_kit::TestAppContext) {
         use ruqoku_core::settings::ThemeChoice;

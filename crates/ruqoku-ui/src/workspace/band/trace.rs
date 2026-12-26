@@ -1,7 +1,3 @@
-//! Where a name appears. While the writer holds the secondary modifier over a
-//! name in the text, or has asked for one from its card, the band keeps only
-//! the lines it is in, and says how many there are.
-
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
@@ -28,25 +24,19 @@ use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets::{self, IconButton};
 
-/// How near a place has to be for the pointer to mean it.
-const NEAR: f32 = 14.0;
+const USE_HIT_DISTANCE: f32 = 14.0;
 
-/// One place a name is written.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Use {
     pub scene: usize,
     pub at: Range<Pos>,
-    /// The line of the scene it is on.
     pub line: usize,
 }
 
-/// Every place in the Manuscript that names a page, by its title or by any
-/// other of its names, in reading order.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Uses {
     pub title: String,
     pub list: Vec<Use>,
-    /// In how many scenes.
     pub scenes: usize,
 }
 
@@ -80,27 +70,21 @@ impl Uses {
         self.in_scene(scene).len()
     }
 
-    /// Whether a bar that stands for `lines` of a scene has it.
     pub fn on_bar(&self, scene: usize, lines: &Range<usize>) -> bool {
         self.in_scene(scene).iter().any(|u| lines.contains(&u.line))
     }
 
-    /// The one nearest a point of the band, if any is near it.
     pub fn near(&self, x: f32, book: &Book) -> Option<&Use> {
         let far = |u: &Use| Some((book.plan.at(u.scene, u.line as f32 + 0.5)? - x).abs());
         let nearest = self.list.iter().filter_map(|u| Some((far(u)?, u)));
-        nearest.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(far, _)| *far < NEAR).map(|(_, u)| u)
+        nearest.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(far, _)| *far < USE_HIT_DISTANCE).map(|(_, u)| u)
     }
 
-    /// The one the caret is in or at an end of. Between two that touch it is
-    /// the second, which is where a step to that one leaves the caret.
     pub fn at(&self, caret: (usize, Pos)) -> Option<usize> {
         let begun = self.list.partition_point(|u| (u.scene, u.at.start) <= caret);
         begun.checked_sub(1).filter(|&i| self.list[i].scene == caret.0 && caret.1 <= self.list[i].at.end)
     }
 
-    /// The next one after the caret, or the one before it, going round at the
-    /// ends of the book.
     pub fn step(&self, caret: Option<(usize, Pos)>, forward: bool) -> Option<&Use> {
         let count = self.list.len();
         if count == 0 {
@@ -119,12 +103,9 @@ impl Uses {
     }
 }
 
-/// The name the band shows, and what was found for it.
 #[derive(Default)]
 pub(super) struct Tracing {
-    /// Under the pointer, with the modifier held.
     held: Option<ItemId>,
-    /// Asked for on the name's card, until Escape.
     kept: Option<ItemId>,
     found: Option<Found>,
 }
@@ -142,18 +123,15 @@ impl Tracing {
         self.held = page;
     }
 
-    /// Keeps `page`, or lets it go when it is the one kept already.
-    pub fn keep(&mut self, page: Option<ItemId>) {
+    pub fn toggle_kept(&mut self, page: Option<ItemId>) {
         self.held = None;
         self.kept = page.filter(|p| self.kept.as_ref() != Some(p));
     }
 
-    /// Only shown until the modifier is let go.
     pub fn is_held(&self) -> bool {
         self.held.is_some()
     }
 
-    /// The page whose names are shown; none once it has gone to the Trash.
     pub fn page(&self, project: &Entity<ProjectModel>, cx: &App) -> Option<ItemId> {
         let p = project.read(cx).project();
         let there = |id: &&ItemId| p.item(id).is_some() && !p.in_trash(id);
@@ -177,14 +155,11 @@ impl Tracing {
     }
 }
 
-/// What a click does while the modifier is held.
 pub(super) fn held_key(cx: &App) -> &'static str {
     if widgets::key_platform(cx) == Platform::Mac { "band.open_held_mac" } else { "band.open_held" }
 }
 
 impl Band {
-    /// Stands where the readouts do while a name is shown: which one, how
-    /// often it appears, and the way from one place to the next.
     pub(super) fn count_box(
         &self,
         uses: &Uses,
@@ -200,7 +175,6 @@ impl Band {
         let on = caret.filter(|_| !held).and_then(|at| uses.at(at)).map(|i| i18n::format_int(i + 1));
         let none = uses.list.is_empty();
         let looking = none && self.project().read(cx).finding_names();
-        // On a thin band it stands beside the name, which needs the room.
         let count = |short: bool| {
             if looking || none && !short {
                 return lang.t(if looking { "band.looking" } else { "band.unused" });
@@ -219,7 +193,6 @@ impl Band {
         let name = div().max_w_full().truncate().face(Typeface::SerifBold, cx).child(uses.title.clone());
         let name = if slim { name.text_size(crate::scale::PANEL) } else { name.ui_heading() };
         let step = |id: &'static str, forward: bool, cx: &mut Context<Self>| {
-            // The text goes on to the left when it is bound on the right.
             let icon = if forward == right { IconName::ChevronLeft } else { IconName::ChevronRight };
             let key = if forward { "band.next_use" } else { "band.previous_use" };
             widgets::mini_icon(id)
@@ -244,7 +217,6 @@ impl Band {
             let steps = (!none).then(|| {
                 let (back, on) = (step("band-previous-use", false, cx), step("band-next-use", true, cx));
                 let steps = div().flex().ml(px(-6.0)).mr(px(6.0));
-                // The way the text goes on is on the side it goes on to.
                 if right { steps.child(on).child(back) } else { steps.child(back).child(on) }
             });
             row().children(steps).child(end)
@@ -328,7 +300,6 @@ mod tests {
 
     #[test]
     fn names_that_touch_are_gone_through_one_by_one() {
-        // 広田先生。広田, where 先生 is another name for 広田.
         let u = Uses::sorted("広田".into(), vec![at(0, 0, 0), at(0, 0, 6), at(0, 0, 15)]);
         let starts = [0, 6, 15].map(|off| Pos::new(0, off));
         for (i, start) in starts.into_iter().enumerate() {
@@ -343,16 +314,16 @@ mod tests {
     fn a_name_asked_for_twice_is_let_go() {
         let (tokyo, sea) = (ItemId::parse("a").unwrap(), ItemId::parse("b").unwrap());
         let mut t = Tracing::default();
-        t.keep(Some(tokyo.clone()));
+        t.toggle_kept(Some(tokyo.clone()));
         assert_eq!(t.kept.as_ref(), Some(&tokyo));
         t.hold(Some(sea.clone()));
         assert!(t.is_held());
         t.hold(None);
         assert_eq!(t.kept.as_ref(), Some(&tokyo), "holding the key over another one doesn't end it");
-        t.keep(Some(tokyo));
+        t.toggle_kept(Some(tokyo));
         assert_eq!(t.kept, None);
-        t.keep(Some(sea));
-        t.keep(None);
+        t.toggle_kept(Some(sea));
+        t.toggle_kept(None);
         assert_eq!(t.kept, None);
     }
 }

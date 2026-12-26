@@ -1,6 +1,3 @@
-//! A picture on a memo, large over the page. The wheel goes closer, a drag
-//! moves it, and Esc or a click beside it goes back.
-
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,14 +22,10 @@ use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
-/// What a press on one of the buttons, and a notch of the wheel, multiply
-/// the size by.
-const STEP: f32 = 1.4;
-const NOTCH: f32 = 1.15;
+const BUTTON_FACTOR: f32 = 1.4;
+const WHEEL_FACTOR: f32 = 1.15;
 const LARGEST: f32 = 8.0;
 
-/// How large the picture is shown, and how far its middle lies from the
-/// middle of the room.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Look {
     scale: f32,
@@ -40,7 +33,6 @@ struct Look {
     y: f32,
 }
 
-/// The size at which a picture fills the room and leaves a margin.
 fn fit((w, h): (f32, f32), room: (f32, f32)) -> f32 {
     ((room.0 - 80.0) / w.max(1.0)).min((room.1 - 90.0) / h.max(1.0)).clamp(0.01, 4.0)
 }
@@ -50,15 +42,12 @@ impl Look {
         Look { scale, x: 0.0, y: 0.0 }
     }
 
-    /// `by` times as large, the point under `at` staying where it is. `at`
-    /// is measured from the middle of the room.
     fn closer(self, by: f32, at: (f32, f32), fit: f32) -> Self {
         let scale = (self.scale * by).min(LARGEST).max(fit * 0.5);
         let k = scale / self.scale;
         Look { scale, x: at.0 - (at.0 - self.x) * k, y: at.1 - (at.1 - self.y) * k }
     }
 
-    /// Whether the picture covers a point, measured from the middle.
     fn covers(self, (w, h): (f32, f32), at: (f32, f32)) -> bool {
         (at.0 - self.x).abs() <= w * self.scale / 2.0 && (at.1 - self.y).abs() <= h * self.scale / 2.0
     }
@@ -76,13 +65,11 @@ struct Press {
     moved: bool,
 }
 
-/// The writer is done with the picture.
 pub(super) struct Closed;
 
 pub(super) struct Zoom {
     focus: FocusHandle,
     load: Load,
-    /// `None` while it fills the room.
     look: Option<Look>,
     room: Rc<Cell<Bounds<Pixels>>>,
     press: Option<Press>,
@@ -167,7 +154,7 @@ impl Zoom {
         cx.stop_propagation();
         let notches = ev.delta.pixel_delta(px(20.0)).y.as_f32() / 60.0;
         if notches != 0.0 {
-            self.closer(NOTCH.powf(notches.clamp(-2.0, 2.0)), self.off_middle(ev.position), cx);
+            self.closer(WHEEL_FACTOR.powf(notches.clamp(-2.0, 2.0)), self.off_middle(ev.position), cx);
         }
     }
 
@@ -253,7 +240,7 @@ impl Render for Zoom {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 widgets::bar_icon("memo-zoom-out")
-                    .on_click(cx.listener(|z, _, _, cx| z.closer(1.0 / STEP, (0.0, 0.0), cx)))
+                    .on_click(cx.listener(|z, _, _, cx| z.closer(1.0 / BUTTON_FACTOR, (0.0, 0.0), cx)))
                     .icon_tip(AssetIcon::ZoomOut, lang.t("memo.zoom_out")),
             )
             .child(
@@ -263,7 +250,7 @@ impl Render for Zoom {
             )
             .child(
                 widgets::bar_icon("memo-zoom-in")
-                    .on_click(cx.listener(|z, _, _, cx| z.closer(STEP, (0.0, 0.0), cx)))
+                    .on_click(cx.listener(|z, _, _, cx| z.closer(BUTTON_FACTOR, (0.0, 0.0), cx)))
                     .icon_tip(AssetIcon::ZoomIn, lang.t("memo.zoom_in")),
             )
             .child(
@@ -277,11 +264,10 @@ impl Render for Zoom {
             .debug_selector(|| "memo-zoom".into())
             .role(Role::Dialog)
             .aria_label(lang.t("memo.image"))
-            // The zoom keys are bound where text is edited, and so is Esc.
             .key_context(EDITOR)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|z, _: &ZoomIn, _, cx| z.closer(STEP, (0.0, 0.0), cx)))
-            .on_action(cx.listener(|z, _: &ZoomOut, _, cx| z.closer(1.0 / STEP, (0.0, 0.0), cx)))
+            .on_action(cx.listener(|z, _: &ZoomIn, _, cx| z.closer(BUTTON_FACTOR, (0.0, 0.0), cx)))
+            .on_action(cx.listener(|z, _: &ZoomOut, _, cx| z.closer(1.0 / BUTTON_FACTOR, (0.0, 0.0), cx)))
             .on_action(cx.listener(|z, _: &ZoomReset, _, cx| {
                 z.look = None;
                 cx.notify();
@@ -331,8 +317,6 @@ mod tests {
     fn going_closer_keeps_what_is_under_the_pointer() {
         let look = Look::fitted(0.5).closer(2.0, (100.0, -40.0), 0.5);
         assert_eq!(look, Look { scale: 1.0, x: -100.0, y: 40.0 });
-        // The point 100 to the right was 200 from the picture's middle at
-        // half size, and is 200 from it now.
         assert!(look.covers((600.0, 600.0), (100.0, -40.0)));
         assert_eq!(look.closer(100.0, (0.0, 0.0), 0.5).scale, LARGEST);
         assert_eq!(look.closer(0.001, (0.0, 0.0), 0.5).scale, 0.25);

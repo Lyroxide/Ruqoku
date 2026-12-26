@@ -1,6 +1,3 @@
-//! The menus under the toolbar's words. The words of a row begin under the
-//! word pressed, and what is chosen is ticked at the right.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,16 +14,13 @@ use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
 use crate::widgets::{self, Named};
 
-/// The room before a word on the bar, which the words under it start at too.
 pub(crate) const INSET: f32 = 12.0;
 const LEAST: f32 = 200.0;
 
-/// A word on the toolbar that opens a menu under it.
 pub(crate) fn word(id: &'static str, name: impl Into<SharedString>) -> Button {
     widgets::tool(id).debug_selector(move || id.into()).px(px(INSET)).named(name).dropdown_caret(true)
 }
 
-/// `button` with the menu that `build` fills.
 pub(crate) fn menu(
     button: Button,
     build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
@@ -34,9 +28,6 @@ pub(crate) fn menu(
     button.dropdown_menu(move |menu, window, cx| build(menu.min_w(px(LEAST)), window, cx))
 }
 
-/// `button` over rows that are ticked one after another, so the menu stays
-/// open until the writer is done with it. `rows` is called whenever it is
-/// drawn. The arrow keys go from row to row as they do in a menu.
 pub(crate) fn panel(
     id: impl Into<ElementId>,
     button: Button,
@@ -65,13 +56,10 @@ pub(crate) fn panel(
         .child(popover)
 }
 
-/// The rows of a [`panel`], one under the other.
 pub(crate) fn rows() -> Div {
     div().flex().flex_col().min_w(px(LEAST - 2.0 * EDGE))
 }
 
-/// A row of a [`panel`]: what it says is on or off, and pressing it changes
-/// that and nothing else.
 pub(crate) fn tick(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -96,9 +84,6 @@ pub(crate) fn tick(
         .on_click(move |_, window, cx| press(window, cx))
 }
 
-/// A row of a [`panel`] with choices side by side, one of which holds, under
-/// what they are of. Up and down leave them for the next row, as from any
-/// other; left and right go from one choice to the next.
 pub(crate) fn choices(name: impl Into<SharedString>, choices: Option<impl IntoElement>, cx: &App) -> Div {
     div()
         .px(px(SIDE))
@@ -119,7 +104,6 @@ pub(crate) fn choices(name: impl Into<SharedString>, choices: Option<impl IntoEl
         .children(choices)
 }
 
-/// The line between two groups of a [`panel`]'s rows.
 pub(crate) fn rule(cx: &App) -> Div {
     div().h(px(1.0)).mx(px(SIDE)).my(px(EDGE)).bg(chrome(cx).border)
 }

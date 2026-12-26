@@ -1,6 +1,3 @@
-//! How a square and a bar are filled: deeper in the theme's dye the more was
-//! written, or by texture on e-paper.
-
 use gpui_kit::{
     Background, BorderStyle, Bounds, Canvas, Corners, Hsla, Pixels, Styled, Window, canvas, pattern_slash, px, quad,
     transparent_black,
@@ -10,14 +7,10 @@ use ruqoku_core::writing_history::MET;
 
 use crate::theme::Chrome;
 
-/// The side of a square of the key.
 const KEY: f32 = 12.0;
 
-/// How thick the lines of e-paper's textures are and how far apart, for a day
-/// in the first, the second and the last third of its target.
 const HATCHES: [(f32, f32); 3] = [(1.0, 5.0), (1.5, 3.0), (3.0, 2.0)];
 
-/// The texture of a bar short of its target on e-paper.
 const SHORT: (f32, f32) = HATCHES[1];
 
 fn hatch((line, gap): (f32, f32), ink: Hsla, window: &Window) -> Background {
@@ -26,7 +19,6 @@ fn hatch((line, gap): (f32, f32), ink: Hsla, window: &Window) -> Background {
     pattern_slash(ink, line * scale, gap * scale)
 }
 
-/// Paints the square of a day that is coloured `depth` deep.
 pub(super) fn paint_square(bounds: Bounds<Pixels>, depth: u8, c: &Chrome, window: &mut Window) {
     let tone = c.depths[usize::from(depth).min(c.depths.len() - 1)];
     let (ground, edge) = match depth {
@@ -41,7 +33,6 @@ pub(super) fn paint_square(bounds: Bounds<Pixels>, depth: u8, c: &Chrome, window
     window.paint_quad(quad(bounds, corner, ground, px(width), edge, BorderStyle::Solid));
 }
 
-/// A square of the key beside the year.
 pub(super) fn key_square(depth: u8, c: &Chrome) -> Canvas<()> {
     let c = c.clone();
     canvas(|_, _, _| (), move |bounds, _, window, _| paint_square(bounds, depth, &c, window))
@@ -49,12 +40,10 @@ pub(super) fn key_square(depth: u8, c: &Chrome) -> Canvas<()> {
         .flex_none()
 }
 
-/// What a bar's days came to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Bar {
     Met,
     Short,
-    /// More was cut than written, so it hangs under the line.
     Cut,
 }
 

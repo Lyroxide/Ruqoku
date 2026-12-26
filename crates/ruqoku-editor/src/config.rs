@@ -35,7 +35,6 @@ pub struct EditorConfig {
     lang: Lang,
     engine: Arc<Engine>,
     dark: bool,
-    /// Of the light side of the theme worn and of its dark side.
     colors: [Colors; 2],
 }
 
@@ -91,7 +90,6 @@ impl EditorConfig {
         self.dark = dark;
     }
 
-    /// The colours everything is drawn in.
     pub fn colors(&self) -> &Colors {
         self.colors_of(self.dark)
     }

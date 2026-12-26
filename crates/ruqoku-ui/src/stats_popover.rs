@@ -22,9 +22,7 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets;
 
 const WIDTH: f32 = 348.0;
-/// A column of figures.
 const COLUMN: f32 = 84.0;
-/// What the card keeps from the band and from the window's edges.
 const AWAY: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,10 +44,8 @@ pub struct StatsPopover {
     project: Entity<ProjectModel>,
     pane: Entity<Pane>,
     focus: FocusHandle,
-    /// The figures it was opened from are at the left end of the band, and
-    /// this is how tall the band is.
-    left: bool,
-    foot: f32,
+    at_left_end: bool,
+    band_height: f32,
     _subs: Vec<Subscription>,
 }
 
@@ -75,13 +71,11 @@ impl StatsPopover {
             cx.observe_global::<EditorConfig>(|_, cx| cx.notify()),
         ];
         focus.focus(window, cx);
-        StatsPopover { project, pane, focus, left: true, foot: 0.0, _subs: subs }
+        StatsPopover { project, pane, focus, at_left_end: true, band_height: 0.0, _subs: subs }
     }
 
-    /// Where the card stands: over what takes `foot` of the window's lower
-    /// edge, at the end where the band has its figures.
-    pub(crate) fn stand(&mut self, left: bool, foot: f32) {
-        (self.left, self.foot) = (left, foot);
+    pub(crate) fn stand(&mut self, at_left_end: bool, band_height: f32) {
+        (self.at_left_end, self.band_height) = (at_left_end, band_height);
     }
 
     pub fn snapshot(&self, cx: &mut App) -> StatsSnapshot {
@@ -119,13 +113,10 @@ pub(crate) fn deadline_note(
     }
 }
 
-/// Counts side by side: the open document's, those of what is selected in it,
-/// and the Manuscript's.
 fn table(snap: &StatsSnapshot, basis: CountBasis, reading_speed: u32, lang: Lang, c: &Chrome) -> Div {
     type Figure<'a> = &'a dyn Fn(Stats) -> String;
     let document = snap.document.map(|s| (lang.t("stats.current_doc"), Some(s)));
     let selection = snap.selection.map(|s| (lang.t("stats.selection"), Some(s)));
-    // The Manuscript has its column while it is still counted.
     let manuscript = Some((lang.t("root.manuscript"), snap.manuscript));
     let columns: Vec<_> = [document, selection, manuscript].into_iter().flatten().collect();
     let last = columns.len() - 1;
@@ -133,7 +124,6 @@ fn table(snap: &StatsSnapshot, basis: CountBasis, reading_speed: u32, lang: Lang
     let pages = |s: Stats| lang.t_args("unit.pages", &[("n", &i18n::format_int(s.counts.paper_pages()))]);
     let minutes =
         |s: Stats| lang.t_args("unit.minutes", &[("n", &i18n::format_int(s.reading_minutes(reading_speed)))]);
-    // The last two say nothing of a single document or a part of one.
     let rows: [(&'static str, bool, Figure<'_>); 6] = [
         ("count.chars", true, &|s: Stats| i18n::format_int(s.counts.primary(basis))),
         ("count.paragraphs", true, &|s: Stats| i18n::format_int(s.counts.paragraphs)),
@@ -175,8 +165,6 @@ fn table(snap: &StatsSnapshot, basis: CountBasis, reading_speed: u32, lang: Lang
     div().flex().flex_col().child(head).children(rows)
 }
 
-/// What is written against a target: the figure across from its name, and
-/// under them how far it has come.
 fn against(name: String, figure: Div, status: Option<TargetStatus>, c: &Chrome) -> Div {
     let percent = status.map(|s| div().flex_none().ui_small().text_color(c.muted).child(format!("{}%", s.percent())));
     let line = div()
@@ -190,7 +178,6 @@ fn against(name: String, figure: Div, status: Option<TargetStatus>, c: &Chrome) 
     div().flex().flex_col().gap(px(4.0)).child(line).children(status.map(|s| widgets::target_bar(s, None, 4.0, c)))
 }
 
-/// A figure on its way to a target, coloured once it is there or past it.
 fn of(current: String, goal: usize, status: TargetStatus, lang: Lang, c: &Chrome) -> Div {
     let ink = match status {
         TargetStatus::Progress { .. } => c.fg,
@@ -263,7 +250,6 @@ impl StatsPopover {
         against(name, of(i18n::format_int(current), goal, status, lang, c), Some(status), c).children(note)
     }
 
-    /// The open document's own target, if it has one.
     fn document(&self, basis: CountBasis, c: &Chrome, cx: &mut Context<Self>) -> Option<Div> {
         let lang = cx.lang();
         let id = self.pane.read(cx).item().cloned()?;
@@ -298,7 +284,7 @@ impl Render for StatsPopover {
         let snap = self.snapshot(cx);
         let basis = self.project.read(cx).project().manifest().primary_count;
         let width = if snap.selection.is_some() { WIDTH + COLUMN } else { WIDTH };
-        let room = window.viewport_size().height - px(self.foot + 2.0 * AWAY);
+        let room = window.viewport_size().height - px(self.band_height + 2.0 * AWAY);
         let (history, targets) = (lang.t("cmd.open_writing_history"), lang.t("stats.configure_targets"));
         let ways = div()
             .flex()
@@ -320,8 +306,8 @@ impl Render for StatsPopover {
             .overflow_y_scroll();
         let card = widgets::lifted(card, c)
             .absolute()
-            .bottom(px(self.foot + AWAY))
-            .when_else(self.left, |d| d.left(px(AWAY)), |d| d.right(px(AWAY)))
+            .bottom(px(self.band_height + AWAY))
+            .when_else(self.at_left_end, |d| d.left(px(AWAY)), |d| d.right(px(AWAY)))
             .w(px(width))
             .max_h(room.max(px(0.0)))
             .px(px(16.0))

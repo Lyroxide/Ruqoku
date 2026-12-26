@@ -1,10 +1,10 @@
 use gpui_kit::assets::{IconName as Glyph, IconNamed};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState, TextareaState};
+use gpui_kit::component::input::{Enter, Input, InputState, TextareaState};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, Global, Hsla,
+    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Global, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton,
     PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
     Styled, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
@@ -22,6 +22,7 @@ pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
 use ruqoku_editor::keymap::ActiveKeymap;
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
+use crate::actions::ChooserConfirm;
 use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
@@ -61,8 +62,27 @@ pub fn input(state: &Entity<InputState>) -> Input {
     Styled::h(Input::new(state).small().px(px(9.0)).ui_body(), scale::CONTROL)
 }
 
-/// An icon button's own box: a square as tall as it is, unless it has a width
-/// already.
+/// gpui-base's one-line input passes Enter on after acting on it, and a key
+/// that nothing takes is then typed over the selected text.
+pub fn keep_enter_in_field(_: &Enter, _: &mut Window, _: &mut App) {}
+
+/// A dialog's Enter. GPUI clicks the focused button on Enter only when no
+/// action took the key, so it goes on from there.
+pub fn confirm_unless_button_focused<V: 'static, F: Fn(&mut V, &mut Window, &mut Context<V>) + 'static>(
+    dialog: &FocusHandle,
+    confirm: F,
+    cx: &Context<V>,
+) -> impl Fn(&ChooserConfirm, &mut Window, &mut App) + 'static {
+    let dialog = dialog.clone();
+    cx.listener(move |this, _: &ChooserConfirm, window, cx| {
+        if dialog.is_focused(window) { confirm(this, window, cx) } else { cx.propagate() }
+    })
+}
+
+pub fn keep_focus_on_press(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
+}
+
 fn square(mut b: Button) -> Button {
     let style = b.style();
     let height = style.size.height;
@@ -179,11 +199,8 @@ pub const TOOLBAR: f32 = 46.0;
 /// The height of a side panel's heading above its ink line.
 pub const PANEL_HEAD: f32 = 50.0;
 
-/// How far each level of the side panel's folders steps in.
 pub const INDENT: f32 = 16.0;
 
-/// The height of a row in the side panel, collections, search results and
-/// the palette.
 pub const LIST_ROW: f32 = 34.0;
 
 /// GPUI leaves a cached view's nodes out of the accessibility tree whenever it
@@ -219,7 +236,7 @@ pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, c: &Ch
         .tab_index(0)
         .hover(move |d| d.bg(ground))
         .focus_visible(move |d| d.bg(ground))
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down(MouseButton::Left, keep_focus_on_press)
 }
 
 /// A web page's icon: a globe for a saved copy, a bookmark without one.
@@ -263,8 +280,6 @@ pub(crate) const ITEM_ICONS: &[(&str, Glyph, &str)] = &[
     ("done", Glyph::CircleCheck, "tree.icon.done"),
 ];
 
-/// What stands for an item: a drawn icon, or a stamp of one character. Both
-/// take a colour and a size as any [`Icon`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ItemIcon {
     Drawn(Glyph),
@@ -280,8 +295,6 @@ impl IconNamed for ItemIcon {
     }
 }
 
-/// The icon the writer chose for `item`, drawn or a stamp. A choice this app
-/// doesn't know counts as none.
 pub(crate) fn chosen_icon(item: &Item) -> Option<ItemIcon> {
     let name = item.icon.as_deref()?;
     let drawn = ITEM_ICONS.iter().find(|(key, _, _)| *key == name).map(|(_, glyph, _)| ItemIcon::Drawn(*glyph));
@@ -317,8 +330,6 @@ pub(crate) fn item_label_color(p: &Project, item: &Item) -> Option<Hsla> {
     crate::theme::parse_hex(&label.color)
 }
 
-/// The same label ink wherever an item's icon is drawn. Thin strokes need
-/// a lighter shade on dark surfaces; a whole row's tint does not.
 pub(crate) fn item_icon_color(p: &Project, item: &Item, c: &Chrome) -> Option<Hsla> {
     let color = item_label_color(p, item)?;
     Some(c.label(if c.dark { blend_hsla(color, c.fg, 0.3) } else { color }))
@@ -621,8 +632,6 @@ pub fn centred_modal(
     )
 }
 
-/// What stands over the backdrop called `id`. Tab and Shift+Tab go round in it
-/// and never reach what is behind.
 #[derive(IntoElement)]
 struct Sheet {
     id: &'static str,
@@ -641,7 +650,7 @@ impl RenderOnce for Sheet {
         let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         // A press beside the panel is the backdrop's. The sheet would take the
         // keyboard by it, where none of the dialog's shortcuts are heard.
-        self.body.on_any_mouse_down(|_, window, _| window.prevent_default()).focus_trap((id, "sheet-keys"), &focus)
+        self.body.on_any_mouse_down(keep_focus_on_press).focus_trap((id, "sheet-keys"), &focus)
     }
 }
 
@@ -651,8 +660,6 @@ fn overlay(
     dim: bool,
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    // A veil that takes the page behind out of play: the ink thinned over
-    // paper, a deep shade in the dark, and pale on e-paper.
     let veil = gpui_kit::canvas(
         |_, _, _| {},
         |bounds, _, window, cx| {
@@ -718,14 +725,14 @@ pub fn dialog_body(id: &'static str) -> Stateful<Div> {
     div().id(id).flex_1().min_h_0().overflow_y_scroll().pt(px(14.0)).pb(px(18.0)).px(px(20.0)).flex().flex_col()
 }
 
-/// How wide a dialog's column of field names is.
-pub const FIELD_NAME: f32 = 128.0;
+pub const FIELD_NAME_WIDTH: f32 = 128.0;
 
 /// A field of a dialog: its name, then its control along the rest of the
 /// line. A name too long for its column goes on to a second line.
 pub fn field_row(name: impl Into<SharedString>, control: impl IntoElement, c: &Chrome) -> Div {
     let line = || div().min_h(scale::CONTROL).flex().items_center();
-    let name = line().flex_none().w(px(FIELD_NAME)).line_height(px(20.0)).text_color(label_ink(c)).child(name.into());
+    let name = name.into();
+    let name = line().flex_none().w(px(FIELD_NAME_WIDTH)).line_height(px(20.0)).text_color(label_ink(c)).child(name);
     div().flex().items_start().gap(px(12.0)).ui_body().child(name).child(line().flex_1().min_w_0().child(control))
 }
 
@@ -797,7 +804,6 @@ pub fn bold<E: Styled>(e: E, cx: &App) -> E {
     e.face(Typeface::SerifBold, cx)
 }
 
-/// The heading of a dialog, a page or a card.
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     bold(div().ui_heading().line_height(px(28.0)), cx).child(text.into())
 }
@@ -965,7 +971,6 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         prev_sel = Some(sel);
         let segment_id = format!("{id}-{i}");
         let b = button(SharedString::from(segment_id.clone())).debug_selector(move || segment_id);
-        // Where they share out a width, that is what sets them apart.
         let b = b.when(wide, |b| b.flex_auto()).px(px(if wide { 8.0 } else { 12.0 })).min_w(px(34.0));
         let b = segment(b.when(cells, |b| b.px_0().w(px(36.0))), sel, cx);
         let btn = b
@@ -1217,7 +1222,14 @@ pub fn date_picker_panel(
         .child(footer)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    Destroy,
+    Proceed,
+}
+
 pub fn confirm(
+    kind: Confirm,
     msg: &str,
     detail: Option<&str>,
     confirm_label_key: &str,
@@ -1226,10 +1238,10 @@ pub fn confirm(
 ) -> impl Future<Output = bool> + use<> {
     let lang = cx.lang();
     let answers = [PromptButton::ok(lang.t(confirm_label_key)), PromptButton::cancel(lang.t("common.cancel"))];
-    // The answer that destroys something is drawn as one.
-    let destroys = confirm_label_key.ends_with(".delete")
-        || matches!(confirm_label_key, "tree.delete_permanently" | "tree.empty_trash");
-    let level = if destroys { PromptLevel::Critical } else { PromptLevel::Warning };
+    let level = match kind {
+        Confirm::Destroy => PromptLevel::Critical,
+        Confirm::Proceed => PromptLevel::Warning,
+    };
     let rx = window.prompt(level, msg, detail, &answers, cx);
     async move { rx.await == Ok(0) }
 }
@@ -1323,7 +1335,6 @@ pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl 
                     window.paint_path(path, ink);
                 }
             } else if share > 0.0 {
-                // From twelve o'clock, clockwise, well inside the ring.
                 let ri = r * 0.62;
                 let a = share * std::f32::consts::TAU;
                 let mut pie = PathBuilder::fill();
@@ -1502,7 +1513,6 @@ pub fn seal(size: f32, c: &Chrome) -> Div {
 
 type Switched = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// See [`switch`].
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
@@ -1536,7 +1546,6 @@ pub fn switch_inks(on: bool, c: &Chrome) -> (Hsla, Hsla) {
     match (on, c.dark) {
         (true, true) => (c.primary, c.on_primary),
         (true, false) => (c.primary, gpui_kit::white()),
-        // The recess of a choice is all but the colour of a dark page.
         (false, true) => (c.fg.opacity(0.22), gpui_kit::white()),
         (false, false) => (c.track, gpui_kit::white()),
     }
@@ -1552,7 +1561,6 @@ impl RenderOnce for Switch {
         let left = gpui_kit::base::spring((self.id.clone(), "knob"), along, travel, window, cx);
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
-        // On e-paper an empty pill is an outline.
         let edge = if c.eink && !self.on { 1.0 } else { 0.0 };
         let shade = gpui_kit::black().opacity(0.25);
         let under = gpui_kit::BoxShadow::new(px(0.0), px(1.0), shade).blur_radius(px(2.0));
@@ -1584,8 +1592,6 @@ impl RenderOnce for Switch {
                     .border_color(c.fg)
                     .when(!c.eink, |d| d.shadow(vec![under])),
             )
-            // The ring stands off the pill, since a pill that is on may have
-            // its colour.
             .when(focused, |s| {
                 s.child(
                     div()
@@ -1645,7 +1651,6 @@ impl<E: Styled + InteractiveElement> HoverPill for E {
 /// The recess a segmented control's segments sit in.
 pub fn segment_track(c: &Chrome) -> Div {
     let track = div().flex().items_center().gap(px(1.0)).rounded(px(CONTROL_RADIUS));
-    // Flat greys are few on e-paper, so a line stands for the recess.
     if c.eink { track.p(px(1.0)).border_1().border_color(c.border) } else { track.p(px(2.0)).bg(c.track) }
 }
 
@@ -1678,7 +1683,6 @@ pub fn panel_head(c: &Chrome) -> Div {
         .border_color(c.edge)
 }
 
-/// The name in a [`panel_head`] that is only a name.
 pub fn panel_name(text: impl Into<SharedString>, cx: &App) -> Div {
     bold(div().ui_panel().min_w_0().truncate(), cx).px_1().child(text.into())
 }
@@ -1759,12 +1763,10 @@ pub fn search_scope(
     segment_track(&c).child(part("search.scope_text", false)).child(part("search.scope_project", true))
 }
 
-/// The text of a toggle or chip that is off.
 pub fn off_ink(c: &Chrome) -> Hsla {
     c.muted
 }
 
-/// The text of a toggle that is on.
 pub fn chosen_ink(c: &Chrome) -> Hsla {
     c.selected_ink
 }
@@ -1820,7 +1822,6 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
     div().w_full().min_w_0().child(field).into_any_element()
 }
 
-/// A form field's name.
 pub fn label_ink(c: &Chrome) -> Hsla {
     c.muted
 }

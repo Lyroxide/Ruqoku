@@ -1,7 +1,5 @@
-//! The dialog a collection is made or changed in.
-
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Enter, Escape};
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -19,18 +17,15 @@ use super::{
     CollectionEditor, CollectionEditorKind, CollectionsPanel, RuleField, RuleOp, RuleRow, ValueKindControl,
     containers_in_tree, field_label, kind_label, name_pages_in_tree, op_label, valid_ops, value_control_kind,
 };
-use crate::actions::{ChooserCancel, ChooserConfirm};
+use crate::actions::ChooserCancel;
 use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
 use crate::widgets::{self, IconButton, Named};
 
-/// A colour to choose, and the ring round the one that is chosen.
 const SWATCH: f32 = 20.0;
 const RING: f32 = 27.0;
 
-/// The dialog itself, for the workspace to lay over the window. What is
-/// written in it belongs to the [`CollectionsPanel`].
 pub struct CollectionForm {
     panel: Entity<CollectionsPanel>,
     focus: FocusHandle,
@@ -41,8 +36,6 @@ pub struct CollectionForm {
 impl CollectionForm {
     pub fn new(panel: Entity<CollectionsPanel>, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&panel, |this: &mut Self, panel, cx| {
-            // The panel follows every key typed in the page, which the
-            // dialog has nothing to do with.
             let open = panel.read(cx).is_editing();
             if open || this.open {
                 this.open = open;
@@ -80,22 +73,19 @@ impl CollectionsPanel {
             .children(self.render_rules(ed, &c, cx));
         let refused = ed.error.map(|key| lang.t(key));
         let failed = refused.is_some();
-        let answers_enter = focus.clone();
         let panel = widgets::dialog("col-editor", title.clone(), widgets::DIALOG, &c)
             .key_context(CHOOSER)
             .track_focus(&focus)
-            .on_action(cx.listener(move |this, _: &ChooserConfirm, window, cx| {
-                // A button that has the keyboard answers Enter itself.
-                if answers_enter.is_focused(window) {
+            .on_action(widgets::confirm_unless_button_focused(
+                &focus,
+                |this: &mut Self, _, cx| {
                     this.save_edit(cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
+                },
+                cx,
+            ))
             .on_action(cx.listener(|this, _: &ChooserCancel, _, cx| this.cancel_edit(cx)))
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit(cx)))
-            // A field passes Enter on once it has taken it; nothing below may act on it.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(widgets::header(
                 &c,
                 title,
@@ -127,7 +117,6 @@ impl CollectionsPanel {
         Some(modal.into_any_element())
     }
 
-    /// The colours a collection's mark can have, after a hatched one for none.
     fn swatches(&self, current: Option<&str>, c: &Chrome, cx: &Context<Self>) -> Div {
         let swatch = |id: String, name: String, value: Option<&'static str>, ink: Option<Hsla>| {
             let chosen = match (current, value) {
@@ -177,7 +166,6 @@ impl CollectionsPanel {
             }))
     }
 
-    /// The rules of a collection that gathers its own items.
     fn render_rules(&self, ed: &CollectionEditor, c: &Chrome, cx: &Context<Self>) -> Option<Div> {
         let CollectionEditorKind::Rules { match_mode, rules } = &ed.kind else { return None };
         let lang = cx.lang();
@@ -230,16 +218,12 @@ impl CollectionsPanel {
     }
 }
 
-/// What the project offers a rule to choose from.
 struct Choices<'a> {
     manifest: &'a Manifest,
     containers: Vec<(ItemId, String)>,
     name_pages: Vec<(ItemId, String)>,
 }
 
-/// One rule, on one line: what it looks at, how, for what, and the button that
-/// takes it away. A rule that needs no value keeps the room of one, so the
-/// columns stay in line.
 fn render_rule_row(
     idx: usize,
     row: &RuleRow,
@@ -350,8 +334,11 @@ fn op_menu(
     })
 }
 
-/// A value to choose: what is stored, its name, and its colour if it has one.
-type Value = (String, String, Option<Hsla>);
+struct ChoiceValue {
+    stored: String,
+    name: String,
+    color: Option<Hsla>,
+}
 
 fn value_control(
     idx: usize,
@@ -363,10 +350,11 @@ fn value_control(
     cx: &Context<CollectionsPanel>,
 ) -> Option<AnyElement> {
     let manifest = choices.manifest;
-    let items = |of: &[(ItemId, String)]| -> Vec<Value> {
-        of.iter().map(|(id, name)| (id.as_str().to_string(), name.clone(), None)).collect()
+    let value = |stored: &str, name: &str, color| ChoiceValue { stored: stored.into(), name: name.into(), color };
+    let items = |of: &[(ItemId, String)]| -> Vec<ChoiceValue> {
+        of.iter().map(|(id, name)| value(id.as_str(), name, None)).collect()
     };
-    let values: Vec<Value> = match value_control_kind(&row.field, row.op, manifest) {
+    let values: Vec<ChoiceValue> = match value_control_kind(&row.field, row.op, manifest) {
         ValueKindControl::None => return None,
         ValueKindControl::Text | ValueKindControl::Number => {
             return Some(widgets::input(&row.input).into_any_element());
@@ -387,16 +375,16 @@ fn value_control(
             );
         }
         ValueKindControl::Label => {
-            manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone(), parse_hex(&l.color))).collect()
+            manifest.labels.iter().map(|l| value(&l.id, &l.name, parse_hex(&l.color))).collect()
         }
-        ValueKindControl::Status => manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone(), None)).collect(),
+        ValueKindControl::Status => manifest.statuses.iter().map(|s| value(&s.id, &s.name, None)).collect(),
         ValueKindControl::Keyword => {
-            manifest.keywords.iter().map(|k| (k.id.clone(), k.name.clone(), parse_hex(&k.color))).collect()
+            manifest.keywords.iter().map(|k| value(&k.id, &k.name, parse_hex(&k.color))).collect()
         }
         ValueKindControl::Kind => {
             [ItemKind::Text, ItemKind::Folder, ItemKind::Image, ItemKind::Pdf, ItemKind::Webpage]
                 .into_iter()
-                .map(|k| (util::name_of(&k), kind_label(k, lang), None))
+                .map(|k| value(&util::name_of(&k), &kind_label(k, lang), None))
                 .collect()
         }
         ValueKindControl::Location => items(&choices.containers),
@@ -405,20 +393,20 @@ fn value_control(
             .custom_field(&field)
             .map(|cf| {
                 let options = cf.kind.options().iter();
-                options.map(|o| (o.id.clone(), o.name.clone(), o.color.as_deref().and_then(parse_hex))).collect()
+                options.map(|o| value(&o.id, &o.name, o.color.as_deref().and_then(parse_hex))).collect()
             })
             .unwrap_or_default(),
     };
-    let chosen = values.iter().find(|(id, ..)| *id == row.choice);
-    let label = chosen.map_or_else(|| lang.t("collection.choose_value"), |(_, name, _)| name.trim().to_string());
-    let dot = chosen.and_then(|(.., dot)| *dot);
+    let chosen = values.iter().find(|v| v.stored == row.choice);
+    let label = chosen.map_or_else(|| lang.t("collection.choose_value"), |v| v.name.trim().to_string());
+    let dot = chosen.and_then(|v| v.color);
     let current = row.choice.clone();
     let id = SharedString::from(format!("col-rule-val-{idx}"));
     let menu = widgets::field_select(id, label, dot, cx).dropdown_menu(move |mut menu, _, _| {
-        for (id, name, dot) in &values {
-            let (weak, value) = (weak.clone(), id.clone());
-            let item = PopupMenuItem::new(name.clone()).dot(*dot);
-            menu = menu.item(item.checked(*id == current).on_click(move |_, _, cx| {
+        for ChoiceValue { stored, name, color } in &values {
+            let (weak, value) = (weak.clone(), stored.clone());
+            let item = PopupMenuItem::new(name.clone()).dot(*color);
+            menu = menu.item(item.checked(*stored == current).on_click(move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| this.set_rule_choice(idx, value.clone(), cx));
             }));
         }

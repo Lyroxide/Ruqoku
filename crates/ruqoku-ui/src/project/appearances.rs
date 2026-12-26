@@ -35,7 +35,6 @@ pub(super) struct Appearances {
     asked_all: Option<(u64, u64)>,
     by_page_at: (u64, u64),
     by_page: HashMap<ItemId, Arc<[(ItemId, Arc<Cast>)]>>,
-    /// The band's own statistics of the same texts, which go stale with them.
     lines: lines::LineCache,
 }
 
@@ -115,19 +114,16 @@ impl ProjectModel {
         self.appearances.lines.finish_disk_read(id, lines, keep);
     }
 
-    /// The text of a document is another one.
     pub(super) fn body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         self.appearances.lines.changed(id);
         self.look_once_rested(id, cx);
     }
 
-    /// The text of an open document was edited.
     pub(super) fn body_edited(&mut self, id: &ItemId, delta: &Delta, cx: &mut Context<Self>) {
         self.appearances.lines.edited(id, delta);
         self.look_once_rested(id, cx);
     }
 
-    /// Looks for the names in a text again once it is left alone.
     fn look_once_rested(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         let a = &mut self.appearances;
         if !a.found.contains_key(id) && !a.queued.contains(id) && a.look.is_none() {

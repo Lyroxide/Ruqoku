@@ -1,35 +1,23 @@
-//! What following a piece of foreshadowing goes by: its two ends, which one
-//! comes next in the book, and where the words it planted come up again. All
-//! of it is worked out from the notes and the text alone.
-
 use std::ops::Range;
 
 use ruqoku_core::comments::Comment;
 use ruqoku_core::doc::{Document, Pos};
 use ruqoku_core::project::{ItemId, WritingMode};
 
-/// With less room than this, two pages of horizontal writing are too narrow
-/// beside each other and stand one over the other. Columns only grow fewer.
-const ROOM: f32 = 900.0;
-/// How much of the text is shown before and after the words found, in
-/// characters.
+const MIN_SIDE_BY_SIDE_WIDTH: f32 = 900.0;
 const BEFORE: usize = 12;
 const AFTER: usize = 16;
-/// How many places are offered.
 pub(super) const MOST: usize = 5;
 
-/// One end of a thread: a passage, by the note or the link on it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct End {
     pub doc: ItemId,
     pub note: Comment,
 }
 
-/// A piece of foreshadowing as the book has it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Thread {
     pub planted: End,
-    /// Every place it pays off, in the order of the book.
     pub payoffs: Vec<End>,
 }
 
@@ -38,49 +26,36 @@ impl Thread {
         &self.planted.note.id
     }
 
-    /// What it is called: what the writer noted, or else the words it is
-    /// about, in one line.
     pub fn words(&self) -> String {
         let note = &self.planted.note;
         let of = if note.body.trim().is_empty() { &note.quote } else { &note.body };
         of.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("　")
     }
 
-    /// Which of its payoffs is shown: the one chosen as long as it is there,
-    /// or else the first.
     pub fn shown(&self, chosen: Option<&str>) -> Option<usize> {
         let at = chosen.and_then(|id| self.payoffs.iter().position(|p| p.note.id == id));
         at.or((!self.payoffs.is_empty()).then_some(0))
     }
 }
 
-/// The thread that `note` belongs to, as its planting or as one of the links
-/// that pay it off.
 pub(super) fn thread_of<'a>(threads: &'a [Thread], note: &str) -> Option<&'a Thread> {
     let planted = threads.iter().find(|t| t.id() == note);
     planted.or_else(|| threads.iter().find(|t| t.payoffs.iter().any(|p| p.note.id == note)))
 }
 
-/// Whether the words a note is about were deleted. It stays at the point
-/// where they stood and keeps them as its quote.
 pub(super) fn is_gone(note: &Comment) -> bool {
     note.is_point() && !note.quote.trim().is_empty()
 }
 
-/// The place after `at` among `count`, or the one before it, round past
-/// either end.
 pub(super) fn step(at: usize, count: usize, forward: bool) -> usize {
     let count = count.max(1);
     if forward { (at + 1) % count } else { (at + count - 1) % count }
 }
 
-/// Whether the two ends stand one over the other in `width`, which isn't
-/// known before the first frame.
 pub(super) fn stacked(width: Option<f32>, mode: WritingMode) -> bool {
-    mode == WritingMode::Horizontal && width.is_some_and(|w| w < ROOM)
+    mode == WritingMode::Horizontal && width.is_some_and(|w| w < MIN_SIDE_BY_SIDE_WIDTH)
 }
 
-/// Somewhere the words come up again, with a little of the text round them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Hit {
     pub doc: ItemId,
@@ -90,13 +65,10 @@ pub(super) struct Hit {
     pub after: String,
 }
 
-/// The words to look for further on. A long passage is quoted only in part.
 pub(super) fn sought(quote: &str) -> &str {
     quote.trim().trim_end_matches('…')
 }
 
-/// Adds where `words` come up in `doc` from `from` on to `hits`, which holds
-/// no more than [`MOST`].
 pub(super) fn look(id: &ItemId, doc: &Document, words: &str, from: Pos, hits: &mut Vec<Hit>) {
     if words.is_empty() {
         return;
@@ -134,10 +106,6 @@ fn head(text: &str, most: usize) -> String {
     }
 }
 
-/// The thinnest film that turns `page` into `tint` where it is laid over it:
-/// its colour, and how much of what is under it it covers. The ink of the
-/// text under it keeps nearly all of its own colour. All in red, green and
-/// blue from 0 to 1.
 pub(super) fn film(tint: [f32; 3], page: [f32; 3]) -> ([f32; 3], f32) {
     let needed = |t: f32, p: f32| {
         if t < p {

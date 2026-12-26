@@ -1,6 +1,3 @@
-//! The freeform board: cards wherever the writer put them, with arrows between
-//! them.
-
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -19,10 +16,9 @@ use crate::tree::DraggedItems;
 
 use super::arrows::{Arrow, DrawnArrow, arrow_menu};
 use super::face::CardDraw;
-use super::{BOARD_PAD, CardsView, FreeformFit, FreeformInteraction};
+use super::{BOARD_MARGIN, CardsView, FreeformFit, FreeformInteraction};
 
-/// What is left free round a memo that lies over the board.
-const AIR: f32 = 8.0;
+const MEMO_CLEARANCE: f32 = 8.0;
 
 impl CardsView {
     fn all_freeform_positions(&self, cx: &App) -> Vec<CardPos> {
@@ -35,7 +31,7 @@ impl CardsView {
             &self.freeform.ephemeral,
             FreeformBoard {
                 layout: self.layout,
-                pad: BOARD_PAD,
+                pad: BOARD_MARGIN,
                 viewport_w: self.effective_viewport().0,
                 rtl: self.rtl,
             },
@@ -99,7 +95,7 @@ impl CardsView {
 
     fn fit_positions(&mut self, positions: &[CardPos]) {
         let (pan_x, pan_y, zoom) =
-            cards::freeform_fit_viewport(positions, self.layout, self.effective_viewport(), BOARD_PAD);
+            cards::freeform_fit_viewport(positions, self.layout, self.effective_viewport(), BOARD_MARGIN);
         self.freeform.pan = (pan_x, pan_y);
         self.freeform.zoom = zoom;
     }
@@ -176,7 +172,7 @@ impl CardsView {
             return;
         }
         let positions = self.resolve_freeform_positions(cx);
-        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_PAD, self.rtl);
+        let tidied = cards::freeform_tidy(&positions, self.layout, BOARD_MARGIN, self.rtl);
         let moves: Vec<(ItemId, CardPos)> = self.cards.iter().cloned().zip(tidied).collect();
         self.move_freeform_cards(&moves, cx);
     }
@@ -210,7 +206,7 @@ impl CardsView {
         let sy = pos.y_f32() * zoom + self.freeform.pan.1;
         let sw = card_w * zoom;
         let sh = card_h * zoom;
-        let margin = BOARD_PAD;
+        let margin = BOARD_MARGIN;
         let mut dx = 0.0f32;
         let mut dy = 0.0f32;
         if sx < margin {
@@ -224,10 +220,9 @@ impl CardsView {
             dy = (vh - margin) - (sy + sh);
         }
         if dx.abs() > 0.5 || dy.abs() > 0.5 {
-            // Not under a memo either, if there is room beside it.
             let view = (margin, margin, vw - 2.0 * margin, vh - 2.0 * margin);
             let (x, y) = (sx + dx, sy + dy);
-            let (x, y) = cards::clear_of((x, y, sw, sh), view, &self.slips_in_view()).unwrap_or((x, y));
+            let (x, y) = cards::clear_of((x, y, sw, sh), view, &self.memos_in_view()).unwrap_or((x, y));
             self.freeform.fit = FreeformFit::Manual;
             self.freeform.pan.0 += x - sx;
             self.freeform.pan.1 += y - sy;
@@ -235,31 +230,29 @@ impl CardsView {
         }
     }
 
-    /// Takes in where memos lie in the window.
-    pub(crate) fn set_slips(&mut self, slips: Vec<Bounds<Pixels>>) {
-        self.slips = slips;
+    pub(crate) fn set_memo_bounds(&mut self, bounds: Vec<Bounds<Pixels>>) {
+        self.memo_bounds = bounds;
     }
 
-    pub(crate) fn slips(&self) -> &[Bounds<Pixels>] {
-        &self.slips
+    pub(crate) fn memo_bounds(&self) -> &[Bounds<Pixels>] {
+        &self.memo_bounds
     }
 
-    /// The memos over the board where it is drawn, each with some air.
-    pub(super) fn slips_in_view(&self) -> Vec<cards::Rect> {
+    pub(super) fn memos_in_view(&self) -> Vec<cards::Rect> {
         let view = self.freeform_bounds.get();
-        let over = self.slips.iter().filter(|s| s.intersects(&view));
-        over.map(|s| {
-            let at = s.origin - view.origin;
-            let (w, h) = (s.size.width.as_f32(), s.size.height.as_f32());
-            (at.x.as_f32() - AIR, at.y.as_f32() - AIR, w + 2.0 * AIR, h + 2.0 * AIR)
+        let over = self.memo_bounds.iter().filter(|m| m.intersects(&view));
+        over.map(|m| {
+            let at = m.origin - view.origin;
+            let (w, h) = (m.size.width.as_f32(), m.size.height.as_f32());
+            let (x, y) = (at.x.as_f32() - MEMO_CLEARANCE, at.y.as_f32() - MEMO_CLEARANCE);
+            (x, y, w + 2.0 * MEMO_CLEARANCE, h + 2.0 * MEMO_CLEARANCE)
         })
         .collect()
     }
 
-    /// What they cover of the board itself, as it is panned and zoomed now.
-    pub(super) fn slips_on_board(&self) -> Vec<cards::Rect> {
+    pub(super) fn memos_on_board(&self) -> Vec<cards::Rect> {
         let (zoom, (pan_x, pan_y)) = (self.freeform.zoom.max(cards::FREEFORM_ZOOM.0), self.freeform.pan);
-        let over = self.slips_in_view().into_iter();
+        let over = self.memos_in_view().into_iter();
         over.map(|(x, y, w, h)| ((x - pan_x) / zoom, (y - pan_y) / zoom, w / zoom, h / zoom)).collect()
     }
 
@@ -585,8 +578,6 @@ impl CardsView {
         let right_arrows = arrows.clone();
         let weak = cx.entity().downgrade();
         let (view_w, view_h) = self.effective_viewport();
-        // Those a little way out are drawn too, so none is cut in two as it
-        // comes in, and one being written on keeps its field.
         let mut near = cards::cards_within(&rects, (-64.0, -64.0), (view_w + 64.0, view_h + 64.0));
         if all {
             near = (0..rects.len()).collect();

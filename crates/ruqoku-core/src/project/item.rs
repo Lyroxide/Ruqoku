@@ -153,8 +153,7 @@ impl AssetName {
         plain_name(s).then(|| AssetName(s.to_string()))
     }
 
-    /// Where a copy is kept for undo when it is replaced by a link.
-    pub(super) fn copied(format: ImageFormat) -> AssetName {
+    pub(super) fn undo_copy(format: ImageFormat) -> AssetName {
         AssetName(format!("asset.{}", format.extension()))
     }
 
@@ -189,7 +188,6 @@ pub enum ImageRef {
 }
 
 impl ImageRef {
-    /// Only linked pictures need a reference besides the visible path.
     fn from_toml(t: &dyn toml_edit::TableLike) -> Option<ImageRef> {
         let link = PathBuf::from(t.get("link")?.as_str()?);
         link.is_absolute().then_some(ImageRef::Link(link))
@@ -447,7 +445,6 @@ pub struct Item {
     pub title: String,
     pub parent: Option<ItemId>,
     pub order: String,
-    /// Explicit display order for reordered roots and personal templates.
     pub(super) root_position: Option<usize>,
     pub root_role: Option<RootRole>,
     /// The name of a drawn icon, or the one character of a stamp. A newer

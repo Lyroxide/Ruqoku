@@ -1,6 +1,3 @@
-//! The icons an item can take: the drawn ones, and a stamp of one character,
-//! out of the item's title or typed.
-
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
 use gpui_kit::component::Disableable;
@@ -22,14 +19,12 @@ const COLUMNS: usize = 7;
 const CELL: f32 = 36.0;
 
 pub(crate) enum Picked {
-    /// The icon's name or the stamp's character, or `None` for the usual one.
     Icon(Option<String>),
     Closed,
 }
 
 pub(crate) struct IconPicker {
     heading: String,
-    /// The icon all of the items have, when they have the same.
     now: Option<Option<String>>,
     letters: Vec<char>,
     typed: Entity<InputState>,

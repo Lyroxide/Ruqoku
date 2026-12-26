@@ -32,8 +32,6 @@ use super::place::LINE;
 use crate::scale;
 use crate::theme::Chrome;
 
-/// How far each line of a memo reaches, set one way or the other in the
-/// pencil face.
 fn style(mode: WritingMode, length: f32, cx: &App) -> Style {
     let settings = cx.global::<EditorConfig>().settings();
     Style {
@@ -50,20 +48,14 @@ fn style(mode: WritingMode, length: f32, cx: &App) -> Style {
     }
 }
 
-/// How many settings of one memo are kept: that of its slip, and those tried
-/// for the slip before it had a height.
-const KEPT: usize = 4;
+const LAYOUTS_PER_MEMO: usize = 4;
 
-/// How a memo was set, its words, and what became of them.
-type Set = (Style, SharedString, Rc<Columns>);
+type CachedLayout = (Style, SharedString, Rc<Columns>);
 
-/// The memos as they were last set. Slips are drawn anew with every frame, and
-/// a long memo takes a while to set.
 #[derive(Default)]
-pub struct Sets(RefCell<HashMap<EntityId, Vec<Set>>>);
+pub struct LayoutCache(RefCell<HashMap<EntityId, Vec<CachedLayout>>>);
 
-impl Sets {
-    /// A memo set in lines of `length`, whichever way they run.
+impl LayoutCache {
     pub fn of(&self, input: &Entity<TextareaState>, mode: WritingMode, length: f32, cx: &App) -> Rc<Columns> {
         let engine = cx.global::<EditorConfig>().engine();
         self.kept(input.entity_id(), input.read(cx).value(), style(mode, length, cx), |text, style| {
@@ -79,40 +71,36 @@ impl Sets {
         set: impl FnOnce(&str, &Style) -> Columns,
     ) -> Rc<Columns> {
         let mut memos = self.0.borrow_mut();
-        let sets = memos.entry(memo).or_default();
-        if let Some((.., columns)) = sets.iter().find(|(s, t, _)| *s == style && *t == text) {
+        let layouts = memos.entry(memo).or_default();
+        if let Some((.., columns)) = layouts.iter().find(|(s, t, _)| *s == style && *t == text) {
             return columns.clone();
         }
         let columns = Rc::new(set(&text, &style));
-        sets.retain(|(_, t, _)| *t == text);
-        if sets.len() == KEPT {
-            sets.remove(0);
+        layouts.retain(|(_, t, _)| *t == text);
+        if layouts.len() == LAYOUTS_PER_MEMO {
+            layouts.remove(0);
         }
-        sets.push((style, text, columns.clone()));
+        layouts.push((style, text, columns.clone()));
         columns
     }
 
-    /// Lets go of all but the memos in `live`.
     pub fn retain(&mut self, live: &HashSet<EntityId>) {
         self.0.get_mut().retain(|memo, _| live.contains(memo));
     }
 }
 
 struct Part {
-    /// Where the paragraph starts in the text, and in which column.
     start: usize,
     column: usize,
     set: ParagraphLayout,
 }
 
-/// A memo set in columns, or in lines when only its size is asked for.
 pub struct Columns {
     parts: Vec<Part>,
     count: usize,
     length: f32,
 }
 
-/// Where the caret goes from where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Go {
     Back,
@@ -138,12 +126,10 @@ impl Columns {
         Columns { parts, count, length }
     }
 
-    /// How far the lines reach across.
     pub fn width(&self) -> f32 {
         self.count as f32 * LINE
     }
 
-    /// The column a place in the text stands in, and how far down.
     pub fn caret(&self, offset: usize) -> (usize, f32) {
         let i = self.parts.partition_point(|p| p.start <= offset).saturating_sub(1);
         let Some(part) = self.parts.get(i) else { return (0, 0.0) };
@@ -158,7 +144,6 @@ impl Columns {
         part.start + part.set.hit_line(line, down, None).0
     }
 
-    /// The columns a range runs through, each with where it starts and ends.
     pub fn marked(&self, range: &Range<usize>) -> Vec<(usize, f32, f32)> {
         self.parts
             .iter()
@@ -201,22 +186,19 @@ fn step(input: &Entity<TextareaState>, columns: &Columns, go: Go, extend: bool, 
     });
 }
 
-/// The top right corner of a column, and its box down to `length`.
 fn column_box(area: Bounds<Pixels>, column: usize, from: f32, to: f32) -> Bounds<Pixels> {
     let left = area.right() - px((column + 1) as f32 * LINE);
     Bounds::new(point(left, area.top() + px(from)), size(px(LINE), px(to - from)))
 }
 
-/// The field's own handler, but for where the words stand on screen, which is
-/// where the input method puts its candidates.
-struct Vertical {
+struct ColumnsInputHandler {
     field: ElementInputHandler<TextareaState>,
     input: Entity<TextareaState>,
     columns: Rc<Columns>,
     area: Bounds<Pixels>,
 }
 
-impl InputHandler for Vertical {
+impl InputHandler for ColumnsInputHandler {
     fn selected_text_range(&mut self, ignore: bool, window: &mut Window, cx: &mut App) -> Option<UTF16Selection> {
         self.field.selected_text_range(ignore, window, cx)
     }
@@ -286,13 +268,11 @@ impl InputHandler for Vertical {
     }
 }
 
-/// The place in the text under a point of the window.
 fn under(columns: &Columns, area: Bounds<Pixels>, at: Point<Pixels>) -> usize {
     let column = ((area.right() - at.x).as_f32() / LINE).floor().max(0.0) as usize;
     columns.at(column.min(columns.count.saturating_sub(1)), (at.y - area.top()).as_f32())
 }
 
-/// Text set in columns, to be read only.
 pub fn read(text: &str, color: gpui_kit::Hsla) -> Div {
     div().flex_none().h_full().flex().flex_row_reverse().children(text.split('\n').map(|p| {
         tategaki(SharedString::from(p.to_owned()))
@@ -305,14 +285,11 @@ pub fn read(text: &str, color: gpui_kit::Hsla) -> Div {
     }))
 }
 
-/// A memo to write on in columns. `picking` is the end of a selection that
-/// stays put while the pointer drags the other; the caller keeps it from one
-/// frame to the next.
 pub fn field(
     input: &Entity<TextareaState>,
     columns: Rc<Columns>,
     label: SharedString,
-    picking: Rc<Cell<Option<usize>>>,
+    drag_anchor: Rc<Cell<Option<usize>>>,
     c: &Chrome,
     window: &mut Window,
     cx: &mut App,
@@ -328,7 +305,6 @@ pub fn field(
     let caret = columns.caret(head);
     let length = columns.length;
 
-    // Lies under the writing: what is selected, and the caret.
     let under_text = canvas(|_, _, _| {}, {
         let picked = if shown && !range.is_empty() { columns.marked(&range) } else { Vec::new() };
         let (ink, selection) = (c.accent, if c.eink { c.track } else { c.text_selection });
@@ -353,21 +329,20 @@ pub fn field(
     .absolute()
     .inset_0();
 
-    // Over it: the pointer, and the input method.
     let hands = {
         let (input, columns) = (input.clone(), columns.clone());
         canvas(
             |area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal),
             move |area, hitbox, window, cx| {
                 let focus = input.read(cx).focus_handle(cx);
-                let handler = Vertical {
+                let handler = ColumnsInputHandler {
                     field: ElementInputHandler::new(area, input.clone()),
                     input: input.clone(),
                     columns: columns.clone(),
                     area,
                 };
                 window.handle_input(&focus, handler, cx);
-                let (pressed, set, held) = (input.clone(), columns.clone(), picking.clone());
+                let (pressed, set, held) = (input.clone(), columns.clone(), drag_anchor.clone());
                 window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                     if !phase.bubble() || ev.button != MouseButton::Left || !hitbox.is_hovered(window) {
                         return;
@@ -388,7 +363,7 @@ pub fn field(
                     window.prevent_default();
                     cx.stop_propagation();
                 });
-                let held = picking.clone();
+                let held = drag_anchor.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                     let Some(anchor) = held.get().filter(|_| phase.capture()) else { return };
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -404,7 +379,7 @@ pub fn field(
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
                     if phase.capture() {
-                        picking.set(None);
+                        drag_anchor.set(None);
                     }
                 });
             },
@@ -454,8 +429,6 @@ pub fn field(
         .capture_action(move |_: &SelectRight, _, cx| right_to(cx))
         .capture_action(move |_: &SelectToStartOfLine, _, cx| home_to(cx))
         .capture_action(move |_: &SelectToEndOfLine, _, cx| end_to(cx))
-        // The field itself takes the keys and speaks to a screen reader. Its
-        // lines run the wrong way, so it is kept out of sight.
         .child(
             div().absolute().top_0().right_0().size(px(1.0)).overflow_hidden().opacity(0.0).child(
                 div().w(px(480.0)).child(Textarea::new(input).appearance(false).aria_label(label)),
@@ -482,7 +455,6 @@ fn word(text: &str, at: usize) -> Range<usize> {
 }
 
 fn paragraph(text: &str, at: usize) -> Range<usize> {
-    // The text may have changed since it was painted.
     let at = (0..=at.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
@@ -496,7 +468,6 @@ mod tests {
     use ruqoku_core::text::Strictness;
     use ruqoku_text::layout::{ClusterBox, Line};
 
-    /// Four characters to a column, ten pixels each.
     fn four(text: &str) -> ParagraphLayout {
         let chars: Vec<(usize, char)> = text.char_indices().collect();
         let clusters = chars
@@ -557,24 +528,24 @@ mod tests {
             tcy: Tcy::TwoDigits,
             standard_mark: ExplicitMark::SesameFilled,
         };
-        let (mut sets, times) = (Sets::default(), Cell::new(0));
+        let (mut layouts, times) = (LayoutCache::default(), Cell::new(0));
         let (one, two) = (EntityId::from(1u64), EntityId::from(2u64));
-        let set = |sets: &Sets, memo: EntityId, text: &'static str, length: f32| {
-            let columns = sets.kept(memo, text.into(), style(length), |text, _| {
+        let set = |layouts: &LayoutCache, memo: EntityId, text: &'static str, length: f32| {
+            let columns = layouts.kept(memo, text.into(), style(length), |text, _| {
                 times.set(times.get() + 1);
                 Columns::set(text, length, four)
             });
             (columns.count, times.get())
         };
-        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 1));
-        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 1), "the next frame");
-        assert_eq!(set(&sets, one, TEXT, 80.0), (4, 2), "another length");
-        assert_eq!(set(&sets, two, "雨", 40.0), (1, 3), "another memo");
-        assert_eq!(set(&sets, one, TEXT, 40.0), (4, 3), "both lengths are kept");
-        assert_eq!(set(&sets, one, "雨", 40.0), (1, 4), "it was written on");
-        sets.retain(&HashSet::from([two]));
-        assert_eq!(set(&sets, two, "雨", 40.0), (1, 4));
-        assert_eq!(set(&sets, one, "雨", 40.0), (1, 5));
+        assert_eq!(set(&layouts, one, TEXT, 40.0), (4, 1));
+        assert_eq!(set(&layouts, one, TEXT, 40.0), (4, 1), "the next frame");
+        assert_eq!(set(&layouts, one, TEXT, 80.0), (4, 2), "another length");
+        assert_eq!(set(&layouts, two, "雨", 40.0), (1, 3), "another memo");
+        assert_eq!(set(&layouts, one, TEXT, 40.0), (4, 3), "both lengths are kept");
+        assert_eq!(set(&layouts, one, "雨", 40.0), (1, 4), "it was written on");
+        layouts.retain(&HashSet::from([two]));
+        assert_eq!(set(&layouts, two, "雨", 40.0), (1, 4));
+        assert_eq!(set(&layouts, one, "雨", 40.0), (1, 5));
     }
 
     #[test]

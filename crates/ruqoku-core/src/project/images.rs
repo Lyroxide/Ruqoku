@@ -73,14 +73,14 @@ impl NewImage {
 
     pub(super) fn reference(&self) -> ImageRef {
         match &self.source {
-            Source::Copy { format, .. } => ImageRef::File(AssetName::copied(*format)),
+            Source::Copy { format, .. } => ImageRef::File(AssetName::undo_copy(*format)),
             Source::Link(path) => ImageRef::Link(path.clone()),
         }
     }
 
     pub(super) fn into_asset(self) -> Option<(AssetName, Vec<u8>)> {
         match self.source {
-            Source::Copy { bytes, format } => Some((AssetName::copied(format), bytes)),
+            Source::Copy { bytes, format } => Some((AssetName::undo_copy(format), bytes)),
             Source::Link(_) => None,
         }
     }

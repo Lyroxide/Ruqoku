@@ -40,8 +40,7 @@ fn every_catalogue_key_is_named() {
 
 #[test]
 fn a_count_in_english_has_a_singular() {
-    // These are only shown for several, or for the length of a bar.
-    const SEVERAL: [&str; 6] = [
+    const NEVER_SHOWN_FOR_ONE: [&str; 6] = [
         "band.key_narration",
         "copy.selected",
         "head_notes.several",
@@ -49,7 +48,6 @@ fn a_count_in_english_has_a_singular() {
         "thread.payoffs",
         "tree.icon_of_n",
     ];
-    // A plural noun up to three words after the count, as in "2 more folders".
     let plural = |text: &str| {
         text.split("{n} ").skip(1).any(|rest| {
             let words = rest.split(' ').take(3).take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()));
@@ -63,7 +61,7 @@ fn a_count_in_english_has_a_singular() {
         .filter(|k| !k.ends_with(".one") && !have.contains(format!("{k}.one").as_str()))
         .filter(|k| plural(&ruqoku_core::i18n::Lang::En.t(k)))
         .collect();
-    assert_eq!(without, SEVERAL, "\"1 folders\" needs a `.one`");
+    assert_eq!(without, NEVER_SHOWN_FOR_ONE, "\"1 folders\" needs a `.one`");
 }
 
 #[test]

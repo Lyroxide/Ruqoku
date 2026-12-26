@@ -28,16 +28,12 @@ use crate::popup::PopupMenu;
 use crate::scale;
 use crate::search::SidebarTab;
 use crate::theme::{Chrome, chrome};
-use crate::toolbar::fit::{Part, Ruler, Turn};
+use crate::toolbar::fit::{GiveWayOrder, Part, Ruler};
 use crate::tree::{self, OnSpine};
 use crate::widgets::{self, IconButton, Named, panel};
 
-/// What two open panels leave of the page at the least.
-const PAGE: f32 = 240.0;
+const MIN_PAGE_WIDTH: f32 = 240.0;
 
-/// The widths of the panel and the details side by side in a window `window`
-/// wide. Both give way when what was chosen for them would leave no room to
-/// write in.
 fn panel_widths(window: f32, side: f32, details: f32) -> (f32, f32) {
     let least = TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0;
     let (chosen, room) = (side + details, panels_room(window));
@@ -49,15 +45,10 @@ fn panel_widths(window: f32, side: f32, details: f32) -> (f32, f32) {
     (width(side, TREE_WIDTHS.0), width(details, INSPECTOR_WIDTHS.0))
 }
 
-/// What the panel and the details have between them in a window `window` wide.
 fn panels_room(window: f32) -> f32 {
-    (window - SPINE - PAGE).floor().max(TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0)
+    (window - SPINE - MIN_PAGE_WIDTH).floor().max(TREE_WIDTHS.0 + INSPECTOR_WIDTHS.0)
 }
 
-/// The width of a panel whose edge is pulled to make it `to` wide, and of the
-/// other, which was drawn `other` wide when the edge was taken hold of. The
-/// other gives way where the page would, so that the edge stays under the
-/// pointer.
 pub(super) fn pulled_widths(
     window: f32,
     to: f32,
@@ -71,20 +62,16 @@ pub(super) fn pulled_widths(
 }
 
 impl Workspace {
-    /// The bar along the top: the way back, where the active pane is and its
-    /// tools. The button for the details stands at the end over its panel.
     fn render_toolbar(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let ink = self.writing_fade();
+        let opacity = self.writing_fade();
         let details = self.details_part(window, cx);
         let (first, last) = if right { (vec![details], Vec::new()) } else { (Vec::new(), vec![details]) };
-        let (item_menu, landing) = (Some(self.item_menu(cx)), self.landing);
-        let around = Around { first, readout: Vec::new(), last, ink, item_menu, landing };
+        let (item_menu, landing) = (Some(self.item_menu(cx)), self.toolbar_takes_drop);
+        let around = Around { first, readout: Vec::new(), last, opacity, item_menu, landing };
         let bar = self.active_pane().clone().update(cx, |p, cx| p.bar(around, window, cx));
-        crate::toolbar::bar_in_ink(true, ink, bar, window, cx).into_any_element()
+        crate::toolbar::bar_with_opacity(true, opacity, bar, window, cx).into_any_element()
     }
 
-    /// The button for the panel of details, its word going before anything
-    /// of the pane's does.
     fn details_part(&self, window: &Window, cx: &mut Context<Self>) -> Part {
         let (c, open) = (chrome(cx), self.state.inspector_visible);
         let word = cx.t("inspector.details");
@@ -101,12 +88,9 @@ impl Workspace {
                 .key_tip(cx.t("inspector.toggle"), "ruqoku::ToggleInspector", cx)
         };
         let width = Ruler::new(window, cx).button(&word, true);
-        Part::new(width, button(false, cx)).or(Turn::Word, scale::CONTROL.as_f32(), button(true, cx))
+        Part::new(width, button(false, cx)).or(GiveWayOrder::Word, scale::CONTROL.as_f32(), button(true, cx))
     }
 
-    /// The menu on a name in the place field: the panel's own, though that
-    /// may be closed or show another folder. The name is changed where it
-    /// stands.
     fn item_menu(&self, cx: &Context<Self>) -> ItemMenu {
         let (ws, tree, focus) = (cx.weak_entity(), self.tree.downgrade(), self.focus.clone());
         Rc::new(move |id: &ItemId, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -127,8 +111,6 @@ impl Workspace {
         })
     }
 
-    /// The notices, for the box on whose foot they stand, unless a pane's own
-    /// window is in front and shows them itself.
     fn render_notices(&self, cx: &mut Context<Self>) -> Option<Entity<Notices>> {
         if cx.active_window().is_some_and(|h| self.owns_pane_window(h)) {
             return None;
@@ -200,8 +182,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The toolbar, then the book: the spine on the side it is bound on, its
-    /// panel beside it, the page, and the details at the far side; and the band.
     fn render_body(&mut self, c: &Chrome, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let binding = self.binding(cx);
         self.project.update(cx, |p, cx| p.bind(binding, cx));
@@ -211,7 +191,6 @@ impl Workspace {
         let opening = motion::change("sidebar", sidebar.map(|_| ()), motion::PANEL, window, cx);
         let remaining = motion::change("sidebar-tab", Some(self.sidebar), motion::PANEL, window, cx);
         let details = motion::change("inspector", self.state.inspector_visible.then_some(()), motion::PANEL, window, cx);
-        // Panels come out from the side they stand at.
         let slide = |amount: f32, content: AnyElement| {
             div().size_full().relative().left(px(16.0 * amount)).opacity(1.0 - amount.abs()).child(content)
         };
@@ -223,12 +202,13 @@ impl Workspace {
         self.inspector.update(cx, |i, cx| i.set_place(head, right, cx));
         let memos = self.state.memos.iter().map(|out| out.memo.clone()).collect();
         self.tree.update(cx, |t, cx| {
-            t.set_head(head, cx);
+            t.set_heading_height(head, cx);
             t.set_memos_out(memos, cx);
         });
         let inner = |right: bool| if right { HandleEdge::Leading } else { HandleEdge::Trailing };
-        let resize_tree = ResizeTree { details: self.state.inspector_visible.then_some(details_width) };
-        let resize_inspector = ResizeInspector { side: sidebar.is_some().then_some(side_width) };
+        let details_width_at_grab = self.state.inspector_visible.then_some(details_width);
+        let resize_tree = ResizeTree { details_width_at_grab };
+        let resize_inspector = ResizeInspector { tree_width_at_grab: sidebar.is_some().then_some(side_width) };
         let inspector = self.state.inspector_visible.then(|| {
             div()
                 .debug_selector(|| "inspector".into())
@@ -290,7 +270,6 @@ impl Workspace {
         let ends = self.render_ends(right, c, window, cx);
         let spine = self.render_spine(right, c, window, cx);
         let band = self.render_band(c, window, cx);
-        // Laid out from the spine outwards, turned round when it is on the right.
         let main = div()
             .flex_1()
             .min_h_0()
@@ -315,12 +294,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.tile_preview = None;
-            self.landing = false;
+            self.toolbar_takes_drop = false;
         }
         self.check_thread(window, cx);
         self.check_zoom(window, cx);
         self.step_writing(window, cx);
-        // Focus mode shows the text alone.
         let searching =
             self.focus_mode.is_none() && self.state.tree_visible && self.sidebar == SidebarTab::Search;
         for pane in self.panes() {
@@ -345,9 +323,9 @@ impl Render for Workspace {
         let history = self.history.as_ref().map(|(h, _)| h.clone());
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         if let Some(stats) = &stats {
-            let left = self.binding(cx) == WritingMode::Vertical;
-            let foot = if focused { super::focus_mode::BAR_ZONE } else { super::band::height(window, cx) };
-            stats.update(cx, |s, _| s.stand(left, foot));
+            let at_left_end = self.binding(cx) == WritingMode::Vertical;
+            let band_height = if focused { super::focus_mode::BAR_ZONE } else { super::band::height(window, cx) };
+            stats.update(cx, |s, _| s.stand(at_left_end, band_height));
         }
         let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
         let replace = self.replace.as_ref().map(|r| r.preview.clone());
@@ -355,7 +333,8 @@ impl Render for Workspace {
         div()
             .key_context(WORKSPACE)
             .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" && (ws.tile_preview.is_some() || ws.landing || ws.holds_memo()) {
+                let dragging = ws.tile_preview.is_some() || ws.toolbar_takes_drop || ws.holds_memo();
+                if e.keystroke.key == "escape" && dragging {
                     cx.stop_active_drag(window);
                     ws.tile_preview = None;
                     ws.put_memo_back(window, cx);
@@ -363,8 +342,6 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            // Esc ends the search for a name on the band, or lets go of the
-            // foreshadowing followed, when nothing inside used it.
             .on_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
                 let escape = e.keystroke.key == "escape" && !e.keystroke.modifiers.modified();
                 if escape && (ws.end_trace(cx) || ws.leave_thread(window, cx)) {
@@ -545,7 +522,6 @@ impl Render for Workspace {
                 d.child(div().absolute().inset_0().bg(from.opacity(remaining)))
             })
             .when(focused, |d| {
-                // Over the strip the bar comes out in.
                 let above_bar = div().absolute().top_0().left_0().right_0().bottom(px(super::focus_mode::BAR_ZONE));
                 d.child(above_bar.children(self.render_notices(cx)))
             })
@@ -576,7 +552,7 @@ mod tests {
         assert_eq!(panel_widths(960.0, 304.0, 336.0), (304.0, 336.0), "as they come, they fit in the smallest");
         let (side, details) = panel_widths(960.0, 480.0, 520.0);
         assert!((160.0..480.0).contains(&side) && (300.0..520.0).contains(&details), "{side} and {details}");
-        assert!(960.0 - SPINE - side - details >= PAGE, "{side} and {details}");
+        assert!(960.0 - SPINE - side - details >= MIN_PAGE_WIDTH, "{side} and {details}");
         assert_eq!(panel_widths(300.0, 480.0, 520.0), (160.0, 300.0), "never narrower than they can be dragged");
     }
 

@@ -1,7 +1,3 @@
-//! How much of a book is written, as a large figure with its unit beside it
-//! across a narrow spine: the band's, and the one of the jacket on the start
-//! screen.
-
 use gpui_kit::{
     Font, IntoElement, Pixels, ShapedLine, SharedString, Styled, TextAlign, TextRun, Window, canvas, point, px,
 };
@@ -10,7 +6,6 @@ use ruqoku_core::i18n::{Lang, format_int};
 use ruqoku_core::targets::TargetStatus;
 use ruqoku_editor::Typeface;
 
-/// From here on a count has no room in full, and is cut to its first digits.
 const LONG: usize = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,31 +15,29 @@ pub(crate) struct Figure {
 }
 
 impl Figure {
-    /// What there is to say of `written` characters: the part of `target` they
-    /// come to, or how many they are.
-    pub fn new(written: usize, target: Option<usize>, lang: Lang) -> Figure {
-        if let Some(target) = target {
-            let percent = TargetStatus::progress(written, target, None).percent();
-            return Figure { digits: percent.to_string(), unit: "%".into() };
-        }
+    pub fn share_or_count(written: usize, target: Option<usize>, lang: Lang) -> Figure {
+        target.map_or_else(|| Figure::count(written, lang), |target| Figure::share(written, target))
+    }
+
+    pub fn share(written: usize, target: usize) -> Figure {
+        let percent = TargetStatus::progress(written, target, None).percent();
+        Figure { digits: percent.to_string(), unit: "%".into() }
+    }
+
+    pub fn count(written: usize, lang: Lang) -> Figure {
         let (digits, unit) = match lang {
             Lang::Ja if written >= LONG => (format_int(written / 10_000), "万".into()),
             Lang::En if written >= LONG => (format!("{}.{}", written / LONG, written % LONG / 100_000), "M".into()),
-            // Only the Japanese unit is short enough to stand beside a figure,
-            // and only beside a short one.
             Lang::Ja if written < 1000 => (written.to_string(), lang.t("unit.chars_suffix")),
             _ => (format_int(written), String::new()),
         };
         Figure { digits, unit }
     }
 
-    /// While the characters are still counted.
     pub fn unknown() -> Figure {
         Figure { digits: "…".into(), unit: String::new() }
     }
 
-    /// How wide it is with digits of `size` and a unit of `unit`, which is at
-    /// most a square.
     pub fn width(&self, size: Pixels, unit: Pixels) -> Pixels {
         let ems = |c: char| match c {
             '0'..='9' => 0.59,
@@ -54,17 +47,11 @@ impl Figure {
         size * self.digits.chars().map(ems).sum::<f32>() + if self.unit.is_empty() { px(0.0) } else { unit }
     }
 
-    /// The first of `sizes`, which get smaller, at which it fits in `room`
-    /// beside a unit of `unit`, or else the last.
     pub fn fit(&self, sizes: &[Pixels], unit: Pixels, room: Pixels) -> Pixels {
         let fits = sizes.iter().copied().find(|&size| self.width(size, unit) <= room);
         fits.or(sizes.last().copied()).unwrap_or(unit)
     }
 
-    /// Draws it in the middle of the width it is given, in the ink around it.
-    /// Two texts in a row would each stand where their own font puts them in
-    /// their line; here both are on the digits' line, but for a kanji, which
-    /// is raised until its foot is on it.
     pub fn draw(self, size: Pixels, unit: Pixels) -> impl IntoElement {
         let kanji = !self.unit.is_ascii();
         canvas(
@@ -78,7 +65,7 @@ impl Figure {
                 let height = bounds.size.height;
                 let line = whole(bounds.top() + baseline(&digits, height));
                 let face = Typeface::Gothic.bundled(cx).0;
-                let raised = if kanji { px(below(unit.as_f32() * scale, face) / scale) } else { px(0.0) };
+                let raised = if kanji { px(kanji_drop(unit.as_f32() * scale, face) / scale) } else { px(0.0) };
                 let left = whole(bounds.center().x - (digits.width + after.width) / 2.0);
                 for (text, x, line) in [(&digits, left, line), (&after, left + digits.width, line - raised)] {
                     let origin = point(x, line - baseline(text, height));
@@ -98,14 +85,19 @@ fn shape(text: String, size: Pixels, font: Font, window: &Window) -> ShapedLine 
     window.text_system().shape_line(SharedString::from(text), size, &[run], None)
 }
 
-/// How far a kanji of `size` goes below the line that digits stand on in the
-/// interface's `face`, in whole pixels of the screen. Noto Sans fills a pixel
-/// it has only a part of.
-fn below(size: f32, face: &str) -> f32 {
-    if face == "noto-sans-jp" { (size * 0.08).ceil() } else { (size * 0.085).round() }
+struct KanjiDrop {
+    ratio: f32,
+    whole: fn(f32) -> f32,
 }
 
-/// Where in a line of `height` the framework sets `text`.
+const NOTO_SANS_JP: KanjiDrop = KanjiDrop { ratio: 0.08, whole: f32::ceil };
+const OTHER_FACES: KanjiDrop = KanjiDrop { ratio: 0.085, whole: f32::round };
+
+fn kanji_drop(size: f32, face: &str) -> f32 {
+    let KanjiDrop { ratio, whole } = if face == "noto-sans-jp" { NOTO_SANS_JP } else { OTHER_FACES };
+    whole(size * ratio)
+}
+
 fn baseline(text: &ShapedLine, height: Pixels) -> Pixels {
     (height + text.ascent - text.descent) / 2.0
 }
@@ -115,7 +107,7 @@ mod tests {
     use super::*;
 
     fn said(written: usize, target: Option<usize>, lang: Lang) -> (String, String) {
-        let Figure { digits, unit } = Figure::new(written, target, lang);
+        let Figure { digits, unit } = Figure::share_or_count(written, target, lang);
         (digits, unit)
     }
 
@@ -135,7 +127,7 @@ mod tests {
     #[test]
     fn a_figure_is_as_large_as_it_can_be_in_its_room() {
         let sizes = [26.0, 20.0, 17.0, 15.0, 13.0].map(px);
-        let size = |n, room| Figure::new(n, None, Lang::Ja).fit(&sizes, px(14.0), px(room));
+        let size = |n, room| Figure::count(n, Lang::Ja).fit(&sizes, px(14.0), px(room));
         let counts = [7, 99, 106, 1_783, 17_830, 178_300];
         assert_eq!(counts.map(|n| size(n, 51.0)), [26.0, 26.0, 20.0, 17.0, 15.0, 13.0].map(px));
         assert_eq!(size(178_300, 20.0), px(13.0), "no smaller than the last");

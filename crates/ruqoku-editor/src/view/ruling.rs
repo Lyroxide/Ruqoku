@@ -1,6 +1,3 @@
-//! The lines of the page itself: the two that frame it at both ends of its
-//! lines of text, and the ruled ones between them.
-
 use std::ops::{Range, RangeInclusive};
 
 use gpui_kit::{Bounds, Hsla, Pixels};
@@ -8,21 +5,13 @@ use gpui_kit::{Bounds, Hsla, Pixels};
 use ruqoku_text::layout::{Layer, ParagraphLayout};
 
 use super::EditorView;
-use super::geom::{Geom, HAIR};
+use super::geom::{Geom, HAIR, whole_units};
 use super::rows::RowRef;
 
-/// How a page is ruled.
 pub(super) struct Ruling {
-    /// `None` without ruled lines.
     pub ink: Option<Hsla>,
-    /// The two lines round the page, which a look has none of.
     pub edge: Hsla,
-    /// The page goes on before the text and after it, as far as the view
-    /// does: over a look's paper, and where typewriter scrolling shows blank
-    /// page on either side of the text.
     pub endless: bool,
-    /// Whether the empty line between two documents stays without a rule at
-    /// its end, for more space before the title.
     pub spaced: bool,
 }
 
@@ -35,13 +24,11 @@ impl EditorView {
         scroll: f32,
     ) -> Vec<(Bounds<Pixels>, Hsla)> {
         let pitch = g.style.pitch;
-        let (top, bottom) = (scroll - g.lead, scroll - g.lead + g.viewport);
+        let (top, bottom) = (scroll - g.first_band_at, scroll - g.first_band_at + g.viewport);
         let flow = g.page.as_ref().map_or(0.0, |p| self.rows.total().max(p.least()));
         let mut out = Vec::new();
         if let Some(ink) = ruling.ink {
-            // From the line whose box is the first in view. The rule before it
-            // is at the very edge of a page, and shows only in a look.
-            let first = ((top + g.overhang() - g.box_start(0)) / pitch + 1e-3).floor() as i64;
+            let first = whole_units(top + g.ruby_overhang() - g.box_start(0), pitch) as i64;
             let first = if g.page.is_some() { first + 1 } else { first };
             let mut shown = first..=(bottom / pitch).ceil() as i64;
             if !ruling.endless {
@@ -67,8 +54,6 @@ impl EditorView {
         out
     }
 
-    /// Gives `draw` what there is of each ruled line in `shown`: none inside
-    /// a title, and nothing beside a reading that would touch it.
     fn rules(
         &self,
         g: &Geom,
@@ -85,9 +70,7 @@ impl EditorView {
             let start = self.rows.start(row);
             match self.rows.locate(row) {
                 RowRef::Heading(src) => {
-                    let band = g.band_before(src);
-                    // A title's lines are two of the text's each, and an
-                    // empty one follows them.
+                    let band = g.boundary_gap_before(src);
                     let lines = number(self.rows.extent(row) - band) - 1;
                     let first = number(start + band);
                     left_out.extend((first + 1..first + lines).step_by(2));
@@ -122,8 +105,6 @@ impl EditorView {
     }
 }
 
-/// The readings and the emphasis marks beside some lines of a paragraph: the
-/// line each stands beside, and from where to where along it.
 pub(super) fn beside_lines(l: &ParagraphLayout, lines: Range<usize>) -> impl Iterator<Item = (u32, (f32, f32))> {
     let clear = |i0: f32, i1: f32| (i0 - HAIR, i1 + HAIR);
     let readings = l.rubies_on(lines.clone()).iter().map(move |rb| (rb.line, clear(rb.inline0, rb.inline1)));
@@ -132,7 +113,6 @@ pub(super) fn beside_lines(l: &ParagraphLayout, lines: Range<usize>) -> impl Ite
     readings.chain(marked.map(move |c| (c.line, clear(c.inline0, c.inline1))))
 }
 
-/// What is left of a line from `i0` to `i1` without `gaps`.
 pub(super) fn segments((i0, i1): (f32, f32), mut gaps: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut left = Vec::with_capacity(gaps.len() + 1);

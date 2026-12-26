@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ParentElement,
     Styled, Subscription, Window, div, prelude::*, px,
@@ -19,26 +19,18 @@ use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 
-/// The search goes on outside the text shown.
 pub(crate) enum FindBeyond {
-    /// Past the last match, or before the first, of a project search.
     Step { forward: bool },
-    /// Its range was switched to the project.
     Project(Query),
 }
 
 pub(crate) struct FindBar {
     input: Entity<InputState>,
     query: String,
-    /// How the words are looked for. The bar has no switches for it, so it is
-    /// as it was for words that came from the project's search, and plain for
-    /// words typed here.
-    opts: QueryOptions,
+    inherited_opts: QueryOptions,
     linked: Option<Query>,
     pending_hit: Option<(usize, Range<usize>)>,
-    /// The project search stands at a memo, which isn't in this text.
     at_memo: bool,
-    /// The project search doesn't look in this text.
     left_out: bool,
     beside: bool,
     pub matches: Vec<Range<usize>>,
@@ -63,7 +55,7 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
                     InputEvent::Change => {
                         let typed = input.read(cx).value();
                         if let Some(bar) = this.find_mut().as_mut().filter(|b| b.query != typed.as_ref()) {
-                            bar.opts = QueryOptions::default();
+                            bar.inherited_opts = QueryOptions::default();
                             this.search(cx);
                         }
                     }
@@ -74,7 +66,7 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
             FindBar {
                 input,
                 query: String::new(),
-                opts: QueryOptions::default(),
+                inherited_opts: QueryOptions::default(),
                 linked: None,
                 pending_hit: None,
                 at_memo: false,
@@ -87,18 +79,20 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         })
     }
 
-    /// The words in the bar and how they are looked for, while it is drawn.
     fn bar_query(&mut self, cx: &App) -> Option<Query> {
         let bar = self.find_mut().as_ref().filter(|b| !b.hidden())?;
-        Some(Query { text: bar.input.read(cx).value().to_string(), opts: bar.opts })
+        Some(Query { text: bar.input.read(cx).value().to_string(), opts: bar.inherited_opts })
     }
 
-    /// Whether the project search stands beside the page. A bar that isn't
-    /// drawn for it can't keep the keyboard: the page takes it.
     fn set_search_beside(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = self.find_mut() else { return };
         bar.beside = beside;
-        if bar.hidden() && bar.input.read(cx).focus_handle(cx).is_focused(window) {
+        self.release_focus_if_hidden(window, cx);
+    }
+
+    fn release_focus_if_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.find_mut().as_ref().filter(|b| b.hidden()) else { return };
+        if bar.input.read(cx).focus_handle(cx).is_focused(window) {
             self.focus_handle(cx).focus(window, cx);
         }
     }
@@ -120,7 +114,7 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         bar.linked = None;
         bar.pending_hit = None;
         if let Some(q) = &query {
-            bar.opts = q.opts;
+            bar.inherited_opts = q.opts;
         }
         bar.input.update(cx, |s, cx| {
             if let Some(q) = query {
@@ -137,12 +131,10 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         self.link(query, Some(hit), window, cx);
     }
 
-    /// Marks what a project search found here, and goes to `hit` if it is in
-    /// this text.
     fn link(&mut self, query: &Query, hit: Option<&Hit>, window: &mut Window, cx: &mut Context<Self>) {
         let bar = self.ensure_find(window, cx);
         bar.input.update(cx, |s, cx| s.set_value(query.text.clone(), window, cx));
-        bar.opts = query.opts;
+        bar.inherited_opts = query.opts;
         bar.linked = Some(query.clone());
         bar.pending_hit = hit.map(|hit| (hit.para, hit.range.clone()));
         bar.at_memo = false;
@@ -153,8 +145,6 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         cx.notify();
     }
 
-    /// The project search this bar goes on with looks for something else now,
-    /// or somewhere else: `left_out` says whether it passes this text over.
     fn follow_search(&mut self, query: &Query, left_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         let linked = self.find_mut().as_ref().and_then(|b| b.linked.as_ref());
         if linked.is_some_and(|q| q != query) {
@@ -166,8 +156,6 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         }
     }
 
-    /// The project search went to a memo and this text stays: the next step
-    /// goes on from the memo.
     fn find_from_memo(&mut self, query: &Query, left_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.link(query, None, window, cx);
         if let Some(bar) = self.find_mut() {
@@ -226,7 +214,7 @@ impl FindBar {
             self.matches.clear();
             self.query = query;
         }
-        self.linked.clone().unwrap_or_else(|| Query { text: self.query.clone(), opts: self.opts })
+        self.linked.clone().unwrap_or_else(|| Query { text: self.query.clone(), opts: self.inherited_opts })
     }
 
     pub fn find(query: &Query, text: &str) -> Vec<Range<usize>> {
@@ -241,7 +229,6 @@ impl FindBar {
             let target = offset + range.start..offset + range.end;
             matches.iter().position(|r| *r == target)
         } else if self.linked.is_some() {
-            // The project's search says which match is the current one.
             self.current.filter(|&i| i < matches.len())
         } else {
             (!matches.is_empty()).then(|| self.current.unwrap_or_default().min(matches.len() - 1))
@@ -252,9 +239,6 @@ impl FindBar {
         self.matches = matches;
     }
 
-    /// A bar that goes through a project search's results isn't drawn while
-    /// that search stands beside the page: it would only say the same again.
-    /// Nor is it once that search looks for nothing.
     fn hidden(&self) -> bool {
         self.linked.as_ref().is_some_and(|q| self.beside || q.text.is_empty())
     }
@@ -307,9 +291,7 @@ impl FindBar {
             .border_color(c.border)
             .bg(c.bg)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
-            // The field reports Enter and passes it on; taken here, so
-            // that it is not typed over a selected query.
-            .on_action(|_: &Enter, _, _| {})
+            .on_action(widgets::keep_enter_in_field)
             .child(scope.flex_none())
             .child(bar_field_box(crate::search::history_input(
                 project,
@@ -334,20 +316,16 @@ impl FindBar {
     }
 }
 
-/// The room between the parts of a bar that looks in the text shown.
 pub(crate) const BAR_GAP: f32 = 7.0;
-/// How wide its fields are where the window has the room, and how narrow they
-/// get before the bar goes on to another line.
-const BAR_FIELD: (f32, f32) = (340.0, 170.0);
-/// The room for "3 / 17", so the buttons after it hold still.
+const BAR_FIELD_WIDTH: f32 = 340.0;
+const BAR_FIELD_MIN_WIDTH: f32 = 170.0;
 pub(crate) const BAR_COUNT: f32 = 60.0;
 
-/// A field of such a bar, with what it is for at its start.
 pub(crate) fn bar_field(input: &Entity<InputState>, icon: AssetIcon, c: &Chrome) -> Input {
     widgets::input(input).prefix(Icon::from(icon).small().text_color(c.faint))
 }
 
 pub(crate) fn bar_field_box(field: impl IntoElement) -> Div {
-    let (wide, narrow) = BAR_FIELD;
-    div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(narrow)).min_w_0().max_w(px(wide)).child(field)
+    let field_box = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(BAR_FIELD_MIN_WIDTH));
+    field_box.min_w_0().max_w(px(BAR_FIELD_WIDTH)).child(field)
 }

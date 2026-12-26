@@ -1,6 +1,3 @@
-//! The bar over the cards or the outline that leaves only what matches a few
-//! words.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
@@ -15,7 +12,6 @@ use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
-/// How wide the field is where the pane has the room.
 const FIELD: f32 = 340.0;
 
 pub(super) struct FilterBar {

@@ -1,20 +1,14 @@
-//! Drawing the margin: threads and dots on whole pixels of the screen, round
-//! marks, and the writing over them.
-
 use gpui_kit::{App, BorderStyle, Bounds, ContentMask, Hsla, PaintQuad, Pixels, Window, fill, point, px, quad};
 
 use super::leaders::Piece;
 use super::writing::Paper;
 use crate::glyphs::{self, Draw};
-use crate::view::geom::whole;
+use crate::view::geom::snap_ties_down;
 
-/// How wide a dot at the end of a thread is, and one with a number in it.
 pub const DOT: f32 = 7.0;
 pub const NUMBERED: f32 = 17.0;
-/// How wide the thread of a lit note is.
 const LIT: f32 = 1.5;
 
-/// The margin of one frame, from the bottom up.
 #[derive(Default)]
 pub struct Margin {
     quads: Vec<PaintQuad>,
@@ -26,7 +20,6 @@ impl Margin {
         self.quads.push(q);
     }
 
-    /// Writing, of which only what is `within` shows.
     pub fn write(&mut self, within: Option<Bounds<Pixels>>, draws: Vec<Draw>) {
         self.writing.push((within, draws));
     }
@@ -42,40 +35,33 @@ impl Margin {
     }
 }
 
-/// How a thread is drawn where there are no colours to tell kinds apart: so
-/// much of it, and so much left out.
-pub type Dash = Option<(f32, f32)>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dash {
+    Whole,
+    Broken { on: f32, off: f32 },
+}
 
-/// What threads are drawn with.
 pub struct Thread {
     pub paper: Paper,
-    /// The screen's pixels to one of the view's.
     pub scale: f32,
-    /// How thick a thread is, in whole pixels of the screen.
     pub hair: f32,
 }
 
 impl Thread {
-    /// The two edges of a thread whose middle is about at `middle`.
     fn edges(&self, middle: f32) -> (f32, f32) {
-        let from = whole(middle - self.hair / 2.0, self.scale);
+        let from = snap_ties_down(middle - self.hair / 2.0, self.scale);
         (from, from + self.hair)
     }
 
-    /// The middle of the thread that is drawn for one about at `middle`.
     pub fn middle(&self, middle: f32) -> f32 {
         self.edges(middle).0 + self.hair / 2.0
     }
 
-    /// A size with its middle on the middle of a thread when its edges are on
-    /// whole pixels.
-    pub fn round(&self, size: f32) -> f32 {
+    pub fn size_sharing_the_middle(&self, size: f32) -> f32 {
         let (size, hair) = ((size * self.scale).round(), (self.hair * self.scale).round());
         (if (size - hair) % 2.0 == 0.0 { size } else { size + 1.0 }) / self.scale
     }
 
-    /// The pieces of the screen that `piece` covers, as thick as a thread and
-    /// `more` on either side.
     fn strokes<K>(&self, piece: &Piece<K>, dash: Dash, more: f32) -> Vec<Bounds<Pixels>> {
         let ((a0, v0), (a1, v1)) = (piece.a, piece.b);
         let half = self.hair / 2.0;
@@ -83,14 +69,13 @@ impl Thread {
         let (at, from, to) = if along_the_line { (a0, v0.min(v1), v0.max(v1)) } else { (v0, a0.min(a1), a0.max(a1)) };
         let (e0, e1) = self.edges(at);
         let thick = (e0 - more, e1 + more);
-        // Past the corners by half a thread, so that they are filled.
         let (from, to) = (from - half, to + half);
         let rect = |run: (f32, f32)| {
             if along_the_line { self.paper.rect(thick, run) } else { self.paper.rect(run, thick) }
         };
         match dash {
-            None => vec![rect((from, to))],
-            Some((on, off)) => dashes(from, to, on, off).map(rect).collect(),
+            Dash::Whole => vec![rect((from, to))],
+            Dash::Broken { on, off } => dashes(from, to, on, off).map(rect).collect(),
         }
     }
 
@@ -100,8 +85,6 @@ impl Thread {
         }
     }
 
-    /// Draws it half as thick again. What that takes of a pixel on either
-    /// side is drawn as faint as it is thin, so the thread stays where it is.
     pub fn draw_lit<K>(&self, out: &mut Margin, piece: &Piece<K>, ink: Hsla, dash: Dash) {
         let pixel = 1.0 / self.scale;
         let share = ((LIT - self.hair) / 2.0 * self.scale).clamp(0.0, 1.0);
@@ -112,18 +95,16 @@ impl Thread {
     }
 
     fn circle(&self, size: f32, (across, along): (f32, f32)) -> Bounds<Pixels> {
-        let half = self.round(size) / 2.0;
+        let half = self.size_sharing_the_middle(size) / 2.0;
         let (across, along) = (self.middle(across), self.middle(along));
         self.paper.rect((across - half, across + half), (along - half, along + half))
     }
 
-    /// The dot where a thread ends. `hollow` shows the page in it.
     pub fn dot(&self, out: &mut Margin, at: (f32, f32), ink: Hsla, hollow: Option<Hsla>) {
         let b = self.circle(DOT, at);
         out.push(ring(b, hollow.unwrap_or(ink), px(1.0), ink, BorderStyle::Solid));
     }
 
-    /// A dot large enough for a number, and where the number goes.
     pub fn numbered(&self, out: &mut Margin, at: (f32, f32), ink: Hsla, page: Hsla) -> Bounds<Pixels> {
         let b = self.circle(NUMBERED, at);
         out.push(ring(b, page, px(1.0), ink, BorderStyle::Solid));
@@ -131,11 +112,8 @@ impl Thread {
     }
 }
 
-/// How far back from the words a numbered dot stands, so that its foot ends
-/// where a small one's does.
 pub const NUMBER_BACK: f32 = 6.0;
 
-/// A round shape as wide as `b`.
 pub fn ring(b: Bounds<Pixels>, ground: Hsla, edge: Pixels, ink: Hsla, style: BorderStyle) -> PaintQuad {
     quad(b, b.size.width / 2.0, ground, edge, ink, style)
 }
@@ -148,8 +126,6 @@ fn dashes(from: f32, to: f32, on: f32, off: f32) -> impl Iterator<Item = (f32, f
     })
 }
 
-/// `b` moved by whole pixels until it is inside `room`, or as far as its
-/// leading corner allows where it is larger.
 pub fn moved_into(b: Bounds<Pixels>, room: Bounds<Pixels>) -> Bounds<Pixels> {
     let into = |from: Pixels, size: Pixels, start: Pixels, end: Pixels| from.min(end - size).max(start);
     let x = into(b.left(), b.size.width, room.left(), room.right());
@@ -178,7 +154,7 @@ mod tests {
                 assert!(on_a_pixel(from) && on_a_pixel(to), "{scale}: {from} to {to}");
                 assert!((t.middle(middle) - middle).abs() <= 1.0 / scale, "{scale}: {middle}");
                 for size in [DOT, NUMBERED, 24.0] {
-                    let half = t.round(size) / 2.0;
+                    let half = t.size_sharing_the_middle(size) / 2.0;
                     assert!(on_a_pixel(t.middle(middle) - half), "{scale}: a dot {size} wide at {middle}");
                 }
             }
@@ -190,7 +166,7 @@ mod tests {
         let t = thread(1.0);
         let down = Piece { a: (100.5, 60.0), b: (100.5, 149.0), kind: Some(1) };
         let over = Piece { a: (100.5, 149.0), b: (60.5, 149.0), kind: Some(1) };
-        let (down, over) = (t.strokes(&down, None, 0.0)[0], t.strokes(&over, None, 0.0)[0]);
+        let (down, over) = (t.strokes(&down, Dash::Whole, 0.0)[0], t.strokes(&over, Dash::Whole, 0.0)[0]);
         assert_eq!(down.size.width, px(1.0));
         assert_eq!(over.size.height, px(1.0));
         assert!(down.bottom() >= over.bottom(), "{down:?} {over:?}");

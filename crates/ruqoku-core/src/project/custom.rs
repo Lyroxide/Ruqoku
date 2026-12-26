@@ -302,8 +302,6 @@ pub enum CustomValue {
 }
 
 /// Lossless scalar stored under `[items.custom]` in `project.toml`.
-/// `Item::from_toml` parses without [`super::Manifest`], and both `Text` and
-/// `Choice` values are TOML strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CustomScalar {
     Str(String),

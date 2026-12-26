@@ -1,6 +1,3 @@
-//! The notes of a document: revision notes, foreshadowing, links and
-//! illustrations, one kind at a time.
-
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -104,7 +101,6 @@ impl KindFilter {
     }
 }
 
-/// What the menu of a note asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoteAct {
     Edit,
@@ -130,12 +126,10 @@ pub(super) struct CommentsState {
     editing: Option<EditingComment>,
     active: Option<String>,
     scroll: ScrollHandle,
-    /// Whether the list has yet to be turned to the active note.
     turning: bool,
 }
 
 impl CommentsState {
-    /// Whether `image` is drawn among the notes.
     pub(super) fn shows(&self, image: &ItemId) -> bool {
         self.list.iter().any(|c| matches!(&c.kind, Kind::Illustration(id) if id == image))
     }
@@ -155,7 +149,6 @@ impl Inspector {
         }
     }
 
-    /// Turns the list to note `id`, whatever it was narrowed to.
     pub(crate) fn show_comment(&mut self, id: String, cx: &mut Context<Self>) {
         let CommentsState { list, filter, .. } = &mut self.comments;
         if !list.iter().any(|c| c.id == id && filter.holds(c)) {
@@ -166,8 +159,6 @@ impl Inspector {
         cx.notify();
     }
 
-    /// Lists the kind of the active note, which is brought into view when it
-    /// is drawn, or once the notes are read.
     fn turn_to_active(&mut self) {
         let CommentsState { list, kind, active, turning, .. } = &mut self.comments;
         *turning = active.is_some();
@@ -344,7 +335,6 @@ impl Inspector {
         cx.notify();
     }
 
-    /// Keeps the note being edited in the list, as leaving its field does.
     pub(super) fn finish_edit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ed) = &self.comments.editing else { return };
         let Some(id) = self.one().filter(|id| self.project.read(cx).project().item(id).is_some()).cloned() else {
@@ -352,15 +342,17 @@ impl Inspector {
         };
         let focused = ed.input.read(cx).focus_handle(cx).is_focused(window);
         self.commit_edit_comment(cx);
-        // An open document saves its notes only once the current update ends,
-        // after the last look at what a closing window has left to save.
-        let m = self.project.read(cx);
-        if let Some(doc) = m.open_doc(&id) {
-            m.project().save_comments(&id, doc.read(cx).comments());
-        }
+        self.save_comments_now(&id, cx);
         if focused {
             // The field goes, and no shortcut would work from it.
             self.focus.focus(window, cx);
+        }
+    }
+
+    fn save_comments_now(&self, id: &ItemId, cx: &App) {
+        let m = self.project.read(cx);
+        if let Some(doc) = m.open_doc(id) {
+            m.project().save_comments(id, doc.read(cx).comments());
         }
     }
 
@@ -473,7 +465,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// The kinds of note, and for those that can be done with, which of them.
     fn note_filters(&self, of_kind: &[Comment], c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let kind = self.comments.kind;
@@ -528,8 +519,6 @@ impl Inspector {
             .children(states)
     }
 
-    /// One note: its number in the colour of its kind, the words it is about,
-    /// what it says, and where it leads.
     fn note_entry(
         &mut self,
         i: usize,
@@ -599,7 +588,6 @@ impl Inspector {
             .aria_label(said)
             .aria_selected(active)
             .tab_index(0)
-            // What is chosen has a ground a little wider than the column.
             .mx(px(-6.0))
             .px(px(6.0))
             .pt(px(4.0))
@@ -635,7 +623,6 @@ impl Inspector {
             .child(self.note_menu(i, cm, cx))
     }
 
-    /// What a note says, or the field it is being changed in.
     fn note_body(&self, cm: &Comment, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(editing) = self.comments.editing.as_ref().filter(|e| e.id == cm.id) {
             return Some(
@@ -735,7 +722,6 @@ impl Inspector {
         }
     }
 
-    /// Where a link leads, to be gone to.
     fn link_end(&mut self, target: &Target, i: usize, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
@@ -761,8 +747,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// Where a piece of foreshadowing is paid off, and the way to see both of
-    /// its ends side by side.
     fn payoffs(
         &mut self,
         cm: &Comment,
@@ -827,7 +811,6 @@ fn edit_label(kind: &Kind) -> &'static str {
     }
 }
 
-/// The number of a note in its list, on the colour of its kind.
 pub(super) fn number(i: usize, fill: Hsla, c: &Chrome) -> Div {
     div()
         .flex_none()
@@ -844,8 +827,6 @@ pub(super) fn number(i: usize, fill: Hsla, c: &Chrome) -> Div {
         .child((i + 1).to_string())
 }
 
-/// Words that lead to a place, with the mark of what they are. They run on to
-/// further lines as they need to.
 pub(super) fn way(id: String, icon: AssetIcon, text: String, ink: Hsla, c: &Chrome) -> Stateful<Div> {
     let (selector, accent) = (id.clone(), c.accent);
     div()
@@ -872,8 +853,6 @@ pub(super) fn way(id: String, icon: AssetIcon, text: String, ink: Hsla, c: &Chro
         .child(div().min_w_0().child(text))
 }
 
-/// A kind of note with how many there are of it: filled when it is listed, an
-/// outline when it isn't.
 fn kind_chip(
     which: KindFilter,
     count: usize,

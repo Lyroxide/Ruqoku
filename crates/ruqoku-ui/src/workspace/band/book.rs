@@ -1,7 +1,3 @@
-//! What the band is drawn from: the Manuscript's chapters and scenes with
-//! their lines on the ruler, and the notes in them. Each is made again only
-//! once something in it changed.
-
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,12 +13,10 @@ use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
 use crate::project::ProjectModel;
 use crate::widgets;
 
-/// A folder right under the Manuscript, or the documents in none.
 #[derive(Clone)]
 pub(super) struct Chapter {
     pub id: Option<ItemId>,
     pub title: String,
-    /// Its place among the Manuscript's children, from one.
     pub number: usize,
     items: Vec<ItemId>,
 }
@@ -35,7 +29,6 @@ pub(super) struct Scene {
     pub lines: Arc<Lines>,
 }
 
-/// The tree under the Manuscript, by the project's revision.
 struct Outline {
     revision: u64,
     lang: Lang,
@@ -66,7 +59,6 @@ impl Outline {
     }
 }
 
-/// What of a document the ruler goes by.
 #[derive(Clone)]
 struct Known {
     lines: Option<Arc<Lines>>,
@@ -88,9 +80,7 @@ pub(super) struct Book {
     pub plan: Plan,
     pub chapters: Rc<[Chapter]>,
     pub scenes: Vec<Scene>,
-    /// The bars of each scene.
     pub bars: Vec<Vec<Bar>>,
-    /// About how many characters a bar stands for where scenes are told apart.
     pub bar_chars: usize,
     at: HashMap<ItemId, usize>,
     revision: u64,
@@ -110,7 +100,6 @@ impl Book {
                 let Some(item) = p.item(id) else { continue };
                 let lines = known.lines.clone().unwrap_or_default();
                 let target = item.target.map_or(0, |t| t.chars());
-                // A folder is a scene only for a text of its own.
                 if item.kind == ItemKind::Folder && lines.is_empty() && target == 0 {
                     continue;
                 }
@@ -150,13 +139,11 @@ impl Book {
         self.at.get(id).copied()
     }
 
-    /// Where a place in a document is on the ruler.
     pub fn x_of(&self, id: &ItemId, pos: Pos) -> Option<f32> {
         let i = self.scene_of(id)?;
         self.plan.at(i, self.scenes[i].lines.at(pos))
     }
 
-    /// Where the words of a note are on the ruler.
     pub fn x(&self, n: &Noted) -> f32 {
         self.plan.at(n.scene, self.scenes[n.scene].lines.at(n.at)).unwrap_or_default()
     }
@@ -165,7 +152,6 @@ impl Book {
         self.scenes.iter().any(|s| !s.lines.is_empty())
     }
 
-    /// Whether `other` has the same scenes in the same places.
     fn same_scenes(&self, other: &Book) -> bool {
         self.revision == other.revision
             && self.scenes.len() == other.scenes.len()
@@ -173,13 +159,10 @@ impl Book {
     }
 }
 
-/// Keeps the [`Book`] as long as nothing it is made from changes.
 #[derive(Default)]
 pub(super) struct Shelf {
     outline: Option<Outline>,
     book: Option<Rc<Book>>,
-    /// The chapter that lay open last, which stays open while the writer is in
-    /// a text outside the Manuscript.
     last_open: Option<ItemId>,
 }
 
@@ -188,8 +171,6 @@ impl Shelf {
         self.book.as_ref()
     }
 
-    /// The book over `width`, with the chapter that holds `here` laid open if
-    /// they don't all fit.
     pub fn bring(
         &mut self,
         project: &Entity<ProjectModel>,
@@ -233,10 +214,8 @@ impl Shelf {
     }
 }
 
-/// The words a note is about, and where they begin.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Noted {
-    /// The note's id.
     pub id: String,
     pub scene: usize,
     pub at: Pos,
@@ -249,16 +228,13 @@ impl Noted {
     }
 }
 
-/// A foreshadowing note.
 #[derive(Clone)]
 pub(super) struct Planted {
     pub from: Noted,
-    /// The links that pay it off.
     pub payoffs: Vec<Noted>,
     pub done: bool,
 }
 
-/// A revision note.
 #[derive(Clone)]
 pub(super) struct Tick {
     pub doc: ItemId,
@@ -302,8 +278,6 @@ impl Notes {
         Notes { planted, ticks }
     }
 
-    /// The same with those in one scene where `comments`, its document's, are
-    /// now. The rest are shared, not copied. None when none of them moved.
     fn followed(&self, scene: usize, comments: &[Comment]) -> Option<Notes> {
         let now: HashMap<&str, &Comment> = comments.iter().map(|c| (c.id.as_str(), c)).collect();
         let moved = |n: &Noted| {
@@ -333,8 +307,6 @@ impl Notes {
     }
 }
 
-/// Keeps the [`Notes`], which are read again once they or the tree change.
-/// An edit only moves those in the text it was made in.
 #[derive(Default)]
 pub(super) struct Margin {
     of: Option<(Rc<Book>, u64)>,
@@ -347,10 +319,10 @@ impl Margin {
     }
 
     pub fn bring(&mut self, project: &Entity<ProjectModel>, book: &Rc<Book>, cx: &mut App) -> Rc<Notes> {
-        // Asking for what isn't read yet may move the version on, so it is
-        // asked for first.
-        let threads = project.update(cx, |m, cx| m.foreshadowing(cx));
-        let version = project.read(cx).notes_version();
+        let (threads, version) = project.update(cx, |m, cx| {
+            let threads = m.foreshadowing(cx);
+            (threads, m.notes_version())
+        });
         if self.of.as_ref().is_some_and(|(b, v)| Rc::ptr_eq(b, book) && *v == version) {
             return self.notes.clone();
         }
@@ -370,8 +342,6 @@ impl Margin {
     }
 }
 
-/// `note` as it stands in the document when that is open, where its place
-/// moves with the text.
 fn now(m: &ProjectModel, doc: &ItemId, note: &Comment, cx: &App) -> Comment {
     let open = m.open_doc(doc).and_then(|d| d.read(cx).comments().iter().find(|c| c.id == note.id).cloned());
     open.unwrap_or_else(|| note.clone())

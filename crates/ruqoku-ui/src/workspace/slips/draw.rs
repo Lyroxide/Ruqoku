@@ -1,6 +1,3 @@
-//! How a slip is drawn: the strip it is moved by, whose memo it is, the
-//! writing and the pictures.
-
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -28,13 +25,10 @@ use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton};
 use crate::workspace::Workspace;
 
-/// How long and how high a slip jumps when it is called to the front.
 const JUMP: Duration = Duration::from_millis(500);
 const JUMP_HEIGHT: f32 = 7.0;
-/// How far the writing fades out where there is more of it.
 const FADE: f32 = 44.0;
 
-/// A memo that is out, with what is needed to draw it.
 pub(super) struct Slip {
     pub at: MemoRef,
     pub title: String,
@@ -48,12 +42,10 @@ impl Slip {
     }
 }
 
-/// How high a picture is on a slip in vertical writing.
 pub(super) fn picture_height(p: &Picture, column: f32) -> f32 {
     (PICTURE * p.tall).min(column)
 }
 
-/// How much of the memo is in view, and which part, along the slip's edge.
 fn gauge(vertical: bool, all: f32, view: f32, at: f32, c: &Chrome) -> Div {
     let (at, len) = (relative((at / all).clamp(0.0, 1.0)), relative((view / all).clamp(0.0, 1.0)));
     let (track, bar) = (div().absolute().bg(c.memo_line), div().absolute().bg(c.faint));
@@ -66,7 +58,6 @@ fn gauge(vertical: bool, all: f32, view: f32, at: f32, c: &Chrome) -> Div {
     }
 }
 
-/// The two strokes in the corner a slip is pulled by.
 fn corner(vertical: bool, ink: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -89,7 +80,6 @@ fn corner(vertical: bool, ink: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-/// The lines on the strip that say it can be taken hold of.
 fn hold(c: &Chrome) -> Div {
     let line = || div().h(px(1.0)).w_full().bg(c.memo_line);
     div().w_full().px(px(6.0)).flex().flex_col().gap(px(3.0)).child(line()).child(line())
@@ -106,7 +96,6 @@ impl Workspace {
         Some(Slip { at: at.clone(), title, written, rect })
     }
 
-    /// Something to be done with a memo when it is asked for.
     pub(super) fn memo_actor(
         at: &MemoRef,
         cx: &Context<Self>,
@@ -117,7 +106,6 @@ impl Workspace {
         }
     }
 
-    /// The panes, and the slips that lie on them.
     pub(in crate::workspace) fn render_slips(
         &mut self,
         panes: AnyElement,
@@ -159,8 +147,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Tells the boards of cards where the slips lie, so that a new card isn't
-    /// put under one.
     fn tell_boards(&self, lying: &[MemoRef], cx: &mut Context<Self>) {
         let boards: Vec<_> =
             self.layout.panes().into_iter().filter_map(|slot| slot.pane.read(cx).cards().cloned()).collect();
@@ -170,13 +156,12 @@ impl Workspace {
         let laid = lying.iter().filter_map(|at| self.slips.laid.get(at));
         let slips: Vec<_> = laid.map(|r| Bounds::new(self.corner(r), size(px(r.w), px(r.h)))).collect();
         for board in boards {
-            if board.read(cx).slips() != slips {
-                board.update(cx, |board, _| board.set_slips(slips.clone()));
+            if board.read(cx).memo_bounds() != slips {
+                board.update(cx, |board, _| board.set_memo_bounds(slips.clone()));
             }
         }
     }
 
-    /// How far above its place a slip that was called to the front is.
     fn jump_of(&self, at: &MemoRef, window: &mut Window, cx: &App) -> f32 {
         let Some((_, since)) = self.slips.called.as_ref().filter(|(called, _)| called == at) else { return 0.0 };
         let t = Timeline::since(*since, JUMP, window, cx).at(0.0, JUMP.as_millis() as f32, |t| t);
@@ -201,8 +186,7 @@ impl Workspace {
             let d = d.absolute().top(top).w(px(r.w)).h(px(r.h));
             if vertical { d.right(px(r.x)) } else { d.left(px(r.x)) }
         };
-        if self.slips.glass && !focused && self.slips.under.contains(&slip.at) {
-            // The text shows through, and the pointer reaches it.
+        if self.slips.caret_moved_since_touch && !focused && self.slips.under.contains(&slip.at) {
             let trace = (!c.eink).then(|| div().size_full().opacity(0.07).child(self.still(slip, vertical, c, cx)));
             return place(div())
                 .debug_selector(move || format!("slip-glass-{i}"))
@@ -277,7 +261,6 @@ impl Workspace {
                 ws.inspector.update(cx, |i, cx| i.attach(&onto, files.paths().to_vec(), cx));
             }))
             .capture_action(cx.listener(|ws, _: &Escape, window, cx| {
-                // Back to the word the writer left.
                 cx.stop_propagation();
                 ws.restore_focus(window, cx);
             }))
@@ -287,7 +270,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The strip along the top, by which a slip is moved, and its buttons.
     fn strip(&self, slip: &Slip, strip: FocusHandle, cx: &mut Context<Self>) -> AnyElement {
         let c = chrome(cx);
         let lang = cx.lang();
@@ -372,7 +354,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Whose memo it is. A press shows that page in the details.
     fn source(&self, slip: &Slip, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = chrome(cx);
         let i = slip.at.index;
@@ -406,7 +387,7 @@ impl Workspace {
     ) -> AnyElement {
         let input = &slip.written.input;
         let (key, length) = (input.entity_id(), column(slip.rect.h));
-        let set = self.slips.sets.of(input, WritingMode::Vertical, length, cx);
+        let set = self.slips.layouts.of(input, WritingMode::Vertical, length, cx);
         let pictures = &slip.written.pictures;
         let all = set.width() + pictures.len() as f32 * (PICTURE + PICTURE_GAP);
         let view = (slip.rect.w - PAPER * 2.0 - SOURCE).max(1.0);
@@ -414,7 +395,6 @@ impl Workspace {
         let state = input.read(cx);
         let (caret, picked) = (state.cursor(), !state.selected_range().is_empty());
         let hands = self.hands(key, cx);
-        // A slip just taken out shows its beginning, or what a search found.
         let moved = hands.caret.map_or(picked, |was| was != caret);
         hands.caret = Some(caret);
         if moved {
@@ -422,10 +402,10 @@ impl Workspace {
             hands.scrolled = hands.scrolled.min(from).max(from + LINE - view);
         }
         hands.scrolled = hands.scrolled.clamp(0.0, most);
-        let (scrolled, picking) = (hands.scrolled, hands.picking.clone());
+        let (scrolled, drag_anchor) = (hands.scrolled, hands.drag_anchor.clone());
 
         let label = SharedString::from(cx.t_args("memo.of", &[("title", &slip.title)]));
-        let field = columns::field(input, set, label, picking, c, window, cx);
+        let field = columns::field(input, set, label, drag_anchor, c, window, cx);
         let act = Self::memo_actor(&slip.at, cx);
         let lang = cx.lang();
         let pictures = pictures.iter().enumerate().map(|(i, p)| {
@@ -458,8 +438,6 @@ impl Workspace {
             .on_click(cx.listener(move |_, _, window, cx| written.update(cx, |s, cx| s.focus(window, cx))))
             .on_scroll(cx.listener(move |ws, ev: &ScrollEvent, _, cx| {
                 let by = ev.delta.pixel_delta(px(LINE));
-                // The wheel goes on through the text, and a sideways swipe
-                // takes the paper along.
                 let by = if by.y.abs() > by.x.abs() { -by.y } else { by.x };
                 let hands = ws.hands(key, cx);
                 let to = (hands.scrolled + by.as_f32()).clamp(0.0, most);
@@ -492,13 +470,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The writing in lines, with the pictures below it.
     fn paper_in_lines(&mut self, slip: &Slip, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let input = &slip.written.input;
         let scroll = self.hands(input.entity_id(), cx).scroll.clone();
         let view = (slip.rect.h - STRIP - PAPER * 2.0 - SOURCE).max(LINE);
-        // The field scrolls by itself to keep the caret in view, which it can
-        // only do within lines that are.
         let rows = (view / LINE).floor() as usize;
         self.inspector.update(cx, |i, cx| i.fit_memo(&slip.at, rows, cx));
         let label = cx.t_args("memo.of", &[("title", &slip.title)]);
@@ -516,7 +491,6 @@ impl Workspace {
         let written = input.clone();
         let text = div()
             .cursor_text()
-            // Dragging along the words selects them.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(writing(input, label, cx));
         div()
@@ -557,8 +531,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A slip to look at only, filling its box: the one in the hand, and what
-    /// shows of one that has turned to glass.
     fn still(&self, slip: &Slip, vertical: bool, c: &Chrome, cx: &App) -> Div {
         let text = slip.text(cx);
         let hands = self.slips.hands.get(&slip.written.input.entity_id());
@@ -567,7 +539,7 @@ impl Workspace {
         let whole = div().size_full().flex().flex_col().overflow_hidden().child(head);
         if vertical {
             let length = column(slip.rect.h);
-            let width = self.slips.sets.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
+            let width = self.slips.layouts.of(&slip.written.input, WritingMode::Vertical, length, cx).width();
             let scrolled = hands.map_or(0.0, |h| h.scrolled);
             let pictures = pictures
                 .iter()
@@ -613,8 +585,6 @@ impl Workspace {
         )
     }
 
-    /// The slip in the hand. Over the page it goes from line to line; over
-    /// the band and the details it is pale, since it goes in there.
     fn render_carried(&self, mode: WritingMode, c: &Chrome, cx: &App) -> Option<AnyElement> {
         let held = self.slips.held.as_ref()?;
         let (_, mut rect) = self.carried(mode, cx)?;

@@ -1,5 +1,3 @@
-//! The inspector and the memos in their three places.
-
 use super::*;
 use gpui_kit::{EntityInputHandler, ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
 use ruqoku_core::memos::{self, MemoRef};
@@ -12,7 +10,6 @@ fn inspector(cx: &mut TestAppContext, win: &Win) -> Entity<Inspector> {
     win.ws.read_with(cx, |ws, _| ws.inspector().clone())
 }
 
-/// A window with room for every part of the details, and a document open.
 pub(super) fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
@@ -21,7 +18,6 @@ pub(super) fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
     win
 }
 
-/// The same with a memo on the document, at home in the details.
 fn with_memo(cx: &mut TestAppContext, words: &str) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -40,13 +36,11 @@ fn notes_of(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> String {
     win.project(cx).read_with(cx, |p, _| p.project().plain_file(id, TextKind::Notes).read().unwrap())
 }
 
-/// Drops a picture from the file manager on what `selector` names.
 fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'static str) {
     drop_files(cx, win, vec![path.to_path_buf()], selector);
     win.settle(cx);
 }
 
-/// The same with several files, and nothing of them read yet.
 fn drop_files(cx: &mut TestAppContext, win: &Win, paths: Vec<PathBuf>, selector: &'static str) {
     let paths = ExternalPaths(paths.into_iter().collect());
     let position = win.bounds_of(cx, selector).center();
@@ -62,15 +56,12 @@ fn drop_files(cx: &mut TestAppContext, win: &Win, paths: Vec<PathBuf>, selector:
     });
 }
 
-/// Does all that is done before the window closes, whatever is under way, and
-/// reads the project from the disk.
 fn saved_to_close(cx: &mut TestAppContext, f: &Fixture, win: &Win) -> Project {
     let saved = win.with(cx, |w, cx| win.ws.update(cx, |ws, cx| ws.prepare_close(w, cx)));
     cx.foreground_executor().block_test(saved).unwrap();
     Project::open_unlocked(&f.root, Lang::En).unwrap()
 }
 
-/// Presses at `from` and carries what is there to `to`, still in the hand.
 pub(super) fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
     let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     win.with(cx, |w, cx| {
@@ -108,13 +99,11 @@ fn right_click(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
     win.settle(cx);
 }
 
-/// Where a slip is taken hold of, clear of the buttons on its strip.
 pub(super) fn hold(cx: &mut TestAppContext, win: &Win, strip: &'static str) -> Point<Pixels> {
     let strip = win.bounds_of(cx, strip);
     point(strip.left() + px(12.0), strip.center().y)
 }
 
-/// Whether two boxes are the same but for what rounding makes of them.
 pub(super) fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     let near = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() < 1.0;
     near(a.left(), b.left()) && near(a.top(), b.top()) && near(a.right(), b.right()) && near(a.bottom(), b.bottom())
@@ -132,7 +121,6 @@ pub(super) fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
     win.settle(cx);
 }
 
-/// Goes from control to control until the one called `label` has the keys.
 pub(super) fn focus_on(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     for _ in 0..200 {
         cx.update_window(window, |_, w, cx| {
@@ -189,7 +177,6 @@ fn a_memo_on_the_page_stays_as_documents_change_and_takes_dropped_pictures(cx: &
     assert!(win.shown(cx, "memo-image"), "{:?} {:?}", notes_of(cx, &win, &root), win.notice_texts(cx));
     fs::remove_file(path).unwrap();
 
-    // From its card down to the foot of the page, clear of the text.
     let body = win.bounds_of(cx, "pane-editor-body");
     let low = point(body.center().x, body.bottom() - px(330.0));
     let grip = win.bounds_of(cx, "memo-grip").center();
@@ -305,7 +292,6 @@ fn a_memo_is_dragged_between_its_three_places(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Presses Undo on the notice of the memo deleted as the `nth`.
 fn undo_deletion(cx: &mut TestAppContext, win: &Win, nth: u64) {
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let undo = NoticeAction::UndoMemo(nth);
@@ -340,8 +326,6 @@ fn the_only_memo_of_a_document_comes_back_alone_after_another_was_deleted(cx: &m
     win.close(cx);
 }
 
-/// Puts the first memo of a document on the page, where no other is, and
-/// deletes it there.
 fn delete_first_memo(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
     win.ws(cx, |ws, w, cx| ws.show_memo(id.clone(), 0, w, cx));
     win.settle(cx);
@@ -351,8 +335,6 @@ fn delete_first_memo(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
     win.settle(cx);
 }
 
-/// The only memo of A was deleted, and then that of B, so that A's notes have
-/// to be read again for its memo to go back.
 fn with_deleted_memos(cx: &mut TestAppContext) -> (Fixture, Win) {
     let (f, win) = with_memo(cx, "一枚目");
     delete_first_memo(cx, &win, &f.a);
@@ -367,7 +349,6 @@ fn with_deleted_memos(cx: &mut TestAppContext) -> (Fixture, Win) {
 #[gpui::test]
 fn undo_stays_until_a_deleted_memo_is_back(cx: &mut TestAppContext) {
     let (f, win) = with_deleted_memos(cx);
-    // No file can be read where a folder has its name.
     let notes = attachments(&f, &f.a).join("notes.txt");
     fs::create_dir_all(&notes).unwrap();
     undo_deletion(cx, &win, 1);
@@ -382,8 +363,6 @@ fn undo_stays_until_a_deleted_memo_is_back(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Until it is on its item again, a memo asked back is nowhere but in this
-/// window.
 #[gpui::test]
 fn closing_tells_of_a_memo_that_could_not_go_back_and_tries_again(cx: &mut TestAppContext) {
     let (f, win) = with_deleted_memos(cx);
@@ -446,8 +425,6 @@ fn pictures_dropped_on_a_memo_are_waited_for_when_the_window_closes(cx: &mut Tes
     win.close(cx);
 }
 
-/// A begins to be merged with B while the caret is after the 石段 on its memo.
-/// Nothing of either is read yet.
 fn merging(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -465,8 +442,6 @@ fn merging(cx: &mut TestAppContext) -> (Fixture, Win) {
     (f, win)
 }
 
-/// The documents to merge are read in the background, while a memo of one can
-/// be written on.
 #[gpui::test]
 fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContext) {
     let (f, win) = merging(cx);
@@ -476,8 +451,6 @@ fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContex
     win.close(cx);
 }
 
-/// The merge settles what an input method still composes, and the memo tells
-/// of its text once more after that.
 #[gpui::test]
 fn a_merge_keeps_both_memos_while_one_is_being_composed(cx: &mut TestAppContext) {
     let (f, win) = merging(cx);
@@ -495,7 +468,6 @@ fn a_merge_keeps_both_memos_while_one_is_being_composed(cx: &mut TestAppContext)
     win.close(cx);
 }
 
-/// Whenever the notes were read, the last of them count.
 #[gpui::test]
 fn a_merge_joins_the_notes_as_they_are_by_then(cx: &mut TestAppContext) {
     let (f, win) = merging(cx);
@@ -521,7 +493,6 @@ fn a_merge_is_waited_for_when_the_window_closes(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// Leave to close without saving, given before it, is then out of date.
 #[gpui::test]
 fn a_merge_is_a_change_from_when_it_begins_to_read(cx: &mut TestAppContext) {
     setup(cx);
@@ -537,8 +508,6 @@ fn a_merge_is_a_change_from_when_it_begins_to_read(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// These fields save once they are left, and nobody leaves them when the
-/// window is closed from the keyboard.
 #[gpui::test]
 fn what_is_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
     setup(cx);
@@ -591,7 +560,6 @@ fn what_is_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-/// An input method that still composes when the window closes has written, too.
 #[gpui::test]
 fn a_composition_on_a_memo_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
     let (f, win) = with_memo(cx, "石段");
@@ -716,7 +684,6 @@ fn another_pages_memo_comes_onto_the_page_without_leaving_the_scene(cx: &mut Tes
     win.settle(cx);
     assert!(win.shown(cx, "slip-0"));
 
-    // The second line of the second memo, as a search counts them.
     let words = "六十四".len();
     win.ws(cx, |ws, w, cx| ws.show_memo_match(&f.b, 2, 0..words, w, cx));
     win.settle(cx);
@@ -767,7 +734,6 @@ fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     win.settle(cx);
     assert!(win.bounds_of(cx, "memo-zoom-picture").size.width > small.size.width);
 
-    // What was asked for over it is closed again, and Esc is the picture's.
     win.press(cx, "secondary-shift-p");
     win.settle(cx);
     win.press(cx, "escape");
@@ -778,7 +744,6 @@ fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "memo-zoom"));
     assert!(win.editor_focused(cx, 0), "the keys go to the text again");
 
-    // Nobody writes under a picture.
     win.click_on(cx, "memo-picture-0");
     win.settle(cx);
     assert!(win.shown(cx, "memo-zoom"));

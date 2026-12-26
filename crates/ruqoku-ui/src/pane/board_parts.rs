@@ -1,7 +1,3 @@
-//! A board's tools as the toolbar takes them, each with what becomes of it
-//! where the toolbar is short of room. What sets how a board looks opens the
-//! same menu from its own button and from the … menu.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, Icon, IconName};
@@ -25,17 +21,14 @@ use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
 use crate::toolbar::dropdown;
-use crate::toolbar::fit::{Part, Ruler, Turn};
+use crate::toolbar::fit::{GiveWayOrder, Part, Ruler};
 use crate::widgets::{self, IconButton, Named, act};
 
-/// The longest name of a field that the lanes' button shows whole.
 const FIELD_NAME: f32 = 140.0;
-/// The widths the … menu offers in place of the slider.
 const WIDTHS: [f32; 6] = [160.0, 200.0, 240.0, DEFAULT_CARD_WIDTH, 340.0, 400.0];
 
 type Fill = fn(&Entity<Pane>, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
-/// `fill` as what builds a menu, which reads the pane as it is when it opens.
 fn of(
     pane: &WeakEntity<Pane>,
     fill: Fill,
@@ -47,7 +40,6 @@ fn of(
     }
 }
 
-/// `fill` as a menu of the … menu, under `label`.
 fn under(
     label: String,
     pane: &WeakEntity<Pane>,
@@ -58,7 +50,6 @@ fn under(
 }
 
 impl Pane {
-    /// The tools of the board the pane shows, in their order on the toolbar.
     pub(super) fn board_parts(&self, ruler: &Ruler, c: &Chrome, cx: &mut Context<Self>) -> Vec<Part> {
         let mut parts = match &self.content {
             PaneContent::Cards { view, .. } => self.cards_parts(view.clone(), ruler, c, cx),
@@ -67,7 +58,7 @@ impl Pane {
         };
         let pane = cx.entity().downgrade();
         parts.push(Part::new(scale::CONTROL.as_f32(), self.board_filter_button(cx)).or_rows(
-            Turn::Tool,
+            GiveWayOrder::Tool,
             move |menu, _, cx| {
                 let open = pane.upgrade().is_some_and(|p| p.read(cx).board_filter.is_some());
                 menu.item(
@@ -97,7 +88,7 @@ impl Pane {
             };
             parts.push(
                 Part::new(ruler.button(&label, true), button().icon(IconName::Plus).named(label.clone())).or(
-                    Turn::Word,
+                    GiveWayOrder::Word,
                     control,
                     button().icon_tip(IconName::Plus, label),
                 ),
@@ -122,7 +113,7 @@ impl Pane {
                     lang.t("cards.options"),
                 ),
             )
-            .or_rows(Turn::Tool, under(lang.t("cards.options"), &pane, options_menu)),
+            .or_rows(GiveWayOrder::Tool, under(lang.t("cards.options"), &pane, options_menu)),
         );
 
         match arrangement {
@@ -153,14 +144,14 @@ impl Pane {
                         width,
                         widgets::tip("cards-lane-field", dropdown::menu(button, of(&pane, lane_menu)), spoken.clone()),
                     )
-                    .or_rows(Turn::Rare, under(spoken, &pane, lane_menu)),
+                    .or_rows(GiveWayOrder::Rare, under(spoken, &pane, lane_menu)),
                 );
                 if field == LaneField::Keywords {
                     let label = lang.t("cards.lane_keywords");
                     let button = dropdown::word("cards-lane-keywords", label.clone());
                     parts.push(
                         Part::new(ruler.drop(&label, false), dropdown::menu(button, of(&pane, keywords_menu)))
-                            .or_rows(Turn::Rare, under(label, &pane, keywords_menu)),
+                            .or_rows(GiveWayOrder::Rare, under(label, &pane, keywords_menu)),
                     );
                 }
             }
@@ -182,7 +173,7 @@ impl Pane {
                                 this.focus(window, cx);
                             })),
                     )
-                    .or_rows(Turn::Rare, move |menu, _, _| {
+                    .or_rows(GiveWayOrder::Rare, move |menu, _, _| {
                         let view = v_row.clone();
                         menu.item(
                             PopupMenuItem::new(tidy.clone())
@@ -203,7 +194,7 @@ impl Pane {
                                 v_apply.update(cx, |v, cx| v.open_apply_order_preview(window, cx));
                             }),
                     )
-                    .or_rows(Turn::Rare, move |menu, _, _| {
+                    .or_rows(GiveWayOrder::Rare, move |menu, _, _| {
                         let view = v_row.clone();
                         menu.item(
                             PopupMenuItem::new(apply.clone()).disabled(!can_apply).on_click(move |_, window, cx| {
@@ -217,7 +208,7 @@ impl Pane {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(ZOOM_GAP))
                     .child(board_tools::zoom(view.clone(), c, cx))
                     .child(
                         widgets::bar_icon("cards-zoom-fit")
@@ -227,7 +218,9 @@ impl Pane {
                             }))
                             .icon_tip(AssetIcon::Maximize, lang.t("cards.zoom_fit")),
                     );
-                parts.push(Part::new(ZOOM, zoom).or_rows(Turn::Adjust, move |menu, _, cx| zoom_rows(&view, menu, cx)));
+                let zoom_width = board_tools::zoom_width() + ZOOM_GAP + scale::CONTROL.as_f32();
+                let zoom = Part::new(zoom_width, zoom);
+                parts.push(zoom.or_rows(GiveWayOrder::Adjust, move |menu, _, cx| zoom_rows(&view, menu, cx)));
             }
         }
 
@@ -241,8 +234,8 @@ impl Pane {
             .child(div().ui_body().text_color(c.muted).child(label.clone()))
             .child(self.width_slider(c, cx));
         parts.push(
-            Part::new(ruler.word(&label) + 12.0 + SLIDER + 12.0, slider)
-                .or_rows(Turn::Adjust, under(lang.t("cards.width"), &pane, width_menu)),
+            Part::new(ruler.word(&label) + 12.0 + SLIDER_WIDTH + 12.0, slider)
+                .or_rows(GiveWayOrder::Adjust, under(lang.t("cards.width"), &pane, width_menu)),
         );
         parts
     }
@@ -262,8 +255,6 @@ impl Pane {
             let f = ((x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.0)).clamp(0.0, 1.0);
             (min_w + f * (max_w - min_w)).round()
         };
-        // In the ink the other tools are in: the accent is for what is
-        // chosen, and a width is a setting, not a choice.
         div()
             .id("cards-width-slider")
             .debug_selector(|| "cards-width-slider".into())
@@ -272,7 +263,7 @@ impl Pane {
             .aria_value(width_value)
             .tooltip(move |window, cx| widgets::tooltip(tip.clone(), cx).build(window, cx))
             .relative()
-            .w(px(SLIDER))
+            .w(px(SLIDER_WIDTH))
             .h(scale::CONTROL)
             .flex()
             .items_center()
@@ -337,7 +328,7 @@ impl Pane {
                         this.focus(window, cx);
                     }))
                     .icon_tip(icon, label.clone());
-                parts.push(Part::new(scale::CONTROL.as_f32(), button).or_rows(Turn::Rare, move |menu, _, _| {
+                parts.push(Part::new(scale::CONTROL.as_f32(), button).or_rows(GiveWayOrder::Rare, move |menu, _, _| {
                     let view = in_menu.clone();
                     menu.item(
                         PopupMenuItem::new(label.clone())
@@ -351,17 +342,14 @@ impl Pane {
         let button = dropdown::word("outline-columns", label.clone()).icon(AssetIcon::Columns3);
         parts.push(
             Part::new(ruler.drop(&label, true), dropdown::menu(button, of(&pane, columns_menu)))
-                .or_rows(Turn::Tool, under(label, &pane, columns_menu)),
+                .or_rows(GiveWayOrder::Tool, under(label, &pane, columns_menu)),
         );
         parts
     }
 }
 
-/// The width slider's track.
-const SLIDER: f32 = 84.0;
-/// The zoom's steps with the percentage between them, and the button that
-/// shows the whole board.
-const ZOOM: f32 = 28.0 + 48.0 + 28.0 + 4.0 + 2.0 + 32.0;
+const SLIDER_WIDTH: f32 = 84.0;
+const ZOOM_GAP: f32 = 2.0;
 
 fn toggle_filter(pane: &mut Pane, window: &mut Window, cx: &mut Context<Pane>) {
     if pane.board_filter.take().is_none() {
@@ -389,7 +377,6 @@ fn fold_all(view: &Entity<OutlineView>, expand: bool, cx: &mut App) {
     view.update(cx, |v, cx| if expand { v.expand_all(cx) } else { v.collapse_all(cx) });
 }
 
-/// How the cards lie and what they show.
 fn options_menu(
     pane: &Entity<Pane>,
     menu: PopupMenu,
@@ -418,7 +405,6 @@ fn options_menu(
         .submenu(lang.t("cards.fields"), window, cx, of(&weak, fields_menu))
 }
 
-/// How the cards of `pane` are drawn: slips where the book reads down.
 fn form(pane: &Entity<Pane>, cx: &App) -> CardForm {
     let p = pane.read(cx);
     CardForm::of(p.cards_board.arrangement, p.project.read(cx).binding() == WritingMode::Vertical)
@@ -485,7 +471,6 @@ fn fields_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Co
     menu
 }
 
-/// What the lanes stand for.
 fn lane_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let lang = cx.lang();
     let weak = pane.downgrade();
@@ -501,7 +486,6 @@ fn lane_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Cont
                 p.update_cards_lanes(
                     |l| {
                         l.field = field.clone();
-                        // Lanes of keywords start with all of them.
                         if field == LaneField::Keywords && l.keywords.is_empty() {
                             l.keywords = every.clone();
                         }
@@ -569,7 +553,6 @@ fn zoom_rows(view: &Entity<CardsView>, menu: PopupMenu, cx: &mut Context<PopupMe
         }))
 }
 
-/// The columns of the outline, and what stands under a title there.
 fn columns_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let lang = cx.lang();
     let weak = pane.downgrade();

@@ -17,19 +17,20 @@ use crate::notices::NoticeKind;
 use crate::project::ProjectModel;
 use crate::search::SidebarTab;
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
-use crate::widgets;
+use crate::widgets::{self, Confirm};
 
-/// The files with what is written on an item.
+enum Body<T> {
+    InOpenDocument,
+    InFile(T),
+}
+
 struct Sheets {
-    /// None for an open document, which is taken as it is in the end.
-    body: Option<BodyFile>,
+    body: Body<BodyFile>,
     plain: [PlainFile; 2],
 }
 
-/// What was read from them, each with the version it was.
 struct Written {
-    body: Option<(Document, Version)>,
-    /// The synopsis and the notes.
+    body: Body<(Document, Version)>,
     plain: [(String, Version); 2],
 }
 
@@ -37,18 +38,18 @@ impl Sheets {
     fn of(id: &ItemId, m: &ProjectModel) -> Sheets {
         let p = m.project();
         Sheets {
-            body: m.open_doc(id).is_none().then(|| p.body_file(id)),
+            body: if m.open_doc(id).is_some() { Body::InOpenDocument } else { Body::InFile(p.body_file(id)) },
             plain: [TextKind::Synopsis, TextKind::Notes].map(|kind| p.plain_file(id, kind)),
         }
     }
 
     fn read(&self) -> Option<Written> {
         let body = match &self.body {
-            Some(file) => {
+            Body::InFile(file) => {
                 let (body, version) = file.read_version().ok()?;
-                Some((body.doc, version))
+                Body::InFile((body.doc, version))
             }
-            None => None,
+            Body::InOpenDocument => Body::InOpenDocument,
         };
         let [synopsis, notes] = &self.plain;
         Some(Written { body, plain: [synopsis.read_version().ok()?, notes.read_version().ok()?] })
@@ -56,43 +57,43 @@ impl Sheets {
 }
 
 impl Written {
-    /// Whether this is what the files have now, or are about to have.
-    fn take(&self, id: &ItemId, m: &mut ProjectModel, cx: &mut Context<ProjectModel>) -> bool {
+    fn accept_if_current(&self, id: &ItemId, m: &mut ProjectModel, cx: &mut Context<ProjectModel>) -> bool {
         let [(synopsis, of_synopsis), (notes, of_notes)] = &self.plain;
-        let body = self.body.as_ref().map(|(_, version)| version);
+        let body = match &self.body {
+            Body::InFile((_, version)) => Some(version),
+            Body::InOpenDocument => None,
+        };
         [body, Some(of_synopsis), Some(of_notes)].into_iter().flatten().all(Version::is_current)
-            && body.map_or(m.open_doc(id).is_some(), |version| m.take_body(id, version, cx))
-            && m.take_plain(id, TextKind::Synopsis, synopsis, of_synopsis, cx)
-            && m.take_plain(id, TextKind::Notes, notes, of_notes, cx)
+            && body.map_or(m.open_doc(id).is_some(), |version| m.accept_body_if_current(id, version, cx))
+            && m.accept_plain_if_current(id, TextKind::Synopsis, synopsis, of_synopsis, cx)
+            && m.accept_plain_if_current(id, TextKind::Notes, notes, of_notes, cx)
     }
 }
 
-/// What is written on an item, going by what was `read` from its files unless
-/// that is out of date. None when they can't be read.
 fn texts_now(
     id: ItemId,
     read: Option<Written>,
     m: &mut ProjectModel,
     cx: &mut Context<ProjectModel>,
 ) -> Option<(ItemId, DocumentTexts)> {
-    let written = match read.filter(|read| read.take(&id, m, cx)) {
+    let written = match read.filter(|read| read.accept_if_current(&id, m, cx)) {
         Some(read) => read,
         None => {
             let read = Sheets::of(&id, m).read()?;
-            read.take(&id, m, cx);
+            read.accept_if_current(&id, m, cx);
             read
         }
     };
     let Written { body, plain: [(synopsis, _), (notes, _)] } = written;
-    let body = match m.open_doc(&id) {
-        Some(open) => open.read(cx).doc().clone(),
-        None => body?.0,
+    let body = match (m.open_doc(&id), body) {
+        (Some(open), _) => open.read(cx).doc().clone(),
+        (None, Body::InFile((body, _))) => body,
+        (None, Body::InOpenDocument) => return None,
     };
     Some((id, DocumentTexts { body, synopsis, notes }))
 }
 
 impl Workspace {
-    /// Lays a memo on the page, as its card in the details does.
     pub(super) fn take_memo(&mut self, at: &MemoRef, cx: &mut Context<Self>) {
         self.inspector.update(cx, |_, cx| cx.emit(InspectorEvent::Memo(at.clone(), MemoAct::Out)));
     }
@@ -161,10 +162,6 @@ impl Workspace {
         self.with_texts(plan, window, cx, Self::finish_merge);
     }
 
-    /// Runs `then` with what is written on `items`. The files are read in the
-    /// background, which can take a while; those that were written over
-    /// meanwhile, here or by another program, are read again just before
-    /// `then`. Closing the project waits for it.
     fn with_texts(
         &mut self,
         items: Vec<ItemId>,
@@ -253,8 +250,8 @@ impl Workspace {
         });
         let earlier = self.snapshots.waits();
         let work = cx.spawn(async move |ws, cx| {
-            for over in earlier {
-                let _ = over.recv().await;
+            for write in earlier {
+                write.wait().await;
             }
             let read = read.await;
             let _ = ws.update(cx, |ws: &mut Workspace, cx| {
@@ -296,8 +293,6 @@ impl Workspace {
         self.snapshots.add(reads, work, cx);
     }
 
-    /// Asks before `items` in the trash, or all of it, are deleted for good.
-    /// Everything that would go is counted first.
     pub(super) fn delete_for_good(&mut self, items: Option<Vec<ItemId>>, window: &mut Window, cx: &mut Context<Self>) {
         let (all, open, files, basis) = {
             let m = self.project.read(cx);
@@ -327,8 +322,6 @@ impl Workspace {
         cx.spawn_in(window, async move |ws, cx| {
             let chars = open_chars + read.await;
             let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
-                // Another item went into the trash, or one came out, while
-                // these were counted.
                 if ws.project.read(cx).project().trash_plan(items.as_deref()).as_ref() != Ok(&all) {
                     return ws.delete_for_good(items, window, cx);
                 }
@@ -338,8 +331,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Deletes what the writer was asked about, and nothing that joined it
-    /// while they were being asked: they are then asked again.
     fn confirm_delete(
         &mut self,
         items: Option<Vec<ItemId>>,
@@ -352,7 +343,7 @@ impl Workspace {
         let n = i18n::format_int(all.len());
         let msg = lang.t_args("trash.confirm", &[("n", &n), ("chars", &lang.format_chars(chars))]);
         let go = if items.is_some() { "tree.delete_permanently" } else { "tree.empty_trash" };
-        let confirmed = widgets::confirm(&msg, Some(&lang.t("trash.confirm_detail")), go, window, cx);
+        let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&lang.t("trash.confirm_detail")), go, window, cx);
         cx.spawn_in(window, async move |ws, cx| {
             if confirmed.await {
                 let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {

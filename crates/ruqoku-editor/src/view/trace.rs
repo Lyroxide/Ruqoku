@@ -1,6 +1,3 @@
-//! Tracing a name: the writer holds the secondary modifier over one, and the
-//! host shows where in the book it is used for as long as the key is down.
-
 use std::time::Duration;
 
 use gpui_kit::{Context, KeystrokeEvent, ModifiersChangedEvent, Pixels, Point, Task, Window};
@@ -9,14 +6,11 @@ use super::links::Meant;
 use super::names::NameAt;
 use super::{EditorEvent, EditorView};
 
-/// Long enough that a shortcut pressed over a name doesn't flash it.
 const HELD: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub(super) struct Trace {
-    /// Where the pointer went since the last key. A pointer that was only
-    /// left lying on a name means nothing by it.
-    pointer: Option<Point<Pixels>>,
+    moved_to_since_key: Option<Point<Pixels>>,
     down: bool,
     waiting: Option<Task<()>>,
     name: Option<NameAt>,
@@ -24,15 +18,14 @@ pub(super) struct Trace {
 
 impl EditorView {
     fn name_to_trace(&self) -> Option<NameAt> {
-        match self.meant_under(self.trace.pointer?)? {
+        match self.meant_under(self.trace.moved_to_since_key?)? {
             Meant::Name(name) => Some(name),
             Meant::Link(_) => None,
         }
     }
 
-    /// While a name is held, the pointer goes from one to the next.
     pub(super) fn trace_to(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        self.trace.pointer = pointer;
+        self.trace.moved_to_since_key = pointer;
         let Some(held) = &self.trace.name else { return };
         if let Some(next) = self.name_to_trace()
             && next.pages() != held.pages()
@@ -60,8 +53,7 @@ impl EditorView {
         if !down {
             self.drop_trace(cx);
         } else if ev.modifiers.number_of_modifiers() > 1 {
-            // The start of some other shortcut.
-            self.trace.pointer = None;
+            self.trace.moved_to_since_key = None;
             self.drop_trace(cx);
         } else if pressed && self.name_to_trace().is_some() {
             self.trace.waiting = Some(cx.spawn(async move |this, cx| {
@@ -75,13 +67,12 @@ impl EditorView {
         }
     }
 
-    /// Any key means something else than the name, wherever it was handled.
     pub(super) fn on_any_key(&mut self, ev: &KeystrokeEvent, cx: &mut Context<Self>) {
         // A modifier counts as one when it is let go.
         if ev.keystroke.is_modifier_key() {
             return;
         }
-        self.trace.pointer = None;
+        self.trace.moved_to_since_key = None;
         self.drop_trace(cx);
     }
 

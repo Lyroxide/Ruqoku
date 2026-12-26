@@ -1,6 +1,3 @@
-//! The lines of every document, for the band: an open one's as it is now, a
-//! closed one's from its file, read in the background.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -14,13 +11,16 @@ use super::super::{ProjectModel, par_map};
 #[derive(Default)]
 pub(super) struct LineCache {
     known: HashMap<ItemId, Known>,
-    /// Being read, and whether the text changed since.
-    reading: HashMap<ItemId, bool>,
+    reading: HashMap<ItemId, Reading>,
+}
+
+#[derive(Default)]
+struct Reading {
+    changed_since: bool,
 }
 
 struct Known {
     lines: Arc<Lines>,
-    /// The version of the open document they are of.
     version: Option<u64>,
     stale: bool,
 }
@@ -30,20 +30,19 @@ impl LineCache {
         if let Some(known) = self.known.get_mut(id) {
             known.stale = true;
         }
-        if let Some(changed) = self.reading.get_mut(id) {
-            *changed = true;
+        self.changed_while_reading(id);
+    }
+
+    fn changed_while_reading(&mut self, id: &ItemId) {
+        if let Some(reading) = self.reading.get_mut(id) {
+            reading.changed_since = true;
         }
     }
 
-    /// Takes in an edit of an open document: only the paragraphs it brought
-    /// are read, where the lines are of the text it was made in.
     pub(super) fn edited(&mut self, id: &ItemId, delta: &Delta) {
         let Some(known) = self.known.get_mut(id) else { return self.changed(id) };
         if !known.stale && known.version == Some(delta.to) {
-            if let Some(changed) = self.reading.get_mut(id) {
-                *changed = true;
-            }
-            return;
+            return self.changed_while_reading(id);
         }
         if known.stale || known.version != Some(delta.from) {
             return self.changed(id);
@@ -52,9 +51,7 @@ impl LineCache {
             return self.changed(id);
         }
         known.version = Some(delta.to);
-        if let Some(changed) = self.reading.get_mut(id) {
-            *changed = true;
-        }
+        self.changed_while_reading(id);
     }
 
     pub(super) fn forget(&mut self, id: &ItemId) {
@@ -62,27 +59,21 @@ impl LineCache {
         self.changed(id);
     }
 
-    /// Seeds freshly loaded lines for an open document at `version`.
     pub(super) fn seed_open(&mut self, id: &ItemId, lines: Arc<Lines>, version: u64) {
         self.known.insert(id.clone(), Known { lines, version: Some(version), stale: false });
-        if let Some(changed) = self.reading.get_mut(id) {
-            *changed = true;
-        }
+        self.changed_while_reading(id);
     }
 
-    /// Claims a closed document for a shared background read (such as manuscript
-    /// counting) so `read_lines` does not read the same file a second time.
     pub(super) fn begin_disk_read(&mut self, id: &ItemId) -> bool {
         if self.known.get(id).is_some_and(|k| !k.stale) || self.reading.contains_key(id) {
             return false;
         }
-        self.reading.insert(id.clone(), false);
+        self.reading.insert(id.clone(), Reading::default());
         true
     }
 
-    /// Completes a background read started by [`Self::begin_disk_read`].
     pub(super) fn finish_disk_read(&mut self, id: ItemId, lines: Option<Lines>, keep: bool) {
-        let changed = self.reading.remove(&id).unwrap_or(true);
+        let changed = self.reading.remove(&id).is_none_or(|r| r.changed_since);
         if !keep {
             return;
         }
@@ -92,9 +83,6 @@ impl LineCache {
 }
 
 impl ProjectModel {
-    /// The lines of each of `ids`, none for one not read yet. Those that
-    /// aren't open are read in the background, and an observer hears once
-    /// they are.
     pub(crate) fn lines_of(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<Option<Arc<Lines>>> {
         let mut unread = Vec::new();
         let mut out = Vec::with_capacity(ids.len());
@@ -141,7 +129,7 @@ impl ProjectModel {
         }
         let ids = ids.into_iter().filter(|id| self.project.is_document(id));
         let files: Vec<(ItemId, BodyFile)> = ids.map(|id| (id.clone(), self.project.body_file(&id))).collect();
-        self.appearances.lines.reading.extend(files.iter().map(|(id, _)| (id.clone(), false)));
+        self.appearances.lines.reading.extend(files.iter().map(|(id, _)| (id.clone(), Reading::default())));
         let read = cx.background_spawn(async move {
             par_map(files, |(id, file): (ItemId, BodyFile)| (id, file.read().map(|b| Lines::of(&b.doc)).ok()))
         });
@@ -150,11 +138,10 @@ impl ProjectModel {
             let _ = this.update(cx, |m, cx| {
                 for (id, lines) in read {
                     let cache = &mut m.appearances.lines;
-                    let changed = cache.reading.remove(&id).unwrap_or(true);
+                    let changed = cache.reading.remove(&id).is_none_or(|r| r.changed_since);
                     if !m.project.is_document(&id) || m.docs.contains_key(&id) {
                         continue;
                     }
-                    // One that can't be read has no lines, rather than being read over and over.
                     let lines = Arc::new(lines.unwrap_or_default());
                     cache.known.insert(id, Known { lines, version: None, stale: changed });
                 }
@@ -209,9 +196,7 @@ mod tests {
         let at = Pos::new(0, 0);
         b.replace(StepKind::Command, at..at, &[Paragraph::new("あ")], InsertMode::Typed, Selection::caret(at));
         let delta = b.take_delta().unwrap();
-        // Applied once (e.g. from lines_of reading last_delta before the event arrived).
         cache.edited(&id, &delta);
-        // Applying the same delta again when the delayed event arrives must stay fresh.
         cache.edited(&id, &delta);
         assert!(!cache.known[&id].stale);
         assert_eq!(cache.known[&id].version, Some(delta.to));
@@ -224,13 +209,11 @@ mod tests {
         let mut cache = LineCache::default();
         assert!(cache.begin_disk_read(&id));
         assert!(!cache.begin_disk_read(&id), "already claimed");
-        // A change while reading marks the finished disk read stale.
         cache.changed(&id);
         let doc = Document::from_plain("｜漢字《かんじ》\n\n𠮷野e\u{0301}");
         cache.finish_disk_read(id.clone(), Some(Lines::of(&doc)), true);
         assert!(cache.known[&id].stale);
         assert_eq!(*cache.known[&id].lines, Lines::of(&doc));
-        // Seeding an open document replaces it as fresh at version 0.
         cache.seed_open(&id, Arc::new(Lines::of(&doc)), 0);
         assert!(!cache.known[&id].stale);
         assert_eq!(cache.known[&id].version, Some(0));

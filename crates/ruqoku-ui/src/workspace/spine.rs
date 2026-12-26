@@ -1,7 +1,3 @@
-//! The book's spine: its title, the project's top-level folders as tabs, and
-//! under a short line the two panels that aren't folders. It stands on the
-//! side the text begins on, as a real binding does.
-
 mod fit;
 
 use std::cell::Cell;
@@ -10,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::POPUP_PRIORITY;
-use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, DragMoveEvent, Entity,
@@ -32,14 +28,12 @@ use crate::popup::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use crate::scale::TypeScale;
 use crate::search::SidebarTab;
 use crate::settings_page::update_settings;
-use crate::theme::Chrome;
+use crate::theme::{Chrome, chrome};
 use crate::tree::icon_picker::{IconPicker, Picked};
 use crate::tree::{DraggedItems, OnSpine, TreeView, context_menu};
 use crate::widgets::{self, IconButton, ItemIcon};
 
-/// From the inner edge of the line over the page's columns to their text.
 const PAGE_PAD: f32 = 9.0;
-/// How wide the spine is. The end of the band under it is as wide.
 pub(crate) const SPINE: f32 = 62.0;
 const TAB: f32 = 40.0;
 const TITLE: f32 = 58.0;
@@ -47,21 +41,15 @@ const ICON: f32 = 20.0;
 const RECENT: usize = 6;
 
 pub(super) struct Spine {
-    /// Where it was last drawn, and how much of the window's height it leaves
-    /// to the bars over and under it.
     at: Rc<Cell<Bounds<Pixels>>>,
     rest: Rc<Cell<f32>>,
     fitted: Option<(fit::Wanted, InterfaceFont, Rc<fit::Fit>)>,
     tabs: HashMap<ItemId, FocusHandle>,
-    /// The folder held by the pointer, and the gap it would go to with the
-    /// place of the mark that shows it.
     lifted: Option<ItemId>,
     gap: Option<(usize, f32)>,
     renaming: Option<Renaming>,
     menu: Option<OpenMenu>,
-    /// The press that closed a menu landed on the tab it hangs from, so the
-    /// click that follows doesn't open it again.
-    closing: Option<Opener>,
+    menu_closed_by_press: Option<Opener>,
     icons: Option<(Entity<IconPicker>, Subscription)>,
 }
 
@@ -69,15 +57,14 @@ impl Default for Spine {
     fn default() -> Self {
         Spine {
             at: Rc::default(),
-            // Until it has been drawn once: the toolbar and the band.
-            rest: Rc::new(Cell::new(widgets::TOOLBAR + 116.0)),
+            rest: Rc::new(Cell::new(widgets::TOOLBAR + super::band::full_height())),
             fitted: None,
             tabs: HashMap::new(),
             lifted: None,
             gap: None,
             renaming: None,
             menu: None,
-            closing: None,
+            menu_closed_by_press: None,
             icons: None,
         }
     }
@@ -89,7 +76,6 @@ struct Renaming {
     _subs: Vec<Subscription>,
 }
 
-/// What a menu on the spine hangs from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opener {
     Title,
@@ -102,24 +88,18 @@ struct OpenMenu {
     menu: Entity<PopupMenu>,
     at: Point<Pixels>,
     anchor: Anchor,
-    /// Where the keys went before it opened.
     back: Option<FocusHandle>,
     _sub: Subscription,
 }
 
-/// A top-level folder as its tab shows it.
 #[derive(Clone)]
 struct Folder {
     id: ItemId,
     name: String,
     icon: ItemIcon,
-    /// Its name and its tab always stay.
     fixed: bool,
 }
 
-/// The top-level folders in their order. The trash is none of them: it stands
-/// at the foot. A folder nobody gave an icon is stamped with a character of
-/// its name, since a column of the same folder icon would tell nothing.
 fn folders(p: &Project, lang: Lang) -> Vec<Folder> {
     let m = p.manifest();
     let roots: Vec<ItemId> = p.roots().into_iter().filter(|r| *r != m.trash).collect();
@@ -142,7 +122,6 @@ fn folders(p: &Project, lang: Lang) -> Vec<Folder> {
         .collect()
 }
 
-/// Tells the fit how long a text is in the interface's own faces.
 struct Setter<'a>(&'a mut App);
 
 impl fit::Measure for Setter<'_> {
@@ -172,9 +151,6 @@ impl Spine {
 }
 
 impl Workspace {
-    /// The side the book is bound on: the one the text begins on. It follows
-    /// the panes that show text, once they agree, and the project's own
-    /// direction before any has.
     pub(super) fn binding(&mut self, cx: &App) -> WritingMode {
         let mut modes = self.panes().into_iter().filter_map(|p| p.read(cx).mode(cx));
         if let Some(first) = modes.next()
@@ -185,7 +161,6 @@ impl Workspace {
         self.state.binding.unwrap_or(self.project.read(cx).project().manifest().default_mode)
     }
 
-    /// A click on a tab: its panel opens, or closes when it is the one open.
     fn turn_to(&mut self, tab: SidebarTab, root: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let same = root.as_ref().is_none_or(|r| self.tree.read(cx).root() == r);
         if self.state.tree_visible && self.sidebar == tab && same {
@@ -197,20 +172,16 @@ impl Workspace {
         }
     }
 
-    /// Opens the panel on a top-level folder.
     fn show_folder(&mut self, root: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.update(cx, |t, cx| t.set_root(root, cx));
         self.show_sidebar(SidebarTab::Tree, window, cx);
     }
 
-    /// Moves a folder among the others and stays on its tab.
     fn nudge_folder(&mut self, id: &ItemId, nudge: Nudge, cx: &mut Context<Self>) {
         self.tree.update(cx, |t, cx| t.nudge_item(id, nudge, cx));
         cx.notify();
     }
 
-    /// Moves the keys from one folder's tab to the next, past those that have
-    /// none for now.
     fn step_tab(&mut self, from: &ItemId, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, _, fit)) = &self.spine.fitted else { return };
         let shown = folders(self.project.read(cx).project(), cx.lang()).into_iter().zip(&fit.folders);
@@ -223,8 +194,6 @@ impl Workspace {
         }
     }
 
-    /// What was dropped goes into the folder of the tab it is over, and a tab
-    /// itself to the gap the mark shows.
     fn drop_on_spine(&mut self, tab: Option<&ItemId>, items: &[ItemId], window: &mut Window, cx: &mut Context<Self>) {
         let gap = self.spine.gap.take();
         if let Some(id) = self.spine.lifted.take() {
@@ -244,8 +213,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Items or files held over a folder's tab open its panel, to drop them
-    /// at a place in it.
     fn hold_over(
         &mut self,
         id: &ItemId,
@@ -295,21 +262,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends a rename under way as leaving its field does. The tab takes the
-    /// keys if the field has them still, as when the window goes to the
-    /// background: no shortcut would work from there.
     pub(super) fn finish_folder_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.spine.renaming else { return };
         let had_keys = r.input.read(cx).focus_handle(cx).is_focused(window);
         self.end_rename(true, had_keys, window, cx);
     }
 
-    /// The icons and stamps `items` can take, at the pointer.
     pub(super) fn pick_icon(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let (project, at, back) = (self.project.clone(), window.mouse_position(), window.focused(cx));
         let picker = cx.new(|cx| IconPicker::new(project, items.clone(), at, window, cx));
         let sub = cx.subscribe_in(&picker, window, move |ws: &mut Self, picker, ev: &Picked, window, cx| {
-            // A press outside may have moved the keys already.
             if picker.focus_handle(cx).contains_focused(window, cx)
                 && let Some(back) = &back
             {
@@ -370,8 +332,6 @@ impl Workspace {
         });
     }
 
-    /// The folders the spine has no tab for. One of them opens like a tab,
-    /// and has a tab as long as it is open.
     fn open_rest(&mut self, hidden: Vec<Folder>, y: f32, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         let spine = self.spine.at.get();
         let (at, anchor) = beside(spine, spine.top() + px(y), right);
@@ -423,7 +383,6 @@ impl Workspace {
         if let Some(r) = &self.spine.renaming
             && let Some(f) = folders.iter_mut().find(|f| f.id == r.id)
         {
-            // Its tab grows with the name as it is typed.
             let typed = r.input.read(cx).value();
             if !typed.trim().is_empty() {
                 f.name = typed.trim().to_string();
@@ -470,21 +429,21 @@ impl Workspace {
                 hidden.push(f);
                 continue;
             };
-            let on = listed.as_ref() == Some(&f.id);
-            let look = Look { on, here: !on && writing.as_ref() == Some(&f.id), height };
-            tabs.push(self.folder_tab(f, look, icons, &s, right, c, cx));
+            let open = listed.as_ref() == Some(&f.id);
+            let look = Look { open, has_active_document: !open && writing.as_ref() == Some(&f.id), height };
+            tabs.push(self.folder_tab(f, look, icons, &s, right, cx));
         }
         let rest = fit.more.map(|height| {
             let count = i18n::format_int(hidden.len());
             let label = lang.t_args("spine.more_n", &[("n", &count)]);
-            let look = Look { on: false, here: false, height };
+            let look = Look { open: false, has_active_document: false, height };
             let y = fit.more_top();
             let name = lang.t("spine.more");
             let tab = tab("spine-more".into(), &label, look, c);
             let tab = if icons {
                 tab.justify_center().child(Icon::from(AssetIcon::Ellipsis).with_size(px(ICON)))
             } else {
-                tab.pt(px(s.tab.0)).child(set(&name, s.hand).columns(1)).child(
+                tab.pt(px(s.tab.over)).child(set(&name, s.hand).columns(1)).child(
                     div()
                         .mt(px(fit::COUNT_GAP))
                         .h(px(fit::COUNT))
@@ -499,10 +458,10 @@ impl Workspace {
                 .tooltip(move |w, cx| widgets::tooltip(label.clone(), cx).build(w, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, _: &MouseDownEvent, window, _| {
                     window.prevent_default();
-                    ws.spine.closing = ws.spine.menu.as_ref().map(|m| m.from);
+                    ws.spine.menu_closed_by_press = ws.spine.menu.as_ref().map(|m| m.from);
                 }))
                 .on_click(cx.listener(move |ws, _, window, cx| {
-                    if ws.spine.closing.take() != Some(Opener::Rest) {
+                    if ws.spine.menu_closed_by_press.take() != Some(Opener::Rest) {
                         ws.open_rest(hidden.clone(), y, right, window, cx);
                     }
                 }))
@@ -512,11 +471,11 @@ impl Workspace {
             (SidebarTab::Search, "spine-search", AssetIcon::Search),
         ];
         let others = others.into_iter().zip(&names).zip(fit.others).map(|(((which, id, icon), name), height)| {
-            let look = Look { on: open == Some(which), here: false, height };
+            let look = Look { open: open == Some(which), has_active_document: false, height };
             tab(id.into(), name, look, c)
-                .map(|d| face(d, name, fit.drawn.then_some(icon), height, &s))
+                .map(|d| face(d, name, fit.others_as_icons.then_some(icon), height, &s))
                 .tab_index(0)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_mouse_down(MouseButton::Left, widgets::keep_focus_on_press)
                 .on_click(cx.listener(move |ws, _, window, cx| ws.turn_to(which, None, window, cx)))
                 .when(which == SidebarTab::Collections, |d| {
                     d.on_drag_move(cx.listener(|ws, ev: &DragMoveEvent<DraggedItems>, window, cx| {
@@ -625,8 +584,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Notes how tall the spine came out, and has it fitted anew when that
-    /// isn't what it was fitted for.
     fn probe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (at, rest, view) = (self.spine.at.clone(), self.spine.rest.clone(), cx.entity_id());
         canvas(
@@ -643,26 +600,23 @@ impl Workspace {
         .inset_0()
     }
 
-    /// A folder is being carried to another place on the spine.
     pub(super) fn carries_folder(&self) -> bool {
         self.spine.lifted.is_some()
     }
 
-    /// How tall the headings of the side panels are.
     pub(super) fn panel_head(&self, cx: &App) -> f32 {
         let page = self.layout.panes().first().and_then(|s| s.pane.read(cx).editor()?.read(cx).page_box());
         page.map_or(widgets::PANEL_HEAD, |page| head_beside(&page))
     }
 
-    /// Has the panels drawn again when the page has moved from under the line
-    /// their headings were drawn on. It goes after the page.
     pub(super) fn head_probe(&self, head: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = cx.weak_entity();
         canvas(
             move |_, window, cx| {
                 let Some(ws) = workspace.upgrade() else { return };
                 if (ws.read(cx).panel_head(cx) - head).abs() > 0.1 {
-                    window.on_next_frame(move |_, cx| cx.notify(ws.entity_id()));
+                    let view = ws.entity_id();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
                 }
             },
             |_, _, _, _| {},
@@ -700,7 +654,7 @@ impl Workspace {
             .w(px(TITLE))
             .h(px(fit.title_height()))
             .mb(px(s.after))
-            .pt(px(s.title.0))
+            .pt(px(s.title.over))
             .flex()
             .flex_col()
             .items_center()
@@ -723,17 +677,16 @@ impl Workspace {
             .child(Icon::from(IconName::ChevronDown).with_size(px(fit::ARROW)).text_color(c.faint))
             .on_mouse_down(MouseButton::Left, cx.listener(|ws, _: &MouseDownEvent, window, _| {
                 window.prevent_default();
-                ws.spine.closing = ws.spine.menu.as_ref().map(|m| m.from);
+                ws.spine.menu_closed_by_press = ws.spine.menu.as_ref().map(|m| m.from);
             }))
             .on_click(cx.listener(move |ws, _, window, cx| {
-                if ws.spine.closing.take() != Some(Opener::Title) {
+                if ws.spine.menu_closed_by_press.take() != Some(Opener::Title) {
                     ws.open_project_menu(right, window, cx);
                 }
             }))
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn folder_tab(
         &self,
         folder: Folder,
@@ -741,9 +694,9 @@ impl Workspace {
         icons: bool,
         s: &fit::Spacing,
         right: bool,
-        c: &Chrome,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let c = &chrome(cx);
         let Folder { id, name, icon, .. } = folder;
         let lifted = self.spine.lifted.as_ref();
         let renaming = self.spine.renaming.as_ref().filter(|r| r.id == id);
@@ -773,7 +726,7 @@ impl Workspace {
                 .w(px(220.0))
                 .p(px(4.0))
                 .on_action(cx.listener(|ws, _: &Escape, window, cx| ws.end_rename(false, true, window, cx)))
-                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(widgets::keep_enter_in_field)
                 .child(widgets::input(&r.input).aria_label(cx.t("cmd.tree_rename")));
             let field = widgets::lifted(field, c);
             let corner = if right { Anchor::TopRight } else { Anchor::TopLeft };
@@ -788,7 +741,7 @@ impl Workspace {
         });
         tab(selector, &name, look, c)
             .map(|d| face(d, &name, icons.then_some(icon), look.height, s))
-            .when(look.here, |d| d.child(mark(s.here, 14.0, 2.0, c)))
+            .when(look.has_active_document, |d| d.child(mark(s.here, 14.0, 2.0, c)))
             .when(renaming.is_some(), |d| {
                 let edge = div().absolute().inset_0().rounded(px(3.0)).border_2().border_color(c.accent);
                 d.bg(c.bg).text_color(c.fg).child(edge)
@@ -811,9 +764,7 @@ impl Workspace {
                 ws.tree.update(cx, |t, cx| t.step_back(true, cx));
                 cx.notify();
             }))
-            // The keys stay where the writer works: a press only opens the
-            // panel, or takes hold of the tab.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_any_mouse_down(widgets::keep_focus_on_press)
             .on_click(cx.listener(move |ws, _, window, cx| turn(ws, window, cx)))
             .on_drag(dragged, move |d: &DraggedItems, _, _, cx| {
                 let _ = lifter.update(cx, |ws, cx| {
@@ -844,7 +795,6 @@ impl Workspace {
     }
 }
 
-/// The place for a menu next to the spine, over the page.
 fn beside(spine: Bounds<Pixels>, y: Pixels, right: bool) -> (Point<Pixels>, Anchor) {
     if right {
         (point(spine.left() - px(4.0), y), Anchor::TopRight)
@@ -853,9 +803,6 @@ fn beside(spine: Bounds<Pixels>, y: Pixels, right: bool) -> (Point<Pixels>, Anch
     }
 }
 
-/// Opens a menu that isn't a tab's own right-click menu, in place of the one
-/// that is open. It is built once the workspace is done with the event, since
-/// what fills it reads the workspace.
 fn open_menu(
     ws: &WeakEntity<Workspace>,
     from: Opener,
@@ -893,8 +840,6 @@ fn open_menu(
     });
 }
 
-/// All that the tree offers for a top-level folder, and how the spine shows
-/// them.
 fn folder_menu(
     ws: &WeakEntity<Workspace>,
     id: &ItemId,
@@ -930,8 +875,6 @@ fn as_icons(menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     )
 }
 
-/// The shade where the paper goes over the edge of the spine. Electronic paper
-/// has a line instead.
 pub(super) fn fold(right: bool, c: &Chrome) -> Div {
     let strip = |d: Div, wide: f32| {
         let d = d.top_0().bottom_0().w(px(wide));
@@ -951,30 +894,27 @@ pub(super) fn fold(right: bool, c: &Chrome) -> Div {
 
 /// The edge that electronic paper has for a shade: a line in ink, a pixel and
 /// a half wide. Only whole pixels are drawn, so the half is a paler one.
-/// `lay` puts a line of a width at the edge.
 pub(super) fn ink_edge(c: &Chrome, lay: impl Fn(Div, f32) -> Div) -> Div {
     let line = |wide: f32, ink: Hsla| lay(div().absolute(), wide).bg(ink);
     div().absolute().inset_0().child(line(2.0, c.edge.opacity(0.5))).child(line(1.0, c.edge))
 }
 
-/// `on` is the tab of the panel that is open; `here` marks the folder being
-/// written in when that is another one.
 #[derive(Clone, Copy)]
 struct Look {
-    on: bool,
-    here: bool,
+    open: bool,
+    has_active_document: bool,
     height: f32,
 }
 
 fn tab(id: SharedString, name: &str, look: Look, c: &Chrome) -> Stateful<Div> {
-    let ink = if look.on || look.here { c.fg } else { c.muted };
+    let ink = if look.open || look.has_active_document { c.fg } else { c.muted };
     let selector = id.to_string();
     div()
         .id(id)
         .debug_selector(move || selector.clone())
         .role(Role::Button)
         .aria_label(name.to_owned())
-        .aria_selected(look.on)
+        .aria_selected(look.open)
         .relative()
         .flex_none()
         .w(px(TAB))
@@ -985,13 +925,11 @@ fn tab(id: SharedString, name: &str, look: Look, c: &Chrome) -> Stateful<Div> {
         .rounded(px(3.0))
         .cursor_pointer()
         .text_color(ink)
-        .when(look.on, |d| d.bg(c.bg).child(mark(0.0, TAB, 3.0, c)))
-        .when(!look.on, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
+        .when(look.open, |d| d.bg(c.bg).child(mark(0.0, TAB, 3.0, c)))
+        .when(!look.open, |d| d.hover(|d| d.bg(c.hover).text_color(c.fg)))
         .focus_visible(|d| d.bg(c.selected).text_color(c.selected_ink))
 }
 
-/// What a tab shows: its name from top to bottom, or its icon, which names it
-/// under the pointer.
 fn face(
     tab: Stateful<Div>,
     name: &str,
@@ -1004,8 +942,8 @@ fn face(
     match icon {
         Some(icon) => named(tab.justify_center().child(icon.into().with_size(px(ICON)))),
         None => {
-            let room = height - s.tab.0 - s.tab.1;
-            tab.pt(px(s.tab.0)).child(set(name, s.hand).columns(1).h(px(room)))
+            let room = height - s.tab.both();
+            tab.pt(px(s.tab.over)).child(set(name, s.hand).columns(1).h(px(room)))
         }
     }
 }
@@ -1014,9 +952,6 @@ fn mark(top: f32, width: f32, height: f32, c: &Chrome) -> Div {
     div().absolute().top(px(top)).left(px((TAB - width) / 2.0)).w(px(width)).h(px(height)).bg(c.accent)
 }
 
-/// The height of a side panel's heading beside `page`. Its line runs on from
-/// the one over the page's columns where that is close enough, so that the
-/// page and the panels share one. Elsewhere it has a height of its own.
 fn head_beside(page: &PageBox) -> f32 {
     let line = page.text.top().as_f32() - PAGE_PAD - widgets::TOOLBAR;
     if page.mode == WritingMode::Vertical && (44.0..78.0).contains(&line) { line } else { widgets::PANEL_HEAD }
@@ -1039,7 +974,6 @@ mod tests {
         };
         let head = |mode, top| head_beside(&page(mode, top));
         assert_eq!(head(WritingMode::Vertical, 46.0 + 9.0 + 51.5), 51.5);
-        // Under the notes the line is far down, and with no margin at the top.
         assert_eq!(head(WritingMode::Vertical, 220.0), widgets::PANEL_HEAD);
         assert_eq!(head(WritingMode::Vertical, 82.0), widgets::PANEL_HEAD);
         assert_eq!(head(WritingMode::Horizontal, 46.0 + 9.0 + 51.5), widgets::PANEL_HEAD);

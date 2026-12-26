@@ -79,8 +79,7 @@ pub(crate) enum RowRef {
 pub(crate) struct Row {
     pub para: Arc<Paragraph>,
     pub layout: Option<Arc<ParagraphLayout>>,
-    /// The paragraph an edit replaced with this one, and how it was laid out.
-    was: Option<Box<LaidOut>>,
+    relayout_from: Option<Box<LaidOut>>,
     measured: Option<f32>,
     chars: u32,
     names: Option<Box<FoundNames>>,
@@ -112,24 +111,21 @@ impl Row {
         } else {
             (bytes / 3).max(1) as u32
         };
-        Row { para, layout: None, was: None, measured: None, chars, names: None, warnings: None }
+        Row { para, layout: None, relayout_from: None, measured: None, chars, names: None, warnings: None }
     }
 
     fn laid_out(&mut self) -> Option<Box<LaidOut>> {
         let now = self.layout.take().map(|layout| Box::new(LaidOut { para: self.para.clone(), layout }));
-        now.or_else(|| self.was.take())
+        now.or_else(|| self.relayout_from.take())
     }
 }
 
 const KEEP_LAID_OUT: usize = 160;
 
-/// Some of the rows, as ranges in order that neither meet nor overlap.
 #[derive(Debug, Default)]
 struct RowSet(Vec<Range<usize>>);
 
 impl RowSet {
-    /// Beyond this many ranges the two closest become one, with the rows
-    /// between them: a few rows too many cost less than a long list.
     const MOST: usize = 64;
 
     fn add(&mut self, r: Range<usize>) {
@@ -162,7 +158,6 @@ impl RowSet {
         Some(row)
     }
 
-    /// Follows the rows through a splice, without those it takes out.
     fn splice(&mut self, at: usize, removed: usize, inserted: usize) {
         let mut out: Vec<Range<usize>> = Vec::with_capacity(self.0.len() + 1);
         for r in std::mem::take(&mut self.0) {
@@ -197,14 +192,9 @@ pub(crate) struct Rows {
     first: Vec<usize>,
     est: Estimate,
     held: Vec<usize>,
-    /// The rows that may have no extent of their own yet, and those of them
-    /// that are being measured.
     unmeasured: RowSet,
     measuring: RowSet,
-    /// How many bytes of text each row has with its line break, and none for
-    /// a heading. Only kept once something has asked for it.
     bytes: Option<Fenwick<i64>>,
-    /// Goes up each time a paragraph changes.
     changes: u64,
 }
 
@@ -252,7 +242,7 @@ impl Rows {
         let headings = &self.first[..self.first.len().saturating_sub(1)];
         for (i, r) in self.rows.iter_mut().enumerate() {
             r.layout = None;
-            r.was = None;
+            r.relayout_from = None;
             r.measured = None;
             if headings.get(next_src) == Some(&i) {
                 values.push(est.heading(&r.para));
@@ -299,22 +289,21 @@ impl Rows {
     pub fn set_layout(&mut self, row: usize, l: Arc<ParagraphLayout>) {
         let r = &mut self.rows[row];
         r.measured = Some(l.extent());
-        r.was = None;
+        r.relayout_from = None;
         if r.layout.replace(l).is_none() {
             self.held.push(row);
         }
     }
 
-    /// What a row can be laid out from, if it was edited since it last was.
-    pub fn take_was(&mut self, row: usize) -> Option<LaidOut> {
-        self.rows[row].was.take().map(|was| *was)
+    pub fn take_relayout_from(&mut self, row: usize) -> Option<LaidOut> {
+        self.rows[row].relayout_from.take().map(|laid_out| *laid_out)
     }
 
     /// Records the measured extent of an off-screen row without retaining its
     /// glyph layout in memory.
     pub fn set_measured(&mut self, row: usize, extent: f32) {
         self.rows[row].measured = Some(extent);
-        self.rows[row].was = None;
+        self.rows[row].relayout_from = None;
     }
 
     pub fn evict_layouts(&mut self, keep: Range<usize>, caret: usize) {
@@ -336,8 +325,6 @@ impl Rows {
         });
     }
 
-    /// What `checks` find in a row. Only the place of each finding in the
-    /// paragraph is to be relied on.
     pub fn warnings(&mut self, row: usize, checks: &Checks) -> Arc<[Warning]> {
         let r = &mut self.rows[row];
         if let Some(found) = r.warnings.as_deref().filter(|f| f.checks == *checks) {
@@ -387,14 +374,11 @@ impl Rows {
         }
     }
 
-    /// Whether a row may still have to be measured that isn't being.
     pub fn has_unmeasured(&self) -> bool {
         !self.unmeasured.0.is_empty()
     }
 
-    /// Takes the next row that may have to be measured. An edit before
-    /// [`Self::measuring_done`] puts it back, as it may move the row.
-    pub fn next_unmeasured(&mut self) -> Option<usize> {
+    pub fn start_measuring_next(&mut self) -> Option<usize> {
         let row = self.unmeasured.pop()?;
         self.measuring.add(row..row + 1);
         Some(row)
@@ -423,13 +407,10 @@ impl Rows {
         self.unmeasured.add(row..row + 1);
     }
 
-    /// Goes up each time a paragraph changes.
     pub fn changes(&self) -> u64 {
         self.changes
     }
 
-    /// How many bytes of text each row has with its line break, and none for
-    /// a heading.
     pub fn bytes(&mut self) -> &Fenwick<i64> {
         self.bytes.get_or_insert_with(|| {
             let mut bytes: Vec<i64> = self.rows.iter().map(|r| bytes_of(&r.para)).collect();
@@ -440,7 +421,6 @@ impl Rows {
         })
     }
 
-    /// The paragraphs among some of the rows, without the headings.
     pub fn paras_among(&self, rows: Range<usize>) -> impl Iterator<Item = &Arc<Paragraph>> {
         let from = rows.start;
         let mut headings = self.first[self.first.partition_point(|&f| f < from)..].iter().peekable();
@@ -507,7 +487,6 @@ impl Rows {
                 *f = (*f as isize + delta) as usize;
             }
         }
-        // The rows put in have no layout yet, so none of them is held.
         self.held.retain_mut(|i| {
             if *i < at {
                 return true;
@@ -530,9 +509,6 @@ impl Rows {
         Some(Splice { at, removed, inserted, old_extent, new_extent })
     }
 
-    /// Leaves the long paragraphs put in what they can be laid out from: the
-    /// first and the last of those taken out are where they come from, whole
-    /// or in part.
     fn hand_down(&mut self, old: Range<usize>, fresh: &mut [Row]) {
         if old.is_empty() || fresh.iter().all(|r| r.para.text.len() < LONG) {
             return;
@@ -547,11 +523,11 @@ impl Rows {
         };
         match fresh {
             [] => {}
-            [only] => only.was = [first, last].into_iter().flatten().max_by_key(|l| l.para.text.len()),
-            [a, .., b] => (a.was, b.was) = (first, last),
+            [only] => only.relayout_from = [first, last].into_iter().flatten().max_by_key(|l| l.para.text.len()),
+            [a, .., b] => (a.relayout_from, b.relayout_from) = (first, last),
         }
         for r in fresh.iter_mut().filter(|r| r.para.text.len() < LONG) {
-            r.was = None;
+            r.relayout_from = None;
         }
     }
 }
@@ -726,7 +702,7 @@ mod tests {
         let mut r = Rows::new([("", &doc)], est());
         let measure = |r: &mut Rows| {
             let mut seen = 0;
-            while let Some(row) = r.next_unmeasured() {
+            while let Some(row) = r.start_measuring_next() {
                 seen += 1;
                 if r.is_unlaid(row) {
                     r.set_measured(row, 30.0);
@@ -744,10 +720,9 @@ mod tests {
             assert!(measure(&mut r) <= 2);
             assert_eq!(r.next_unlaid(0), None);
         }
-        // Rows on their way to be measured when an edit moves them go again.
         r.invalidate(est());
         for _ in 0..100 {
-            r.next_unmeasured();
+            r.start_measuring_next();
         }
         r.sync_range(0, 50, 0, &[Arc::new(Paragraph::new("間"))]);
         assert_eq!(measure(&mut r), r.len());
@@ -786,9 +761,8 @@ mod tests {
                 r.set_layout(row, Arc::new(ParagraphLayout::default()));
             }
         };
-        let was = |r: &mut Rows, row| r.take_was(row).map(|w| w.para.text.chars().next());
+        let was = |r: &mut Rows, row| r.take_relayout_from(row).map(|w| w.para.text.chars().next());
         lay_out(&mut r);
-        // Typed into, then broken in two, then joined.
         r.sync_range(0, 0, 1, &[long("う")]);
         assert_eq!(was(&mut r, 1), Some(Some('あ')));
         lay_out(&mut r);
@@ -800,7 +774,6 @@ mod tests {
         lay_out(&mut r);
         r.sync_range(0, 0, 1, &[short]);
         assert!(was(&mut r, 1).is_none(), "a short one is laid out whole");
-        // Edited again before it was laid out, and set in another style.
         r.sync_range(0, 1, 1, &[long("き")]);
         r.sync_range(0, 1, 1, &[long("く")]);
         assert_eq!(was(&mut r, 2), Some(Some('お')));
@@ -842,7 +815,6 @@ mod tests {
         }
         r.held.sort_unstable();
         assert_eq!(r.held, [0, 1, 2, 3]);
-        // The rows after a paragraph put in are held where they are now.
         r.sync_range(0, 0, 0, &[Arc::new(Paragraph::new("零"))]);
         r.held.sort_unstable();
         assert_eq!(r.held, [0, 2, 3, 4]);

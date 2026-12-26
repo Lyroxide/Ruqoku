@@ -1,5 +1,3 @@
-//! The cards in rows, one after another as the manuscript has them.
-
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::{
@@ -14,7 +12,7 @@ use ruqoku_core::project::{DropAt, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset, tategaki};
 
 use super::face::{CardDraw, drawn, drop_bar};
-use super::{BOARD_PAD, CardDrop, CardsView};
+use super::{BOARD_MARGIN, CardDrop, CardsView};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::tree::DraggedItems;
@@ -37,7 +35,6 @@ impl CardsView {
         let cols = self.card_grid().cols;
         let Some(&(_, y, _, h)) = self.grid_rects().get(index) else { return };
         let sizes = self.run_sizes();
-        // A run's first row brings its heading into view with it.
         let mut start = 0;
         let first_row = sizes.len() > 1
             && sizes.iter().any(|&n| {
@@ -92,9 +89,6 @@ impl CardsView {
         cx.notify();
     }
 
-    /// Each run's heading in a grid whose cards come from several folders:
-    /// the folder's title, with the number of its cards shown and their
-    /// characters, and a hairline on to the end of the run's rows.
     fn run_headings(&self, grid: &CardGrid, runs: &[usize], c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if runs.len() < 2 {
             return Vec::new();
@@ -135,7 +129,6 @@ impl CardsView {
         out
     }
 
-    /// Where the next card would be: an outline to click for a new one.
     fn new_card_tile(&self, rect: Rect, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let label = cx.t("cards.new_card");
         let (x, y, w, h) = rect;
@@ -180,8 +173,6 @@ impl CardsView {
         let runs = self.run_sizes();
         let count = self.cards.len();
         let rects = grid.rects(&runs, count);
-        // Only a folder's own cards end in a place for the next. Elsewhere, or
-        // among the cards a filter leaves, there is no telling where it would go.
         let adds = self.container.is_some() && self.filter.is_none();
         let view_h = self.viewport_h();
         let content_h = grid.height(&runs, count + usize::from(adds)).max(view_h);
@@ -196,7 +187,7 @@ impl CardsView {
         };
         let keep = self.edited_card().and_then(|id| self.cards.iter().position(|i| i == id));
         let mut shown = Vec::new();
-        for i in drawn(&rects, self.scrolled(content_h), self.sight_h(), keep, all) {
+        for i in drawn(&rects, self.scrolled(content_h), self.viewport_h_or_fallback(), keep, all) {
             let id = &self.cards[i];
             let drop_at = target.as_ref().filter(|(over, _)| over == id).map(|(_, at)| *at);
             shown.extend(self.render_card(id, CardDraw { rect: rects[i], scale: 1.0, drop_at }, c, cx));
@@ -211,7 +202,7 @@ impl CardsView {
         };
         let bar = mark.map(|(rect, after)| drop_bar(grid.gap_beside(rect, after), rect.1, rect.3, c));
         let frame = (to_end && count == 0).then(|| {
-            div().absolute().inset(px(BOARD_PAD)).rounded(px(CONTROL_RADIUS)).border_2().border_color(c.accent)
+            div().absolute().inset(px(BOARD_MARGIN)).rounded(px(CONTROL_RADIUS)).border_2().border_color(c.accent)
         });
 
         let measure = self.board_bounds.clone();
@@ -219,7 +210,6 @@ impl CardsView {
         let headings = self.run_headings(&grid, &runs, c, cx);
         let tile = adds.then(|| self.new_card_tile(grid.rect(count), c, cx));
         let sheet = self.sheet_over(&rects, 1.0, (-inset, 0.0, view_w, content_h), moves, c, cx);
-        // The pointer finds its card through `board_local`, within this.
         let board = div()
             .absolute()
             .top_0()

@@ -1,6 +1,3 @@
-//! The grid a board lays its cards out in, and which cards lie under a point,
-//! inside a rubber band or in sight, however they are arranged.
-
 /// A card's place on its board: left, top, width and height.
 pub type Rect = (f32, f32, f32, f32);
 
@@ -39,7 +36,6 @@ pub struct CardGrid {
     pub gap: (f32, f32),
     /// The room at the grid's sides, and over and under it.
     pub pad: (f32, f32),
-    /// Whether a row starts at its right end.
     pub rtl: bool,
 }
 
@@ -139,8 +135,6 @@ pub fn contains_point((x, y, w, h): Rect, p: (f32, f32)) -> bool {
     p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
 }
 
-/// Whether the rect `(x, y, w, h)` overlaps the band spanned by `a` and `b`,
-/// edges that only touch not counting.
 pub(super) fn overlaps_band((x, y, w, h): Rect, a: (f32, f32), b: (f32, f32)) -> bool {
     x < a.0.max(b.0) && x + w > a.0.min(b.0) && y < a.1.max(b.1) && y + h > a.1.min(b.1)
 }
@@ -192,10 +186,8 @@ mod tests {
         assert_eq!(rtl.rect(0), (450.0, 26.0, 200.0, 120.0));
         assert_eq!(rtl.rect(2), (30.0, 26.0, 200.0, 120.0));
         assert_eq!(rtl.rect(3), (450.0, 166.0, 200.0, 120.0));
-        // The gap a card is dropped into is on the side a reader comes from.
         assert_eq!((ltr.gap_beside(ltr.rect(1), false), ltr.gap_beside(ltr.rect(1), true)), (235.0, 445.0));
         assert_eq!((rtl.gap_beside(rtl.rect(1), false), rtl.gap_beside(rtl.rect(1), true)), (445.0, 235.0));
-        // Room left over is shared by wide cards and left behind by slips.
         assert_eq!((ltr.inset(701.0, false), rtl.inset(701.0, false)), (10.0, 10.0));
         assert_eq!((ltr.inset(701.0, true), rtl.inset(701.0, true)), (0.0, 21.0));
         assert_eq!(rtl.inset(500.0, true), 0.0);
@@ -212,7 +204,6 @@ mod tests {
         assert_eq!(rects[3], (30.0, second + RUN_HEADING, 200.0, 120.0));
         assert_eq!(grid(true).rects(&runs, 5)[4], (240.0, second + RUN_HEADING, 200.0, 120.0));
         assert_eq!(g.height(&runs, 5), second + RUN_HEADING + 120.0 + 26.0);
-        // One run lays out as a plain grid.
         assert_eq!(g.rects(&[5], 5)[4], g.rect(4));
         assert_eq!(g.height(&[], 5), 2.0 * 26.0 + 2.0 * 120.0 + 20.0);
         assert_eq!(g.height(&[5], 5), g.height(&[], 5));

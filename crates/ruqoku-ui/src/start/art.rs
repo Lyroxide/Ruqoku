@@ -1,10 +1,3 @@
-//! The patterns printed on the jacket of the start screen, one for each theme.
-//! Each is drawn from a few numbers and a fixed seed, so it looks the same
-//! every time. Most are old ones: needles strewn about for 松葉 (松葉散らし),
-//! waves for 浅葱 (青海波), petals on the wind for 桜鼠 (桜吹雪), splashed
-//! threads for 紺 (絣), plaited straw for 藁 (網代), hemp leaf for 生成り
-//! (麻の葉), and linked circles for a theme somebody made (七宝).
-
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
@@ -23,10 +16,8 @@ use crate::theme::Jacket;
 
 type P = (f64, f64);
 
-/// The angle between two petals of five.
 const FIFTH: f64 = TAU / 5.0;
 
-/// A colour of the jacket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
     Ground,
@@ -46,32 +37,26 @@ impl Tone {
     }
 }
 
-/// What the pattern is printed on, in the units it is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sheet {
     w: f64,
     h: f64,
-    /// How much of it shows above the obi. The rest is seen while that moves.
     open: f64,
-    /// How large a unit is on the screen, and where the first one is.
     k: f32,
     at: Point<Pixels>,
 }
 
 impl Sheet {
-    /// A little more than `room` shows, in steps, so that a window being
-    /// resized isn't strewn anew with every pixel.
     fn covering(room: &Room, at: Point<Pixels>) -> Sheet {
         let step = |v: f32, by: f64| (f64::from(v) / by).ceil() * by;
-        Sheet { w: step(room.w, 160.0), h: step(room.h, 160.0), open: step(room.h - room.obi, 40.0), k: room.k, at }
+        Sheet { w: step(room.w, 160.0), h: step(room.h, 160.0), open: step(room.h - room.obi, 40.0), k: room.scale, at }
     }
 
     fn exact(room: &Room, at: Point<Pixels>) -> Sheet {
-        Sheet { w: room.w.into(), h: room.h.into(), open: f64::from(room.h - room.obi), k: room.k, at }
+        Sheet { w: room.w.into(), h: room.h.into(), open: f64::from(room.h - room.obi), k: room.scale, at }
     }
 }
 
-/// Numbers that look thrown and are the same for the same seed.
 struct Dice(u32);
 
 impl Dice {
@@ -79,7 +64,6 @@ impl Dice {
         Dice(id.encode_utf16().fold(7, |sum, c| sum + u32::from(c)))
     }
 
-    /// The next number, from 0 to below 1.
     fn roll(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6D2B_79F5);
         let s = self.0;
@@ -89,15 +73,12 @@ impl Dice {
     }
 }
 
-/// `p`, drawn about the origin and `s` times too small, turned by `a` and
-/// set down at `at`.
 fn turned(at: P, a: f64, s: f64, p: P) -> P {
     let (sin, cos) = a.sin_cos();
     let (x, y) = (p.0 * s, p.1 * s);
     (at.0 + x * cos - y * sin, at.1 + x * sin + y * cos)
 }
 
-/// Points no nearer to each other than the smaller of their gaps.
 fn strew(sheet: &Sheet, dice: &mut Dice, tries: usize, gap: impl Fn(&mut Dice, P) -> f64) -> Vec<P> {
     let mut kept: Vec<(P, f64)> = Vec::new();
     for _ in 0..tries {
@@ -111,14 +92,12 @@ fn strew(sheet: &Sheet, dice: &mut Dice, tries: usize, gap: impl Fn(&mut Dice, P
     kept.into_iter().map(|(p, _)| p).collect()
 }
 
-/// An outline being drawn in the sheet's units.
 struct Shape {
     path: PathBuilder,
     empty: bool,
 }
 
 impl Shape {
-    /// Filled, wherever its parts overlap too.
     fn filled() -> Shape {
         let style = PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero });
         Shape { path: PathBuilder::fill().with_style(style), empty: true }
@@ -155,7 +134,6 @@ impl Shape {
         self.path.cubic_bezier_to(Self::at(to), Self::at(a), Self::at(b));
     }
 
-    /// Less than half round, or half, clockwise or not.
     fn arc(&mut self, r: f64, clockwise: bool, to: P) {
         self.path.arc_to(Self::at((r, r)), px(0.0), false, clockwise, Self::at(to));
     }
@@ -182,14 +160,12 @@ impl Shape {
         self.close();
     }
 
-    /// The upper half of a circle.
     fn dome(&mut self, (x, y): P, r: f64) {
         self.go((x - r, y));
         self.arc(r, true, (x + r, y));
     }
 }
 
-/// One pass of the printer.
 struct Pass {
     tone: Tone,
     opacity: f32,
@@ -198,7 +174,6 @@ struct Pass {
 
 struct Print {
     sheet: Sheet,
-    /// The whole pattern turned an eighth about the sheet's middle.
     diagonal: bool,
     passes: Vec<Pass>,
 }
@@ -234,7 +209,6 @@ impl Print {
     }
 }
 
-/// Needles strewn about, two to a sheath.
 fn matsuba(p: &mut Print, dice: &mut Dice) {
     let mut kinds = [Tone::Lighter, Tone::Darker, Tone::Pale].map(|t| (t, Shape::line(2.4), Shape::line(5.0)));
     for at in strew(&p.sheet, dice, 5200, |d, _| 46.0 + d.roll() * 18.0) {
@@ -258,8 +232,6 @@ fn matsuba(p: &mut Print, dice: &mut Dice) {
     }
 }
 
-/// Waves, each row over the one behind it, clearer towards the foot. Only the
-/// upper half of a circle is ever seen, so only that is drawn.
 fn seigaiha(p: &mut Print, dice: &mut Dice) {
     const R: f64 = 62.0;
     let Sheet { w, h, open, .. } = p.sheet;
@@ -299,8 +271,6 @@ fn seigaiha(p: &mut Print, dice: &mut Dice) {
     }
 }
 
-/// Petals on a wind that crosses the jacket, and here and there a whole
-/// blossom.
 fn sakura(p: &mut Print, dice: &mut Dice) {
     fn petal(shape: &mut Shape, at: P, a: f64, s: f64) {
         let q = |v: P| turned(at, a, s, v);
@@ -347,7 +317,6 @@ fn sakura(p: &mut Print, dice: &mut Dice) {
     p.add(Tone::Darker, stems);
 }
 
-/// Crosses and wells in splashed threads, whose ends never quite line up.
 fn kasuri(p: &mut Print, dice: &mut Dice) {
     fn block(shape: &mut Shape, dice: &mut Dice, (x, y): P, w: f64, h: f64) {
         let mut down = 0.0;
@@ -384,17 +353,13 @@ fn kasuri(p: &mut Print, dice: &mut Dice) {
     p.add(Tone::Pale, pale);
 }
 
-/// Straw plaited on the diagonal.
 fn ajiro(p: &mut Print, dice: &mut Dice) {
     const W: f64 = 30.0;
     const L: f64 = 120.0;
-    /// Between two straws.
     const G: f64 = 1.5;
     p.diagonal = true;
     let Sheet { w, h, .. } = p.sheet;
     let far = w + h;
-    // Once turned, what is further from the middle than the corners are
-    // is never seen.
     let reach = w.hypot(h) / 2.0 + 2.0 * L;
     let [mut across, mut down] = [Shape::filled(), Shape::filled()];
     let mut hairs = Shape::line(1.3);
@@ -427,7 +392,6 @@ fn ajiro(p: &mut Print, dice: &mut Dice) {
     p.add_thin(Tone::Darker, 0.55, hairs);
 }
 
-/// Hemp leaf, some of its faces folded into the light and some out of it.
 fn asanoha(p: &mut Print, dice: &mut Dice) {
     const S: f64 = 108.0;
     let tall = S * 3f64.sqrt() / 2.0;
@@ -471,7 +435,6 @@ fn asanoha(p: &mut Print, dice: &mut Dice) {
     p.add_thin(Tone::Pale, 0.62, lines);
 }
 
-/// Long sprays of yellow roses that rise from the left, bow over and hang.
 fn yamabuki(p: &mut Print, dice: &mut Dice) {
     fn leaf(shape: &mut Shape, at: P, s: f64, a: f64) {
         let q = |v: P| turned(at, a, s, v);
@@ -538,7 +501,6 @@ fn yamabuki(p: &mut Print, dice: &mut Dice) {
     p.add(Tone::Darker, eyes);
 }
 
-/// Circles linked by the quarter, for a theme somebody made.
 fn shippo(p: &mut Print, dice: &mut Dice) {
     const R: f64 = 52.0;
     let Sheet { w, h, .. } = p.sheet;
@@ -576,21 +538,16 @@ fn shippo(p: &mut Print, dice: &mut Dice) {
     p.add(Tone::Lighter, rings);
 }
 
-/// How dark a tone each dot of eight by eight stands for.
 const GRAIN: [u8; 64] = [
     0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
     54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23,
     61, 29, 53, 21,
 ];
 
-/// A moon in a printer's dots, as rows of them side by side. They stand on
-/// whole pixels, and what the obi covers isn't printed: on e-paper it never
-/// moves.
 fn moon(sheet: &Sheet) -> Vec<Bounds<Pixels>> {
     const DOT: f64 = 6.0;
     let Sheet { w, open, k, at, .. } = *sheet;
     let side = (DOT * f64::from(k)).round();
-    // A dot in the sheet's units, once it is as large as whole pixels are.
     let dot = side / f64::from(k);
     let (mx, my, r) = (w * 0.77, open * 0.56, open * 0.4);
     let dark = |x: f64, y: f64| {
@@ -642,20 +599,16 @@ fn print(id: &str, sheet: Sheet) -> Printed {
         Some(BuiltIn::Kinari) => asanoha(&mut p, &mut dice),
         Some(BuiltIn::Yamabuki) => yamabuki(&mut p, &mut dice),
         Some(BuiltIn::Eink) => return Printed { dots: moon(&sheet), ..Default::default() },
-        // The brush is a picture, not a path.
         Some(BuiltIn::Usuzumi) => {}
         None => shippo(&mut p, &mut dice),
     }
     Printed { passes: p.passes, ..Default::default() }
 }
 
-/// The last pattern drawn, kept for as long as it fits: it takes far longer
-/// to draw than to paint.
 #[derive(Clone, Default)]
 pub(super) struct Art(Rc<RefCell<Option<(String, Sheet, Printed)>>>);
 
 impl Art {
-    /// The pattern of the theme with this id, over all of the jacket.
     pub(super) fn element(&self, id: &str, room: Room, j: &Jacket) -> AnyElement {
         let sheet = div().debug_selector(|| "cover-art".into()).absolute().inset_0().overflow_hidden();
         if BuiltIn::from_id(id) == Some(BuiltIn::Usuzumi) {
@@ -678,7 +631,6 @@ impl Art {
                 for pass in &printed.passes {
                     window.paint_path(pass.path.clone(), pass.tone.of(&j).opacity(pass.opacity));
                 }
-                // On one layer, since no dot lies over another.
                 window.paint_layer(|window| {
                     for dot in &printed.dots {
                         window.paint_quad(fill(*dot, j.darker));
@@ -690,11 +642,9 @@ impl Art {
     }
 }
 
-/// The app's own circle in thin ink, and a larger piece of it far behind.
 fn circles(room: &Room, j: &Jacket) -> [impl IntoElement + use<>; 2] {
-    /// One mask serves every size.
     const MASK: f32 = 500.0;
-    let (w, open) = (room.w * room.k, (room.h - room.obi) * room.k);
+    let (w, open) = (room.w * room.scale, (room.h - room.obi) * room.scale);
     let side = (open * 1.5).max(w * 0.62);
     let brush = |x: f32, y: f32, side: f32, turn: f32, ink: Hsla| {
         let scale = side / MASK;
@@ -725,7 +675,6 @@ mod tests {
         assert!(first.iter().all(|v| (0.0..1.0).contains(v)));
         let mut again = Dice::of("wara");
         assert_eq!([again.roll(), again.roll(), again.roll()], first);
-        // The first throws of a well known generator, seeded with 1.
         let mut known = Dice(1);
         let thrown = [known.roll(), known.roll()].map(|v| (v * 1e6).round() / 1e6);
         assert_eq!(thrown, [0.627074, 0.002736]);

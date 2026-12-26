@@ -147,7 +147,6 @@ impl ReadError {
     }
 }
 
-/// One repair made while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
     /// The item's key, the skipped file name or the interrupted operation.
@@ -269,7 +268,6 @@ pub struct BodyFile {
 pub(crate) enum BodyData {
     Document(Document),
     Notation { text: String, invalid_utf8: bool },
-    /// A file for a search, known to be UTF-8.
     Utf8Bytes(Vec<u8>),
 }
 
@@ -324,10 +322,6 @@ impl BodyFile {
         self.contents_noted(Self::noted).map(|(data, _)| data)
     }
 
-    /// Reads the body for a search, which shows nothing that a save could go
-    /// over: a file whose size and time are as they were last seen is not
-    /// hashed again. They can be the same for another text, even one that is
-    /// not UTF-8.
     pub(crate) fn contents_for_search(&self) -> Result<BodyData, ReadError> {
         self.contents_noted(|f, path, epoch, read| match read {
             Read::File(Some((bytes, meta)))
@@ -350,11 +344,8 @@ impl BodyFile {
             let loc = files.get(id).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
             let path = loc.primary();
             let read = read_item(&self.dir, &path, &self.queue);
-            // A move may have landed between resolving the name and opening it.
-            // The guard stays until the file is noted, or a move could still
-            // land first and the note go to a name another file now has.
-            let now = current.read().unwrap_or_else(|e| e.into_inner());
-            if !Arc::ptr_eq(&files, &now) {
+            let moves_blocked = current.read().unwrap_or_else(|e| e.into_inner());
+            if !Arc::ptr_eq(&files, &moves_blocked) {
                 continue;
             }
             let read = read?;
@@ -365,8 +356,6 @@ impl BodyFile {
         }
     }
 
-    /// Notes what was read from disk and validates it once, for the note and
-    /// for the text.
     fn noted(&self, path: &Path, epoch: u64, read: Read) -> (BodyData, Version) {
         match read {
             Read::Pending(content) => {
@@ -377,14 +366,14 @@ impl BodyFile {
                 };
                 (data, version)
             }
-            Read::File(None) => (BodyData::from_file(Vec::new()), self.seen.looked(path, epoch, None)),
+            Read::File(None) => (BodyData::from_file(Vec::new()), self.seen.look_without_accepting(path, epoch, None)),
             Read::File(Some((bytes, meta))) => {
                 let text = String::from_utf8(bytes);
                 let (bytes, utf8) = match &text {
                     Ok(text) => (text.as_bytes(), true),
                     Err(e) => (e.as_bytes(), false),
                 };
-                let version = self.seen.looked(path, epoch, Some((bytes, &meta, utf8)));
+                let version = self.seen.look_without_accepting(path, epoch, Some((bytes, &meta, utf8)));
                 (BodyData::from_validated(text), version)
             }
         }
@@ -484,8 +473,6 @@ impl CommentsFile {
 
     pub fn read_checked(&self) -> Result<Vec<Comment>, ReadError> {
         let (list, version) = self.read_list()?;
-        // Notes waiting to be saved can be missing what a damaged file holds.
-        // A file that was read whole is no longer damaged.
         if version.is_queued() {
             self.check_for_export()?;
         }
@@ -508,14 +495,13 @@ impl Read {
         }
     }
 
-    /// The version read, for a text that views show: what another program
-    /// wrote is left for a rescan to take.
     fn look(&self, path: &Path, epoch: u64, seen: &Fingerprints) -> Version {
         match self {
             Read::Pending(content) => Version::queued(path, epoch, content.clone()),
             Read::File(file) => {
                 let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
-                seen.looked(path, epoch, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta, utf8(bytes))))
+                let read = file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta, utf8(bytes)));
+                seen.look_without_accepting(path, epoch, read)
             }
         }
     }
@@ -717,9 +703,13 @@ impl Project {
         if fsx::is_redirection(&file) || fsx::is_redirection(&root.join(".ruqoku")) {
             return Err(storage::invalid("project metadata is a link").into());
         }
-        // Check the format before creating a lock, cleaning up or replaying a journal.
-        Manifest::from_toml(&fs::read_to_string(file)?, lang)?;
+        Self::refuse_unreadable_format(&file, lang)?;
         Ok(root)
+    }
+
+    fn refuse_unreadable_format(manifest: &Path, lang: Lang) -> Result<(), OpenError> {
+        Manifest::from_toml(&fs::read_to_string(manifest)?, lang)?;
+        Ok(())
     }
 
     pub fn open(path: &Path, force_lock: bool, lang: Lang) -> Result<Project, OpenError> {

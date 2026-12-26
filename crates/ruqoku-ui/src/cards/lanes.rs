@@ -1,6 +1,3 @@
-//! The cards in lanes: one for each label, status, keyword or choice, with its
-//! own cards in manuscript order.
-
 use std::collections::HashSet;
 
 use gpui_kit::{
@@ -22,7 +19,6 @@ use crate::scale::TypeScale;
 use crate::theme::{Chrome, parse_hex};
 use crate::tree::DraggedItems;
 
-/// The dot in a lane's own colour, before its name.
 const DOT: f32 = 10.0;
 
 impl CardsView {
@@ -56,7 +52,6 @@ impl CardsView {
     pub(super) fn scroll_lane_card_into_view(&self, index: usize, cx: &App) {
         let plan = self.lanes_plan(cx);
         let Some(&(_, y, _, h)) = plan.rects.get(index) else { return };
-        // A lane's first card brings the name over it into view with it.
         let named = plan.lanes.iter().find(|l| l.cards.first() == Some(&index)).map_or(y, |l| l.name.1.min(y));
         self.scroll_vertical_range_into_view(named, y + h - named);
     }
@@ -77,15 +72,13 @@ impl CardsView {
             None
         } else {
             let assignment = self.build_lanes_assignment(cx);
-            self.plan(&assignment).place_at(flat(self.lanes_board_local(pos))).map(|(lane, place)| {
-                let slot = self.can_reorder(cx).then(|| {
+            self.plan(&assignment).place_at(flat(self.lanes_board_local(pos))).map(|(lane, place_in_lane)| {
+                let manuscript_slot = self.can_reorder(cx).then(|| {
                     let from = items.first().and_then(|id| self.cards.iter().position(|c| c == id));
-                    let slot = cards::lane_slot(&assignment.card_lanes, lane, place, from);
-                    // An empty lane has no say in the order: a card of the
-                    // board keeps its place, and a new one goes to the end.
+                    let slot = cards::lane_slot(&assignment.card_lanes, lane, place_in_lane, from);
                     slot.or_else(|| from.is_none().then_some(self.cards.len()))
                 });
-                CardDrop::Lane { lane, place, slot: slot.flatten() }
+                CardDrop::Lane { lane, place_in_lane, manuscript_slot: manuscript_slot.flatten() }
             })
         };
         if self.drop != next {
@@ -209,8 +202,6 @@ impl CardsView {
         cx.notify();
     }
 
-    /// A lane's name with its colour and the number of its cards: in a column
-    /// beside slips, and on a line over wide cards.
     fn lane_name(&self, index: usize, lane: &LaneDef, place: &LanePlace, over: bool, c: &Chrome) -> AnyElement {
         let (x, y, w, h) = place.name;
         let ink = match (over, &lane.id) {
@@ -237,7 +228,6 @@ impl CardsView {
         let count = div().flex_none().ui_small().text_color(c.muted).child(count);
         if self.layout.form.is_slip() {
             let em = 16.0;
-            // The dot over the name and the count under it, with their gaps.
             let taken = 8.0 + 20.0 + if dot.is_some() { DOT + 8.0 } else { 0.0 };
             let length = (cards::ems(&lane.name) * em * 1.1).clamp(em, (h - taken).max(em));
             let text = tategaki(lane.name.clone()).em(px(em)).pitch(px(w)).ink(ink).columns(1);
@@ -268,15 +258,15 @@ impl CardsView {
         let (view_w, view_h) = (self.effective_viewport().0, self.viewport_h());
         let total_h = plan.height.max(view_h);
         let drop = match &self.drop {
-            Some(CardDrop::Lane { lane, place, slot }) if cx.has_active_drag() => Some((*lane, *place, slot.is_some())),
+            Some(CardDrop::Lane { lane, place_in_lane, manuscript_slot }) if cx.has_active_drag() => {
+                Some((*lane, *place_in_lane, manuscript_slot.is_some()))
+            }
             _ => None,
         };
 
         let mut names = Vec::with_capacity(assignment.lanes.len());
         for (i, (lane, place)) in assignment.lanes.iter().zip(&plan.lanes).enumerate() {
             let over = drop.is_some_and(|(at, ..)| at == i);
-            // Slips are ruled off from the lane over them; wide cards have its
-            // name between them already.
             if slips && i > 0 {
                 let side = self.layout.lanes_pad().0;
                 let rule = div().absolute().left(px(side)).right(px(side)).top(px(place.top)).h(px(1.0)).bg(c.border);
@@ -292,12 +282,10 @@ impl CardsView {
 
         let keep = self.edited_card().and_then(|id| self.cards.iter().position(|i| i == id));
         let mut shown = Vec::new();
-        for i in drawn(&plan.rects, self.scrolled(total_h), self.sight_h(), keep, all) {
+        for i in drawn(&plan.rects, self.scrolled(total_h), self.viewport_h_or_fallback(), keep, all) {
             let draw = CardDraw { rect: plan.rects[i], scale: 1.0, drop_at: None };
             shown.extend(self.render_card(&self.cards[i], draw, c, cx));
         }
-        // Without an order of its own a board only takes the lane, so there is
-        // no place to mark.
         let mark = drop.filter(|&(_, _, placed)| placed).and_then(|(lane, place, _)| plan.mark(lane, place));
         let bar = mark.map(|(x, y, h)| drop_bar(x, y, h, c));
 
@@ -326,8 +314,8 @@ impl CardsView {
             }))
             .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
                 cx.stop_propagation();
-                if let Some(CardDrop::Lane { lane, slot, .. }) = this.drop.clone() {
-                    this.drop_in_lanes(lane, slot, &d.items, cx);
+                if let Some(CardDrop::Lane { lane, manuscript_slot, .. }) = this.drop.clone() {
+                    this.drop_in_lanes(lane, manuscript_slot, &d.items, cx);
                 } else {
                     cx.notify();
                 }

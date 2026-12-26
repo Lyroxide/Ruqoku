@@ -233,8 +233,6 @@ const TOP_MENUS: &[TopMenu] = &[
     TopMenu { label_key: "menu.help", items: HELP_ITEMS },
 ];
 
-/// The commands in each menu and in the menus under it, by the key of the
-/// menu's name. The shortcuts are listed the way the menus are.
 pub(crate) fn commands() -> Vec<(&'static str, Vec<&'static str>)> {
     fn collect(items: &[Entry], out: &mut Vec<&'static str>) {
         for item in items {
@@ -375,7 +373,6 @@ pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
     popup::menu_button(cx)
 }
 
-/// The menus under the seal, where there is no menu bar of the system's.
 #[cfg(not(target_os = "macos"))]
 mod popup {
     use gpui_kit::component::button::ButtonVariants;

@@ -1,11 +1,8 @@
-//! How the panel draws a folder: its heading, a row for each item, and the
-//! marks at the end of a row.
-
 use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::input::{self as text_input, Escape};
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
@@ -26,11 +23,8 @@ use crate::scale::{self, TypeScale};
 use crate::theme::chrome;
 use crate::widgets::{self, IconButton};
 
-/// From the edge of a row to what is on it.
 const LEAD: f32 = 4.0;
-/// The room a row's triangle has.
 const TWIST: f32 = 18.0;
-/// The marks at the end of a row.
 const MARK: f32 = 17.0;
 
 #[derive(Clone)]
@@ -40,12 +34,10 @@ enum RowBadge {
     Target { status: TargetStatus, label: String },
 }
 
-/// How far in a row at `depth` starts.
 fn indent(depth: usize) -> f32 {
     LEAD + depth as f32 * widgets::INDENT
 }
 
-/// A mark at the end of a row that says something of the item.
 fn mark(id: String, icon: AssetIcon, label: String, ink: Hsla) -> impl IntoElement {
     let icon = Icon::from(icon).with_size(px(MARK)).text_color(ink);
     let mark = div().debug_selector(|| id.clone()).child(icon);
@@ -126,27 +118,16 @@ impl TreeView {
         let lang = cx.lang();
         let c = chrome(cx);
         let focused = self.focus.contains_focused(window, cx);
-        // The chosen row is a shade stronger while the keys go to the tree.
-        let fill = if focused && !c.eink { c.selected_hover } else { c.selected };
-        // Among several chosen rows the accent's fill goes only to the one
-        // the inspector shows; the others join it in a neutral band, so a
-        // pane of several items doesn't paint the tree in the accent from end
-        // to end, and the one in hand needs no ring of its own beside the
-        // ring on its card or row in the pane. The band steps back while the
-        // tree isn't where the keys go, to a trace that still joins the rows.
-        let band = c.fg.opacity(if c.dark { 0.1 } else { 0.065 } * if focused { 1.0 } else { 0.55 });
+        let focal_ground = if focused && !c.eink { c.selected_hover } else { c.selected };
+        let others_ground = c.fg.opacity(if c.dark { 0.1 } else { 0.065 } * if focused { 1.0 } else { 0.55 });
         let several = self.focal().is_some();
         let dragging = cx.has_active_drag();
-        // Whether the rows just above and below the range are chosen, so a
-        // run of chosen rows joins into one band across the range's edges.
-        // The first row is the folder itself, which is the panel's heading.
         let from = range.start;
-        let range = range.start + 1..range.end + 1;
         let (edges, rows) = {
-            let all = self.rows(cx);
-            let id_at = |i: Option<usize>| i.and_then(|i| all.get(i)).map(|(id, _)| id.clone());
-            let edges = [id_at(range.start.checked_sub(1).filter(|&i| i > 0)), id_at(Some(range.end))];
-            (edges, all.get(range).unwrap_or_default().to_vec())
+            let listed = self.listed_rows(cx);
+            let id_at = |i: Option<usize>| i.and_then(|i| listed.get(i)).map(|(id, _)| id.clone());
+            let edges = [id_at(range.start.checked_sub(1)), id_at(Some(range.end))];
+            (edges, listed.get(range).unwrap_or_default().to_vec())
         };
         let [above, below] = edges.map(|id| id.is_some_and(|id| self.selection.contains(&id)));
         let chosen_at: Vec<bool> = rows.iter().map(|(id, _)| self.selection.contains(id)).collect();
@@ -179,21 +160,15 @@ impl TreeView {
             let expanded = self.open_rows.contains(&id);
             let has_children = if filtering { expanded } else { !p.children(&id).is_empty() };
             let selected = chosen_at[k];
-            // A run of chosen rows is one band: only its ends are rounded.
             let joins_above = selected && if k == 0 { above } else { chosen_at[k - 1] };
             let joins_below = selected && chosen_at.get(k + 1).copied().unwrap_or(below);
             let ground = match (selected, several, self.focal() == Some(&id)) {
                 (false, ..) => None,
-                (true, true, false) => Some(band),
-                _ => Some(fill),
+                (true, true, false) => Some(others_ground),
+                _ => Some(focal_ground),
             };
-            // What is on the row in the colours of its ground.
-            let inked = ground == Some(fill);
+            let inked = ground == Some(focal_ground);
             let on = if inked { c.chosen() } else { c.clone() };
-            // What the active pane shows has a short line of the accent at
-            // the edge: a mark of another kind than a chosen row's ground, so
-            // the two never read as two selections. A chosen row has the
-            // ground already.
             let open = !selected && (self.current.as_ref() == Some(&id) || self.shown.contains(&id));
             let in_trash_top = it.parent.as_ref() == Some(&trash);
             let names = it.recognise_names && p.recognises_names(&id);
@@ -224,7 +199,7 @@ impl TreeView {
                 Some(r) => div()
                     .flex_1()
                     .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                    .on_action(|_: &text_input::Enter, _, _| {})
+                    .on_action(widgets::keep_enter_in_field)
                     .child(Styled::h(widgets::input(&r.input), scale::SEGMENT).aria_label(lang.t("cmd.tree_rename")))
                     .into_any_element(),
                 None => {
@@ -245,7 +220,6 @@ impl TreeView {
                 (widgets::item_icon_color(p, it, &c), None)
             };
             let icon_ink = match label_ink {
-                // On e-paper a chosen row has one ink.
                 Some(ink) if inked && !c.eink => widgets::blend_hsla(on.fg, ink, 0.6),
                 Some(ink) if !inked => ink,
                 _ if selected => on.fg,
@@ -274,7 +248,6 @@ impl TreeView {
                     .child(div().ui_small().text_color(widgets::target_tone(status, &on)).child(label))
                     .into_any_element(),
             });
-            // What assistive technology hears of the marks.
             let said: Vec<String> = [
                 (locked, "doc.locked"),
                 (names, "tree.recognises_names"),
@@ -312,7 +285,6 @@ impl TreeView {
                 .text_color(on.fg)
                 .cursor_pointer()
                 .when_some(ground, |d, fill| d.bg(fill))
-                // The band crosses the space over a folder too.
                 .when_some(ground.filter(|_| joins_above && gap > 0.0), |d, fill| {
                     d.child(div().absolute().left_0().right_0().top(px(-gap)).h(px(gap)).bg(fill))
                 })
@@ -392,10 +364,8 @@ impl TreeView {
                         .icon_tip(IconName::Undo2, lang.t("tree.restore")),
                 );
             }
-            // Keep keyboard focus on the tree while directing Shift+F10
-            // to the same menu (and the same row) as a right click.
             if self.cursor.as_ref() == Some(&id) {
-                row = row.child(div().absolute().track_focus(&self.menu_target));
+                row = row.child(div().absolute().track_focus(&self.cursor_row_menu_anchor));
             }
             let menu_of = weak.clone();
             let row = row.context_menu(move |menu, window, cx| {
@@ -406,8 +376,6 @@ impl TreeView {
         out
     }
 
-    /// Where a row stands, with the space over it, which takes what is
-    /// dropped there to the place before the row.
     fn place(&self, id: ItemId, gap: f32, cx: &Context<Self>) -> Div {
         let (id_move, id_file_move, id_file_drop) = (id.clone(), id.clone(), id.clone());
         div()
@@ -441,8 +409,6 @@ impl TreeView {
             }))
     }
 
-    /// The panel's heading: the folder's name, which is a row of the tree like
-    /// those under it, and the buttons for a new document or folder.
     pub(super) fn heading(&mut self, cx: &mut Context<Self>) -> Div {
         let (lang, c) = (cx.lang(), chrome(cx));
         let id = self.root.clone();
@@ -450,15 +416,13 @@ impl TreeView {
         let name = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
         let selected = self.selection.contains(&id);
         let into = cx.has_active_drag() && self.drop.as_ref().is_some_and(|(d, _)| *d == id);
-        // As the heading of what is shown it goes without saying that the
-        // folder is chosen, until other rows are chosen with it.
         let chosen = into || selected && self.selection.len() > 1;
         let trash = id == p.manifest().trash;
         let title = match &self.renaming {
             Some(r) if r.item == id => div()
                 .flex_1()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_rename(window, cx)))
-                .on_action(|_: &text_input::Enter, _, _| {})
+                .on_action(widgets::keep_enter_in_field)
                 .child(widgets::input(&r.input).aria_label(lang.t("cmd.tree_rename")))
                 .into_any_element(),
             _ => {
@@ -474,7 +438,7 @@ impl TreeView {
                     .aria_selected(selected)
                     .aria_expanded(true)
                     .when(self.cursor.as_ref() == Some(&id), |d| {
-                        d.aria_active_descendant().child(div().absolute().track_focus(&self.menu_target))
+                        d.aria_active_descendant().child(div().absolute().track_focus(&self.cursor_row_menu_anchor))
                     })
                     .relative()
                     .min_w_0()
@@ -553,6 +517,6 @@ impl TreeView {
                         ),
                 )
             });
-        widgets::panel_head(&c).h(px(self.head)).child(title).child(tools)
+        widgets::panel_head(&c).h(px(self.heading_height)).child(title).child(tools)
     }
 }

@@ -1,7 +1,3 @@
-//! The band round the foot of the book: the whole Manuscript as one strip,
-//! with how much of it is written under the spine at one end, and at the
-//! other what the writer keeps an eye on.
-
 mod book;
 mod excerpt;
 mod key;
@@ -31,22 +27,22 @@ use crate::widgets;
 
 pub(super) use strip::Band;
 
-/// A window lower than this has a thin band, unless the writer chose another.
 const LOW_WINDOW: f32 = 850.0;
 
-/// Where things stand on the band, from its top: where they begin and how
-/// tall they are.
 #[derive(Clone, Copy, Debug)]
 struct Rows {
     height: f32,
-    /// The top of the bars, and the tallest of them.
     top: f32,
     tallest: f32,
-    /// The frame round what is in view, and the caret.
-    frame: (f32, f32),
-    chapters: (f32, f32),
-    /// The names of the scenes.
-    names: (f32, f32),
+    frame: Row,
+    chapters: Row,
+    names: Row,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    top: f32,
+    height: f32,
 }
 
 impl Rows {
@@ -56,68 +52,59 @@ impl Rows {
                 height: 116.0,
                 top: 42.0,
                 tallest: 40.0,
-                frame: (35.0, 53.0),
-                chapters: (9.0, 98.0),
-                names: (90.0, 20.0),
+                frame: Row { top: 35.0, height: 53.0 },
+                chapters: Row { top: 9.0, height: 98.0 },
+                names: Row { top: 90.0, height: 20.0 },
             },
             BandHeight::Low => Rows {
                 height: 88.0,
                 top: 29.0,
                 tallest: 30.0,
-                frame: (22.0, 41.0),
-                chapters: (4.0, 80.0),
-                names: (64.0, 20.0),
+                frame: Row { top: 22.0, height: 41.0 },
+                chapters: Row { top: 4.0, height: 80.0 },
+                names: Row { top: 64.0, height: 20.0 },
             },
             BandHeight::Slim => Rows {
                 height: 56.0,
                 top: 13.0,
                 tallest: 19.0,
-                frame: (9.0, 27.0),
-                chapters: (12.0, 20.0),
-                names: (35.0, 18.0),
+                frame: Row { top: 9.0, height: 27.0 },
+                chapters: Row { top: 12.0, height: 20.0 },
+                names: Row { top: 35.0, height: 18.0 },
             },
         }
     }
 
-    /// Where the notes stand, a little over the bars.
-    fn foot(self) -> f32 {
+    fn notes_baseline(self) -> f32 {
         self.top - 4.0
     }
 }
 
-/// How tall the band is: what the writer chose, or what the window has room
-/// for.
 fn tall(window: &Window, cx: &App) -> BandHeight {
     let low = window.viewport_size().height < px(LOW_WINDOW);
     let chosen = EditorConfig::global(cx).settings().band_height;
     chosen.unwrap_or(if low { BandHeight::Slim } else { BandHeight::Full })
 }
 
-/// How much of the window's foot the band takes.
+pub(super) fn full_height() -> f32 {
+    Rows::of(BandHeight::Full).height
+}
+
 pub(crate) fn height(window: &Window, cx: &App) -> f32 {
     Rows::of(tall(window, cx)).height
 }
 
-/// What the band shows of the workspace it stands in.
 #[derive(Default)]
 struct Seen {
-    /// The book is bound on the right.
-    right: bool,
-    /// How much of its ink the band has while the writer types.
+    bound_right: bool,
     fade: f32,
-    /// Something of the workspace's stands over the band.
     covered: bool,
-    /// What the active pane is on.
     here: Option<ItemId>,
     caret: Option<(ItemId, Pos)>,
     panes: Vec<InView>,
-    /// The foreshadowing followed. Its two ends are in view then in place of
-    /// the panes, and no caret.
     following: Option<String>,
 }
 
-/// The text a pane shows of its documents, from a place in the first to one
-/// in the last.
 struct InView {
     active: bool,
     docs: Vec<ItemId>,
@@ -126,10 +113,6 @@ struct InView {
 }
 
 impl InView {
-    /// The stretches of the band it is, from the binding: more than one where
-    /// the pane shows documents that don't follow each other in the book. What
-    /// isn't in the Manuscript has none, nor has anything while nothing is
-    /// written there.
     fn on(&self, book: &book::Book) -> Vec<Range<f32>> {
         if !book.written() {
             return Vec::new();
@@ -155,8 +138,6 @@ impl Workspace {
             .h(px(height(window, cx)))
             .relative()
             .bg(c.obi)
-            // The band is wrapped round the page, so it lies on it. On
-            // electronic paper a line says so.
             .when(!c.dark && !c.eink, |d| {
                 d.shadow(vec![BoxShadow::new(px(0.0), px(-1.0), shade).blur_radius(px(4.0))])
             })
@@ -166,7 +147,7 @@ impl Workspace {
     }
 
     fn seen(&mut self, cx: &App) -> Seen {
-        let right = self.binding(cx) == WritingMode::Vertical;
+        let bound_right = self.binding(cx) == WritingMode::Vertical;
         let active = self.active_pane().clone();
         let pane = active.read(cx);
         let caret = pane.caret(cx).map(|(id, at)| (id, Pos::new(at.para, at.off)));
@@ -185,16 +166,14 @@ impl Workspace {
         };
         let following = self.following(cx);
         let caret = caret.filter(|_| following.is_none());
-        Seen { right, fade: self.writing_fade(), covered: self.stats.is_some(), here, caret, panes, following }
+        let (fade, covered) = (self.writing_fade(), self.stats.is_some());
+        Seen { bound_right, fade, covered, here, caret, panes, following }
     }
 
-    /// A pane shows another part of the text, or its caret moved.
     pub(super) fn band_looked(&mut self, cx: &mut Context<Self>) {
         self.band.update(cx, |_, cx| cx.notify());
     }
 
-    /// The workspace changed, which the band is drawn from. Called whenever
-    /// it says so.
     pub(super) fn sync_band(&mut self, cx: &mut Context<Self>) {
         let away = self.focus_mode.is_some();
         self.band.update(cx, |b, cx| {
@@ -203,12 +182,9 @@ impl Workspace {
             }
             cx.notify();
         });
-        // A page opened meanwhile has the names in it marked as well.
         self.mark_traced(cx);
     }
 
-    /// The secondary modifier is held over a name in the text (`Some`), or
-    /// let go.
     pub(super) fn trace_held(&mut self, at: Option<&NameAt>, cx: &mut Context<Self>) {
         let shown = self.focus_mode.is_none();
         let page = at.filter(|_| shown).and_then(|at| at.pages().into_iter().next());
@@ -216,25 +192,20 @@ impl Workspace {
         self.mark_traced(cx);
     }
 
-    /// Shows where a page's names are until Escape. Asked for the one shown
-    /// already, or for none, it ends that.
-    pub(super) fn trace_kept(&mut self, page: Option<ItemId>, cx: &mut Context<Self>) {
+    pub(super) fn toggle_kept_trace(&mut self, page: Option<ItemId>, cx: &mut Context<Self>) {
         let page = page.filter(|_| self.focus_mode.is_none());
-        self.band.update(cx, |b, cx| b.keep(page, cx));
+        self.band.update(cx, |b, cx| b.toggle_kept(page, cx));
         self.mark_traced(cx);
     }
 
-    /// Ends what [`trace_kept`](Self::trace_kept) began; false when nothing
-    /// was shown.
     pub(super) fn end_trace(&mut self, cx: &mut Context<Self>) -> bool {
         let shown = self.band.read(cx).traced(cx).is_some();
         if shown {
-            self.trace_kept(None, cx);
+            self.toggle_kept_trace(None, cx);
         }
         shown
     }
 
-    /// Marks every use of the name that is shown in the text of every pane.
     fn mark_traced(&mut self, cx: &mut Context<Self>) {
         let traced = self.band.read(cx).traced(cx).map(|page| Arc::new(HashSet::from([page])));
         for pane in self.all_panes(cx) {
@@ -243,8 +214,6 @@ impl Workspace {
         }
     }
 
-    /// The pane to show a document in, which it shows once this is done: the
-    /// active one if it has it already, or the first that isn't locked.
     fn turn_pane_to(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         self.inspect_result = None;
         self.leave_thread(window, cx);
@@ -262,8 +231,6 @@ impl Workspace {
         Some(i)
     }
 
-    /// Goes to a document from the band: to `at` in it with the caret, or as
-    /// a click on it in the panel would.
     fn go_to_place(
         &mut self,
         id: &ItemId,
@@ -282,8 +249,6 @@ impl Workspace {
         });
     }
 
-    /// Brings a place into view without the caret, in the active pane or in
-    /// another that has the document; false when none has.
     fn look_at(&mut self, id: &ItemId, at: Pos, cx: &mut Context<Self>) -> bool {
         let mut panes = self.all_panes(cx);
         panes.insert(0, self.active_pane().clone());
@@ -304,7 +269,6 @@ impl Workspace {
         false
     }
 
-    /// Goes to the words a note is about, and turns to the note.
     pub(super) fn go_to_note(&mut self, doc: &ItemId, note: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.turn_pane_to(doc, window, cx).and_then(|i| self.pane_at(i)) else { return };
         pane.update(cx, |p, cx| {

@@ -1,6 +1,3 @@
-//! The spine and the panels beside it: the project's folders, collections and
-//! search.
-
 use super::*;
 use gpui_kit::{Pixels, Point};
 use ruqoku_core::memos::{MemoRef, SEPARATOR};
@@ -18,18 +15,13 @@ fn row(id: &ItemId) -> &'static str {
     leak(format!("tr-{id}"))
 }
 
-/// A web novel, which has three folders of its own between the manuscript and
-/// the research.
 struct Novel {
     _dir: tempfile::TempDir,
     win: Win,
-    /// In their order, without the trash.
     folders: [ItemId; 5],
     trash: ItemId,
 }
 
-/// Opens a web novel whose own folders have `names`, or the names it is made
-/// with, after [`setup`].
 fn novel(cx: &mut TestAppContext, names: Option<[&str; 3]>, height: f32) -> Novel {
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "novel", Template::WebNovel, WritingMode::Vertical, Lang::En).unwrap();
@@ -52,7 +44,6 @@ impl Novel {
         self.win.project(cx).read_with(cx, |m, _| m.project().roots())
     }
 
-    /// The numbers of the folders in the order they stand in now.
     fn order(&self, cx: &mut TestAppContext) -> Vec<usize> {
         let mut roots = self.roots(cx);
         assert_eq!(roots.pop().as_ref(), Some(&self.trash), "the trash stays last");
@@ -63,8 +54,6 @@ impl Novel {
         self.win.project(cx).read_with(cx, |m, _| m.project().item(&self.folders[i]).unwrap().title.clone())
     }
 
-    /// Carries the tab of folder `i` to just inside the top of what is drawn
-    /// as `over`, and lets go.
     fn drag_tab(&self, cx: &mut TestAppContext, i: usize, over: &'static str) {
         let from = self.win.bounds_of(cx, tab(&self.folders[i])).center();
         let over = self.win.bounds_of(cx, over);
@@ -76,7 +65,6 @@ impl Novel {
     }
 }
 
-/// Takes hold of what is at `from` and carries it to `to`.
 fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
     let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     win.with(cx, |w, cx| {
@@ -112,7 +100,6 @@ fn right_click(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
     win.settle(cx);
 }
 
-/// The panel's folder, or `None` while no folder is open.
 fn open_folder(cx: &mut TestAppContext, win: &Win) -> Option<ItemId> {
     let open = win.shown(cx, "tree") && win.ws.read_with(cx, |ws, _| ws.sidebar()) == SidebarTab::Tree;
     open.then(|| win.tree(cx).read_with(cx, |t, _| t.root().clone()))
@@ -132,7 +119,6 @@ fn folders_are_put_in_order_on_the_spine(cx: &mut TestAppContext) {
     assert_eq!(n.order(cx), [0, 3, 1, 2, 4]);
     assert_eq!(open_folder(cx, win), open, "a folder that is moved opens nothing");
 
-    // The tab has the keyboard now.
     win.press(cx, "ctrl-down");
     assert_eq!(n.order(cx), [0, 1, 3, 2, 4]);
     win.press(cx, "ctrl-z");
@@ -154,8 +140,6 @@ fn folders_are_put_in_order_on_the_spine(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_folder_moves_from_its_menu(cx: &mut TestAppContext) {
     setup(cx);
-    // Tall enough for the whole menu under the tab, so that it doesn't open
-    // with a row under the pointer, which the arrow keys would go on from.
     let n = novel(cx, None, 1600.0);
     let entries = [
         "Open in",
@@ -220,7 +204,6 @@ fn a_folder_is_renamed_on_its_tab_and_the_books_own_are_not(cx: &mut TestAppCont
     win.press(cx, "ctrl-z");
     assert_eq!(n.title(cx, 3), before, "the keys are on the tab");
 
-    // Up goes to the manuscript's tab, and down to the research's at the end.
     win.press(cx, "up f2");
     assert!(!win.shown(cx, "spine-rename"));
     win.press(cx, "down down down down f2");
@@ -267,8 +250,6 @@ fn in_a_low_window_the_last_folders_go_under_one_tab(cx: &mut TestAppContext) {
     n.win.close(cx);
 }
 
-/// Opens the project at `root` as the app does, with no more than its last
-/// window left.
 fn open_as_left(cx: &mut TestAppContext, root: &Path) -> Win {
     let project = Project::open_unlocked(root, Lang::En).unwrap();
     let handle = cx.open_window(size(px(1280.0), px(820.0)), move |window, cx| Workspace::new(project, window, cx));
@@ -320,8 +301,6 @@ fn a_new_document_is_named_in_the_list_whatever_the_panel_shows(cx: &mut TestApp
     win.close(cx);
 }
 
-/// Two scenes with names on the band, the first of them open, in a window
-/// tall enough for the whole of a scene's menu over the band.
 fn over_the_band(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -333,7 +312,6 @@ fn over_the_band(cx: &mut TestAppContext) -> (Fixture, Win) {
     (f, win)
 }
 
-/// Chooses the entry called `key` from the menu of the scene `id` on the band.
 fn choose_on_the_band(cx: &mut TestAppContext, win: &Win, id: &ItemId, key: &str) {
     right_click(cx, win, leak(format!("band-scene-{id}")));
     let entry = leak(format!("menu-row-{}", cx.update(|cx| cx.t(key))));
@@ -387,7 +365,6 @@ fn the_heading_makes_a_document_in_the_folder_it_names(cx: &mut TestAppContext) 
     win.show_root(cx, &research);
     win.open_item(cx, &f.a);
     win.close(cx);
-    // Nothing is chosen in the list of a project that was just opened.
     for (made, by_key) in [(1, false), (2, true)] {
         let win = open(cx, &f.root);
         win.settle(cx);
@@ -543,8 +520,6 @@ fn what_a_closed_folder_hides_is_chosen_no_more(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The panel turns to another folder and back while the document being written
-/// in is not in its list.
 #[gpui::test]
 fn a_document_the_list_does_not_show_is_not_chosen_on_coming_back(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::TreeTrash;
@@ -598,7 +573,6 @@ fn an_item_that_goes_to_another_folder_is_chosen_no_more(cx: &mut TestAppContext
     let (f, win) = start(cx);
     let (tree, research) = (win.tree(cx), win.research(cx));
     tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
-    // As from a board, which leaves the list alone.
     let at = Place::LastIn(research.clone());
     let project = win.project(cx);
     project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), at))).unwrap();
@@ -643,7 +617,6 @@ fn an_item_can_be_opened_over_a_board_from_the_toolbar(cx: &mut TestAppContext) 
     win.close(cx);
 }
 
-/// The smallest window, with the panels at its sides set as wide as they go.
 fn crowded(cx: &mut TestAppContext) -> (Fixture, Win) {
     setup(cx);
     let f = fixture();
@@ -676,7 +649,6 @@ fn wide_panels_leave_a_page_between_them_in_a_small_window(cx: &mut TestAppConte
 #[gpui::test]
 fn the_edge_of_a_panel_stays_under_the_pointer_in_a_small_window(cx: &mut TestAppContext) {
     let (_f, win) = crowded(cx);
-    // Each edge is pulled out a little, out until the other panel has to give way, and back.
     for (panel, by) in [
         ("tree", 8.0),
         ("tree", 40.0),
@@ -686,7 +658,6 @@ fn the_edge_of_a_panel_stays_under_the_pointer_in_a_small_window(cx: &mut TestAp
         ("inspector", 60.0),
     ] {
         let bounds = win.bounds_of(cx, panel);
-        // The handle is inside the edge.
         let (edge, held) = match panel {
             "tree" => (bounds.right().as_f32(), -2.0),
             _ => (bounds.left().as_f32(), 2.0),
@@ -750,7 +721,6 @@ fn the_spine_shows_icons_when_asked(cx: &mut TestAppContext) {
     let height = |cx: &mut TestAppContext| n.win.bounds_of(cx, tab(&n.folders[0])).size.height;
     let named = height(cx);
     right_click(cx, &n.win, tab(&n.folders[0]));
-    // The choice stands at the end of the menu.
     n.win.press(cx, "up enter");
     n.win.settle(cx);
     assert!(cx.update(|cx| cx.global::<EditorConfig>().settings().spine_icons));
@@ -860,7 +830,6 @@ fn a_memo_is_taken_out_from_the_row_of_its_item(cx: &mut TestAppContext) {
     assert_eq!(out, [MemoRef::new(f.a.clone(), 1)], "an empty memo before it keeps its number");
     assert!(win.shown(cx, mark(&f.a)), "the mark stays, as an outline");
 
-    // A text that is written in the panel of details follows at once.
     win.project(cx).update(cx, |m, cx| m.save_plain(&f.b, TextKind::Notes, "潮の時刻", cx));
     win.settle(cx);
     assert!(win.shown(cx, mark(&f.b)));

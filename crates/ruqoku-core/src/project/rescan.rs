@@ -75,9 +75,7 @@ impl Project {
     pub fn apply_scan(&mut self, scan: Scan, lang: Lang) -> Rescan {
         let seen = self.queue.fingerprints().clone();
         let busy = |path: &Path| self.queue.is_pending(path) || seen.noted_since(path, scan.epoch);
-        // What was noted meanwhile can be older than what the scan found, and
-        // no other event may come: a file left out here is looked at again.
-        let current = |found: &Found| {
+        let current_or_look_again = |found: &Found| {
             let busy = busy(&found.path);
             if busy && !self.queue.is_pending(&found.path) {
                 seen.look_again(found);
@@ -90,8 +88,8 @@ impl Project {
         out.retry = !take_tree && (scan.disk.is_some() || scan.manifest.is_some());
         // Reconciliation transfers fingerprints to the new paths. Check
         // for newer saves before doing so, not against our own transfer.
-        let texts: Vec<_> = scan.texts.into_iter().filter(|r| current(&r.found)).collect();
-        let comments: Vec<_> = scan.comments.into_iter().filter(|r| current(&r.found)).collect();
+        let texts: Vec<_> = scan.texts.into_iter().filter(|r| current_or_look_again(&r.found)).collect();
+        let comments: Vec<_> = scan.comments.into_iter().filter(|r| current_or_look_again(&r.found)).collect();
         if take_tree && let Some((f, index)) = scan.manifest {
             let Some(index) = index else {
                 tracing::warn!("cannot reload the changed project index");
@@ -193,7 +191,6 @@ impl Scanner {
             if fsx::redirected_in(&self.root, path) {
                 return None;
             }
-            // Word came of a named file, whatever its size and time say.
             let found =
                 if batch.paths.contains(path) { self.seen.peek(path) } else { self.seen.peek_quickly(path) };
             found.unwrap_or_else(|e| {

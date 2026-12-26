@@ -33,12 +33,8 @@ fn build(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
-    // Critical is also what a plain error is told with. It asks to destroy
-    // something only where the choice is to do it or not.
-    let destroys = level == PromptLevel::Critical
-        && matches!(answers, [act, cancel] if !act.is_cancel() && cancel.is_cancel());
     let view = cx.new(|cx| Alert {
-        destroys,
+        destroys: level == PromptLevel::Critical,
         message: message.into(),
         detail: detail.map(SharedString::from),
         buttons: answers.iter().map(|_| cx.focus_handle()).collect(),
@@ -49,7 +45,6 @@ fn build(
 }
 
 pub struct Alert {
-    /// Whether the answer Enter gives destroys something.
     destroys: bool,
     message: SharedString,
     detail: Option<SharedString>,
@@ -117,8 +112,6 @@ impl Render for Alert {
                 .when(ix == default && self.answers.len() > 1, |b| if self.destroys { b.danger() } else { b.primary() })
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
-        // The question is the heading, and unlike a dialog's name it is read
-        // to its end.
         let question = div()
             .flex_none()
             .pl(px(20.0))
@@ -134,8 +127,6 @@ impl Render for Alert {
                 cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
             ));
         let detail = self.detail.clone().map(|detail| {
-            // A list of files can run long; it scrolls rather than push
-            // the answers off the window.
             div()
                 .id("alert-detail")
                 .max_h(px(240.0))

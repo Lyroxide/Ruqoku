@@ -6,7 +6,7 @@ use ruqoku_editor::Translate;
 
 use super::{InspectSource, TREE_WIDTHS, Workspace, make_slot};
 use crate::finder::FinderKind;
-use crate::widgets;
+use crate::widgets::{self, Confirm};
 
 impl Workspace {
     fn capture_layout(&self, cx: &App) -> SavedLayout {
@@ -32,7 +32,6 @@ impl Workspace {
         let Some(layouts) = self.project.read(cx).saved_layouts() else { return };
         let saved = layouts.get(name);
         let replacement = match kind {
-            // The titles list the commands too, after a `>`.
             FinderKind::Items | FinderKind::Commands | FinderKind::ApplyLayout => {
                 if let Some(layout) = saved.cloned() {
                     self.apply_layout(layout, window, cx);
@@ -47,13 +46,13 @@ impl Workspace {
             self.store_layout(name, replacement, cx);
             return;
         }
-        let (question, button) = if replacement.is_some() {
-            ("layout.replace_confirm", "sheet.update")
+        let (kind, question, button) = if replacement.is_some() {
+            (Confirm::Proceed, "layout.replace_confirm", "sheet.update")
         } else {
-            ("layout.delete_confirm", "sheet.delete")
+            (Confirm::Destroy, "layout.delete_confirm", "sheet.delete")
         };
         let message = cx.t_args(question, &[("name", name)]);
-        let confirmed = widgets::confirm(&message, None, button, window, cx);
+        let confirmed = widgets::confirm(kind, &message, None, button, window, cx);
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
             if confirmed.await {

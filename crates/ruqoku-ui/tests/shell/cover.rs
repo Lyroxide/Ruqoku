@@ -1,5 +1,3 @@
-//! The start screen, book numbers and a new project.
-
 use std::cell::RefCell;
 
 use super::*;
@@ -12,10 +10,8 @@ use ruqoku_core::timestamp::Timestamp;
 use ruqoku_ui::menus;
 use ruqoku_ui::start::{StartEvent, StartScreen};
 
-/// How long the jacket may take to fold away, and more.
 const FOLDED: Duration = Duration::from_millis(600);
 
-/// The start screen in a window of its own, and what it has asked for.
 struct Cover {
     window: AnyWindowHandle,
     start: Entity<StartScreen>,
@@ -23,7 +19,6 @@ struct Cover {
     _sub: Subscription,
 }
 
-/// An interface in English, where nothing moves if it is to be `still`.
 fn ready(cx: &mut TestAppContext, still: bool) {
     cx.update(|cx| {
         install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
@@ -44,7 +39,6 @@ fn number(root: &Path) -> BookNumber {
     BookNumber::new(begun(root))
 }
 
-/// Lists these books, the one opened last first.
 fn shelve(cx: &mut TestAppContext, books: &[(&Path, &str, usize)]) {
     let mut recent = RecentList::default();
     for (path, title, chars) in books.iter().rev() {
@@ -62,7 +56,6 @@ fn jacket(cx: &mut TestAppContext, width: f32, height: f32) -> Cover {
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         let start = cx.new(|cx| StartScreen::new(window, cx));
         made = Some(start.clone());
-        // What the screen has to say goes through the window's root.
         gpui_kit::base::Root::new(start, window, cx)
     });
     let start = made.expect("the start screen");
@@ -97,7 +90,6 @@ impl Cover {
         }
     }
 
-    /// Gives the keys to the screen, or to the title of the book being named.
     fn focus(&self, cx: &mut TestAppContext) {
         self.with(cx, |w, cx| self.start.update(cx, |s, cx| s.restore_focus(w, cx)));
         self.settle(cx);
@@ -152,8 +144,6 @@ impl Cover {
         self.settle(cx);
     }
 
-    /// Chooses the last of these from the menu that is open, where they are
-    /// what can be chosen from its top.
     fn choose(&self, cx: &mut TestAppContext, entries: &[&str]) {
         self.reads(cx, entries);
         self.press(cx, vec!["down"; entries.len()].join(" ").as_str());
@@ -165,7 +155,6 @@ impl Cover {
         self.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree")
     }
 
-    /// Whether all of these are there for a screen reader, to the letter.
     fn reads(&self, cx: &mut TestAppContext, texts: &[&str]) {
         let tree = self.tree(cx);
         for text in texts {
@@ -173,7 +162,6 @@ impl Cover {
         }
     }
 
-    /// What was asked for since this was last looked at.
     fn asked(&self) -> Vec<String> {
         self.asked.take()
     }
@@ -243,7 +231,6 @@ fn the_cover_goes_on_with_the_book_opened_last(cx: &mut TestAppContext) {
     cover.click(cx, &column(&slope));
     assert_eq!(cover.asked(), opens(&slope));
 
-    // Books whose folders are gone stay on the list until told where to go.
     cover.click(cx, &column(&gone));
     cover.reads(cx, &[&format!("Folder not found: {}", gone.display())]);
     cover.choose(cx, &["Find the folder…", "Remove from list"]);
@@ -289,8 +276,6 @@ fn a_narrow_window_has_the_back_in_a_menu(cx: &mut TestAppContext) {
     assert!(cover.shown(cx, "new-project"));
 }
 
-/// Another window opens the book whose column has the keys, so that it is on
-/// the front now and has no column any more.
 #[gpui::test]
 fn enter_goes_on_with_the_front_after_the_list_has_changed(cx: &mut TestAppContext) {
     ready(cx, true);
@@ -357,8 +342,6 @@ fn a_new_book_is_named_on_its_cover(cx: &mut TestAppContext) {
     assert!(!cover.shown(cx, "new-project"));
 }
 
-/// The jacket is folded away before the book is opened, once, and electronic
-/// paper has no time for it.
 #[gpui::test]
 fn the_jacket_folds_away_before_the_book_opens(cx: &mut TestAppContext) {
     ready(cx, false);
@@ -370,7 +353,6 @@ fn the_jacket_folds_away_before_the_book_opens(cx: &mut TestAppContext) {
         cx.executor().advance_clock(time);
         cover.settle(cx);
     };
-    // It can be left while it is still arriving.
     wait(cx, Duration::from_millis(300));
     cover.press(cx, "enter");
     wait(cx, Duration::from_millis(100));
@@ -439,7 +421,6 @@ fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppCont
     let books = titles.map(|title| (book(dir.path(), title), title));
     let sizes = [(2560.0, 1440.0), (1520.0, 990.0), (1280.0, 820.0), (1000.0, 700.0), (960.0, 600.0), (700.0, 620.0)];
     for ((long, title), (width, height)) in books.iter().flat_map(|book| sizes.map(|size| (book, size))) {
-        // The list is longer than the back is wide.
         let lost: Vec<PathBuf> = (1..=18).map(|n| PathBuf::from(format!("/no/such/folder/{n}"))).collect();
         let mut listed = vec![(long.as_path(), *title, 94_429), (slope.as_path(), *title, 1_234_567)];
         listed.extend(lost.iter().map(|path| (path.as_path(), *title, 20)));
@@ -471,7 +452,6 @@ fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppCont
     }
 }
 
-/// Each theme prints a pattern of its own on the jacket.
 #[gpui::test]
 fn every_theme_has_a_jacket_in_the_light_and_in_the_dark(cx: &mut TestAppContext) {
     ready(cx, true);
