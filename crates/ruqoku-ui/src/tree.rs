@@ -619,6 +619,14 @@ impl TreeView {
         self.select_and_show(id, cx);
     }
 
+    pub(crate) fn show_items(&mut self, ids: &[ItemId], window: &mut Window, cx: &mut Context<Self>) {
+        if self.filtering() {
+            self.set_filter("", window, cx);
+        }
+        self.select_items(ids, cx);
+        cx.notify();
+    }
+
     pub fn select_and_show(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         self.reveal(id, cx);
         self.select_only(id, cx);

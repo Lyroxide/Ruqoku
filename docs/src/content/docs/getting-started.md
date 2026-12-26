@@ -130,6 +130,8 @@ Every command is available from the command palette, together with its shortcut.
 3. Press **Enter**. Faint marks appear in the text: boxes for full-width spaces and return marks at the end of paragraphs.
 4. Run the command again to hide them, or press **Esc** to close the palette without running anything.
 
+Commands that change items, such as **Rename** and **Move to trash**, act on the document you are writing in. If you were in the tree, on the cards or in another list, they act on what is selected there. If nothing is selected, the tree comes out for you to choose an item, and nothing changes.
+
 Press **Ctrl+P** for **Quick open**, which goes to any document by its title. Type `>` there to turn it into the command palette. Both are available whenever a project is open.
 
 ## Get help with F1

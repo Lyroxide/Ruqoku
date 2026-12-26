@@ -187,6 +187,10 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn focused_folder_tab(&self, window: &Window) -> Option<ItemId> {
+        self.spine.tabs.iter().find(|(_, tab)| tab.is_focused(window)).map(|(id, _)| id.clone())
+    }
+
     fn step_tab(&mut self, from: &ItemId, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, _, fit)) = &self.spine.fitted else { return };
         let shown = folders(self.project.read(cx).project(), cx.lang()).into_iter().zip(&fit.folders);

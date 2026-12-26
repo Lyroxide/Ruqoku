@@ -148,6 +148,14 @@ struct PendingImport {
     _sub: Subscription,
 }
 
+/// Where the keyboard was when the finder opened.
+#[derive(Clone, Default)]
+struct FinderFrom {
+    tree: bool,
+    chosen: Vec<ItemId>,
+    reveal: Option<ItemId>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum InspectSource {
     #[default]
@@ -184,6 +192,7 @@ pub struct Workspace {
     compare: Option<ConflictCompare>,
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
+    finder_from: FinderFrom,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     snapshots: Deferred,
     merging: Deferred,
@@ -404,6 +413,7 @@ impl Workspace {
             compare: None,
             compare_focus: cx.focus_handle(),
             finder: None,
+            finder_from: FinderFrom::default(),
             snapshot_prompt: None,
             snapshots: Deferred::default(),
             merging: Deferred::default(),
@@ -1753,6 +1763,24 @@ impl Workspace {
         self.active_pane().read(cx).inspected_items(cx).into_iter().next()
     }
 
+    /// The items chosen where the keyboard is, and none if that is nowhere
+    /// items are chosen.
+    fn chosen_items(&self, window: &Window, cx: &App) -> Vec<ItemId> {
+        let (collections, search) = (self.collections.read(cx), self.search.read(cx));
+        let (inspector, pane) = (self.inspector.read(cx), self.active_pane().read(cx));
+        if collections.focus_handle(cx).contains_focused(window, cx) {
+            collections.selection()
+        } else if search.focus_handle(cx).contains_focused(window, cx) {
+            search.chosen_item().into_iter().collect()
+        } else if inspector.focus_handle(cx).contains_focused(window, cx) {
+            inspector.items().to_vec()
+        } else if pane.focus_handle(cx).contains_focused(window, cx) {
+            pane.chosen_items(cx)
+        } else {
+            self.focused_folder_tab(window).into_iter().collect()
+        }
+    }
+
     fn reveal_in_tree(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read(cx).project().item(id).is_none() {
             return;
@@ -1770,8 +1798,14 @@ impl Workspace {
         self.drop_new_link(cx);
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);
-        let from_tree = tree.contains_focused(window, cx);
-        let reveal = self.reveal_target(window, cx);
+        if self.finder.is_none() {
+            self.finder_from = FinderFrom {
+                tree: tree.contains_focused(window, cx),
+                chosen: self.chosen_items(window, cx),
+                reveal: self.reveal_target(window, cx),
+            };
+        }
+        let FinderFrom { tree: from_tree, chosen, reveal } = self.finder_from.clone();
         let finder = cx.new(|cx| Finder::new(kind, &project, window, cx));
         let sub = cx.subscribe_in(&finder, window, move |ws: &mut Self, _, ev: &FinderEvent, window, cx| {
             ws.close_finder(window, cx);
@@ -1802,6 +1836,18 @@ impl Workspace {
                         )
                     );
                     let tree_scope = scope == Some(Scope::Tree);
+                    let on_items = tree_scope && !matches!(*id, "ruqoku::TreeUndo" | "ruqoku::TreeRedo");
+                    if on_items && !from_tree {
+                        if !chosen.is_empty() {
+                            ws.tree.update(cx, |t, cx| t.show_items(&chosen, window, cx));
+                        }
+                        if chosen.is_empty() || *id == "ruqoku::TreeTrash" {
+                            ws.show_sidebar(SidebarTab::Tree, window, cx);
+                            tree.focus(window, cx);
+                            // The tree itself can choose only items under one top-level folder.
+                            return ws.tree.update(cx, |t, cx| t.trash(&chosen, cx));
+                        }
+                    }
                     let left_focus_mode = tree_scope && ws.leave_for_chrome(window, cx);
                     let revealed_tree =
                         tree_scope && (left_focus_mode || !ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);

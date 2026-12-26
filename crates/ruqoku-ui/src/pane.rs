@@ -533,19 +533,24 @@ impl Pane {
 
     /// Items the inspector should show when this pane is active.
     pub fn inspected_items(&self, cx: &App) -> Vec<ItemId> {
-        let (subject, sel) = match &self.content {
-            PaneContent::Cards { subject, view } => (subject, view.read(cx).selection()),
-            PaneContent::Outline { subject, view } => (subject, view.read(cx).selection()),
-            _ => return self.item().cloned().into_iter().collect(),
-        };
-        if !sel.is_empty() {
-            sel
-        } else if let Subject::Items(items) = subject
-            && items.len() == 1
-        {
-            items.clone()
-        } else {
-            Vec::new()
+        let chosen = self.chosen_items(cx);
+        match &self.content {
+            PaneContent::Cards { subject: Subject::Items(items), .. }
+            | PaneContent::Outline { subject: Subject::Items(items), .. }
+                if chosen.is_empty() && items.len() == 1 =>
+            {
+                items.clone()
+            }
+            _ => chosen,
+        }
+    }
+
+    /// The cards or rows chosen, or the item that is open.
+    pub fn chosen_items(&self, cx: &App) -> Vec<ItemId> {
+        match &self.content {
+            PaneContent::Cards { view, .. } => view.read(cx).selection(),
+            PaneContent::Outline { view, .. } => view.read(cx).selection(),
+            _ => self.item().cloned().into_iter().collect(),
         }
     }
 

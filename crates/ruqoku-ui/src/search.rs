@@ -729,7 +729,11 @@ impl SearchPanel {
     }
 
     pub fn current_item(&self) -> Option<ItemId> {
-        self.results.get(self.current.map_or(0, |(i, _)| i)).map(|r| r.id.clone())
+        self.chosen_item().or_else(|| self.results.first().map(|r| r.id.clone()))
+    }
+
+    pub fn chosen_item(&self) -> Option<ItemId> {
+        self.current.and_then(|(i, _)| self.results.get(i)).map(|r| r.id.clone())
     }
 
     fn open_result(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {

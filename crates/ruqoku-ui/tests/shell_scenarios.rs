@@ -5847,6 +5847,177 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+fn choose_tree_command(cx: &mut TestAppContext, win: &Win, name: &str) {
+    win.choose_finder(cx, FinderKind::Commands, name);
+    // A hidden tree is drawn before the command reaches it.
+    for _ in 0..2 {
+        win.with(cx, |w, cx| {
+            w.simulate_next_frame(cx);
+            frame(w, cx);
+        });
+        cx.run_until_parked();
+    }
+    win.settle(cx);
+}
+
+fn start_with_a_note_chosen_in_research(cx: &mut TestAppContext) -> (Fixture, Win, ItemId) {
+    let (f, win) = start(cx);
+    let research = win.research(cx);
+    let note = win
+        .project(cx)
+        .update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Text, "Note", Place::LastIn(research))))
+        .unwrap();
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |t, cx| t.select_and_show(&note, cx));
+    win.settle(cx);
+    (f, win, note)
+}
+
+fn in_trash(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> bool {
+    win.project(cx).read_with(cx, |m, _| m.project().in_trash(id))
+}
+
+#[gpui::test]
+fn palette_tree_commands_act_on_the_document_being_written_in(cx: &mut TestAppContext) {
+    let (f, win, note) = start_with_a_note_chosen_in_research(cx);
+    let title = |cx: &mut TestAppContext, id: &ItemId| {
+        win.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().title.clone())
+    };
+    win.open_item(cx, &f.a);
+    win.press(cx, "ctrl-shift-l");
+    assert!(!win.shown(cx, "tree") && win.editor_focused(cx, 0));
+    assert_eq!(win.tree(cx).read_with(cx, |t, cx| t.selection(cx)), [note.clone()], "the hidden tree is elsewhere");
+
+    choose_tree_command(cx, &win, "Rename");
+    win.type_text(cx, "Dawn");
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert_eq!((title(cx, &f.a), title(cx, &note)), ("Dawn".into(), "Note".into()));
+
+    win.tree(cx).update(cx, |t, cx| t.select_and_show(&note, cx));
+    win.focus_pane(cx, 0);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert!(in_trash(cx, &win, &f.a), "the document being written in goes");
+    assert!(!in_trash(cx, &win, &note), "what the tree was on stays");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn palette_tree_commands_act_on_what_has_the_keyboard(cx: &mut TestAppContext) {
+    let (f, win, note) = start_with_a_note_chosen_in_research(cx);
+    win.open_item(cx, &f.a);
+    win.focus_tree(cx);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert!(in_trash(cx, &win, &note) && !in_trash(cx, &win, &f.a), "from the tree, its own choice");
+
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_and_show(&f.b, cx));
+    win.focus_tree(cx);
+    win.settle(cx);
+    assert_eq!(win.inspected(cx), [f.b.clone()]);
+    let synopsis = win.ws.read_with(cx, |ws, cx| ws.inspector().read(cx).synopsis_input().clone());
+    win.with(cx, |w, cx| synopsis.update(cx, |s, cx| s.focus(w, cx)));
+    win.with(cx, frame);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert!(in_trash(cx, &win, &f.b) && !in_trash(cx, &win, &f.a), "from the inspector, the item it shows");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn palette_tree_commands_act_on_every_row_chosen_and_on_nothing_when_none_is(cx: &mut TestAppContext) {
+    let (f, win, note) = start_with_a_note_chosen_in_research(cx);
+    let pane = win.pane(cx, 0);
+    let both = vec![f.a.clone(), f.b.clone()];
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_outline(both.clone(), w, cx);
+            p.focus(w, cx);
+        })
+    });
+    win.press(cx, "ctrl-shift-l");
+    let outline = pane.read_with(cx, |p, _| p.outline().unwrap().clone());
+    assert!(outline.read_with(cx, |o, _| o.selection().is_empty()));
+    let trashed = |cx: &mut TestAppContext| [&f.a, &f.b, &note].map(|id| in_trash(cx, &win, id));
+
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [false; 3], "no row is chosen, and what the hidden tree is on is not taken instead");
+    let tree = win.tree(cx);
+    let in_tree = win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).contains_focused(w, cx));
+    assert!(in_tree, "the tree is there to choose in");
+
+    win.focus_pane(cx, 0);
+    win.press(cx, "down shift-down");
+    assert_eq!(outline.read_with(cx, |o, _| o.selection()), both);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [true, true, false]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn palette_move_to_trash_takes_exactly_what_is_chosen_beside_the_page(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+
+    let (f, win, note) = start_with_a_note_chosen_in_research(cx);
+    let manuscript = win.manuscript(cx);
+    let (chapter, both) = win.project(cx).update(cx, |m, cx| {
+        let chapter = m
+            .command(cx, |p| p.create_item(ItemKind::Folder, "Chapter", Place::LastIn(manuscript)))
+            .unwrap();
+        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(chapter.clone()))).unwrap();
+        let items = vec![f.b.clone(), note.clone()];
+        let both = m.command(cx, |p| p.create_collection("Both", None, CollectionKind::Manual { items })).unwrap();
+        (chapter, both)
+    });
+    win.open_item(cx, &f.a);
+    let trashed = |cx: &mut TestAppContext| [&f.a, &f.b, &note, &chapter].map(|id| in_trash(cx, &win, id));
+
+    win.press(cx, "ctrl-shift-f");
+    win.type_text(cx, "四五");
+    win.settle(cx);
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    assert_eq!(search.read_with(cx, |s, _| s.current_item()), Some(f.b.clone()));
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [false; 4], "a search with results, and none of them opened");
+
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| {
+            p.open_cards(vec![chapter.clone()], w, cx);
+            p.focus(w, cx);
+        })
+    });
+    win.settle(cx);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [false; 4], "a chapter's cards with none chosen");
+
+    win.open_item(cx, &f.a);
+    let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
+    collections.update(cx, |c, cx| c.select_collection(CollectionRef::User(both), cx));
+    win.ws(cx, |ws, w, cx| ws.show_sidebar(SidebarTab::Collections, w, cx));
+    win.settle(cx);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [false; 4], "a collection with nothing chosen in it");
+
+    win.ws(cx, |ws, w, cx| ws.show_sidebar(SidebarTab::Collections, w, cx));
+    win.settle(cx);
+    win.press(cx, "down shift-down");
+    assert_eq!(collections.read_with(cx, |c, _| c.selection()), [f.b.clone(), note.clone()]);
+    choose_tree_command(cx, &win, "Move to trash");
+    assert_eq!(trashed(cx), [false, true, true, false], "items chosen under two top-level folders");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_palette_opened_from_quick_open_acts_on_what_had_the_keyboard_before(cx: &mut TestAppContext) {
+    let (f, win, note) = start_with_a_note_chosen_in_research(cx);
+    win.open_item(cx, &f.a);
+    win.focus_tree(cx);
+    win.press(cx, "secondary-p");
+    choose_tree_command(cx, &win, "Move to trash");
+    assert!(in_trash(cx, &win, &note) && !in_trash(cx, &win, &f.a));
+    win.close(cx);
+}
+
 const OLDER: &str = "甲乙丙丁\n戊己庚\n辛壬癸";
 const NEWER: &str = "甲丙丁\n戊己庚子\n辛壬癸丑寅";
 

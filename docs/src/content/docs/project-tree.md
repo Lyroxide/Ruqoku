@@ -100,7 +100,7 @@ Press **Enter** or **Down** to move from the field to the rows. Press **Esc** to
 
 ## Rename an item
 
-Press **F2**, double-click the row, or choose **Rename** from the context menu. The document's name on the toolbar has the same menu. Type the new title and press **Enter**. Clicking elsewhere also keeps it. Press **Esc** to leave the old title.
+Press **F2**, double-click the row, or choose **Rename** from the context menu. The document's name on the toolbar has the same menu. Type the new title and press **Enter**. Clicking elsewhere also keeps it. Press **Esc** to leave the old title. While you write, **Rename** in the command palette renames the document you are in.
 
 Changing a title also renames the file or folder on disk. A chapter takes its documents with it. Notes, snapshots and links stay attached. If the name is already in use, Ruqoku adds a number to the filename, not to the title. See [The project folder](../project-files/).
 
