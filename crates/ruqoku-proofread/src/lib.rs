@@ -9,6 +9,7 @@ mod inflect;
 mod lexicon;
 mod names;
 mod nearby;
+mod passages;
 mod terms;
 mod text;
 
@@ -31,6 +32,7 @@ pub struct Book {
 #[derive(Debug, Default)]
 pub struct Report {
     pub scenes: Vec<Scene>,
+    pub extra_quotes: bool,
     pub narration: Counts,
     pub dialogue: Counts,
     pub words: Vec<Word>,

@@ -28,7 +28,11 @@ pub fn analyze_cancellable(
         return Err("Too many documents to analyze".into());
     }
     let mut lexicon = Lexicon::new(&book.names, settings)?;
-    let mut report = Report { scenes: Vec::with_capacity(book.scenes.len()), ..Report::default() };
+    let mut report = Report {
+        scenes: Vec::with_capacity(book.scenes.len()),
+        extra_quotes: settings.extra_quotes,
+        ..Report::default()
+    };
     // A homograph such as つまり can be a crutch in one sentence and
     // the stem of 詰まる in another. Don't merge those occurrences.
     const VISIBLE: usize = 0;

@@ -73,6 +73,35 @@ fn rejects_an_incomplete_snapshot_instead_of_returning_partial_results() {
 }
 
 #[test]
+fn same_context_needs_matching_neighbors_in_one_voice_and_respects_filtered_hits() {
+    let settings = Settings { groups: vec![vec!["時計".into(), "とけい".into()]], ..Settings::default() };
+    let a = "古びた時計を見た。古びた時計を見た。古びた時計、見た。\n「古びたとけいを見た。」\n時計です。とけいです。";
+    let b = "古びたとけいを見た。別のとけいを見た。";
+    let report = analyze(book(&[a, b]), &settings, "").unwrap();
+    let group = report.spellings.iter().find(|g| g.label == "時計").unwrap();
+    let hits = report.same_context(&group.forms);
+    assert_eq!(hits.iter().map(|&hit| at(&report, hit)).collect::<Vec<_>>(), ["時計", "時計", "とけい"]);
+    assert!(hits.iter().all(|h| !h.quoted && h.paragraph == 0));
+    let first = analyze(book(&[a]), &settings, "").unwrap();
+    let group = first.spellings.iter().find(|g| g.label == "時計").unwrap();
+    assert!(first.same_context(&group.forms).is_empty());
+}
+
+#[test]
+fn ending_passages_can_select_the_whole_written_suffix_without_changing_run_counts() {
+    let report = prose("朝でした。行きました。眠くなかった。笑った。帰りました。");
+    let run = &report.endings[0];
+    let forms = report.suffixes(run);
+    assert_eq!(forms.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["ました", "でした", "なかった", "た"]);
+    assert_eq!(forms[0].hits.len(), 2);
+    for form in forms {
+        assert!(form.hits.iter().all(|&hit| at(&report, hit) == form.text));
+    }
+    assert_eq!(run.hits.len(), 5);
+    assert!(run.hits.iter().all(|&h| at(&report, h) == "た"));
+}
+
+#[test]
 fn counts_base_letters_and_quoted_letters_not_markup_or_punctuation() {
     let r = prose("｜春《はる》だ。「雪？」");
     assert_eq!((r.narration.letters, r.narration.kanji), (2, 1));
