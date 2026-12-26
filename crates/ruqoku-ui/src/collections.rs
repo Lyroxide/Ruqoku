@@ -177,7 +177,7 @@ impl CollectionsPanel {
                 cx.notify();
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| match ev {
-                ProjectEvent::TextChanged(_)
+                ProjectEvent::TextChanged(..)
                 | ProjectEvent::Counted
                 | ProjectEvent::PlainChanged(..)
                 | ProjectEvent::PlainSaved(_) => {

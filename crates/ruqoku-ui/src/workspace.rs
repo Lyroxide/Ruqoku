@@ -310,7 +310,7 @@ impl Workspace {
             }),
             cx.subscribe(&project, move |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
                 ProjectEvent::Repaired => ws.load_report(cx),
-                ProjectEvent::TextChanged(id) => {
+                ProjectEvent::TextChanged(id, _) => {
                     ws.notices.update(cx, |n, cx| n.hover(false, cx));
                     if ws.active_pane().read(cx).item() == Some(id) {
                         ws.typed(cx);

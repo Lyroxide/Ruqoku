@@ -356,7 +356,7 @@ impl SettingsPage {
             paper = Some(editor_paper);
             // The Discord preview may open before the first manuscript count finishes.
             subs.push(cx.subscribe(&p, |_, _, event, cx| {
-                if matches!(event, ProjectEvent::Counted | ProjectEvent::TextChanged(_)) {
+                if matches!(event, ProjectEvent::Counted | ProjectEvent::TextChanged(..)) {
                     cx.notify();
                 }
             }));

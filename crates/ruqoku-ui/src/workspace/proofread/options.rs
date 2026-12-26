@@ -234,7 +234,8 @@ impl Panel {
                 .child(
                     widgets::mini_icon("proofread-remove-pack")
                         .debug_selector(|| "proofread-remove-pack".into())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
                             this.options.pack = PackState::Empty;
                             cx.notify();
                         }))
@@ -250,7 +251,10 @@ impl Panel {
                 .w_full()
                 .named(label)
                 .disabled(loading)
-                .on_click(cx.listener(|this, _, _, cx| this.choose_pack(cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.choose_pack(cx);
+                })),
         );
         if let PackState::Failed(key) = self.options.pack {
             row = row.child(

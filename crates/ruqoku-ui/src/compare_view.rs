@@ -164,7 +164,7 @@ impl CompareView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(ev, ProjectEvent::TextChanged(id) if *id == self.item) {
+        if matches!(ev, ProjectEvent::TextChanged(id, _) if *id == self.item) {
             self.compare_after(cx.background_executor().timer(Timing::default().idle), window, cx);
             return;
         }

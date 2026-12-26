@@ -1446,6 +1446,8 @@ proofread.options: {en: "Scan options", ja: "推敲の設定"}
 proofread.no_documents: {en: "No document to scan", ja: "調べる文書がありません"}
 proofread.stale: {en: "The draft changed. Scan again to update the results.", ja: "原稿が変わりました。もう一度調べてください。"}
 proofread.unreadable: {en: "Could not read “{title}”. Scan stopped.", ja: "「{title}」を読み込めないため、推敲を中止しました。"}
+proofread.nul: {en: "“{title}” contains a NUL character. Scan stopped.", ja: "「{title}」にNUL文字が含まれているため、推敲を中止しました。"}
+proofread.too_large: {en: "The text and ruby in “{title}” exceed 64 MiB. Scan stopped.", ja: "「{title}」の本文とルビが合わせて64 MiBを超えているため、推敲を中止しました。"}
 proofread.failed: {en: "Could not finish the scan.", ja: "最後まで調べられませんでした。"}
 proofread.spelling: {en: "Spelling variants", ja: "表記ゆれ"}
 proofread.nearby: {en: "Nearby repeats", ja: "近くの繰り返し"}

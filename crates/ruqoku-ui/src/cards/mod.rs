@@ -660,7 +660,7 @@ impl CardsView {
                 self.refresh_cards(cx);
                 cx.notify();
             }
-            ProjectEvent::TextChanged(id) => {
+            ProjectEvent::TextChanged(id, _) => {
                 let mut changed = false;
                 if self.all_cards.contains(id) {
                     let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());

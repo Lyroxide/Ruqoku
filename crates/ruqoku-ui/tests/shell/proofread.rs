@@ -131,6 +131,27 @@ fn opening_a_changed_file_outside_proofread_also_retires_the_old_report(cx: &mut
 }
 
 #[gpui::test]
+fn outside_notes_and_synopses_do_not_retire_a_manuscript_scan(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか静かだった。", "何故か静かだった。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter enter");
+    assert!(win.shown(cx, "proofread-row-0"));
+    assert!(win.project(cx).read_with(cx, |m, _| m.open_doc(&f.b).is_none()));
+    for kind in [TextKind::Notes, TextKind::Synopsis] {
+        let path = win.project(cx).read_with(cx, |m, _| m.project().content_path(&f.b, kind));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "あとで確認").unwrap();
+        outside(cx, &win, &[path]);
+        assert!(win.shown(cx, "proofread-row-0"), "only {kind:?} changed");
+    }
+    let path = text_path(&f, &f.b);
+    fs::write(&path, "雪。").unwrap();
+    outside(cx, &win, &[path]);
+    assert!(win.shown(cx, "proofread-problem"), "the body changed");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn finishing_a_jump_cannot_take_focus_from_newer_input(cx: &mut TestAppContext) {
     let (_f, win) = story(cx, "なぜか静かだった。", "月夜のことだ。何故か静かだった。");
     win.click_on(cx, "spine-proofread");
@@ -165,6 +186,20 @@ fn a_failed_read_does_not_turn_into_a_partial_manuscript_report(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn an_invalid_manuscript_document_is_named_in_the_scan_error(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "朝。", "夜。");
+    fs::write(text_path(&f, &f.b), "夜。\0朝。").unwrap();
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "right enter");
+    assert!(win.shown(cx, "proofread-problem"));
+    assert!(!win.shown(cx, "proofread-ready"));
+    let message = win.a11y(cx);
+    assert!(message.contains("“B”") && message.contains("NUL"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn proofread_filters_the_same_scan_by_voice_and_ignores_a_habit_without_editing(cx: &mut TestAppContext) {
     let (_f, win) = story(cx, "ふと窓を見た。ふと立ち止まった。\n「ふと、何かが見えた。」", "雨。");
     let doc = win.doc(cx, 0);
@@ -189,6 +224,24 @@ fn proofread_filters_the_same_scan_by_voice_and_ignores_a_habit_without_editing(
     win.click_on(cx, "proofread-show_hidden");
     assert!(win.shown(cx, "proofread-row-0"));
     assert_eq!(text(cx, &doc), before);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn ignoring_a_word_keeps_the_position_in_the_list_even_at_the_end(cx: &mut TestAppContext) {
+    let draft = "ガラス。ガラス。バナナ。バナナ。カーテン。カーテン。リボン。リボン。";
+    let (_f, win) = story(cx, draft, "空。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter");
+    win.click_on(cx, "proofread-topic-words");
+    win.click_on(cx, "proofread-row-2");
+    for next in ["リボン", "バナナ"] {
+        win.click_on(cx, "proofread-ignore");
+        win.press(cx, "enter");
+        let pane = win.pane(cx, 0);
+        let start = draft.find(next).unwrap();
+        assert_eq!(selected(cx, &pane), ((0, start), (0, start + next.len())));
+    }
     win.close(cx);
 }
 
@@ -252,6 +305,39 @@ fn the_project_name_index_protects_aliases_and_refreshes_only_when_applicable(cx
 }
 
 #[gpui::test]
+fn cancel_and_completion_return_keyboard_control_only_if_still_in_the_panel(cx: &mut TestAppContext) {
+    let (_f, win) = story(cx, "なぜか静かだった。", "雪。");
+    win.click_on(cx, "spine-proofread");
+    let begin = |cx: &mut TestAppContext| {
+        click_unparked(cx, win.window, "proofread-scan");
+        while win.shown(cx, "proofread-scan") && cx.executor().tick() {
+            win.with(cx, frame);
+        }
+        assert!(win.shown(cx, "proofread-cancel"));
+        win.tab_from_button(cx);
+    };
+    begin(cx);
+    win.press_focused_button(cx);
+    assert!(win.shown(cx, "proofread-scan"));
+    win.press(cx, "enter");
+    assert!(win.shown(cx, "proofread-ready"), "Enter can start a new scan after Cancel");
+
+    win.press(cx, "escape");
+    begin(cx);
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+    win.press(cx, "escape");
+    assert!(win.shown(cx, "proofread-scan"), "Escape still works after Cancel disappears");
+
+    begin(cx);
+    win.focus_pane(cx, 0);
+    win.settle(cx);
+    assert!(win.shown(cx, "proofread-ready"));
+    assert!(win.editor_focused(cx, 0));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn switch_to_dialogue_from_the_keyboard(cx: &mut TestAppContext) {
     let (_f, win) = story(cx, "なぜか眠い。「何故か寒い。」", "雪。");
     win.click_on(cx, "spine-proofread");
@@ -291,7 +377,8 @@ fn a_local_spelling_pack_is_opt_in_and_removable(cx: &mut TestAppContext) {
     assert!(win.shown(cx, "proofread-hit-1"));
     win.press(cx, "escape escape escape");
     win.click_on(cx, "proofread-remove-pack");
-    win.click_on(cx, "proofread-scan");
+    win.press(cx, "enter");
+    assert!(win.shown(cx, "proofread-ready"), "the panel still accepts keyboard input");
     win.click_on(cx, "proofread-topic-spelling");
     assert!(win.shown(cx, "proofread-empty"));
     win.close(cx);
@@ -379,6 +466,27 @@ fn project_options_and_ignores_survive_reopen_but_local_packs_and_results_do_not
     assert!(win.shown(cx, "proofread-row-0"));
     win.close(cx);
     assert!(WorkspaceState::load(&path).last_proofread.unwrap().ignore.is_empty());
+}
+
+#[gpui::test]
+fn document_results_survive_a_detour_to_cards(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "なぜか静かだった。何故か眠い。", "雨。");
+    win.click_on(cx, "spine-proofread");
+    win.press(cx, "enter enter");
+    assert!(win.shown(cx, "proofread-row-0"));
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-2");
+    win.settle(cx);
+    let pane = win.pane(cx, 0);
+    assert!(pane.read_with(cx, |p, _| p.cards().is_some()));
+    assert!(win.shown(cx, "proofread-row-0"), "cards have no new document to scan");
+    win.click_on(cx, "proofread-back");
+    win.click_on(cx, "proofread-rescan");
+    win.click_on(cx, "proofread-topic-spelling");
+    win.click_on(cx, "proofread-row-0");
+    assert_eq!(win.items(cx), [Some(f.a.clone())]);
+    assert_eq!(selected(cx, &pane), ((0, 0), (0, "なぜか".len())));
+    win.close(cx);
 }
 
 #[gpui::test]

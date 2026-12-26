@@ -351,9 +351,9 @@ impl SearchPanel {
                     }
                     this.item_changed(id.clone(), cx);
                 }
-                ProjectEvent::TextChanged(id) | ProjectEvent::PlainChanged(id, ..) | ProjectEvent::PlainSaved(id) => {
-                    this.item_changed(id.clone(), cx)
-                }
+                ProjectEvent::TextChanged(id, _)
+                | ProjectEvent::PlainChanged(id, ..)
+                | ProjectEvent::PlainSaved(id) => this.item_changed(id.clone(), cx),
                 _ => {}
             }),
             cx.observe(&project, |this: &mut Self, project, cx| {

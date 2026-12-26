@@ -300,7 +300,7 @@ impl Pane {
             cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| match ev {
                 ProjectEvent::Loaded(id, error) => this.batch_loaded(&[(id.clone(), error.clone())], window, cx),
                 ProjectEvent::BatchLoaded(items) => this.batch_loaded(items, window, cx),
-                ProjectEvent::TextChanged(_) | ProjectEvent::Counted | ProjectEvent::PlainSaved(_) => {
+                ProjectEvent::TextChanged(..) | ProjectEvent::Counted | ProjectEvent::PlainSaved(_) => {
                     if this.is_continuous() && this.collection().is_some() {
                         this.refresh_members(window, cx);
                     }

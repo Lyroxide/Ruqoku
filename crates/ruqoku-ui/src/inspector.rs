@@ -613,7 +613,7 @@ impl Inspector {
                     self.synopsis.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                 }
             }
-            ProjectEvent::TextChanged(id) if self.one() == Some(id) => {
+            ProjectEvent::TextChanged(id, _) if self.one() == Some(id) => {
                 self.modified = Some((id.clone(), Some(Timestamp::now())));
                 if self.visible_tab(cx) == InspectorTab::Details {
                     cx.notify();

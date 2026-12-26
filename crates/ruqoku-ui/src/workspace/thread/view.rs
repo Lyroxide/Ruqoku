@@ -143,7 +143,7 @@ impl ThreadView {
         let subs = vec![
             cx.observe_in(&project, window, |this: &mut Self, _, window, cx| this.refresh(window, cx)),
             cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| match ev {
-                ProjectEvent::TextChanged(_) => {
+                ProjectEvent::TextChanged(..) => {
                     this.edits += 1;
                     this.refresh(window, cx);
                 }

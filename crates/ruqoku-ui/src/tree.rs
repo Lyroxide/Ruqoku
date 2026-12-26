@@ -373,7 +373,7 @@ impl TreeView {
         }
         match ev {
             ProjectEvent::Counted => cx.notify(),
-            ProjectEvent::TextChanged(_) if self.recount.is_none() => {
+            ProjectEvent::TextChanged(..) if self.recount.is_none() => {
                 self.recount = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                     let _ = this.update(cx, |t: &mut TreeView, cx| {

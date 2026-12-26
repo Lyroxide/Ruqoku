@@ -80,9 +80,13 @@ impl Render for Panel {
                 .child(widgets::readout("proofread-running", cx.t("proofread.scanning"), false))
                 .child(
                     widgets::button("proofread-cancel")
+                        .debug_selector(|| "proofread-cancel".into())
                         .outline()
                         .named(cx.t("common.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.back(cx);
+                        })),
                 ),
             Pass::Ready(r) => self.review(r, &c, cx),
         };
@@ -137,7 +141,7 @@ impl Panel {
             .when_some(problem, |d, problem| {
                 let message = match problem {
                     Problem::Changed => cx.t("proofread.stale"),
-                    Problem::Read(id) => cx.t_args("proofread.unreadable", &[("title", &self.title(id, cx))]),
+                    Problem::Document(id, key) => cx.t_args(key, &[("title", &self.title(id, cx))]),
                     Problem::Message(key) => cx.t(key),
                 };
                 let error = !matches!(problem, Problem::Changed);
@@ -211,6 +215,7 @@ impl Panel {
         if setup {
             head = head.child(
                 widgets::mini_icon("proofread-rescan")
+                    .debug_selector(|| "proofread-rescan".into())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Scan)))
                     .icon_tip(AssetIcon::RefreshCw, cx.t("proofread.rescan")),
             );

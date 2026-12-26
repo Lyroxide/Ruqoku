@@ -54,7 +54,7 @@ pub enum ReachedTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectEvent {
-    TextChanged(ItemId),
+    TextChanged(ItemId, TextKind),
     Counted,
     Repaired,
     /// A document read in the background is open: panes waiting for
@@ -997,7 +997,7 @@ impl ProjectModel {
         if taken == Accepted::New {
             self.touch_modified(id);
             cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_owned()));
-            cx.emit(ProjectEvent::TextChanged(id.clone()));
+            cx.emit(ProjectEvent::TextChanged(id.clone(), kind));
         }
         taken != Accepted::Stale
     }
@@ -1016,7 +1016,7 @@ impl ProjectModel {
         self.counts.manuscript_stats = None;
         self.body_changed(id, cx);
         self.touch_modified(id);
-        cx.emit(ProjectEvent::TextChanged(id.clone()));
+        cx.emit(ProjectEvent::TextChanged(id.clone(), TextKind::Body));
     }
 
     fn insert_doc(
@@ -1062,7 +1062,7 @@ impl ProjectModel {
                 this.reseed_doc_target(&item, cx);
                 this.reseed_manuscript_if_complete(cx);
                 this.body_changed(&item, cx);
-                cx.emit(ProjectEvent::TextChanged(item.clone()));
+                cx.emit(ProjectEvent::TextChanged(item.clone(), TextKind::Body));
             }
             DocEvent::CommentsChanged => {
                 this.project.save_comments(&item, model.read(cx).comments());
@@ -1151,7 +1151,7 @@ impl ProjectModel {
         }
 
         self.body_edited(item, delta, cx);
-        cx.emit(ProjectEvent::TextChanged(item.clone()));
+        cx.emit(ProjectEvent::TextChanged(item.clone(), TextKind::Body));
     }
 
     /// The batch of outside changes gathered since the last, with
@@ -1252,7 +1252,7 @@ impl ProjectModel {
             }
             self.counts.manuscript_stats = None;
             self.touch_modified(&t.id);
-            cx.emit(ProjectEvent::TextChanged(t.id.clone()));
+            cx.emit(ProjectEvent::TextChanged(t.id.clone(), t.kind));
         }
         for c in &r.comments {
             self.project.take_comments_reload(c);
@@ -1464,7 +1464,7 @@ impl ProjectModel {
             }
         }
         self.touch_modified(id);
-        cx.emit(ProjectEvent::TextChanged(id.clone()));
+        cx.emit(ProjectEvent::TextChanged(id.clone(), kind));
     }
 
     fn read_comments_of_cancelled_load(&mut self, id: &ItemId, cx: &mut Context<Self>) -> LoadedComments {

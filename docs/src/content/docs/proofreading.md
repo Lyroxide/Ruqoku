@@ -13,6 +13,10 @@ Use **Proofread** to compare passages where you wrote なぜか with those where
 
 **Manuscript** leaves out Research and Trash. If the scan covers several documents, choose **By document** to see the results for just one.
 
+You can switch to Cards or Outline without losing a document's results. Moving the caret to another document clears them. Changes to notes and synopses don't affect a scan.
+
+If a document contains a NUL character or its text and ruby exceed 64 MiB, Ruqoku names the document and stops the scan.
+
 ## Compare spellings in context
 
 1. Open **Spelling variants**. At first, the list shows only groups with more than one spelling in the text.
@@ -49,12 +53,12 @@ In **Nearby repeats**, choose **Phrases** for longer expressions, or **Crutch wo
 
 ## Use your own lists
 
-Before scanning, choose a list and enter one item per line. Add words to **Ignored words** to hide them from the frequency list without removing them from spelling comparisons. Add names under **Protected names** to keep them together. Ruqoku already uses the project's [names and aliases](../names/).
+Before scanning, choose a list and enter one item per line. Add words to **Ignored words** to hide them from frequency and repetition lists without removing them from spelling comparisons. Add names under **Protected names** to keep them together. Ruqoku already uses the project's [names and aliases](../names/).
 
-In **Spelling groups**, separate the spellings on each line with `/`, for example `時計 / とけい`. Use each spelling in only one group.
+In **Spelling groups**, separate the spellings on each line with `/`, for example `時計 / とけい`. Use each spelling in only one group. Your group replaces any built-in group that shares a spelling with it. Ruqoku looks for whole words, so `物 / もの` doesn't count the 物 in 動物.
 
 For a longer list, click **Add spelling pack…** and choose a local `.ruqpack` file. Use UTF-8 text up to 32 MiB. Put 2 to 64 distinct spellings on each line, separated by tabs instead of slashes.
 
-You can also ignore a word from its list of passages. To bring it back, turn on **Show hidden words**, open the word, and choose **Remove from ignored words**. If you ignored a whole group, restoring any spelling brings back the group.
+You can also ignore a word from its list of passages. Ruqoku keeps your place in the list. To bring a word back, turn on **Show hidden words**, open the word, and choose **Remove from ignored words**. If you ignored a whole group, restoring any spelling brings back the group.
 
 Ruqoku remembers the options and lists you use for a scan, including words you ignore or restore, in the project's [workspace file](../project-files/). It doesn't save the results, the spelling pack, or the pack's location. Choose the pack again when you reopen the project.

@@ -10,9 +10,9 @@ use gpui_kit::{
 };
 use ruqoku_core::doc::Pos;
 use ruqoku_core::names::NameIndex;
-use ruqoku_core::project::{ItemId, display_title};
+use ruqoku_core::project::{ItemId, TextKind, display_title};
 use ruqoku_editor::Translate;
-use ruqoku_proofread::{Book, Hit, Report, Settings, analyze_cancellable};
+use ruqoku_proofread::{Book, Hit, Report, ScanError, Settings, analyze_cancellable};
 
 use super::{SidebarTab, Workspace};
 use crate::pane::Pane;
@@ -53,7 +53,7 @@ impl Sources {
 
 enum Problem {
     Changed,
-    Read(ItemId),
+    Document(ItemId, &'static str),
     Message(&'static str),
 }
 
@@ -168,8 +168,12 @@ impl Panel {
                     })
                 };
                 let affected = match (&this.pass, event) {
-                    (Pass::Running { sources, .. }, ProjectEvent::TextChanged(id)) => sources.items.contains(id),
-                    (Pass::Ready(r), ProjectEvent::TextChanged(id) | ProjectEvent::Loaded(id, _)) => changed(r, id),
+                    (Pass::Running { sources, .. }, ProjectEvent::TextChanged(id, TextKind::Body)) => {
+                        sources.items.contains(id)
+                    }
+                    (Pass::Ready(r), ProjectEvent::TextChanged(id, TextKind::Body) | ProjectEvent::Loaded(id, _)) => {
+                        changed(r, id)
+                    }
                     (Pass::Ready(r), ProjectEvent::BatchLoaded(items)) => items.iter().any(|(id, _)| changed(r, id)),
                     _ => false,
                 };
@@ -213,11 +217,19 @@ impl Panel {
         let p = self.project.read(cx).project();
         let here = here.filter(|id| p.is_document(id) && !p.in_trash(id));
         if self.here != here {
-            self.here = here;
-            if self.scope == Scope::Document {
+            if self.scope == Scope::Document && here.is_some() && here.as_ref() != self.scanned_document() {
                 self.pass = Pass::Setup(None);
             }
+            self.here = here;
             cx.notify();
+        }
+    }
+
+    fn scanned_document(&self) -> Option<&ItemId> {
+        match &self.pass {
+            Pass::Setup(_) => None,
+            Pass::Running { sources, .. } => sources.items.first(),
+            Pass::Ready(r) => r.sources.items.first(),
         }
     }
 
@@ -230,7 +242,7 @@ impl Panel {
         cx.notify();
     }
 
-    fn scan(&mut self, cx: &mut Context<Self>) {
+    fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.loading() || matches!(self.pass, Pass::Running { .. }) {
             return;
         }
@@ -246,7 +258,7 @@ impl Panel {
         let model = self.project.read(cx);
         let p = model.project();
         let items: Vec<_> = match self.scope {
-            Scope::Document => self.here.iter().cloned().collect(),
+            Scope::Document => self.here.as_ref().or_else(|| self.scanned_document()).cloned().into_iter().collect(),
             Scope::Manuscript => p.manuscript_documents(),
         };
         if items.is_empty() {
@@ -254,7 +266,7 @@ impl Panel {
             cx.notify();
             return;
         }
-        let bodies = items
+        let bodies: Vec<_> = items
             .iter()
             .map(|id| {
                 let text = match model.open_doc(id) {
@@ -271,16 +283,19 @@ impl Panel {
         // Leaving Running drops the receiver, including when the writer edits during a scan.
         let (send, receive) = async_channel::bounded(1);
         cx.background_spawn(async move {
-            let checked = check(bodies, &names, settings, pack.as_deref().unwrap_or(""), || send.is_closed());
+            let checked = check(&bodies, &names, settings, pack.as_deref().unwrap_or(""), || send.is_closed());
             let _ = send.try_send(checked);
         })
         .detach();
-        let task = cx.spawn(async move |panel, cx| {
+        let task = cx.spawn_in(window, async move |panel, cx| {
             let checked = receive.recv().await.unwrap_or(Err(Problem::Message("proofread.failed")));
-            let _ = panel.update(cx, |panel, cx| {
+            let _ = panel.update_in(cx, |panel, window, cx| {
                 let Pass::Running { mut sources, .. } = std::mem::replace(&mut panel.pass, Pass::Setup(None)) else {
                     return;
                 };
+                if panel.focus.contains_focused(window, cx) {
+                    panel.focus.focus(window, cx);
+                }
                 if !sources.current(panel.scope, panel.project.read(cx)) {
                     return panel.stale(cx);
                 }
@@ -314,13 +329,17 @@ impl Panel {
         let ignored = self.options.ignored(cx);
         let work = cx.background_spawn(async move { Index::new(&report, filter, &ignored) });
         r.filter = filter;
-        r.open(page, 0, &self.scroll);
+        let cursor = if let Page::Hits { row, .. } = r.page { row } else { 0 };
+        r.open(page, cursor, &self.scroll);
         r.filtering = Some(cx.spawn(async move |panel, cx| {
             let index = work.await;
             let _ = panel.update(cx, |panel, cx| {
                 let Pass::Ready(r) = &mut panel.pass else { return };
                 r.index = index;
                 r.filtering = None;
+                if r.cursor != 0 && r.cursor >= r.len() {
+                    r.open(r.page, r.len().saturating_sub(1), &panel.scroll);
+                }
                 cx.notify();
             });
         }));
@@ -438,7 +457,7 @@ impl Panel {
 }
 
 fn check(
-    bodies: Vec<(ItemId, ExportText)>,
+    bodies: &[(ItemId, ExportText)],
     names: &NameIndex,
     mut settings: Settings,
     pack: &str,
@@ -451,9 +470,10 @@ fn check(
             return Err(Problem::Changed);
         }
         scenes.push(match body {
-            ExportText::Open(doc) => doc,
+            ExportText::Open(doc) => doc.clone(),
             ExportText::File(file) => {
-                let (body, version) = file.read_version().map_err(|_| Problem::Read(id))?;
+                let (body, version) =
+                    file.read_version().map_err(|_| Problem::Document(id.clone(), "proofread.unreadable"))?;
                 versions.push(version);
                 body.doc
             }
@@ -462,8 +482,12 @@ fn check(
     let names = names.names().iter().map(|name| name.text.clone()).collect();
     // Apply ignores only in the index so Show hidden can restore even a nearby repeat.
     let ignored = std::mem::take(&mut settings.ignore);
-    let report = analyze_cancellable(Book { names, scenes }, &settings, pack, cancelled)
-        .map_err(|_| Problem::Message("proofread.failed"))?;
+    let report = analyze_cancellable(Book { names, scenes }, &settings, pack, cancelled).map_err(|e| match e {
+        ScanError::Nul(i) => Problem::Document(bodies[i].0.clone(), "proofread.nul"),
+        ScanError::TooLarge(i) => Problem::Document(bodies[i].0.clone(), "proofread.too_large"),
+        ScanError::Cancelled => Problem::Changed,
+        ScanError::Settings(_) | ScanError::InvalidInput(_) => Problem::Message("proofread.failed"),
+    })?;
     let index = Index::new(&report, Filter::default(), &ignored);
     if versions.iter().any(|v| !v.is_current()) {
         return Err(Problem::Changed);
@@ -492,8 +516,8 @@ impl Workspace {
                 panel.read(cx).focus_handle(cx).focus(window, cx);
                 let panel = panel.downgrade();
                 // Let the IME commit's edit events run before starting the new pass.
-                cx.spawn(async move |_, cx| {
-                    let _ = panel.update(cx, |panel, cx| panel.scan(cx));
+                cx.spawn_in(window, async move |_, cx| {
+                    let _ = panel.update_in(cx, |panel, window, cx| panel.scan(window, cx));
                 })
                 .detach();
             }

@@ -932,7 +932,7 @@ impl OutlineView {
                     cx.notify();
                 }
             }
-            ProjectEvent::TextChanged(id) => {
+            ProjectEvent::TextChanged(id, _) => {
                 if is_collection
                     || self.projection.all_items.contains(id)
                     || self.projection.reorder_parent.as_ref() == Some(id)
