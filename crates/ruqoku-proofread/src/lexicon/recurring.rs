@@ -1,8 +1,7 @@
-//! Disposable vocabulary, learned from the current manuscript only. Require
-//! independent uses before correcting a split. Never promote a guess to a name.
 use super::{Lexicon, han, katakana, numeral, predictor};
 use crate::{Part, Scene, text::Readings};
 use aho_corasick::{AhoCorasick, MatchKind};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use vaporetto::Sentence;
 
@@ -15,6 +14,19 @@ struct Evidence {
     last_scene: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinScope {
+    Local,
+    Shared,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct JoinRank {
+    longer_than_pair: bool,
+    titled: bool,
+    uses: usize,
+}
+
 impl Evidence {
     fn observe(&mut self, scene: usize, particle: u8, honorific: bool) {
         if self.count == 0 || self.last_scene != scene {
@@ -24,6 +36,22 @@ impl Evidence {
         self.count += 1;
         self.particles |= particle;
         self.honorifics += usize::from(honorific);
+    }
+
+    fn rank(&self, word: &str, scope: JoinScope) -> Option<JoinRank> {
+        let frequent = match scope {
+            JoinScope::Local => self.count >= 6,
+            JoinScope::Shared => self.count >= 12 && self.scenes >= 3,
+        };
+        let varied = self.particles.count_ones() >= 3
+            && self.particles & (particle('は') | particle('が')) != 0
+            && self.particles & (particle('を') | particle('の') | particle('に')) != 0;
+        let titled = self.honorifics >= 3 && self.particles.count_ones() >= 2;
+        (frequent && (varied || titled)).then(|| JoinRank {
+            longer_than_pair: word.chars().nth(2).is_some(),
+            titled,
+            uses: self.count,
+        })
     }
 }
 
@@ -48,7 +76,6 @@ fn particle(c: char) -> u8 {
 }
 
 fn kana_word(word: &str) -> bool {
-    // A recurrent clause like そんなこと is not an indivisible word.
     let Ok(mut sentence) = Sentence::from_raw(word) else {
         return false;
     };
@@ -99,11 +126,8 @@ fn matcher(patterns: Vec<&str>, limit: usize) -> Option<AhoCorasick> {
 }
 
 fn word_matcher(mut patterns: Vec<&str>) -> Option<AhoCorasick> {
-    // The same person can be annotated with and without their title.
-    // Prefer the independently supported stem, not two frequency rows.
     let pairs: HashSet<_> = patterns.iter().copied().filter(|s| s.chars().nth(2).is_none()).collect();
     patterns.retain(|s| !s.strip_suffix(['殿', '様', '君']).is_some_and(|stem| pairs.contains(stem)));
-    // Local and shared evidence each have their own bounded shortlist.
     matcher(patterns, 2 * MAX_PATTERNS)
 }
 
@@ -144,8 +168,6 @@ impl Lexicon {
         )
     }
 
-    // Short scenes may contain just one use apiece. Collect evidence across
-    // scenes only with a higher support threshold and multiple witnesses.
     pub fn shared_joins(&self, scenes: &[Scene], readings: &[Readings]) -> SharedJoins {
         if scenes.len() < 3 {
             return SharedJoins::default();
@@ -167,8 +189,6 @@ impl Lexicon {
     }
 
     fn candidates<'a>(&self, scenes: &'a [Scene], readings: &[Readings]) -> Vec<&'a str> {
-        // Repeated ruby supplies word boundaries, not a name dictionary.
-        // Still require independent grammatical evidence below.
         let mut marked = HashMap::<&str, usize>::new();
         for (scene, hints) in scenes.iter().zip(readings) {
             for word in hints.units(&scene.doc) {
@@ -226,30 +246,21 @@ impl Lexicon {
                 sep = !c.is_alphanumeric();
             }
         }
+        let scope = if scenes.len() == 1 { JoinScope::Local } else { JoinScope::Shared };
         let mut joins = Vec::new();
         for (word, e) in words {
-            let varied = e.particles.count_ones() >= 3 && e.particles & 3 != 0 && e.particles & 28 != 0;
-            let titled = e.honorifics >= 3 && e.particles.count_ones() >= 2;
-            if e.count < 6
-                || (scenes.len() > 1 && (e.count < 12 || e.scenes < 3))
-                || !(varied || titled)
-                || self.common.contains(word)
-                || self.reserved.contains(word)
-            {
+            let Some(rank) = e.rank(word, scope) else { continue };
+            if self.common.contains(word) || self.reserved.contains(word) {
                 continue;
             }
-            if word.chars().nth(2).is_none() {
+            if !rank.longer_than_pair {
                 let head = word.chars().next().unwrap();
                 let tail = &word[head.len_utf8()..];
-                // A surname resembling a time needs titles in this very
-                // document. Do not promote dates, amounts or pure numerals.
-                if tail.starts_with(numeral)
-                    || (numeral(head) && super::counter(tail) && !(tail == "時" && titled && scenes.len() == 1))
-                {
+                let local_surname = tail == "時" && rank.titled && scope == JoinScope::Local;
+                if tail.starts_with(numeral) || numeral(head) && super::counter(tail) && !local_surname {
                     continue;
                 }
             } else if word.starts_with(han) {
-                // Without ruby, avoid joining a common suffix such as 山 to any preceding noun.
                 let last = word.chars().next_back().unwrap();
                 if word.contains(numeral) || (e.count * 5 < frequency[&last] * 3 && !marked.contains_key(word)) {
                     continue;
@@ -257,12 +268,8 @@ impl Lexicon {
             } else if !kana_word(word) {
                 continue;
             }
-            let support = (word.chars().nth(2).is_some(), titled, e.count);
-            joins.push((std::cmp::Reverse(support), word));
+            joins.push((Reverse(rank), word));
         }
-        // A series can supply hundreds of ordinary two-kanji nouns.
-        // Keep the longer terms, then the strongest pairs. Break ties by
-        // spelling to keep the cutoff stable between scans.
         if joins.len() > MAX_PATTERNS {
             joins.select_nth_unstable(MAX_PATTERNS);
             joins.truncate(MAX_PATTERNS);
@@ -321,7 +328,6 @@ impl Lexicon {
             cuts[a] = true;
             cuts[a + 1..b].fill(false);
             cuts[b] = true;
-            // The と joining two names is not part of the adverb ちゃんと.
             for title in ["ちゃん", "さん", "くん"] {
                 if right.strip_prefix(title).is_some_and(|s| s.starts_with(['と', 'や'])) {
                     let j = b + title.len();

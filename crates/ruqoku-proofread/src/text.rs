@@ -7,8 +7,6 @@ pub(crate) fn han(c: char) -> bool {
     c.script() == Script::Han
 }
 
-// Readings can rule out a comparison or corroborate a boundary. They never
-// contribute characters or override the author's own spelling groups.
 #[derive(Clone, Copy)]
 enum Reading {
     Different,
@@ -45,8 +43,6 @@ fn reading_guard(base: &str, reading: &str) -> Option<Reading> {
     } else if base.chars().nth(2).is_some()
         && (reading.contains(han) || reading.chars().all(|c| matches!(c, 'ァ'..='ヺ' | 'ー' | '・')))
     {
-        // Fiction often assigns one alternate reading to a whole expression.
-        // This isn't evidence for the pronunciation of words *inside* it.
         Some(Reading::Phrase)
     } else if matches!(base.chars().take(4).count(), 1..=3)
         && base.chars().all(han)
@@ -77,7 +73,6 @@ struct Mark {
 #[derive(Default)]
 pub(crate) struct Readings {
     marks: Vec<Mark>,
-    // One scratch buffer per document, only for optional pack comparisons.
     kana: String,
 }
 
@@ -91,7 +86,6 @@ fn reading_key(c: char) -> char {
     } else {
         c
     };
-    // Some print editions use full-sized kana throughout their ruby.
     match c {
         'ぁ' => 'あ',
         'ぃ' => 'い',
@@ -110,7 +104,6 @@ fn reading_key(c: char) -> char {
 impl Readings {
     pub fn from_document(scene: usize, doc: &Document, with_pack: bool) -> Result<Self, ScanError> {
         let mut hints = Self::default();
-        // The per-document limit also bounds all paragraph, byte and kana offsets in hits and marks.
         let mut bytes = doc.len() - 1;
         let mut account = |s: &str| -> Result<(), ScanError> {
             bytes += s.len();
@@ -161,8 +154,6 @@ impl Readings {
     }
 
     pub fn conflicts(&self, hit: Hit, word: &str, forms: &[&str]) -> bool {
-        // Compare only fully pronounced tokens: one complete ruby, possibly
-        // followed by literal okurigana. Never transfer a reading to other hits.
         if self.kana.is_empty() || !forms[0].chars().all(kana) {
             return false;
         }
@@ -209,7 +200,6 @@ impl Counts {
         self.sentences += other.sentences;
     }
 
-    // Distances between phrases use the same visible-letter denominator as ratios.
     pub(crate) fn measure(&mut self, part: &str, positions: &mut Vec<u32>) {
         positions.clear();
         let start = self.letters;
@@ -260,8 +250,6 @@ fn mark(scene: usize, (p, i): Position, quoted: bool) -> Hit {
     Hit { scene: scene as u32, paragraph: p as u32, start: i as u32, end: (i + '「'.len_utf8()) as u32, quoted }
 }
 
-// Some editions use ── in place of 「. Only propose a pair when
-// the first bracket on the line is a genuinely unmatched closer.
 fn dash_opener(prefix: &str, close: Hit) -> Option<(usize, Hit)> {
     let text = prefix.trim_start();
     let start = prefix.len() - text.len();
@@ -273,13 +261,29 @@ fn dash_opener(prefix: &str, close: Hit) -> Option<(usize, Hit)> {
     Some((kind, Hit { start: start as u32, end: (start + dash.len()) as u32, quoted: true, ..close }))
 }
 
-// Some editions reopen a long quotation at each paragraph or numbered
-// section. Require two dangling line-initial openers and a final real pair.
-// A single missing 」 followed by another speaker must stay a warning.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteFlow {
+    ConsecutiveLines,
+    NumberedSections,
+}
+
+impl QuoteFlow {
+    fn at(doc: &Document, paragraph: usize) -> Self {
+        let before = &doc.paragraphs()[..paragraph];
+        if before.last().is_some_and(|line| line.text.trim().is_empty())
+            && before.iter().rev().find(|line| !line.text.trim().is_empty()).is_some_and(|line| number_line(&line.text))
+        {
+            Self::NumberedSections
+        } else {
+            Self::ConsecutiveLines
+        }
+    }
+}
+
 fn continuations(scene: usize, doc: &Document, quotes: &mut [Quote], marks: &mut Marks) {
     let lines = doc.paragraphs();
     let mut pending = Vec::<usize>::new();
-    let mut sections = false;
+    let mut flow = QuoteFlow::ConsecutiveLines;
     for i in 0..quotes.len() {
         let Quote { open: (p, byte), close } = quotes[i];
         if !lines[p].text[..byte].trim().is_empty() {
@@ -288,22 +292,20 @@ fn continuations(scene: usize, doc: &Document, quotes: &mut [Quote], marks: &mut
             }
             continue;
         }
-        let section = p > 0
-            && lines[p - 1].text.trim().is_empty()
-            && lines[..p].iter().rev().find(|s| !s.text.trim().is_empty()).is_some_and(|s| number_line(&s.text));
+        let next = QuoteFlow::at(doc, p);
         if let Some(&prev) = pending.last() {
-            if sections && !section && close.is_some() {
-                // Standalone dialogue inside a letter is not its final section.
+            if flow == QuoteFlow::NumberedSections && next != flow && close.is_some() {
                 continue;
             }
-            if sections != section
-                || (!sections && lines[quotes[prev].open.0 + 1..p].iter().any(|s| s.text.trim().is_empty()))
+            if flow != next
+                || (flow == QuoteFlow::ConsecutiveLines
+                    && lines[quotes[prev].open.0 + 1..p].iter().any(|s| s.text.trim().is_empty()))
             {
                 pending.clear();
             }
         }
         if close.is_none() {
-            sections = section;
+            flow = next;
             pending.push(i);
         } else {
             if pending.len() >= 2 {
@@ -317,8 +319,6 @@ fn continuations(scene: usize, doc: &Document, quotes: &mut [Quote], marks: &mut
     }
 }
 
-// A title or a skill name isn't evidence that every 『 or 《 marks speech.
-// Consider only single, complete lines with no nested corner quotes.
 fn line_pair(line: &str) -> Option<(usize, usize, char, char)> {
     let trimmed = line.trim();
     let a = line.len() - line.trim_start().len();
@@ -333,7 +333,6 @@ fn line_pair(line: &str) -> Option<(usize, usize, char, char)> {
     Some((a, a + trimmed.len() - close.len_utf8(), open, close))
 }
 
-/// Keep matched pairs even when an earlier opener was never closed.
 pub(crate) fn visit(
     scene: usize,
     doc: &Document,
@@ -350,8 +349,6 @@ pub(crate) fn visit(
         if (infer || extra_quotes)
             && let Some((a, b, open, close)) = line_pair(line)
         {
-            // Do not pair two swapped brackets chapters apart and turn
-            // the narration between them into a single dialogue turn.
             if infer && matches!((open, close), ('「', '』') | ('『', '」')) {
                 marks.unmatched.push(mark(scene, (p, if open == '「' { a } else { b }), false));
                 continue;
@@ -384,7 +381,6 @@ pub(crate) fn visit(
         }
     }
     if infer && stack.len() >= 2 {
-        // Only outer pairs can terminate a continuation.
         let mut through = None;
         quotes.retain(|q| {
             if through.is_some_and(|end| q.open < end) {

@@ -3,8 +3,6 @@ use unicode_segmentation::UnicodeSegmentation;
 
 fn past_candidate(sentence: &str) -> bool {
     if let Some(stem) = sentence.strip_suffix("んだ") {
-        // 行くんだ, そうなんだ and 見たんだ are explanatory, not
-        // the nasal sound change in 読んだ or 飛んだ.
         return stem.ends_with(crate::text::han)
             || stem.ends_with(['よ', 'あ', 'か', 'と', 'え', 'こ', 'し', 'は', 'お']);
     }
@@ -41,7 +39,6 @@ impl Endings {
     }
 
     fn close_past(&mut self) {
-        // A plain run of た or だ is already in the literal results.
         if self.mixed && self.past.len() >= self.min {
             self.found.push(Ending { ending: "た・だ".into(), past: true, hits: std::mem::take(&mut self.past) });
         }
@@ -86,8 +83,6 @@ impl Endings {
                     self.last.clear();
                     self.last.push_str(sound);
                 }
-                // Mixed past-tense runs are a conservative pattern, not a claim
-                // that a copula like 雨だ or a sentence particle like のだ is past.
                 if past_candidate(sentence) {
                     self.mixed |= changed && !self.past.is_empty();
                     self.past.push(hit);

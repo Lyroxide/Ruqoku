@@ -239,7 +239,7 @@ impl Panel {
                         this.focus.focus(window, cx);
                         this.options.toggle_ignore(&r.index.rows(topic)[row], window, cx);
                         if let Ok(settings) = this.options.settings(cx) {
-                            cx.emit(Request::Remember(settings));
+                            cx.emit(Request::Remember(settings.into_saved()));
                         }
                         this.refilter(r.filter, Page::Rows(topic), cx);
                     }))

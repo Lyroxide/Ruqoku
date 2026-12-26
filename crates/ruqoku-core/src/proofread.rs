@@ -1,5 +1,3 @@
-//! The writer's scan settings, separate from source text, results and optional spelling packs.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

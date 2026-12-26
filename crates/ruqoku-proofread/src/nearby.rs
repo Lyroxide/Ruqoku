@@ -15,9 +15,17 @@ struct Burst {
     repeat: Repeat,
 }
 
-// A long stutter generates many n-grams of the same few tokens. Only
-// suppress one when it is made of exact token blocks and *all* its
-// occurrences are adjacent. Separate uses of もっともっと are independent.
+impl Burst {
+    fn is_continuous_echo(&self) -> bool {
+        self.tiled
+            && self
+                .repeat
+                .hits
+                .windows(2)
+                .all(|pair| pair[0].paragraph == pair[1].paragraph && pair[0].end == pair[1].start)
+    }
+}
+
 fn tiled(fragment: &str, pieces: &[Piece]) -> bool {
     let start = pieces[0].start;
     for p in pieces.iter().skip(1).take(7) {
@@ -36,8 +44,6 @@ fn tiled(fragment: &str, pieces: &[Piece]) -> bool {
     false
 }
 
-// Hits are ordered and non-overlapping within a burst. One どんどん may
-// contain two separate どん hits, but neither is an independent occurrence.
 fn covers(parent: &[Hit], child: &[Hit]) -> bool {
     let mut iter = parent.iter().peekable();
     child.iter().all(|h| {
@@ -67,8 +73,6 @@ impl Nearby {
     }
 
     pub fn scan(&mut self, scene: usize, part: Part<'_>, pieces: &[Piece], base: u32, positions: &[u32]) {
-        // Proximity measures distance through the scene, not continuity of
-        // sentences. Let a character speak between two uses in narration.
         let voice = usize::from(part.quoted);
         for (i, first) in pieces.iter().enumerate() {
             if first.hidden.is_some() {
@@ -81,12 +85,9 @@ impl Nearby {
                 }
                 self.sweep = at;
             }
-            // Bounded token n-grams: particles can be inside a phrase but
-            // punctuation, names and explicitly ignored words cannot be crossed.
             let mut end = first.start;
             let mut content = 0;
             for piece in pieces[i..].iter().take(8) {
-                // A verb and its auxiliary may share the linking て or で.
                 if piece.start > end || matches!(piece.hidden, Some("name" | "ignored")) {
                     break;
                 }
@@ -146,17 +147,8 @@ impl Nearby {
     }
 
     pub fn finish(mut self, out: &mut Vec<Repeat>) {
-        self.bursts.retain(|b| {
-            let hits = &b.repeat.hits;
-            hits.len() >= b.min_hits
-                && !(b.tiled
-                    && hits
-                        .windows(2)
-                        .all(|pair| pair[0].paragraph == pair[1].paragraph && pair[0].end == pair[1].start))
-        });
+        self.bursts.retain(|b| b.repeat.hits.len() >= b.min_hits && !b.is_continuous_echo());
         self.bursts.sort_unstable_by_key(|b| std::cmp::Reverse(b.repeat.text.len()));
-        // A name may be split on only some pages. Index just the start of
-        // each potential child, not every byte of every parent occurrence.
         let mut starts = HashMap::<(u32, u32), Vec<usize>>::new();
         for (i, b) in self.bursts.iter().enumerate() {
             let h = b.repeat.hits[0];

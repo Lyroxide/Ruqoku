@@ -9,25 +9,35 @@ pub(crate) struct Names {
     matcher: AhoCorasick,
 }
 
-// Fold width, not case or unrelated compatibility characters. Preserve a map
-// to the original byte ranges even for two-codepoint kana such as ｶﾞ.
-fn folded(text: &str) -> Option<(String, Vec<usize>)> {
-    let width = |c: char| matches!(c, '\u{3000}' | '\u{ff01}'..='\u{ff9f}');
-    if !text.contains(width) {
-        return None;
-    }
-    let mut normalized = String::with_capacity(text.len());
-    let mut map = Vec::with_capacity(text.len() + 1);
-    for (i, cluster) in text.grapheme_indices(true) {
-        if cluster.starts_with(width) {
-            normalized.extend(cluster.nfkc());
-        } else {
-            normalized.push_str(cluster);
+struct WidthFolded {
+    text: String,
+    original_offsets: Vec<usize>,
+}
+
+impl WidthFolded {
+    fn new(source: &str) -> Option<Self> {
+        let width = |c: char| matches!(c, '\u{3000}' | '\u{ff01}'..='\u{ff9f}');
+        if !source.contains(width) {
+            return None;
         }
-        map.resize(normalized.len(), i);
+        let mut text = String::with_capacity(source.len());
+        let mut original_offsets = Vec::with_capacity(source.len() + 1);
+        for (i, cluster) in source.grapheme_indices(true) {
+            if cluster.starts_with(width) {
+                text.extend(cluster.nfkc());
+            } else {
+                text.push_str(cluster);
+            }
+            original_offsets.resize(text.len(), i);
+        }
+        original_offsets.push(source.len());
+        Some(Self { text, original_offsets })
     }
-    map.push(text.len());
-    Some((normalized, map))
+
+    fn original_boundary(&self, byte: usize) -> Option<usize> {
+        let offset = self.original_offsets[byte];
+        (byte == 0 || self.original_offsets[byte - 1] != offset).then_some(offset)
+    }
 }
 
 fn selector(c: char) -> bool {
@@ -41,7 +51,7 @@ impl Names {
             .chain(extra)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map(|s| folded(s).map_or_else(|| s.to_string(), |f| f.0))
+            .map(|s| WidthFolded::new(s).map_or_else(|| s.to_string(), |f| f.text))
             .collect();
         if words.is_empty() {
             return Ok(None);
@@ -52,19 +62,16 @@ impl Names {
     }
 
     pub fn protect(&self, text: &str, cuts: &[bool], graphemes: &[bool]) -> Vec<Range<usize>> {
-        let normal = folded(text);
-        let haystack = normal.as_ref().map_or(text, |f| f.0.as_str());
-        let original = |byte| normal.as_ref().map_or(byte, |(_, map)| map[byte]);
+        let folded = WidthFolded::new(text);
+        let haystack = folded.as_ref().map_or(text, |f| &f.text);
+        let original_boundary = |byte| folded.as_ref().map_or(Some(byte), |f| f.original_boundary(byte));
         let mut ranges = Vec::new();
         for m in self.matcher.find_iter(haystack) {
             let tail = &haystack[m.end()..];
             let limit = haystack.len() - tail.trim_start_matches(selector).len();
-            // Interior bytes of a folded grapheme map to the same offset.
-            let border = |i| i == 0 || original(i - 1) != original(i);
-            if !border(m.start()) || !border(limit) {
+            let (Some(start), Some(end)) = (original_boundary(m.start()), original_boundary(limit)) else {
                 continue;
-            }
-            let (start, end) = (original(m.start()), original(limit));
+            };
             if !graphemes[start] || !graphemes[end] || start >= end {
                 continue;
             }

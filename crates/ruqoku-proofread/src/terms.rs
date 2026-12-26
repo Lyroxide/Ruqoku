@@ -1,6 +1,3 @@
-//! Recurring runs of script are a second view of the manuscript, not a claim
-//! that every run is a word. In particular this can recover compounds the
-//! short-unit segmenter split differently on different pages.
 use crate::{Form, Hit, Part, Spelling, context::numeral, lexicon::Piece, text::han};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
@@ -12,7 +9,21 @@ pub(crate) struct Terms {
 
 struct Occurrences {
     hits: Vec<Hit>,
-    candidate: bool,
+    qualifies: bool,
+}
+
+enum TermUse {
+    Distinctive,
+    KanjiPair { split: bool },
+}
+
+impl TermUse {
+    fn qualifies(self) -> bool {
+        match self {
+            Self::Distinctive => true,
+            Self::KanjiPair { split } => split,
+        }
+    }
 }
 
 pub(crate) fn katakana(c: char) -> bool {
@@ -36,7 +47,6 @@ pub(crate) fn acronym(text: &str, start: usize, end: usize) -> bool {
 
 fn numbered_term(run: &str) -> bool {
     let tail = run.trim_start_matches(numeral);
-    // 二十面相 and 六郎氏 are worth inspecting; 三時間 and 十二月十日 aren't.
     tail.graphemes(true).nth(1).is_some()
         && !tail.contains(numeral)
         && !matches!(
@@ -95,8 +105,6 @@ fn term_end(text: &str, end: usize, last: &Piece) -> Option<usize> {
 }
 
 fn kana_key(s: &str) -> String {
-    // Compare observed alternatives only. Don't derive new strings for a
-    // writer to adopt, or collapse the original surface counts.
     s.strip_suffix('ー')
         .unwrap_or(s)
         .replace("ヴァ", "バ")
@@ -117,17 +125,20 @@ fn kana_key(s: &str) -> String {
 }
 
 impl Terms {
-    fn add(&mut self, text: &str, hit: Hit, candidate: bool) {
-        if let Some(entry) = self.items.get_mut(text) {
+    fn record(&mut self, text: &str, hit: Hit, usage: TermUse) {
+        let Some(entry) = self.items.get_mut(text) else {
+            self.items.insert(text.to_owned(), Occurrences { hits: vec![hit], qualifies: usage.qualifies() });
+            return;
+        };
+        entry.qualifies |= usage.qualifies();
+        let position = |h: &Hit| (h.scene, h.paragraph, h.start);
+        if entry.hits.last().is_none_or(|last| position(last) < position(&hit)) {
             entry.hits.push(hit);
-            entry.candidate |= candidate;
-        } else {
-            self.items.insert(text.to_owned(), Occurrences { hits: vec![hit], candidate });
+        } else if let Err(i) = entry.hits.binary_search_by_key(&position(&hit), position) {
+            entry.hits.insert(i, hit);
         }
     }
 
-    // Repeated explicit labels can contain particles (e.g. 《星の欠片》).
-    // Include unmarked uses too, without double-counting ordinary script runs.
     pub fn labelled(
         &mut self,
         scene: usize,
@@ -150,23 +161,15 @@ impl Terms {
                 continue;
             }
             let word = &part.text[a..b];
-            // A ruby-supported pair may still be two tokens here (e.g.
-            // a clock time). Keep ordinary unsplit words off the Terms list.
-            let pair = !explicit && word.chars().nth(2).is_none();
-            if pair && first.end != b {
-                continue;
-            }
-            let candidate = !pair || first.repaired;
-            let hit = part.hit(scene, a, b);
-            if let Some(entry) = self.items.get_mut(word) {
-                entry.candidate |= candidate;
-                let key = |h: &Hit| (h.scene, h.paragraph, h.start);
-                if let Err(j) = entry.hits.binary_search_by_key(&key(&hit), key) {
-                    entry.hits.insert(j, hit);
+            let usage = if !explicit && word.chars().nth(2).is_none() {
+                if first.end != b {
+                    continue;
                 }
+                TermUse::KanjiPair { split: first.repaired }
             } else {
-                self.add(word, hit, candidate);
-            }
+                TermUse::Distinctive
+            };
+            self.record(word, part.hit(scene, a, b), usage);
         }
     }
 
@@ -184,7 +187,7 @@ impl Terms {
                     && p.hidden != Some("name")
                     && acronym(part.text, start, p.end)
                 {
-                    self.add(&part.text[start..p.end], part.hit(scene, start, p.end), true);
+                    self.record(&part.text[start..p.end], part.hit(scene, start, p.end), TermUse::Distinctive);
                 }
                 continue;
             }
@@ -217,7 +220,6 @@ impl Terms {
             {
                 continue;
             }
-            // Nicknames like 赤シャツ are neither pure kanji nor katakana.
             let mut prefix = start;
             if kana {
                 let mut prior = part.text[..start].chars().rev().take_while(|&c| han(c) && !numeral(c));
@@ -231,8 +233,6 @@ impl Terms {
             while at < pieces.len() && pieces[at].end <= prefix {
                 at += 1;
             }
-            // Don't clip a leading numeral inside a whole word such as 一角.
-            // A detached quantity, on the other hand, isn't a nickname.
             if prefix != start
                 && let Some(piece) = pieces.get(at)
             {
@@ -250,7 +250,7 @@ impl Terms {
                 }
             }
             if prefix != start && !pieces[at..].iter().take_while(|p| p.start < end).any(|p| p.hidden == Some("name")) {
-                self.add(&part.text[prefix..end], part.hit(scene, prefix, end), true);
+                self.record(&part.text[prefix..end], part.hit(scene, prefix, end), TermUse::Distinctive);
             }
             if kana && length < 3 {
                 continue;
@@ -271,8 +271,6 @@ impl Terms {
             if protected || (!kana && common) {
                 continue;
             }
-            // Two-kanji words are common. Surface them here only if the model
-            // split at least one occurrence, and include *all* their uses.
             let split = first.start == start && first.end < end;
             let mut start = start;
             if !kana {
@@ -290,7 +288,8 @@ impl Terms {
                     length += 1;
                 }
             }
-            self.add(&part.text[start..end], part.hit(scene, start, end), length >= 3 || split);
+            let usage = if length >= 3 { TermUse::Distinctive } else { TermUse::KanjiPair { split } };
+            self.record(&part.text[start..end], part.hit(scene, start, end), usage);
         }
     }
 
@@ -298,8 +297,8 @@ impl Terms {
         let covered = groups.iter().flat_map(|g| g.forms.iter().map(|f| f.text.as_str())).collect::<HashSet<_>>();
         let mut kata = HashMap::<String, Vec<Form>>::new();
         let mut terms = Vec::new();
-        for (text, Occurrences { hits, candidate }) in self.items {
-            if !candidate {
+        for (text, Occurrences { hits, qualifies }) in self.items {
+            if !qualifies {
                 continue;
             }
             if text.starts_with(katakana) && !covered.contains(text.as_str()) {

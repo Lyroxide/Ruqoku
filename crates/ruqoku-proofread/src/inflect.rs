@@ -1,6 +1,3 @@
-//! Closed paradigms only for the words we explicitly list. Inferring a lemma
-//! from the last kana of an arbitrary string is especially risky in fiction.
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
     Plain,
@@ -56,7 +53,6 @@ impl Class {
             if let Some(root) =
                 word.strip_suffix("ない").filter(|s| matches!(*s, "かもしれ" | "かも知れ" | "にちがい" | "に違い"))
             {
-                // The polite forms of the two modal expressions differ.
                 let forms: &[&str] = if root.starts_with("かも") {
                     &[
                         "ません",

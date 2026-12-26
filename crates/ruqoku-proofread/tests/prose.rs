@@ -944,7 +944,6 @@ fn distributed_nouns_survive_splitting_a_manuscript_into_short_scenes() {
     }
     assert_eq!(split.words.iter().find(|w| w.text == "青空").unwrap().hits.len(), 1);
 
-    // One dense chapter and one incidental appearance are not distributed evidence.
     let full = scenes.join("\n");
     let other = "青空奈が笑う。青空の下。";
     let sparse = analyze(book(&[&full, other, "無関係。"]), &Settings::default(), "").unwrap();
@@ -1724,7 +1723,6 @@ fn every_authored_variant_has_a_single_family_and_an_observable_surface() {
         assert!(forms.len() >= 2, "{line}");
         for form in forms {
             assert!(used.insert(form), "Duplicate variant: {form}");
-            // A bare 一体 can also be a count of one.
             examples.push(if form == "一体" { "一体？" } else { form });
         }
     }

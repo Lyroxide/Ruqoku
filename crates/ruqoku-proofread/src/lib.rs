@@ -1,5 +1,3 @@
-//! Japanese prose diagnostics on a snapshot of the manuscript.
-
 use ruqoku_core::doc::Document;
 
 mod context;

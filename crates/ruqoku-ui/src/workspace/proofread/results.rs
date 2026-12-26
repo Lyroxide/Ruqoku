@@ -69,6 +69,12 @@ impl Filter {
         kept.sort_unstable_by_key(location);
         kept
     }
+
+    fn includes_run(self, hits: &[Hit]) -> bool {
+        let first = &hits[0];
+        debug_assert!(hits.iter().all(|h| h.scene == first.scene && h.quoted == first.quoted));
+        self.includes(first)
+    }
 }
 
 fn location(hit: &Hit) -> (u32, u32, u32, u32) {
@@ -176,11 +182,10 @@ impl Index {
                 hidden_forms.entry(&word.text).or_default().insert(word.base.clone());
             }
         }
-        // Repeats and ending runs never cross a document or voice boundary.
         let nearby = report
             .repeats
             .iter()
-            .filter(|r| filter.includes(&r.hits[0]))
+            .filter(|r| filter.includes_run(&r.hits))
             .filter(|r| match filter.repeats {
                 Repeats::All => true,
                 Repeats::Phrases => r.phrase,
@@ -197,7 +202,7 @@ impl Index {
         let mut endings: Vec<_> = report
             .endings
             .iter()
-            .filter(|r| filter.includes(&r.hits[0]))
+            .filter(|r| filter.includes_run(&r.hits))
             .map(|r| Row {
                 label: r.ending.clone(),
                 hits: r.hits.clone(),

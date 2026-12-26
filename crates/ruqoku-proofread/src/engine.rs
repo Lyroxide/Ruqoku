@@ -1,8 +1,8 @@
 use crate::endings::Endings;
-use crate::lexicon::Lexicon;
+use crate::lexicon::{Lexicon, Piece};
 use crate::nearby::Nearby;
 use crate::terms::Terms;
-use crate::{Book, Report, Scene, Settings, Word, text};
+use crate::{Book, Hit, Report, Scene, Settings, Word, text};
 use std::collections::HashMap;
 
 #[derive(Debug, thiserror::Error)]
@@ -17,6 +17,47 @@ pub enum ScanError {
     Settings(#[from] crate::SettingsError),
     #[error("{0}")]
     InvalidInput(String),
+}
+
+#[derive(Default)]
+struct WordIndex {
+    words: Vec<Word>,
+    by_surface: HashMap<String, Vec<usize>>,
+}
+
+impl WordIndex {
+    fn seen_as_word_in(&self, surface: &str, scene: usize) -> bool {
+        self.by_surface.get(surface).is_some_and(|uses| {
+            uses.iter().any(|&i| {
+                let word = &self.words[i];
+                !word.style
+                    && matches!(word.hidden, None | Some("ignored"))
+                    && word.base == surface
+                    && word.hits.last().is_some_and(|h| h.scene as usize == scene)
+            })
+        })
+    }
+
+    fn record(&mut self, surface: &str, piece: Piece, hit: Hit) {
+        let base = piece.base.as_deref().unwrap_or(surface);
+        if let Some(uses) = self.by_surface.get(surface) {
+            for &i in uses {
+                let word = &mut self.words[i];
+                if word.base == base && word.style == piece.style && word.hidden == piece.hidden {
+                    word.hits.push(hit);
+                    return;
+                }
+            }
+        }
+        self.by_surface.entry(surface.to_owned()).or_default().push(self.words.len());
+        self.words.push(Word {
+            text: surface.to_owned(),
+            base: piece.base.unwrap_or_else(|| surface.to_owned()),
+            style: piece.style,
+            hidden: piece.hidden,
+            hits: vec![hit],
+        });
+    }
 }
 
 /// The report retains each document so hits can be checked against the live text.
@@ -47,11 +88,7 @@ pub fn analyze_cancellable(
         extra_quotes: settings.extra_quotes,
         ..Report::default()
     };
-    // A homograph such as つまり can be a crutch in one sentence and
-    // the stem of 詰まる in another. Don't merge those occurrences.
-    const VISIBLE: usize = 0;
-    const IGNORED: usize = 3;
-    let mut indices: [[HashMap<String, usize>; 4]; 2] = Default::default();
+    let mut index = WordIndex::default();
     let mut positions = Vec::new();
     let mut terms = Terms::default();
     let mut readings = Vec::with_capacity(book.scenes.len());
@@ -60,7 +97,6 @@ pub fn analyze_cancellable(
         readings.push(text::Readings::from_document(id, &doc, !pack.is_empty())?);
         report.scenes.push(Scene { doc, ..Scene::default() });
     }
-    // A later chapter can supply an explicit label or corroborate a split noun.
     let labels = lexicon.labels(&report.scenes);
     checkpoint()?;
     let shared = lexicon.shared_joins(&report.scenes, &readings);
@@ -75,16 +111,7 @@ pub fn analyze_cancellable(
             let counts = if part.quoted { &mut scene.dialogue } else { &mut scene.narration };
             counts.measure(part.text, &mut positions);
             counts.sentences += endings.scan(id, part);
-            let pieces = lexicon.pieces(id, part, hints, |surface| {
-                // Reuse the exact word index, including the writer's ignored
-                // words. An unrelated scene must not supply evidence.
-                [VISIBLE, IGNORED].iter().any(|&bucket| {
-                    indices[0][bucket]
-                        .get(surface)
-                        .and_then(|&i| report.words[i].hits.last())
-                        .is_some_and(|h| h.scene as usize == id)
-                })
-            });
+            let pieces = lexicon.pieces(id, part, hints, |surface| index.seen_as_word_in(surface, id));
             terms.scan(id, part, &pieces);
             if let Some(matcher) = &labels {
                 terms.labelled(id, part, &pieces, matcher, true);
@@ -94,35 +121,8 @@ pub fn analyze_cancellable(
             }
             nearby.scan(id, part, &pieces, base, &positions);
             for piece in pieces {
-                let word = &part.text[piece.start..piece.end];
-                let normalized = piece.base.as_deref().unwrap_or(word);
-                let index = &mut indices[usize::from(piece.style)][match piece.hidden {
-                    None => VISIBLE,
-                    Some("common") => 1,
-                    Some("name") => 2,
-                    _ => IGNORED,
-                }];
-                let key = if normalized == word {
-                    std::borrow::Cow::Borrowed(word)
-                } else {
-                    std::borrow::Cow::Owned(format!("{word}\0{normalized}"))
-                };
-                let idx = match index.get(key.as_ref()) {
-                    Some(&idx) => idx,
-                    None => {
-                        let idx = report.words.len();
-                        report.words.push(Word {
-                            text: word.to_owned(),
-                            base: normalized.to_owned(),
-                            style: piece.style,
-                            hidden: piece.hidden,
-                            hits: Vec::new(),
-                        });
-                        index.insert(key.into_owned(), idx);
-                        idx
-                    }
-                };
-                report.words[idx].hits.push(part.hit(id, piece.start, piece.end));
+                let hit = part.hit(id, piece.start, piece.end);
+                index.record(&part.text[piece.start..piece.end], piece, hit);
             }
             Ok(())
         })?;
@@ -136,6 +136,7 @@ pub fn analyze_cancellable(
         report.dialogue.add(scene.dialogue);
     }
     checkpoint()?;
+    report.words = index.words;
     report.pack_groups =
         lexicon.add_pack(pack, &report.words, &report.scenes, &readings).map_err(ScanError::InvalidInput)?;
     checkpoint()?;

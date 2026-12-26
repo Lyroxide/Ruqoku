@@ -50,6 +50,31 @@ struct ListEditor {
     _placeholder: Subscription,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ReviewSettings {
+    pub(super) scan: Settings,
+    pub(super) ignored: Vec<String>,
+}
+
+impl ReviewSettings {
+    pub(super) fn into_saved(self) -> Settings {
+        Settings { ignore: self.ignored, ..self.scan }
+    }
+
+    fn set_list(&mut self, list: List, text: &str) {
+        let entries = lines(text);
+        match list {
+            List::Ignored => self.ignored = entries.map(str::to_owned).collect(),
+            List::Phrases => self.scan.phrases = entries.map(str::to_owned).collect(),
+            List::Names => self.scan.names = entries.map(str::to_owned).collect(),
+            List::Groups => {
+                self.scan.groups =
+                    entries.map(|line| line.split(['/', '／']).map(|s| s.trim().to_owned()).collect()).collect();
+            }
+        }
+    }
+}
+
 pub(super) struct Options {
     window: Entity<InputState>,
     repeats: Entity<InputState>,
@@ -87,11 +112,11 @@ impl Options {
         }
     }
 
-    pub(super) fn settings(&self, cx: &App) -> Result<Settings, &'static str> {
+    pub(super) fn settings(&self, cx: &App) -> Result<ReviewSettings, &'static str> {
         let number = |field: &Entity<InputState>| {
             widgets::parse_count(&field.read(cx).value()).ok_or("proofread.invalid_numbers")
         };
-        let mut settings = Settings {
+        let scan = Settings {
             window: number(&self.window)?.try_into().map_err(|_| "proofread.invalid_numbers")?,
             min_repeats: number(&self.repeats)?,
             ending_run: number(&self.endings)?,
@@ -99,10 +124,11 @@ impl Options {
             extra_quotes: self.extra_quotes,
             ..Settings::default()
         };
+        let mut settings = ReviewSettings { scan, ignored: Vec::new() };
         for (list, editor) in &self.editors {
-            set_list(&mut settings, *list, &editor.input.read(cx).value());
+            settings.set_list(*list, &editor.input.read(cx).value());
         }
-        settings.validate().map_err(|e| match e {
+        settings.scan.validate().map_err(|e| match e {
             SettingsError::Threshold => "proofread.invalid_numbers",
             SettingsError::SpellingGroup => "proofread.invalid_groups",
         })?;
@@ -139,19 +165,6 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn set_list(settings: &mut Settings, list: List, text: &str) {
-    let entries = lines(text);
-    match list {
-        List::Ignored => settings.ignore = entries.map(str::to_owned).collect(),
-        List::Phrases => settings.phrases = entries.map(str::to_owned).collect(),
-        List::Names => settings.names = entries.map(str::to_owned).collect(),
-        List::Groups => {
-            settings.groups =
-                entries.map(|line| line.split(['/', '／']).map(|s| s.trim().to_owned()).collect()).collect();
-        }
-    }
-}
-
 enum PackState {
     Empty,
     Loading { _task: Task<()> },
@@ -175,7 +188,6 @@ fn read_pack(path: &Path) -> Result<Pack, &'static str> {
     if meta.len() > MAX_PACK_BYTES {
         return Err("proofread.pack_too_large");
     }
-    // A file can grow between selection and reading.
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAX_PACK_BYTES + 1).read_to_end(&mut bytes))
@@ -343,19 +355,20 @@ mod tests {
 
     #[test]
     fn lists_preserve_internal_spaces_and_split_only_spellings() {
-        let mut settings = Settings::default();
-        set_list(&mut settings, List::Ignored, " そして \n　\n 彼\r\n");
-        set_list(&mut settings, List::Phrases, " 時計 / 針 \n");
-        set_list(&mut settings, List::Names, " 山田 太郎 \n");
-        set_list(&mut settings, List::Groups, "時計 / とけい\n\n針／はり");
-        assert_eq!(settings.ignore, ["そして", "彼"]);
-        assert_eq!(settings.phrases, ["時計 / 針"]);
-        assert_eq!(settings.names, ["山田 太郎"]);
-        assert_eq!(settings.groups, [["時計", "とけい"], ["針", "はり"]]);
-        settings.validate().unwrap();
+        let mut settings = ReviewSettings::default();
+        settings.set_list(List::Ignored, " そして \n　\n 彼\r\n");
+        settings.set_list(List::Phrases, " 時計 / 針 \n");
+        settings.set_list(List::Names, " 山田 太郎 \n");
+        settings.set_list(List::Groups, "時計 / とけい\n\n針／はり");
+        assert!(settings.scan.ignore.is_empty());
+        assert_eq!(settings.clone().into_saved().ignore, ["そして", "彼"]);
+        assert_eq!(settings.scan.phrases, ["時計 / 針"]);
+        assert_eq!(settings.scan.names, ["山田 太郎"]);
+        assert_eq!(settings.scan.groups, [["時計", "とけい"], ["針", "はり"]]);
+        settings.scan.validate().unwrap();
         for invalid in ["時計 / / とけい", "時計", "時計/とけい\nとけい/トケイ"] {
-            set_list(&mut settings, List::Groups, invalid);
-            assert!(settings.validate().is_err());
+            settings.set_list(List::Groups, invalid);
+            assert!(settings.scan.validate().is_err());
         }
     }
 

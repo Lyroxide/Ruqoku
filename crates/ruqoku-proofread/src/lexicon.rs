@@ -9,6 +9,7 @@ use crate::{
     text::han,
 };
 use aho_corasick::AhoCorasick;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
@@ -44,6 +45,17 @@ struct Candidate {
     end: usize,
     pattern: Pattern,
     decision: Decision,
+}
+
+impl Candidate {
+    fn precedence(&self) -> (usize, Reverse<(bool, usize)>) {
+        let tracked_phrase = self.pattern.rule == Rule::UserPhrase;
+        (self.start, Reverse((tracked_phrase, self.end)))
+    }
+
+    fn shares_linking_kana(&self, previous_end: usize) -> bool {
+        self.pattern.rule == Rule::Completion && self.start + 'て'.len_utf8() == previous_end
+    }
 }
 
 pub(crate) struct Piece {
@@ -131,8 +143,6 @@ fn predictor() -> &'static Predictor {
     })
 }
 
-// Consecutive uppercase letters are often a single in-world acronym.
-// Do not split an identifier, model number or mixed-case Latin word.
 fn acronyms(text: &str, cuts: &mut [bool], graphemes: &[bool]) {
     let mut at = 0;
     while let Some(pos) = text[at..].find(upper) {
@@ -148,8 +158,6 @@ fn acronyms(text: &str, cuts: &mut [bool], graphemes: &[bool]) {
 }
 
 fn keep_echo(text: &str, cuts: &mut [bool]) {
-    // Don't lose the first が of がたがたがたがた to the particle filter.
-    // Require three complete cycles up to an existing word boundary.
     if text.len() < 18 || !text.starts_with(|c| ('ぁ'..='ゖ').contains(&c)) {
         return;
     }
@@ -182,8 +190,6 @@ const DISTINCTIVE: &[&str] =
 const TITLES: &[&str] = &["館長", "所長", "店長", "駅長", "会長", "室長"];
 
 fn attached_adverb(left: &str, word: &str, cuts: &[bool]) -> bool {
-    // ますこし is an older もう少し. Don't cut into a preceding
-    // verb ending in ます, or into だますこしらえ.
     if word == "すこし" && left.strip_suffix('ま').is_some_and(|s| !s.ends_with(char::is_alphanumeric)) {
         return true;
     }
@@ -194,8 +200,6 @@ fn attached_adverb(left: &str, word: &str, cuts: &[bool]) -> bool {
         .any(|word| left.strip_suffix(word).is_some_and(|before| cuts[before.len()]))
 }
 
-// Only rescue すると|きのこ|は when this scene has already supplied
-// きのこ as a word. Merely seeing するとき is not enough.
 fn recover_following_word(text: &str, cuts: &mut [bool], seen: &impl Fn(&str) -> bool) {
     for (index, (byte, c)) in text.char_indices().take(9).enumerate() {
         if !('ぁ'..='ゖ').contains(&c) {
@@ -408,8 +412,6 @@ impl Lexicon {
         }
     }
 
-    // Names win before word segmentation. Between validated expressions prefer
-    // the longest one starting here, then fall back to the learned boundaries.
     pub fn pieces(
         &mut self,
         scene: usize,
@@ -429,7 +431,6 @@ impl Lexicon {
                 cuts[byte] = true;
             }
         }
-        // Never separate punctuation from its own boundary or split a grapheme.
         let mut previous_kana = false;
         let mut run = 0;
         for (i, grapheme) in text.grapheme_indices(true) {
@@ -487,7 +488,6 @@ impl Lexicon {
                 && text[..a].ends_with(['老', '新', '前', '副', '元', '現'])
                 && cuts[a - '老'.len_utf8()];
             if pattern.rule == Rule::Custom {
-                // A coined spelling can span several tokens, but not cut into a word.
                 if !cuts[a] || !cuts[b] {
                     continue;
                 }
@@ -553,19 +553,16 @@ impl Lexicon {
                 matches.push(Candidate { start: a, end: b, pattern, decision });
             }
         }
-        matches.sort_unstable_by_key(|m| (m.start, m.pattern.rule != Rule::UserPhrase, std::cmp::Reverse(m.end)));
+        matches.sort_unstable_by_key(Candidate::precedence);
         let mut candidates = matches.into_iter().peekable();
         let mut names = protected.into_iter().peekable();
         let mut pieces = Vec::<Piece>::new();
         let mut a = 0;
-        let mut share_link = false;
+        let mut previous_allows_overlap = false;
         while a < text.len() {
             let limit = names.peek().map_or(text.len(), |r| r.start);
-            // 食べてしまった supplies both 食べて and てしまった. Only a
-            // validated auxiliary may reuse the preceding verb's last kana.
             while let Some(m) = candidates.peek().filter(|m| m.start < a) {
-                if share_link && m.pattern.rule == Rule::Completion && m.start + 'て'.len_utf8() == a && m.end <= limit
-                {
+                if previous_allows_overlap && m.shares_linking_kana(a) && m.end <= limit {
                     a = m.start;
                     break;
                 }
@@ -575,18 +572,16 @@ impl Lexicon {
             let mut phrase = false;
             let mut accepted = false;
             let name = a == limit;
-            share_link = !name;
+            previous_allows_overlap = !name;
             let end = if name {
                 names.next().unwrap().end
             } else if let Some(m) = candidates.next_if(|m| m.start == a && m.end <= limit) {
                 accepted = matches!(m.decision, Decision::Accept | Decision::Other(_));
-                share_link = !matches!(m.pattern.rule, Rule::Custom | Rule::UserPhrase);
+                previous_allows_overlap = !matches!(m.pattern.rule, Rule::Custom | Rule::UserPhrase);
                 let hit = part.hit(scene, a, m.end);
                 match m.pattern.target {
                     Target::Word(idx) => {
                         let mut lemma = self.vocabulary[idx].as_str();
-                        // つかれる usually stands on its own, but an explicit
-                        // object in 嘘をつかれた supports the passive of つく.
                         if lemma == "つかれる" && m.pattern.rule == Rule::Lexeme && text[..a].ends_with('を') {
                             lemma = "つく";
                         }
@@ -676,7 +671,6 @@ impl Lexicon {
         pieces
     }
 
-    // Match observed words instead of building a second automaton for the entire dictionary.
     pub fn add_pack(
         &mut self,
         pack: &str,
@@ -697,7 +691,6 @@ impl Lexicon {
             {
                 continue;
             }
-            // A particle in every sentence isn't support for an index reading.
             if w.text.chars().count() == 1 && w.text.starts_with(|c| ('ぁ'..='ゖ').contains(&c)) {
                 continue;
             }
@@ -721,7 +714,6 @@ impl Lexicon {
             }
         })?;
         for forms in candidates {
-            // A spelling in two groups makes both comparisons ambiguous.
             if forms.iter().any(|f| ambiguous.contains(f)) {
                 continue;
             }

@@ -1,5 +1,3 @@
-//! Conservative use checks. A shared reading is never evidence of a shared
-//! sense. Never use the chosen glyph (e.g. 憶 vs 覚) as a memory cue.
 use crate::{Part, terms::katakana, text::han};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,23 +49,22 @@ fn follows_quantity(left: &str) -> bool {
             .any(|suffix| left.strip_suffix(suffix).is_some_and(|s| s.ends_with(numeral)))
 }
 
-// といった調子 describes a manner, even after a quotation. Do not
-// match 風 by itself (「帰る」と言った風太郎) or unrestricted permission
-// to speak (「帰る」と言っていい？).
+fn permission_qualified_by_degree(right: &str) -> bool {
+    ["いい", "よい", "良い"]
+        .iter()
+        .any(|word| right.strip_prefix(word).is_some_and(|s| starts(s, "くらい ぐらい 位 ほど 程")))
+}
+
 fn describes_manner(current: &str, right: &str) -> bool {
     match current {
         "いった" | "言った" | "云った" => {
             starts(right, "ふう 風に 風の 風な 風で 風情 様な 様に ような ように 調子 感じ 表情 顔をし 顔で 様子 具合")
         }
-        "いって" | "言って" | "云って" => ["いい", "よい", "良い"]
-            .iter()
-            .any(|word| right.strip_prefix(word).is_some_and(|s| starts(s, "くらい ぐらい 位 ほど 程"))),
+        "いって" | "言って" | "云って" => permission_qualified_by_degree(right),
         _ => false,
     }
 }
 
-// 一体 can be the intensifier in a question, a counter or part of
-// a compound. The next clause is much stronger evidence than the glyph.
 fn ittai(left: &str, right: &str) -> Decision {
     use Decision::*;
     let tail = right.trim_start_matches(['、', ' ', '　']);
@@ -98,8 +95,6 @@ fn ittai(left: &str, right: &str) -> Decision {
     }
 }
 
-// Whole predicted tokens can still be a stem or part of an auxiliary.
-// These exclusions apply only to optional dictionary candidates.
 pub(crate) fn pack_form(left: &str, word: &str, right: &str, forms: &[&str]) -> bool {
     match word {
         "おけ" => !left.ends_with(['て', 'で']) && !starts(right, "る れ ば"),
@@ -116,7 +111,6 @@ pub(crate) fn pack_form(left: &str, word: &str, right: &str, forms: &[&str]) -> 
         "しかけ" => {
             !((left.ends_with(han) || ends(left, "口に ようと け")) && starts(right, "た て る な ま れ られ"))
         }
-        // A correct form (ただしくは) isn't the emphatic adverb まさしく.
         "正しく" if forms.contains(&"まさしく") => {
             !ends(left, "礼儀 行儀 規則") && !starts(right, "は ない なかっ なけれ ありません")
         }
@@ -167,8 +161,6 @@ fn remember(mut left: &str, current: &str) -> Decision {
     if memory_noun || left.ends_with('か') || ends(object, "たこと た事 だこと だ事 たの だの") {
         return Accept;
     }
-    // しびれるのを覚えた can describe a current sensation. A sustained
-    // recollection without an object (まだ覚えている) is a better cue.
     if !left.ends_with('を')
         && !ends(left, "習い のは のが")
         && current
@@ -181,13 +173,10 @@ fn remember(mut left: &str, current: &str) -> Decision {
 }
 
 fn ability(left: &str, current: &str, right: &str, person: usize) -> Decision {
-    // In 飛んできた or 泳いできた, で belongs to the previous verb.
     if left.ends_with(['ん', 'い']) && starts(current, "できた できて できました できます できそう できましょう")
     {
         return Decision::Skip;
     }
-    // よくできた人 is an assessment. Don't move 信用できる人,
-    // 料理ができる人 or できた人形 into the same comparison.
     if matches!(current, "できた" | "出来た" | "できる" | "出来る")
         && (!left.ends_with(char::is_alphanumeric)
             || ends(left, "は な なんて なんと よく 良く だから あまり なかなか より ずいぶん 随分 実に"))
@@ -208,8 +197,6 @@ fn request(left: &str, verb: usize) -> Decision {
     {
         return Other(verb);
     }
-    // An honorific on the object (御茶を私にください) is not
-    // evidence for an auxiliary. Look for an adjacent request.
     if left.ends_with(['て', 'で'])
         || clause.contains(['お', 'ご'])
         || ends(
@@ -224,8 +211,6 @@ fn request(left: &str, verb: usize) -> Decision {
 }
 
 fn introduces_name(before_to: &str) -> bool {
-    // Look for an introduction (一人は…といって、), not a farewell
-    // (さようならといって、). Keep the name candidate short and local.
     let Some((i, _)) = before_to.char_indices().rev().take(10).find(|&(_, c)| c == 'は') else {
         return false;
     };
@@ -239,55 +224,58 @@ fn introduces_name(before_to: &str) -> bool {
             || name.chars().all(katakana))
 }
 
-fn quoted_clause(before: &str, current: &str, right: &str, description: usize) -> Option<Decision> {
-    use Decision::*;
-    // An object followed by a short label is often a definition even in
-    // dialogue (これを月石というんだ). Don't infer this from と alone.
+fn defines_label(before: &str, current: &str, right: &str) -> bool {
     let before_name = before.trim_end_matches('、');
     let head = before_name.trim_end_matches(|c| han(c) || katakana(c) || c == 'ー');
     let name = &before_name[head.len()..];
-    if !name.is_empty()
+    !name.is_empty()
         && name.chars().nth(12).is_none()
         && name != "何"
         && !name.ends_with('然')
         && !right.starts_with("のけ")
         && (ends(head, "を 昔は 以前は 名は 名前は")
             || matches!(current, "いいます" | "言います" | "云います") && ends(head, "私は 僕は 俺は わたしは"))
-    {
-        return Some(Other(description));
-    }
+}
 
-    // 違うと言う者 and 雪と言う名 look alike at the right edge.
-    // Require a preceding predicate or an explicit report break. Leave a
-    // bare sentence-final 〜たという alone: it can be narrative hearsay.
+fn reports_predicate(before: &str, current: &str, right: &str) -> bool {
     let statement = before.strip_suffix('、').unwrap_or(before);
     let separated = statement.len() != before.len();
     let command = ends(statement, "くれ せよ しろ なさい 来い 行け よせ やめろ げろ べろ きろ 見ろ");
     let predicate = statement.ends_with([
         'い', 'う', 'く', 'ぐ', 'す', 'つ', 'ぬ', 'ぶ', 'む', 'る', 'た', 'だ', 'ん', 'よ', 'ろ', 'な', 'か',
     ]);
-    if command || predicate || separated && statement.ends_with(['の', 'ね', 'わ', 'て', 'ど', 'れ', 'せ']) {
-        let speaker = right.strip_prefix(['人', '者']).is_some_and(|s| !s.starts_with(han));
-        if matches!(current, "いう" | "言う" | "云う")
-            && (speaker
-                || starts(
-                    right,
-                    "が、 けれど けど んで んだ んなら んじゃ しかな 女が 男が な。 なよ し、",
-                )
-                || (command || ends(statement,"たい ほしい 欲しい")) && starts(right,"なら のなら")
-                // どちらかというと introduces a qualification.
-                || !before.ends_with('か')
-                && right.starts_with('と') && !starts(right, "ところ とき とおり")
-                || (separated || command) && (right.is_empty() || right.starts_with('。')))
-        {
-            return Some(Accept);
-        }
-        if matches!(current, "いった" | "言った" | "云った") && (speaker || separated && starts(right, "こと 事"))
-        {
-            return Some(Accept);
-        }
+    let final_particle = separated && statement.ends_with(['の', 'ね', 'わ', 'て', 'ど', 'れ', 'せ']);
+    if !(command || predicate || final_particle) {
+        return false;
     }
-    None
+    let speaker = right.strip_prefix(['人', '者']).is_some_and(|s| !s.starts_with(han));
+    match current {
+        "いう" | "言う" | "云う" => {
+            speaker
+                || starts(right, "が、 けれど けど んで んだ んなら んじゃ しかな 女が 男が な。 なよ し、")
+                || (command || ends(statement, "たい ほしい 欲しい")) && starts(right, "なら のなら")
+                || !before.ends_with('か') && right.starts_with('と') && !starts(right, "ところ とき とおり")
+                || (separated || command) && (right.is_empty() || right.starts_with('。'))
+        }
+        "いった" | "言った" | "云った" => speaker || separated && starts(right, "こと 事"),
+        _ => false,
+    }
+}
+
+fn to_ends_word(left: &str, cuts: &[bool]) -> bool {
+    left.ends_with('と')
+        && !cuts[left.len() - 'と'.len_utf8()]
+        && ["もっと", "ずっと", "ちょっと", "そっと", "わざと", "じっと", "きっと", "こと"]
+            .iter()
+            .any(|s| left.strip_suffix(s).is_some_and(|p| cuts[p.len()]))
+}
+
+fn is_attribution(part: Part<'_>, left: &str) -> bool {
+    part.offset != 0
+        && !part.quoted
+        && (left.is_empty() || left.starts_with('と') || left.starts_with("って"))
+        && left.chars().nth(14).is_none()
+        && !left.contains(['。', '！', '？', '!', '?'])
 }
 
 fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usize) -> Decision {
@@ -297,22 +285,17 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
     let right = &part.text[end..];
     let prev = |words| ends(left, words);
     let next = |words| starts(right, words);
+    if to_ends_word(left, cuts) {
+        return if current.starts_with("いっ") || next("までもない") { Uncertain } else { Accept };
+    }
     // 遮っ|て|言う is not the quotative 小林|って|いう.
-    let tte = left.ends_with("って") && cuts[start - "って".len()] && !cuts[start - "て".len()];
+    let before_tte = left.strip_suffix("って").filter(|before| cuts[before.len()] && !cuts[start - "て".len()]);
+    let before_quotative = left.strip_suffix('と').or(before_tte);
+    let tte = before_tte.is_some();
     let deictic = prev("そう こう ああ どう");
     let noun = right.starts_with(|c| han(c) || katakana(c))
         || next("ひと こと もの わけ ふう のは のが より とき ところ お前");
-    // こと and もっと have no quotative particle. Require the start
-    // of that word too: こけっこっこと is an entire sound plus と.
-    if left.ends_with('と')
-        && !cuts[start - 'と'.len_utf8()]
-        && ["もっと", "ずっと", "ちょっと", "そっと", "わざと", "じっと", "きっと", "こと"]
-            .iter()
-            .any(|s| left.strip_suffix(s).is_some_and(|p| cuts[p.len()]))
-    {
-        return if current.starts_with("いっ") || next("までもない") { Uncertain } else { Accept };
-    }
-    if (prev("と") || tte || deictic) && describes_manner(current, right) {
+    if (before_quotative.is_some() || deictic) && describes_manner(current, right) {
         return Other(description);
     }
     if matches!(current, "いう" | "言う" | "云う") {
@@ -349,21 +332,14 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
         }
         return WordOnly;
     }
-    let report = part.offset != 0
-        && !part.quoted
-        && (left.is_empty() || left.starts_with('と') || left.starts_with("って"))
-        && left.chars().nth(14).is_none()
-        && !left.contains(['。', '！', '？', '!', '?']);
     if current == "いったり" && next("きたり 来たり") {
         return WordOnly;
     }
     if current.starts_with("いっ") && !tte && prev("て んで いで") {
-        // A quotation earlier in the sentence doesn't make 消えていった speech.
         return WordOnly;
     }
-    // Examples and concessions are not reports of speech. Keep an
-    // attribution such as 「行こう」といった人 in the speech bucket.
-    if !report {
+    let attribution = is_attribution(part, left);
+    if !attribution {
         if deictic
             && (matches!(current, "いう" | "言う" | "云う")
                 && next("の 、 つもり もん お方")
@@ -378,10 +354,13 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
         {
             return Other(description);
         }
-        if let Some(before) = left.strip_suffix('と').or_else(|| tte.then(|| &left[..start - "って".len()]))
-            && let Some(decision) = quoted_clause(before, current, right, description)
-        {
-            return decision;
+        if let Some(before) = before_quotative {
+            if defines_label(before, current, right) {
+                return Other(description);
+            }
+            if reports_predicate(before, current, right) {
+                return Accept;
+            }
         }
         if matches!(current, "いって" | "言って" | "云って")
             && (prev("からと") || left.strip_suffix("かと").is_some_and(|s| !s.ends_with(char::is_alphanumeric)))
@@ -397,7 +376,7 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
             return Other(description);
         }
     }
-    if !report && let Some(before) = left.strip_suffix('と') {
+    if !attribution && let Some(before) = left.strip_suffix('と') {
         if matches!(current, "いって" | "言って" | "云って") && right.starts_with('、') && introduces_name(before)
         {
             return Other(description);
@@ -408,7 +387,6 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
             {
                 return Other(description);
             }
-            // X といったのは may identify a referent or a speaker.
             if current == "いった" && next("のは、") {
                 return Uncertain;
             }
@@ -416,24 +394,23 @@ fn say(part: Part<'_>, start: usize, end: usize, cuts: &[bool], description: usi
     }
     let quoted_noun = next("名前 名 意味 呼び名 言葉 こと 事 もの のは のが")
         || (noun && !next("前 度 間 時 理由 訳") && (left != "と" || current == "いう"));
-    if matches!(current, "いう" | "言う" | "云う")
-        && ((prev("と") || tte || named) && (!report || quoted_noun) && !(part.quoted && next("んだ けれど"))
-            || (deictic && noun && !next("前に 度に 間も")))
-    {
-        Other(description)
-    } else if (prev("と") || tte)
-        && !report
+    let describes_noun = matches!(current, "いう" | "言う" | "云う")
+        && ((before_quotative.is_some() || named)
+            && (!attribution || quoted_noun)
+            && !(part.quoted && next("んだ けれど"))
+            || (deictic && noun && !next("前に 度に 間も")));
+    let example_or_concession = before_quotative.is_some()
+        && !attribution
         && (matches!(current, "いえば" | "言えば" | "云えば")
             || (current == "いったら" && next("ない 無い"))
             || (matches!(current, "いって" | "言って" | "いった" | "言った" | "云って" | "云った")
-                && next("も こと 事 ところ 人 もの よう")))
-    {
+                && next("も こと 事 ところ 人 もの よう")));
+    if describes_noun || example_or_concession {
         Other(description)
-    } else if current.starts_with("いっ") && !report && !prev("と そう こう ああ") && !tte {
-        // ていった and 駅にいった do not establish an act of speech.
+    } else if current.starts_with("いっ") && !attribution && !prev("と そう こう ああ") && !tte {
         WordOnly
     } else if current.starts_with(['言', '云'])
-        || report
+        || attribution
         || tte
         || prev("と そう こう ああ が は を に で 何も")
         || right.is_empty()
@@ -516,8 +493,6 @@ impl Rule {
             {
                 WordOnly
             }
-            // Spatial どこか is still a word. Only the adverb (どこか
-            // 寂しい) belongs in the style table and its nearby clusters.
             Self::Phrase
                 if current == "どこか"
                     && next("に で へ の を から まで")

@@ -340,14 +340,10 @@ fn cancel_and_completion_return_keyboard_control_only_if_still_in_the_panel(cx: 
 #[gpui::test]
 fn switch_to_dialogue_from_the_keyboard(cx: &mut TestAppContext) {
     let (_f, win) = story(cx, "なぜか眠い。「何故か寒い。」", "雪。");
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.click_on(cx, "spine-proofread");
     win.press(cx, "enter");
-    // The shell fixture mounts Workspace without the app's Tab binding.
-    win.with(cx, |w, cx| {
-        for _ in 0..3 {
-            w.focus_next(cx);
-        }
-    });
+    details::focus_on(cx, win.window, "All 10 40.0%");
     win.press(cx, "down down enter");
     win.click_on(cx, "proofread-topic-spelling");
     assert!(win.shown(cx, "proofread-empty"));

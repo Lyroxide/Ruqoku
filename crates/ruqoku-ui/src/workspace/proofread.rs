@@ -3,6 +3,7 @@ mod results;
 mod view;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, ScrollStrategy,
@@ -17,7 +18,7 @@ use ruqoku_proofread::{Book, Hit, Report, ScanError, Settings, analyze_cancellab
 use super::{SidebarTab, Workspace};
 use crate::pane::Pane;
 use crate::project::{ExportText, ProjectEvent, ProjectModel};
-use options::Options;
+use options::{Options, ReviewSettings};
 use results::{Detail, Filter, Index, Row, Spellings, Topic};
 
 const ROW_INSET: f32 = 8.;
@@ -59,8 +60,19 @@ enum Problem {
 
 enum Pass {
     Setup(Option<Problem>),
-    Running { sources: Sources, _task: Task<()> },
+    Running { sources: Sources, _scan: ScanTask },
     Ready(Box<Review>),
+}
+
+struct ScanTask {
+    cancelled: Arc<AtomicBool>,
+    _delivery: Task<()>,
+}
+
+impl Drop for ScanTask {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,16 +291,14 @@ impl Panel {
         let names = model.names().clone();
         let sources = Sources { items, revision: p.revision(), names: names.stamp() };
         let pack = self.options.pack();
-        cx.emit(Request::Remember(settings.clone()));
-        // Leaving Running drops the receiver, including when the writer edits during a scan.
-        let (send, receive) = async_channel::bounded(1);
-        cx.background_spawn(async move {
-            let checked = check(&bodies, &names, settings, pack.as_deref().unwrap_or(""), || send.is_closed());
-            let _ = send.try_send(checked);
-        })
-        .detach();
-        let task = cx.spawn_in(window, async move |panel, cx| {
-            let checked = receive.recv().await.unwrap_or(Err(Problem::Message("proofread.failed")));
+        cx.emit(Request::Remember(settings.clone().into_saved()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let work = cx.background_spawn(async move {
+            check(&bodies, &names, settings, pack.as_deref().unwrap_or(""), || signal.load(Ordering::Relaxed))
+        });
+        let delivery = cx.spawn_in(window, async move |panel, cx| {
+            let checked = work.fallible().await.unwrap_or(Err(Problem::Message("proofread.failed")));
             let _ = panel.update_in(cx, |panel, window, cx| {
                 let Pass::Running { mut sources, .. } = std::mem::replace(&mut panel.pass, Pass::Setup(None)) else {
                     return;
@@ -319,7 +329,7 @@ impl Panel {
                 cx.notify();
             });
         });
-        self.pass = Pass::Running { sources, _task: task };
+        self.pass = Pass::Running { sources, _scan: ScanTask { cancelled, _delivery: delivery } };
         cx.notify();
     }
 
@@ -459,7 +469,7 @@ impl Panel {
 fn check(
     bodies: &[(ItemId, ExportText)],
     names: &NameIndex,
-    mut settings: Settings,
+    settings: ReviewSettings,
     pack: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Report, Index), Problem> {
@@ -480,15 +490,13 @@ fn check(
         });
     }
     let names = names.names().iter().map(|name| name.text.clone()).collect();
-    // Apply ignores only in the index so Show hidden can restore even a nearby repeat.
-    let ignored = std::mem::take(&mut settings.ignore);
-    let report = analyze_cancellable(Book { names, scenes }, &settings, pack, cancelled).map_err(|e| match e {
+    let report = analyze_cancellable(Book { names, scenes }, &settings.scan, pack, cancelled).map_err(|e| match e {
         ScanError::Nul(i) => Problem::Document(bodies[i].0.clone(), "proofread.nul"),
         ScanError::TooLarge(i) => Problem::Document(bodies[i].0.clone(), "proofread.too_large"),
         ScanError::Cancelled => Problem::Changed,
         ScanError::Settings(_) | ScanError::InvalidInput(_) => Problem::Message("proofread.failed"),
     })?;
-    let index = Index::new(&report, Filter::default(), &ignored);
+    let index = Index::new(&report, Filter::default(), &settings.ignored);
     if versions.iter().any(|v| !v.is_current()) {
         return Err(Problem::Changed);
     }
@@ -532,28 +540,37 @@ impl Workspace {
                     self.open_text(i, &id, window, cx);
                     self.activate_pane(i, window, cx);
                 }
-                let pane = self.active_pane().clone();
-                if pane.read(cx).is_loading() {
-                    // A normal pending jump would apply an unchecked range to the next file version.
-                    let sub = cx.observe_in(&pane, window, move |ws, pane, window, cx| {
-                        if !pane.read(cx).is_loading() {
-                            ws.visit_hit(&pane, hit, edit, window, cx);
-                        }
-                    });
-                    panel.update(cx, |p, _| {
-                        if let Pass::Ready(r) = &mut p.pass {
-                            r.pending_jump = Some(sub);
-                        }
-                    });
-                } else {
-                    self.visit_hit(&pane, hit, edit, window, cx);
-                }
+                self.visit_when_loaded(hit, edit, window, cx);
             }
             Request::Leave => self.restore_focus(window, cx),
         }
     }
 
-    fn visit_hit(&mut self, pane: &Entity<Pane>, hit: Hit, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn visit_when_loaded(&mut self, hit: Hit, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane().clone();
+        if !pane.read(cx).is_loading() {
+            return self.select_if_snapshot_matches(&pane, hit, edit, window, cx);
+        }
+        let after_load = cx.observe_in(&pane, window, move |ws, pane, window, cx| {
+            if !pane.read(cx).is_loading() {
+                ws.select_if_snapshot_matches(&pane, hit, edit, window, cx);
+            }
+        });
+        self.proofread.update(cx, |panel, _| {
+            if let Pass::Ready(r) = &mut panel.pass {
+                r.pending_jump = Some(after_load);
+            }
+        });
+    }
+
+    fn select_if_snapshot_matches(
+        &mut self,
+        pane: &Entity<Pane>,
+        hit: Hit,
+        edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shown = self.state.tree_visible && self.sidebar == SidebarTab::Proofread && pane == self.active_pane();
         self.proofread.update(cx, |panel, cx| {
             let Pass::Ready(r) = &mut panel.pass else { return };
