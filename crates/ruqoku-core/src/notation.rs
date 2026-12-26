@@ -29,7 +29,10 @@ pub fn read_paragraph(line: &str) -> Paragraph {
     };
     let mut spans = Vec::new();
     let text = parse_line_from(line, first_open, |base, _, reading| spans.push(raw_span(base, reading)));
-    Paragraph::with_spans(text, spans)
+    let mut p = Paragraph::with_spans(text, spans);
+    p.text.shrink_to_fit();
+    p.spans.shrink_to_fit();
+    p
 }
 
 /// Parses a line and returns the base text and every span found, each with

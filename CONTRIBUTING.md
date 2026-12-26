@@ -27,7 +27,7 @@ cargo test --workspace               # everything, and links target/debug/ruqoku
 cargo build --release --locked       # the app, optimised
 ```
 
-`cargo bench -p ruqoku-core` times search and compare, `cargo bench -p ruqoku-text` times layout and typing, and `cargo bench --workspace --bench continuous` times scrolling the Continuous view.
+`cargo bench -p ruqoku-core` times search and compare, `cargo bench -p ruqoku-text` times layout, typing and making a book, and `cargo bench --workspace --bench continuous` times scrolling the Continuous view.
 
 [AGENTS.md](AGENTS.md) has more on builds and on trying the app with `scripts/app`.
 

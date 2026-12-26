@@ -23,6 +23,7 @@ A few defaults are new: a line spacing of 2.2, ruled lines between the lines of 
 - **Search.** Matches are easier to see in the manuscript, in saved web pages and in PDFs. Searching and replacing no longer matches part of a character that is written with a combining mark.
 - **Trash and undo.** Ruqoku asks again if something else goes into the trash before you confirm deleting its contents for good. **Undo** in a notice takes back only the change the notice is about.
 - **Export and Copy for posting.** The **Document** scope is the document in the pane, without the items under it.
+- **Speed on Linux.** The window opens sooner and Ruqoku takes up less memory, because it no longer starts an OpenGL driver that it doesn't draw with.
 - **Project format.** Projects and project templates now require the current `project.toml` format. A project that 0.1.1 converted keeps its automatic backup settings. Existing ZIPs are unchanged.
 
 ## 0.1.1

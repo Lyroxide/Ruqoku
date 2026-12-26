@@ -209,8 +209,9 @@ def main():
     # its Windows-only dependencies. Combine the results, not the graphs.
     by_id = {}
     for target in args.target or [host()]:
-        for p in shipped(metadata(target)):
-            if p["source"] is not None:
+        meta = metadata(target)
+        for p in shipped(meta):
+            if p["id"] not in meta["workspace_members"]:
                 by_id[p["id"]] = p
     packages = sorted(by_id.values(), key=lambda p: (p["name"], p["version"]))
     bad = [p for p in packages if not satisfiable(licence_of(p))]

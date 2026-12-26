@@ -440,7 +440,10 @@ impl Document {
     }
 
     pub fn from_paragraphs(paras: Vec<Paragraph>) -> Self {
-        Self::from_arcs(paras.into_iter().map(Arc::new).collect())
+        // Collecting reuses the list's memory, which has room for whole paragraphs.
+        let mut paras: Vec<_> = paras.into_iter().map(Arc::new).collect();
+        paras.shrink_to_fit();
+        Self::from_arcs(paras)
     }
 
     pub fn from_arcs(mut paras: Vec<Arc<Paragraph>>) -> Self {

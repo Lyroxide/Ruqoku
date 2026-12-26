@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "stress"
 harness = false
+
+[[bench]]
+name = "publish"
+harness = false
