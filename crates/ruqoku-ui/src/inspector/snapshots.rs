@@ -42,9 +42,6 @@ impl Inspector {
         }));
     }
 
-    /// Gives the keyboard to the newest snapshot, or to the title of a new
-    /// one when there is none. While they are being read the inspector holds
-    /// it, and passes it on once they are listed.
     pub(crate) fn focus_snapshots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.visible_tab(cx) == InspectorTab::Snapshots && self.snapshots_of.as_ref() == self.one();
         if !listed {

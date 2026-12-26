@@ -144,9 +144,7 @@ pub(crate) fn history_input(
     div().capture_action(paste_passage(input, regex)).child(field.small().suffix(widgets::tip(id, menu, tip)))
 }
 
-/// Puts the replacement field right after the search field in the order Tab
-/// goes through `bar`. What is drawn between the two comes after both.
-pub(crate) fn tab_to_replacement<E: InteractiveElement>(
+pub(crate) fn tab_replacement_right_after_query<E: InteractiveElement>(
     bar: E,
     query: &Entity<InputState>,
     with: &Entity<InputState>,
@@ -1132,7 +1130,7 @@ impl SearchPanel {
         });
         let twist = if replacing { IconName::ChevronDown } else { IconName::ChevronRight };
         div()
-            .map(|d| if replacing { tab_to_replacement(d, &self.query, &self.with, cx) } else { d })
+            .map(|d| if replacing { tab_replacement_right_after_query(d, &self.query, &self.with, cx) } else { d })
             .flex()
             .items_start()
             .gap(px(2.0))

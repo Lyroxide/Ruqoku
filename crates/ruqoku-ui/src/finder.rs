@@ -58,8 +58,7 @@ pub enum FinderEvent {
         item: ItemId,
         other_pane: bool,
     },
-    /// Turn the tree to a top-level folder.
-    Reveal(ItemId),
+    RevealRoot(ItemId),
     Search(String),
     /// Run a command by its action name.
     Run(&'static str),
@@ -348,7 +347,7 @@ impl Finder {
         let Some((i, _)) = self.shown.get(index) else { return };
         match &self.entries[*i].target {
             Target::Item(id) => cx.emit(FinderEvent::Open { item: id.clone(), other_pane }),
-            Target::Root(id) => cx.emit(FinderEvent::Reveal(id.clone())),
+            Target::Root(id) => cx.emit(FinderEvent::RevealRoot(id.clone())),
             Target::Search(words) => cx.emit(FinderEvent::Search(words.clone())),
             Target::Command(c) => cx.emit(FinderEvent::Run(c)),
             Target::Layout(name) => cx.emit(FinderEvent::Layout(name.clone())),

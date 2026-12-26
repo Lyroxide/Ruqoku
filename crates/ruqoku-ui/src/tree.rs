@@ -619,7 +619,7 @@ impl TreeView {
         self.select_and_show(id, cx);
     }
 
-    pub(crate) fn show_items(&mut self, ids: &[ItemId], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_items_under_one_root(&mut self, ids: &[ItemId], window: &mut Window, cx: &mut Context<Self>) {
         if self.filtering() {
             self.set_filter("", window, cx);
         }

@@ -252,7 +252,6 @@ impl Inspector {
         self.related = RelatedState::new(self.related.focus.clone());
     }
 
-    /// Gives the keyboard to the list, or to the inspector where there is none.
     pub(crate) fn focus_related(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self.visible_tab(cx) == InspectorTab::Related;
         let focus = if listed { &self.related.focus } else { &self.focus };

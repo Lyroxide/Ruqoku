@@ -148,10 +148,9 @@ struct PendingImport {
     _sub: Subscription,
 }
 
-/// Where the keyboard was when the finder opened.
 #[derive(Clone, Default)]
-struct FinderFrom {
-    tree: bool,
+struct KeyboardOrigin {
+    in_tree: bool,
     chosen: Vec<ItemId>,
     reveal: Option<ItemId>,
 }
@@ -192,7 +191,7 @@ pub struct Workspace {
     compare: Option<ConflictCompare>,
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
-    finder_from: FinderFrom,
+    finder_origin: KeyboardOrigin,
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     snapshots: Deferred,
     merging: Deferred,
@@ -413,7 +412,7 @@ impl Workspace {
             compare: None,
             compare_focus: cx.focus_handle(),
             finder: None,
-            finder_from: FinderFrom::default(),
+            finder_origin: KeyboardOrigin::default(),
             snapshot_prompt: None,
             snapshots: Deferred::default(),
             merging: Deferred::default(),
@@ -1775,8 +1774,6 @@ impl Workspace {
         self.active_pane().read(cx).inspected_items(cx).into_iter().next()
     }
 
-    /// The items chosen where the keyboard is, and none if that is nowhere
-    /// items are chosen.
     fn chosen_items(&self, window: &Window, cx: &App) -> Vec<ItemId> {
         let (collections, search) = (self.collections.read(cx), self.search.read(cx));
         let (inspector, pane) = (self.inspector.read(cx), self.active_pane().read(cx));
@@ -1811,13 +1808,13 @@ impl Workspace {
         let project = self.project.clone();
         let tree = self.tree.read(cx).focus_handle(cx);
         if self.finder.is_none() {
-            self.finder_from = FinderFrom {
-                tree: tree.contains_focused(window, cx),
+            self.finder_origin = KeyboardOrigin {
+                in_tree: tree.contains_focused(window, cx),
                 chosen: self.chosen_items(window, cx),
                 reveal: self.reveal_target(window, cx),
             };
         }
-        let FinderFrom { tree: from_tree, chosen, reveal } = self.finder_from.clone();
+        let KeyboardOrigin { in_tree, chosen, reveal } = self.finder_origin.clone();
         let finder = cx.new(|cx| Finder::new(kind, &project, window, cx));
         let sub = cx.subscribe_in(&finder, window, move |ws: &mut Self, _, ev: &FinderEvent, window, cx| {
             ws.close_finder(window, cx);
@@ -1828,7 +1825,7 @@ impl Workspace {
                     ws.open_in(i, item, true, window, cx);
                     ws.activate_pane(i, window, cx);
                 }
-                FinderEvent::Reveal(folder) => ws.reveal_in_tree(folder, window, cx),
+                FinderEvent::RevealRoot(folder) => ws.reveal_in_tree(folder, window, cx),
                 FinderEvent::Search(words) => ws.search_in(SearchScope::Project, Some(words.clone()), None, window, cx),
                 FinderEvent::Run("ruqoku::RevealInTree") => {
                     if let Some(id) = &reveal {
@@ -1850,14 +1847,13 @@ impl Workspace {
                     );
                     let tree_scope = scope == Some(Scope::Tree);
                     let on_items = tree_scope && !matches!(*id, "ruqoku::TreeUndo" | "ruqoku::TreeRedo");
-                    if on_items && !from_tree {
+                    if on_items && !in_tree {
                         if !chosen.is_empty() {
-                            ws.tree.update(cx, |t, cx| t.show_items(&chosen, window, cx));
+                            ws.tree.update(cx, |t, cx| t.show_items_under_one_root(&chosen, window, cx));
                         }
                         if chosen.is_empty() || *id == "ruqoku::TreeTrash" {
                             ws.show_sidebar(SidebarTab::Tree, window, cx);
                             tree.focus(window, cx);
-                            // The tree itself can choose only items under one top-level folder.
                             return ws.tree.update(cx, |t, cx| t.trash(&chosen, cx));
                         }
                     }
@@ -1870,7 +1866,7 @@ impl Workspace {
                         ws.save_state(cx);
                         cx.notify();
                     }
-                    if scope == Some(Scope::Tree) || (from_tree && !pane_scope) {
+                    if scope == Some(Scope::Tree) || (in_tree && !pane_scope) {
                         tree.focus(window, cx);
                     }
                     if let Ok(a) = cx.build_action(id, None) {

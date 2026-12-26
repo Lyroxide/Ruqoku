@@ -17,7 +17,7 @@ use ruqoku_editor::{DocPos, FindQuery, Translate};
 use super::{Pane, PaneEvent, Viewer};
 use crate::scale::TypeScale;
 use crate::search::{
-    HistoryField, TextScope, history_input, remember, selection_query, tab_to_replacement, track_history,
+    HistoryField, TextScope, history_input, remember, selection_query, tab_replacement_right_after_query, track_history,
 };
 use crate::theme::chrome;
 use crate::viewer_find::{BAR_COUNT, BAR_GAP, FindTarget, bar_field, bar_field_box};
@@ -582,7 +582,7 @@ impl Pane {
         Some(
             div()
                 .id("find-bar")
-                .map(|d| if replacing { tab_to_replacement(d, &bar.query, &bar.with, cx) } else { d })
+                .map(|d| if replacing { tab_replacement_right_after_query(d, &bar.query, &bar.with, cx) } else { d })
                 .debug_selector(|| "find-bar".into())
                 .flex_none()
                 .flex()

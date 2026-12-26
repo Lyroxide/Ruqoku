@@ -128,14 +128,12 @@ pub(super) struct CommentsState {
     active: Option<String>,
     scroll: ScrollHandle,
     turning: bool,
-    /// Whether the keyboard goes to the notes once they are read.
-    waiting: bool,
-    focused: Option<(Stop, FocusHandle)>,
+    focus_when_read: bool,
+    focused: Option<(CommentsFocus, FocusHandle)>,
 }
 
-/// What the **Comments** command can give the keyboard to.
 #[derive(Clone, PartialEq)]
-enum Stop {
+enum CommentsFocus {
     Note(String),
     Kind(KindFilter),
 }
@@ -187,19 +185,16 @@ impl Inspector {
         self.comments.scroll = ScrollHandle::new();
     }
 
-    /// Gives the keyboard to the note at the caret, or else to the first one
-    /// listed, or to the kind of note when there is none. While they are being
-    /// read the inspector holds it.
     pub(crate) fn focus_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.comments.waiting = self.comments.of.as_ref() != self.one();
-        if self.comments.waiting || self.visible_tab(cx) != InspectorTab::Comments {
+        self.comments.focus_when_read = self.comments.of.as_ref() != self.one();
+        if self.comments.focus_when_read || self.visible_tab(cx) != InspectorTab::Comments {
             return self.focus.focus(window, cx);
         }
         let CommentsState { list, kind, filter, active, scroll, .. } = &self.comments;
         let listed: Vec<&Comment> = list.iter().filter(|c| kind.holds(c) && filter.holds(c)).collect();
         let at = listed.iter().position(|c| Some(&c.id) == active.as_ref()).unwrap_or(0);
         scroll.scroll_to_item(at);
-        let stop = listed.get(at).map_or(Stop::Kind(*kind), |c| Stop::Note(c.id.clone()));
+        let stop = listed.get(at).map_or(CommentsFocus::Kind(*kind), |c| CommentsFocus::Note(c.id.clone()));
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
         focus.focus(window, cx);
         self.comments.focused = Some((stop, focus));
@@ -207,12 +202,12 @@ impl Inspector {
     }
 
     fn pass_keyboard_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.comments.waiting) && self.focus.is_focused(window) {
+        if std::mem::take(&mut self.comments.focus_when_read) && self.focus.is_focused(window) {
             self.focus_comments(window, cx);
         }
     }
 
-    fn focus_of(&self, stop: &Stop) -> Option<&FocusHandle> {
+    fn focus_of(&self, stop: &CommentsFocus) -> Option<&FocusHandle> {
         self.comments.focused.as_ref().filter(|(at, _)| at == stop).map(|(_, focus)| focus)
     }
 
@@ -518,7 +513,7 @@ impl Inspector {
                 this.comments.scroll = ScrollHandle::new();
                 cx.notify();
             });
-            let focus = self.focus_of(&Stop::Kind(which));
+            let focus = self.focus_of(&CommentsFocus::Kind(which));
             kinds = kinds.child(kind_chip(which, count, kind == which, focus, cx, press));
         }
         let names = match kind {
@@ -631,7 +626,7 @@ impl Inspector {
             .aria_label(said)
             .aria_selected(active)
             .tab_index(0)
-            .when_some(self.focus_of(&Stop::Note(cm.id.clone())), |d, focus| d.track_focus(focus))
+            .when_some(self.focus_of(&CommentsFocus::Note(cm.id.clone())), |d, focus| d.track_focus(focus))
             .mx(px(-6.0))
             .px(px(6.0))
             .pt(px(4.0))

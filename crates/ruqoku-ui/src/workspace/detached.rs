@@ -454,7 +454,7 @@ impl PaneWindow {
                 FinderEvent::Open { item, other_pane: true } => {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenInOther(item.clone())));
                 }
-                FinderEvent::Reveal(folder) => {
+                FinderEvent::RevealRoot(folder) => {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::Reveal(folder.clone())));
                 }
                 FinderEvent::Search(words) => {

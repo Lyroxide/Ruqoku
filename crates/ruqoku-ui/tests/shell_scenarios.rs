@@ -2167,7 +2167,6 @@ fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// What has the keyboard, as the accessibility tree names it.
 fn keyboard_at(cx: &mut TestAppContext, win: &Win) -> String {
     let tree = win.a11y(cx);
     let (_, rest) = tree.split_once("\"gpui_focus\": \"").expect("something has the keyboard");
@@ -2181,7 +2180,6 @@ fn in_the_kits_root(cx: &mut TestAppContext, win: &Win) {
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
 }
 
-/// Tab as far as the control called `last` and Shift+Tab the same way back.
 fn tab_there_and_back(cx: &mut TestAppContext, win: &Win, passing: &[&str], last: &str) {
     use details::focused_is;
     let mut there = vec![keyboard_at(cx, win)];
@@ -5978,13 +5976,7 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
     win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Move item up", w, cx)));
     win.press(cx, "enter");
-    for _ in 0..2 {
-        win.with(cx, |w, cx| {
-            w.simulate_next_frame(cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-    }
+    draw_revealed_tree_and_dispatch(cx, &win);
 
     assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
     assert_eq!(tree_titles(cx, &win), ["B", "A"], "Tree-scoped command ran from palette while editing");
@@ -5995,9 +5987,7 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-fn choose_tree_command(cx: &mut TestAppContext, win: &Win, name: &str) {
-    win.choose_finder(cx, FinderKind::Commands, name);
-    // A hidden tree is drawn before the command reaches it.
+fn draw_revealed_tree_and_dispatch(cx: &mut TestAppContext, win: &Win) {
     for _ in 0..2 {
         win.with(cx, |w, cx| {
             w.simulate_next_frame(cx);
@@ -6005,6 +5995,11 @@ fn choose_tree_command(cx: &mut TestAppContext, win: &Win, name: &str) {
         });
         cx.run_until_parked();
     }
+}
+
+fn choose_tree_command(cx: &mut TestAppContext, win: &Win, name: &str) {
+    win.choose_finder(cx, FinderKind::Commands, name);
+    draw_revealed_tree_and_dispatch(cx, win);
     win.settle(cx);
 }
 

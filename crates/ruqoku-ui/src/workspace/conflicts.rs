@@ -382,14 +382,14 @@ fn tab_leaves_the_text(_: &InsertTab, window: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
+fn f7_stays_in_the_dialog(_: &ShowProofread, _: &mut Window, _: &mut App) {}
+
 fn dialog_panel(id: &'static str, title: String, focus: &FocusHandle, c: &Chrome) -> Stateful<Div> {
     let keep = focus.clone();
     widgets::dialog(id, title, widgets::DIALOG_WIDE, c)
         .key_context(CHOOSER)
         .track_focus(focus)
         .capture_action(tab_leaves_the_text)
-        // F7 steps through the changes from the texts. From a button it must not
-        // open Proofread behind the dialog.
-        .on_action(|_: &ShowProofread, _, _| {})
+        .on_action(f7_stays_in_the_dialog)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| keep_keyboard_in(&keep, window, cx))
 }

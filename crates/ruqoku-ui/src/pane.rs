@@ -546,7 +546,6 @@ impl Pane {
         }
     }
 
-    /// The cards or rows chosen, or the item that is open.
     pub fn chosen_items(&self, cx: &App) -> Vec<ItemId> {
         match &self.content {
             PaneContent::Cards { view, .. } => view.read(cx).selection(),

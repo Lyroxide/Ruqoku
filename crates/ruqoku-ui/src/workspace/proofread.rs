@@ -64,6 +64,12 @@ enum Pass {
     Ready(Box<Review>),
 }
 
+impl Pass {
+    fn has_problem(&self) -> bool {
+        matches!(self, Self::Setup(Some(_)))
+    }
+}
+
 struct ScanTask {
     cancelled: Arc<AtomicBool>,
     _delivery: Task<()>,
@@ -252,6 +258,12 @@ impl Panel {
     fn stale(&mut self, cx: &mut Context<Self>) {
         self.pass = Pass::Setup(Some(Problem::Changed));
         cx.notify();
+    }
+
+    fn rescan_after_problem(&self, cx: &mut Context<Self>) {
+        if self.pass.has_problem() {
+            cx.emit(Request::Scan);
+        }
     }
 
     fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -504,15 +516,9 @@ fn check(
 }
 
 impl Workspace {
-    /// Goes to the panel, and scans again if the text changed after the last
-    /// scan or could not be scanned.
     pub(super) fn show_proofread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_sidebar(SidebarTab::Proofread, window, cx);
-        self.proofread.update(cx, |panel, cx| {
-            if matches!(panel.pass, Pass::Setup(Some(_))) {
-                cx.emit(Request::Scan);
-            }
-        });
+        self.proofread.update(cx, |panel, cx| panel.rescan_after_problem(cx));
     }
 
     pub(super) fn on_proofread(

@@ -336,7 +336,7 @@ pub fn on_insert(
     }
 
     if para_was_empty {
-        added_indent = indent_started(&mut w, ins.para, first, &mut caret, &mut st, cfg);
+        added_indent = indent_new_paragraph(&mut w, ins.para, first, &mut caret, &mut st, cfg);
     }
 
     Plan {
@@ -350,7 +350,6 @@ pub fn on_insert(
     }
 }
 
-/// Event: a name chosen from the list, which may carry ruby.
 pub fn on_insert_name(
     doc: &Document,
     sel: Selection,
@@ -374,7 +373,7 @@ pub fn on_insert_name(
     let after_event = Selection::caret(caret);
     let para_was_empty = sel.is_empty() && doc.para(para).is_empty();
     let first = name.text.chars().next().filter(|_| para_was_empty);
-    let added_indent = first.and_then(|first| indent_started(&mut w, para, first, &mut caret, &mut st, cfg));
+    let added_indent = first.and_then(|first| indent_new_paragraph(&mut w, para, first, &mut caret, &mut st, cfg));
     Plan {
         event_kind: StepKind::Paste,
         event,
@@ -386,9 +385,7 @@ pub fn on_insert_name(
     }
 }
 
-/// Indents the empty paragraph `para` that text beginning with `first` has
-/// just started, and returns it, unless it is to start at the edge.
-fn indent_started(
+fn indent_new_paragraph(
     w: &mut Work,
     para: usize,
     first: char,
