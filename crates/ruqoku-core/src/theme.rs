@@ -837,6 +837,12 @@ impl Colors {
         self.link = textured;
         self.illustration = textured;
     }
+
+    /// What selected text lies on while the keyboard is elsewhere, the writing
+    /// on it staying as it is on the page.
+    pub fn pick_idle(&self) -> Color {
+        self.pick.grey().mixed(if self.eink { 0.2 } else { 0.6 }, self.page)
+    }
 }
 
 /// The start screen, a book's jacket in the dye itself with a pattern printed
@@ -1052,6 +1058,9 @@ mod tests {
                     if dark {
                         at("its ground on the page", c.pick, c.page, 1.4);
                     }
+                    at("selected text without the keyboard", c.ink, c.pick_idle(), 7.0);
+                    at("its ground on the page", c.pick_idle(), c.page, 1.2);
+                    at("its ground beside the one with the keyboard", c.pick, c.pick_idle(), 1.1);
                     at("ink on a memo", c.ink, c.memo, 7.0);
                     for note in [c.revision, c.foreshadowing, c.link, c.illustration] {
                         at("a note's writing", note.text, c.page, 4.5);
@@ -1179,7 +1188,8 @@ mod tests {
         let eink = Theme::BuiltIn(BuiltIn::Eink);
         for dark in [false, true] {
             let c = Colors::new(&eink, dark, false, Some(Color::hex(0xB54A32)));
-            for v in [c.page, c.accent, c.obi, c.pick, c.found, c.revision.fill, c.foreshadowing.fill, c.primary] {
+            let grounds = [c.page, c.obi, c.pick, c.pick_idle(), c.found, c.revision.fill, c.foreshadowing.fill];
+            for v in grounds.into_iter().chain([c.accent, c.primary]) {
                 assert!(v.r == v.g && v.g == v.b, "{v:?}");
             }
             assert_eq!((c.pick, c.pick_ink), (c.ink, c.page), "selected text is turned round");

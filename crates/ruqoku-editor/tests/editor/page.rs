@@ -412,6 +412,7 @@ fn marks_on_words_are_as_wide_as_the_words(cx: &mut TestAppContext) {
         let m = model(cx, "｜漢字《かんじ》の話。", plain_assists());
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let (start, end) = (ed.caret_box(cx, mode, 0, 0), ed.caret_box(cx, mode, 0, 6));
+        ed.activate(cx);
         ed.select(cx, (0, 0, 0), (0, 0, 6));
         let picked = painted(&ed, cx, mode, |c| c.pick);
         let [picked] = picked[..] else { panic!("{mode:?}: one selection, not {picked:?}") };
@@ -431,6 +432,32 @@ fn marks_on_words_are_as_wide_as_the_words(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_selection_is_paler_while_the_keyboard_is_elsewhere(cx: &mut TestAppContext) {
+    setup(cx);
+    without_notes(cx);
+    let m = model(cx, "海の話", plain_assists());
+    for theme in [BuiltIn::Wara, BuiltIn::Eink] {
+        settings(cx, |s| s.theme_light = theme.id().into());
+        for (mode, elsewhere) in MODES.into_iter().flat_map(|m| [(m, "in this window"), (m, "in another window")]) {
+            let at = format!("{theme:?} {mode:?} {elsewhere}");
+            let other = open(cx, std::slice::from_ref(&m), mode);
+            let ed = open(cx, std::slice::from_ref(&m), mode);
+            ed.activate(cx);
+            ed.select(cx, (0, 0, 0), (0, 0, 3));
+            let held = painted(&ed, cx, mode, |c| c.pick);
+            if elsewhere == "in this window" { ed.with(cx, |w, cx| w.blur(cx)) } else { other.activate(cx) }
+            let idle = painted(&ed, cx, mode, Colors::pick_idle);
+            let [idle] = idle[..] else { panic!("{at}: one selection, not {idle:?}") };
+            assert!(held.contains(&idle), "{at}: it still shows where it is");
+            let picked = painted(&ed, cx, mode, |c| c.pick);
+            assert!(!picked.contains(&idle), "{at}: nothing to type over here");
+            let ink = cx.update(|cx| hsla(cx.global::<EditorConfig>().colors().ink));
+            assert!(glyph_ink(cx, &ed).iter().all(|(_, i)| *i == ink), "{at}: in the ink of the page");
+        }
+    }
+}
+
+#[gpui::test]
 fn selected_words_are_in_the_ink_of_the_selection_on_an_e_reader(cx: &mut TestAppContext) {
     setup(cx);
     settings(cx, |s| s.theme_light = BuiltIn::Eink.id().into());
@@ -444,11 +471,13 @@ fn selected_words_are_in_the_ink_of_the_selection_on_an_e_reader(cx: &mut TestAp
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let matcher = Matcher::new(&Query::new("海")).unwrap();
         ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
+        ed.activate(cx);
         ed.select(cx, (0, 0, 0), (0, 0, 9));
         assert_eq!(inverted(cx, &ed), [true, true, true, false, false], "{mode:?}");
     }
     let m = model(cx, "第12話", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+    ed.activate(cx);
     for (from, to) in [(3, 4), (4, 5), (3, 5)] {
         ed.select(cx, (0, 0, from), (0, 0, to));
         assert_eq!(inverted(cx, &ed), [false, true, true, false], "{from} to {to}");

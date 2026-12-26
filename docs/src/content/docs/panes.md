@@ -64,7 +64,7 @@ Press **Esc** to cancel. To swap from the keyboard, press **Ctrl+Alt+Shift** wit
 
 ## Move between panes
 
-Click inside a pane to make it active. A line in the accent colour runs under the active pane's header, and the names on the other headers are dimmed. The toolbar, the tree, Quick open and commands act on the active pane.
+Click inside a pane to make it active. A line in the accent colour runs under the active pane's header, and the names on the other headers are dimmed. Selected text is fainter in the panes that don't have the keyboard. The toolbar, the tree, Quick open and commands act on the active pane.
 
 To move from the keyboard, press **Ctrl+Alt** with an arrow key, or use the **Window** menu: **Focus pane to the left**, **Focus pane to the right**, **Focus pane above**, **Focus pane below**.
 

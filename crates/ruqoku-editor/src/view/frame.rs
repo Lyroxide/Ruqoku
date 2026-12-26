@@ -624,13 +624,18 @@ impl EditorView {
             }
         }
         .intersect(&bounds);
+        let (pick, pick_ink) = if self.focus.is_focused(window) && window.is_window_active() {
+            (colors.pick, hsla(colors.pick_ink))
+        } else {
+            (colors.pick_idle(), ink_c)
+        };
         let mut f = Frame {
             bg: paper,
             casts_shadow: !colors.eink,
             clip,
             rules: Vec::new(),
             ink: ink_c,
-            selection: hsla(colors.pick),
+            selection: hsla(pick),
             warning: hsla(colors.warning),
             inserted: hsla(colors.link.line),
             deleted: hsla(colors.danger),
@@ -728,7 +733,6 @@ impl EditorView {
         let other = crate::colors::find_colors(&colors, false);
         let mut active_quads = Vec::new();
         let mut matches = Vec::new();
-        let pick_ink = hsla(colors.pick_ink);
         let normal_ink = |glyph: &PGlyph, color| match glyph.kind {
             GlyphKind::Tofu(_) => secondary_c,
             GlyphKind::Emoji(_) => ink_c,

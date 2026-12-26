@@ -134,6 +134,11 @@ impl Ed {
         cx.update_window(self.window, |_, window, cx| f(window, cx)).expect("window")
     }
 
+    fn activate(&self, cx: &mut TestAppContext) {
+        self.with(cx, |w, _| w.activate_window());
+        cx.run_until_parked();
+    }
+
     fn press(&self, cx: &mut TestAppContext, keys: &str) {
         for k in keys.split(' ') {
             self.with(cx, |w, cx| {
@@ -1310,6 +1315,7 @@ fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) 
     query.opts.include_ruby = true;
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
         let ed = open(cx, std::slice::from_ref(&doc), mode);
+        ed.activate(cx);
         for dark in [false, true] {
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
             let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
@@ -2237,6 +2243,7 @@ fn selected_text_can_be_read_in_every_theme(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "あいうえお", plain_assists());
     let ed = open(cx, &[m], WritingMode::Horizontal);
+    ed.activate(cx);
     ed.select(cx, (0, 0, 0), (0, 0, 9));
     for theme in BuiltIn::ALL {
         for (dark, accent) in [(false, None), (true, None), (false, Some(Accent::Red)), (true, Some(Accent::Blue))] {
