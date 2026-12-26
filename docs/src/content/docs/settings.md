@@ -227,8 +227,7 @@ Head notes stand in the margin over the lines they belong to.
 | Setting | What it does | Default |
 |---|---|---|
 | **Synopsis**, **Revision notes**, **Foreshadowing**, **Links** | Chooses which kinds of notes the margin shows. | On |
-| **Shorter** | Makes the margin lower, with fewer characters to a line. | Off |
-| **Marks only** | Shows a round mark for each line that has notes instead of the notes. **Automatic** does so only where the text would have too little room. **Always** and **Never** decide it for every window. | **Automatic** |
+| **Height of the head notes** | How much room the notes have: **Automatic**, **Full**, **Low** or **Marks**. **Low** makes the margin over vertical text lower, with fewer characters to a line. **Marks** shows a round mark for each line that has notes instead of the notes. **Automatic** is full, or marks where the text would have too little room. | **Automatic** |
 
 ### Imported fonts
 

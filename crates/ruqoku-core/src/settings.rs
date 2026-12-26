@@ -168,17 +168,44 @@ pub struct HeadNotes {
     pub foreshadowing: bool,
     /// Links, and the pictures set beside a passage.
     pub links: bool,
-    /// A lower margin, with six characters to a line.
-    pub low: bool,
-    /// A round mark for each line that has notes, in place of the notes.
-    /// `None`: only where the window has no room to write them.
+    /// `None`: in full, or as marks where the window has no room for that.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub marks_only: Option<bool>,
+    pub margin: Option<HeadMargin>,
 }
 
 impl Default for HeadNotes {
     fn default() -> Self {
-        HeadNotes { synopsis: true, revisions: true, foreshadowing: true, links: true, low: false, marks_only: None }
+        HeadNotes { synopsis: true, revisions: true, foreshadowing: true, links: true, margin: None }
+    }
+}
+
+/// How much room the notes in the margin have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadMargin {
+    Full,
+    /// Six characters to a line, over vertical text. Beside horizontal lines
+    /// it is no different.
+    Low,
+    /// A round mark for each line that has notes, in place of the notes.
+    Marks,
+}
+
+impl HeadMargin {
+    pub const ALL: [HeadMargin; 3] = [HeadMargin::Full, HeadMargin::Low, HeadMargin::Marks];
+
+    /// What a page has while the writer chose nothing. `tight`: notes in full
+    /// would leave too little for its text.
+    pub fn unchosen(tight: bool) -> HeadMargin {
+        if tight { HeadMargin::Marks } else { HeadMargin::Full }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            HeadMargin::Full => "head_notes.full",
+            HeadMargin::Low => "head_notes.low",
+            HeadMargin::Marks => "head_notes.marks",
+        }
     }
 }
 
@@ -891,7 +918,7 @@ mod tests {
         s2.own_themes = vec![OwnTheme { bold: true, ..OwnTheme::draft("own1".into()) }, OwnTheme::draft("own2".into())];
         s2.wear("own1", true);
         s2.interface_font = InterfaceFont::NotoSansJp;
-        s2.head_notes = HeadNotes { synopsis: false, marks_only: Some(true), ..HeadNotes::default() };
+        s2.head_notes = HeadNotes { synopsis: false, margin: Some(HeadMargin::Marks), ..HeadNotes::default() };
         s2.band_height = Some(BandHeight::Slim);
         s2.ruled_lines = false;
         s2.spine_icons = true;

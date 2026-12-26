@@ -9,7 +9,7 @@
 
 use ruqoku_core::comments::Kind;
 use ruqoku_core::project::WritingMode;
-use ruqoku_core::settings::HeadNotes;
+use ruqoku_core::settings::{HeadMargin, HeadNotes};
 
 /// From a line of the frame to the text.
 const PAD: f32 = 9.0;
@@ -45,6 +45,8 @@ pub enum HeadMode {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Head {
     pub mode: HeadMode,
+    /// Whether notes written out in full would leave too little for the text.
+    pub tight: bool,
     /// How deep the margin is, from the edge of the view to the frame.
     pub size: f32,
     /// Between the frame and the notes, for the threads that join a note to
@@ -74,10 +76,8 @@ pub struct Room {
     pub fit: bool,
     /// Whether there are notes to show.
     pub notes: bool,
-    /// The lower margin.
-    pub low: bool,
     /// `None`: marks where the notes would leave too little for the text.
-    pub marks_only: Option<bool>,
+    pub margin: Option<HeadMargin>,
     /// The screen's pixels to one of the view's.
     pub scale: f32,
 }
@@ -119,10 +119,10 @@ impl Room {
     }
 
     fn mode(&self, tight: bool) -> HeadMode {
-        match (self.notes, self.marks_only.unwrap_or(tight)) {
-            (false, _) => HeadMode::None,
-            (true, true) => HeadMode::Mini,
-            (true, false) => HeadMode::Full,
+        match self.margin.unwrap_or(HeadMargin::unchosen(tight)) {
+            _ if !self.notes => HeadMode::None,
+            HeadMargin::Marks => HeadMode::Mini,
+            HeadMargin::Full | HeadMargin::Low => HeadMode::Full,
         }
     }
 
@@ -145,10 +145,13 @@ impl Page {
     }
 
     fn of_columns(r: &Room) -> Page {
-        let (tall, zone, grows) = if r.low { (92.0, 20.0, 0.0) } else { (130.0, 30.0, 90.0) };
+        const TALL: (f32, f32) = (130.0, 30.0);
+        let low = r.margin == Some(HeadMargin::Low);
+        let ((tall, zone), grows) = if low { ((92.0, 20.0), 0.0) } else { (TALL, 90.0) };
         let room = r.height - FRAME;
         let full = tall + zone + 10.0;
-        let mode = r.mode((room - full - FOOT) / r.cell < 24.0);
+        let tight = (room - (TALL.0 + TALL.1 + 10.0) - FOOT) / r.cell < 24.0;
+        let mode = r.mode(tight);
         let mut size = match mode {
             HeadMode::None => 26.0,
             HeadMode::Mini => 50.0,
@@ -175,7 +178,7 @@ impl Page {
             HeadMode::Full => zone,
         };
         let size = r.snap(size);
-        let head = Head { mode, size, zone, length, foot: size - zone };
+        let head = Head { mode, tight, size, zone, length, foot: size - zone };
         let lead = r.lines(46.0);
         let mut p = Page::framed(r, head, size, room - size - FOOT, (lead, lead), r.whole(r.width, 10.0));
         if mode != HeadMode::None {
@@ -185,7 +188,8 @@ impl Page {
     }
 
     fn of_lines(r: &Room) -> Page {
-        let mode = r.mode(r.width < 800.0);
+        let tight = r.width < 800.0;
+        let mode = r.mode(tight);
         let (zone, side) = match mode {
             HeadMode::None => (0.0, SIDE),
             HeadMode::Mini => (14.0, 84.0),
@@ -193,7 +197,7 @@ impl Page {
         };
         let room = r.width - SIDE - side - FRAME;
         let extra = ((room - r.chars * r.cell) / 2.0).max(0.0);
-        let head = Head { mode, zone, length: NOTE_WIDTH, ..Head::default() };
+        let head = Head { mode, tight, zone, length: NOTE_WIDTH, ..Head::default() };
         let from = r.snap(SIDE + extra);
         let shown = r.whole(r.height, 0.0);
         let mut p = Page::framed(r, head, from, room - 2.0 * extra, (r.lines(26.0), r.pitch), shown);
@@ -270,8 +274,7 @@ mod tests {
         chars: 40.0,
         fit: true,
         notes: true,
-        low: false,
-        marks_only: None,
+        margin: None,
         scale: 1.0,
     };
     const LINES: Room = Room { mode: WritingMode::Horizontal, cell: 18.0, pitch: 40.0, ..COLUMNS };
@@ -292,16 +295,18 @@ mod tests {
 
     #[test]
     fn the_low_margin_and_the_marks_are_the_writers_to_choose() {
-        let low = Page::new(&Room { low: true, ..COLUMNS });
+        let low = Page::new(&Room { margin: Some(HeadMargin::Low), ..COLUMNS });
         assert_eq!((low.head.size, low.head.zone, low.head.length), (122.0, 20.0, 92.0));
-        let marks = Page::new(&Room { marks_only: Some(true), ..COLUMNS });
-        assert_eq!(marks.head.mode, HeadMode::Mini);
-        let small = Room { height: 300.0, ..COLUMNS };
-        assert_eq!(Page::new(&small).head.mode, HeadMode::Mini);
-        assert_eq!(Page::new(&Room { marks_only: Some(false), ..small }).head.mode, HeadMode::Full);
-        for mode in [COLUMNS, LINES] {
-            let none = Page::new(&Room { notes: false, marks_only: Some(false), ..mode });
-            assert_eq!((none.head.mode, none.head.zone), (HeadMode::None, 0.0));
+        let small = [Room { height: 300.0, ..COLUMNS }, Room { width: 799.0, ..LINES }];
+        for (room, tight) in [(COLUMNS, false), (LINES, false), (small[0], true), (small[1], true)] {
+            for margin in std::iter::once(None).chain(HeadMargin::ALL.map(Some)) {
+                let head = Page::new(&Room { margin, ..room }).head;
+                let marks = margin.map_or(tight, |m| m == HeadMargin::Marks);
+                assert_eq!(head.mode, if marks { HeadMode::Mini } else { HeadMode::Full }, "{margin:?}");
+                assert_eq!(head.tight, tight, "whatever is chosen: {margin:?}");
+                let none = Page::new(&Room { notes: false, margin, ..room });
+                assert_eq!((none.head.mode, none.head.zone), (HeadMode::None, 0.0));
+            }
         }
     }
 
@@ -350,12 +355,12 @@ mod tests {
     #[test]
     fn the_paper_reaches_past_the_frame_and_under_the_notes() {
         for room in [COLUMNS, LINES] {
-            for marks_only in [Some(true), Some(false)] {
-                let p = Page::new(&Room { marks_only, ..room });
+            for margin in [HeadMargin::Marks, HeadMargin::Full] {
+                let p = Page::new(&Room { margin: Some(margin), ..room });
                 let notes = if room.mode == WritingMode::Vertical {
                     (0.0, p.head.foot)
                 } else {
-                    (p.head.foot, p.head.foot + if marks_only == Some(true) { MARK } else { NOTE_WIDTH })
+                    (p.head.foot, p.head.foot + if margin == HeadMargin::Marks { MARK } else { NOTE_WIDTH })
                 };
                 assert!(p.paper.0 <= notes.0.min(p.frame.0) && p.paper.1 >= notes.1.max(p.frame.1), "{p:?}");
             }

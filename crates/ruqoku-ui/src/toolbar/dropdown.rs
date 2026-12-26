@@ -96,6 +96,29 @@ pub(crate) fn tick(
         .on_click(move |_, window, cx| press(window, cx))
 }
 
+/// A row of a [`panel`] with choices side by side, one of which holds, under
+/// what they are of. Up and down leave them for the next row, as from any
+/// other; left and right go from one choice to the next.
+pub(crate) fn choices(name: impl Into<SharedString>, choices: Option<impl IntoElement>, cx: &App) -> Div {
+    div()
+        .px(px(SIDE))
+        .pt(px(2.0))
+        .pb(px(SIDE - EDGE))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .capture_key_down(|e: &KeyDownEvent, window, cx| {
+            match e.keystroke.key.as_str() {
+                "down" => window.focus_next(cx),
+                "up" => window.focus_prev(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+        .child(div().ui_small().text_color(chrome(cx).muted).child(name.into()))
+        .children(choices)
+}
+
 /// The line between two groups of a [`panel`]'s rows.
 pub(crate) fn rule(cx: &App) -> Div {
     div().h(px(1.0)).mx(px(SIDE)).my(px(EDGE)).bg(chrome(cx).border)

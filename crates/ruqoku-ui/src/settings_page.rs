@@ -21,8 +21,8 @@ use ruqoku_core::names::RubyRule;
 use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, HeadNotes, ModeAppearance,
-    READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, TreeBadge, TreeLabel, paths,
+    AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, HeadMargin, HeadNotes,
+    ModeAppearance, READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
@@ -1271,7 +1271,6 @@ impl SettingsPage {
     /// they take.
     fn head_note_rows(c: &Chrome, h: &HeadNotes, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
-        let def = HeadNotes::default();
         let kinds: [(&'static str, &'static str, bool, fn(&mut HeadNotes, bool)); 4] = [
             ("head_notes.synopsis", "head-synopsis", h.synopsis, |h, v| h.synopsis = v),
             ("head_notes.revisions", "head-revisions", h.revisions, |h, v| h.revisions = v),
@@ -1282,27 +1281,26 @@ impl SettingsPage {
         for (key, id, on, write) in kinds {
             rows.push(Self::toggle_row(c, key, id, on, true, cx, move |s, v| write(&mut s.head_notes, v)));
         }
-        rows.push(Self::toggle_row(c, "head_notes.low", "head-low", h.low, def.low, cx, |s, v| {
-            s.head_notes.low = v
-        }));
-        let options = vec![
-            (None, lang.t("settings.automatic")),
-            (Some(true), lang.t("settings.always")),
-            (Some(false), lang.t("settings.never")),
-        ];
+        let [full, low, marks] = HeadMargin::ALL.map(|m| (Some(m), lang.t(m.key())));
+        let mut terms = terms_of(&["head_notes.margin", "head_notes.marks_hint"]);
+        terms.extend([&full, &low, &marks].map(|(_, label)| label.clone()));
         rows.push(Entry {
-            terms: terms_of(&["head_notes.marks_only", "head_notes.marks_hint"]),
+            terms,
             element: Self::row_with_hint(
                 c,
-                "head-marks",
-                lang.t("head_notes.marks_only"),
+                "head-margin",
+                lang.t("head_notes.margin"),
                 Some((lang.t("head_notes.marks_hint"), false)),
-                Self::choice("head-marks", options, h.marks_only, cx, |this, v, cx| {
-                    this.set(cx, |s| s.head_notes.marks_only = v)
-                }),
-                h.marks_only != def.marks_only,
+                Self::choice(
+                    "head-margin",
+                    vec![(None, lang.t("settings.automatic")), full, low, marks],
+                    h.margin,
+                    cx,
+                    |this, v, cx| this.set(cx, |s| s.head_notes.margin = v),
+                ),
+                h.margin.is_some(),
                 cx,
-                |this, _, cx| this.set(cx, |s| s.head_notes.marks_only = None),
+                |this, _, cx| this.set(cx, |s| s.head_notes.margin = None),
             ),
         });
         rows
@@ -1892,7 +1890,7 @@ impl SettingsPage {
                 "sheet.manuscript",
                 vec![Entry {
                     terms: terms_of(&["sheet.manuscript", "sheet.defaults", "inspector.target"]),
-                    element: defaults.clone().into_any_element().into(),
+                    element: div().px(px(GUTTER)).pt_1().pb_3().child(defaults.clone()).into_any_element().into(),
                 }],
             ));
         }

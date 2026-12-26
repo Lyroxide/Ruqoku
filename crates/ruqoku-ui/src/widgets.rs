@@ -1479,10 +1479,14 @@ pub fn format_signed_chars(lang: i18n::Lang, n: i64) -> String {
     }
 }
 
+/// How large the seal's place is on a toolbar: even, as [`scale::CONTROL`] and
+/// [`TOOLBAR`] are, so that there is as much room on every side of it.
+pub const BAR_SEAL: f32 = 28.0;
+
 /// Ruqoku's seal, 刻 cut in vermilion, in a place `size` px square with the
 /// margin a pressed seal has.
 pub fn seal(size: f32, c: &Chrome) -> Div {
-    let side = (size * 0.9375).round();
+    let side = size - 2.0 * (size * 0.031).round();
     let mark = side - 2.0 * (side * 0.094).round();
     div().size(px(size)).flex_none().flex().items_center().justify_center().child(
         div()

@@ -8,6 +8,7 @@ pub mod custom_field_settings;
 pub mod diff_view;
 mod discord;
 pub mod export_dialog;
+mod figure;
 pub mod finder;
 pub mod focus;
 pub mod fonts_ui;

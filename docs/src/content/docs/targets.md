@@ -67,7 +67,7 @@ With a target and a deadline, a line under the deadline tells you where you stan
 
 Ruqoku works out the daily figure from the manuscript as it stood when the writing day began. It holds steady while you write that day.
 
-The end of the band under the spine, **Written**, says how much of the manuscript target you have written, as a percentage. Without a target it shows the characters.
+The end of the band under the spine, **Written**, says how much of the manuscript target you have written, as a percentage. Without a target it shows the characters, from a million on as **1.2M**.
 You can share the manuscript count on Discord in [Settings > General](../settings/). A manuscript target adds a progress bar to the count. Hover over the Ruqoku logo in the activity to see the percentage.
 
 ### Choose a session target

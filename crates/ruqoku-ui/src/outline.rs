@@ -2390,20 +2390,10 @@ impl OutlineView {
                 let all = kws.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
                 let all = SharedString::from(all.join(&lang.t("common.list_sep")));
                 let id_kw = id.clone();
-                let mut names = value_button(SharedString::from(format!("ol-kw-{id}")), c)
-                    .aria_label(lang.t("outline.edit_keywords"))
-                    .gap_2()
-                    .overflow_hidden()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.start_keywords_edit(&id_kw, window, cx);
-                    }));
-                if kws.is_empty() {
+                let none = kws.is_empty();
+                let mut names = div().gap_2().overflow_hidden();
+                if none {
                     names = names.child(div().text_color(unset).child("—"));
-                } else {
-                    names = names
-                        .aria_description(all.clone())
-                        .tooltip(move |window, cx| widgets::tooltip(all.clone(), cx).build(window, cx));
                 }
                 for (name, ink) in kws.into_iter().take(MAX_KEYWORDS) {
                     names = names.child(
@@ -2419,6 +2409,16 @@ impl OutlineView {
                 if extra > 0 {
                     names = names.child(div().flex_none().text_color(c.muted).child(format!("+{extra}")));
                 }
+                let names = value_button(format!("ol-kw-{id}").into(), names, c)
+                    .aria_label(lang.t("outline.edit_keywords"))
+                    .when(!none, |d| {
+                        d.aria_description(all.clone())
+                            .tooltip(move |window, cx| widgets::tooltip(all.clone(), cx).build(window, cx))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.start_keywords_edit(&id_kw, window, cx);
+                    }));
                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(names).into_any_element()
             }
             // A folder has no text of its own; it shows what it holds.
@@ -2460,12 +2460,11 @@ impl OutlineView {
                         let key = if part == TargetPart::Goal { "tgt" } else { "limit" };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                value_button(SharedString::from(format!("ol-{key}-{id}")), c)
+                                value_button(format!("ol-{key}-{id}").into(), div().child(label.clone()), c)
                                     .debug_selector(move || format!("outline-{key}"))
-                                    .aria_label(label.clone())
+                                    .aria_label(label)
                                     .justify_end()
                                     .text_color(if value.is_some() { c.fg } else { unset })
-                                    .child(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.edit_target(&id_t, part, window, cx);
@@ -2545,10 +2544,9 @@ impl OutlineView {
                                 };
                                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(
-                                        value_button(SharedString::from(format!("ol-cf-txt-{}-{id}", field.id)), c)
+                                        value_button(format!("ol-cf-txt-{}-{id}", field.id).into(), cut(text), c)
                                             .aria_label(field.name.clone())
                                             .text_color(if val.is_some() { c.fg } else { unset })
-                                            .child(div().min_w_0().truncate().child(text))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.start_custom_text_edit(&id_c, &f_id, window, cx);
@@ -2582,11 +2580,10 @@ impl OutlineView {
                                 };
                                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(
-                                        value_button(SharedString::from(format!("ol-cf-num-{}-{id}", field.id)), c)
+                                        value_button(format!("ol-cf-num-{}-{id}", field.id).into(), div().child(text), c)
                                             .aria_label(field.name.clone())
                                             .justify_end()
                                             .text_color(if val.is_some() { c.fg } else { unset })
-                                            .child(text)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.start_custom_number_edit(&id_c, &f_id, window, cx);
@@ -2604,10 +2601,9 @@ impl OutlineView {
                         };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                value_button(SharedString::from(format!("ol-cf-date-{}-{id}", field.id)), c)
+                                value_button(format!("ol-cf-date-{}-{id}", field.id).into(), cut(text), c)
                                     .aria_label(field.name.clone())
                                     .text_color(if val.is_some() { c.fg } else { unset })
-                                    .child(div().min_w_0().truncate().child(text))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.start_custom_date_edit(&id_c, &f_id, window, cx);
@@ -2916,23 +2912,36 @@ impl OutlineView {
     }
 }
 
-/// A value in a cell that is pressed to change it. It reaches past the value
-/// on both sides, so the value stays on its column's edge.
-fn value_button(id: SharedString, c: &Chrome) -> Stateful<Div> {
+/// A value in a cell, pressed anywhere in the cell to change it. The fill it
+/// gets under the pointer goes a little past the value itself on both sides,
+/// which leaves the value on its column's edge.
+fn value_button(id: SharedString, value: Div, c: &Chrome) -> Stateful<Div> {
     let film = c.hover;
+    let value = value
+        .min_w_0()
+        .h(px(26.0))
+        .px(px(6.0))
+        .rounded(px(widgets::CONTROL_RADIUS))
+        .flex()
+        .items_center()
+        .group_hover(id.clone(), move |d| d.bg(film));
     div()
-        .id(id)
+        .id(id.clone())
+        .group(id)
         .role(Role::Button)
         .flex_1()
         .min_w_0()
         .h(px(28.0))
         .mx(px(-6.0))
-        .px(px(6.0))
-        .rounded(px(widgets::CONTROL_RADIUS))
         .flex()
         .items_center()
         .cursor_pointer()
-        .hover(move |d| d.bg(film))
+        .child(value)
+}
+
+/// A text that is cut short where its cell has no room for all of it.
+fn cut(text: String) -> Div {
+    div().child(div().min_w_0().truncate().child(text))
 }
 
 /// How far along a target is, as a bar that gives way in a narrow column so

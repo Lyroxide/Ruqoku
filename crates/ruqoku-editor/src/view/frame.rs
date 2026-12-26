@@ -133,8 +133,7 @@ impl EditorView {
                     chars: ap.line_length.clamp(10, 80) as f32,
                     fit: ap.fit,
                     notes,
-                    low: s.head_notes.low,
-                    marks_only: s.head_notes.marks_only,
+                    margin: s.head_notes.margin,
                     scale,
                 });
                 (Some(page), page.length, 0.0, 0.0)

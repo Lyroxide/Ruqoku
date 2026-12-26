@@ -1,8 +1,9 @@
 //! The toolbar, the panes' headers and the find bar.
 
-use super::details::{focus_on, focused_is, has_keys};
+use super::details::{focus_on, focused_is, has_keys, set_mode};
 use super::*;
 use ruqoku_core::cards::CardArrangement;
+use ruqoku_core::settings::HeadMargin;
 use ruqoku_editor::HeadMode;
 use ruqoku_ui::workspace::WorkspaceEvent;
 
@@ -225,20 +226,17 @@ fn the_notes_menu_stays_while_its_rows_are_ticked(cx: &mut TestAppContext) {
     keep_settings_in(cx, &dir);
     win.open_item(cx, &f.a);
     let before = settings(cx).head_notes;
-    assert!(before.synopsis && !before.low && before.marks_only.is_none());
+    assert!(before.synopsis && before.margin.is_none());
     win.click_on(cx, "head-notes");
     win.settle(cx);
-    for row in ["head-notes-synopsis", "head-notes-foreshadowing", "head-notes-low", "head-notes-marks"] {
+    for row in ["head-notes-synopsis", "head-notes-foreshadowing"] {
         win.click_on(cx, row);
         win.settle(cx);
         assert!(win.shown(cx, row), "{row} leaves the menu open");
     }
     let now = settings(cx).head_notes;
-    assert!(!now.synopsis && !now.foreshadowing && now.low && now.marks_only.is_some(), "{now:?}");
-    assert!(now.revisions && now.links, "the others are as they were");
-    win.click_on(cx, "head-notes-marks");
-    win.settle(cx);
-    assert_eq!(settings(cx).head_notes.marks_only, None, "the page decides again");
+    assert!(!now.synopsis && !now.foreshadowing, "{now:?}");
+    assert!(now.revisions && now.links && now.margin.is_none(), "the others are as they were");
     flush_app_files(cx);
     assert!(fs::read_to_string(dir.path().join("settings.toml")).unwrap().contains("synopsis = false"));
 
@@ -250,27 +248,47 @@ fn the_notes_menu_stays_while_its_rows_are_ticked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_row_for_marks_always_changes_the_margin(cx: &mut TestAppContext) {
+fn the_notes_menu_chooses_one_margin_at_a_time(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let dir = tempfile::tempdir().unwrap();
     keep_settings_in(cx, &dir);
     win.open_item(cx, &f.a);
     win.project(cx).update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "駅で会う。", cx));
-    resize(cx, &win, 1000.0);
+    let [full, low, marks] = ["head-notes-margin-0", "head-notes-margin-1", "head-notes-margin-2"];
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).unwrap();
     let margin = |cx: &mut TestAppContext| editor.read_with(cx, |e, _| e.head().expect("a page").mode);
-    assert_eq!(margin(cx), HeadMode::Mini, "there is no room to write notes beside the lines");
+    set_mode(cx, &win, WritingMode::Horizontal);
+    for (width, unchosen) in [(1900.0, HeadMargin::Full), (1000.0, HeadMargin::Marks)] {
+        resize(cx, &win, width);
+        let mode = |m| if m == HeadMargin::Marks { HeadMode::Mini } else { HeadMode::Full };
+        assert_eq!(margin(cx), mode(unchosen), "by itself at {width}");
+        win.click_on(cx, "head-notes");
+        win.settle(cx);
+        win.click_on(cx, low);
+        win.settle(cx);
+        assert_eq!(settings(cx).head_notes.margin, None, "beside horizontal lines there is no low one");
+        for (choice, wanted) in [(marks, HeadMargin::Marks), (full, HeadMargin::Full), (marks, HeadMargin::Marks)] {
+            win.click_on(cx, choice);
+            win.settle(cx);
+            let chosen = settings(cx).head_notes.margin;
+            assert_eq!(chosen, (wanted != unchosen).then_some(wanted), "what the page does anyway isn't kept");
+            assert_eq!(margin(cx), mode(wanted));
+        }
+        win.press(cx, "escape");
+        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.head_notes.margin = None));
+        win.settle(cx);
+    }
+
+    set_mode(cx, &win, WritingMode::Vertical);
+    resize(cx, &win, 1500.0);
     win.click_on(cx, "head-notes");
     win.settle(cx);
-    for shown in [HeadMode::Full, HeadMode::Mini, HeadMode::Full, HeadMode::Mini] {
-        win.click_on(cx, "head-notes-marks");
-        win.settle(cx);
-        for _ in 0..2 {
-            win.with(cx, |w, cx| w.simulate_next_frame(cx));
-            win.settle(cx);
-        }
-        assert_eq!(margin(cx), shown);
-    }
+    win.click_on(cx, low);
+    win.settle(cx);
+    assert_eq!(settings(cx).head_notes.margin, Some(HeadMargin::Low));
+    win.click_on(cx, marks);
+    win.settle(cx);
+    assert_eq!(settings(cx).head_notes.margin, Some(HeadMargin::Marks), "one in place of the other");
     win.close(cx);
 }
 

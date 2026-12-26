@@ -8,7 +8,7 @@ use gpui_kit::accesskit::Live;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
@@ -17,13 +17,14 @@ use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::settings::BandHeight;
 use ruqoku_core::targets::TargetStatus;
 use ruqoku_core::warnings::Checks;
-use ruqoku_editor::{Translate, Typeface, Typeset};
+use ruqoku_editor::Translate;
 
 use super::super::spine::{SPINE, fold};
 use super::super::{Workspace, WorkspaceEvent};
 use super::strip::Band;
 use super::trace;
 use crate::actions::NextWarning;
+use crate::figure::Figure;
 use crate::pane::Pane;
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, over};
@@ -441,29 +442,19 @@ fn written_of(n: usize, goal: usize, lang: Lang) -> String {
     lang.t_args("status.manuscript_target", &[("n", &i18n::format_int(n)), ("target", &lang.format_chars(goal))])
 }
 
-/// The figure under the spine and how large it can be there: the part of the
-/// target that is written, or the characters themselves without a target.
-/// With it goes its unit, where that has room.
-fn figure(target: Option<usize>, written: Option<usize>, slim: bool, lang: Lang) -> (String, gpui_kit::Pixels, String) {
-    let Some(n) = written else { return ("…".into(), scale::HEADING, String::new()) };
-    let large = if slim { scale::HEADING } else { scale::ARTICLE_TITLE };
-    if let Some(goal) = target {
-        let percent = TargetStatus::progress(n, goal, None).percent().to_string();
-        let size = if percent.len() > 3 { scale::TITLE } else { large };
-        return (percent, size, "%".into());
-    }
-    let text = i18n::format_int(n);
-    // The comma counts for a digit.
-    let size = match text.len() {
-        0..=3 => large,
-        4..=6 => scale::TITLE,
-        7 => scale::SMALL,
-        _ => scale::COUNT,
-    };
-    // Only the Japanese one is short enough to stand beside a figure, and only
-    // beside a short one.
-    let unit = if lang == Lang::Ja && text.len() <= 3 { lang.t("unit.chars_suffix") } else { String::new() };
-    (text, size, unit)
+/// How large the figure under the spine can be, clear of the shade at its edge.
+fn share_size(figure: &Figure, slim: bool) -> Pixels {
+    const SIZES: [Pixels; 8] = [
+        scale::ARTICLE_TITLE,
+        scale::HEADING,
+        scale::PANEL,
+        scale::TITLE,
+        scale::LIST,
+        scale::BODY,
+        scale::SMALL,
+        scale::COUNT,
+    ];
+    figure.fit(if slim { &SIZES[1..] } else { &SIZES }, scale::SMALL, px(SPINE - 11.0))
 }
 
 impl Band {
@@ -480,7 +471,8 @@ impl Band {
             (Some(n), None) => lang.t_args("status.manuscript", &[("n", &lang.format_chars(n))]),
             (None, _) => lang.t("status.counting"),
         };
-        let (figure, size, unit) = figure(target, written, slim, lang);
+        let figure = written.map_or_else(Figure::unknown, |n| Figure::new(n, target, lang));
+        let size = share_size(&figure, slim);
         let (ground, open) = (c.obi_open, self.key.is_some());
         let tip = SharedString::from(lang.t("band.open_key"));
         let label = div().line_height(px(20.0)).child(lang.t("band.share_label"));
@@ -510,16 +502,7 @@ impl Band {
             // On electronic paper only the band's own edge is drawn.
             .when(!c.eink, |d| d.child(fold(self.seen.right, c)))
             .child(if slim { label.ui_count() } else { label.ui_small() })
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .line_height(size)
-                    .whitespace_nowrap()
-                    .child(div().text_size(size).face(Typeface::Figures, cx).child(figure))
-                    // In lines of one height the smaller text stands higher.
-                    .child(div().relative().top((size - scale::SMALL) * 0.38).ui_small().child(unit)),
-            )
+            .child(figure.draw(size, scale::SMALL))
             .on_click(cx.listener(|b, _, window, cx| b.open_key(window, cx)))
             .into_any_element()
     }
@@ -530,21 +513,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_figure_under_the_spine_gets_smaller_as_it_gets_longer() {
-        let large = scale::ARTICLE_TITLE;
-        assert_eq!(figure(Some(4800), Some(1783), false, Lang::Ja), ("37".into(), large, "%".into()));
-        assert_eq!(figure(Some(100), Some(1234), false, Lang::Ja), ("1234".into(), scale::TITLE, "%".into()));
-        assert_eq!(figure(None, Some(7), false, Lang::Ja), ("7".into(), large, "字".into()));
-        assert_eq!(figure(None, Some(7), true, Lang::Ja).1, scale::HEADING);
-        assert_eq!(figure(None, Some(1783), false, Lang::Ja), ("1,783".into(), scale::TITLE, String::new()));
-        assert_eq!(figure(None, Some(1783), false, Lang::En), ("1,783".into(), scale::TITLE, String::new()));
-        let mut last = large;
-        for n in [7, 1783, 17_830, 178_300, 1_783_000] {
-            let (_, size, _) = figure(None, Some(n), false, Lang::Ja);
-            assert!(size <= last && size >= scale::COUNT, "{n}");
-            last = size;
+    fn the_figure_under_the_spine_stays_clear_of_its_edges() {
+        let (percent, count) = ([0, 37, 100, 1234], [0, 7, 99, 106, 1_783, 94_429, 999_999, 1_234_567, 12_345_678]);
+        for slim in [false, true] {
+            for lang in Lang::ALL {
+                let figures = percent.map(|p| Figure::new(p, Some(100), lang)).into_iter();
+                for figure in figures.chain(count.map(|n| Figure::new(n, None, lang))) {
+                    let size = share_size(&figure, slim);
+                    let beside = (px(SPINE) - figure.width(size, scale::SMALL)) / 2.0;
+                    assert!(beside >= px(5.5), "{figure:?} at {size:?} leaves {beside:?}");
+                    assert!(!slim || size <= scale::HEADING);
+                }
+            }
         }
-        assert_eq!(figure(Some(4800), None, false, Lang::Ja).0, "…", "while it is still counted");
     }
 
     #[test]

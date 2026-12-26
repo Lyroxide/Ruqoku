@@ -1,6 +1,8 @@
 //! The jacket laid open: the front with the app's label, the spine, the back
 //! with the barcodes, and the obi round the foot of all three.
 
+use std::num::NonZeroUsize;
+
 use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{Icon, IconName};
@@ -9,16 +11,16 @@ use gpui_kit::{
     Styled, Window, black, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
-use ruqoku_core::i18n::{Lang, format_int};
-use ruqoku_core::targets::TargetStatus;
+use ruqoku_core::i18n::Lang;
 use ruqoku_core::text::grapheme_boundaries;
-use ruqoku_editor::{Tategaki, Translate, Typeface, Typeset, tategaki};
+use ruqoku_editor::{Tategaki, Translate, Typeface, tategaki};
 
 use super::room::{Room, SPINE, STRIP};
 use super::setting::{Hand, side_by_side};
 use super::{StartScreen, copy, label, new_project, shelf};
 use crate::actions::{OpenSettings, UserGuide};
 use crate::app;
+use crate::figure::Figure;
 use crate::motion::Timeline;
 use crate::theme::{self, Chrome, Jacket, chrome};
 use crate::widgets::{self, IconButton};
@@ -331,7 +333,7 @@ fn round_the_foot(
         copy.child(div().size_full().child(front))
     } else {
         copy.child(div().flex_none().w(half).h_full().child(front))
-            .child(share(s, room, c, cx).flex_none().w(spine).h_full())
+            .child(share(s, room, c).flex_none().w(spine).h_full())
             .child(div().flex_1().min_w_0().h_full().child(shelf::back(s, room, j, cx)))
     };
     let obi = div()
@@ -353,29 +355,19 @@ fn round_the_foot(
     }
 }
 
-/// How large a number of characters can stand on the spine, and its unit where
-/// that has room beside it.
-fn counted(written: &str) -> (f32, &'static str) {
-    // The comma counts for a digit.
-    match written.len() {
-        0..=3 => (30.0, "字"),
-        4..=5 => (19.0, "字"),
-        6 => (19.0, ""),
-        7 => (17.0, ""),
-        8..=9 => (14.0, ""),
-        _ => (13.0, ""),
-    }
+/// The sizes a figure can have on the spine, and that of the unit beside it.
+const FIGURES: [f32; 7] = [30.0, 26.0, 23.0, 20.0, 17.0, 15.0, 13.0];
+const UNIT: f32 = 15.0;
+/// How wide the shade in each of the obi's creases is.
+const CREASE: f32 = 8.0;
+
+/// How large `figure` can stand on the spine, clear of the creases beside it.
+fn figure_size(figure: &Figure, room: &Room) -> Pixels {
+    figure.fit(&FIGURES.map(|size| room.em(size)), room.em(UNIT), room.em(SPINE - 2.0 * CREASE))
 }
 
 /// How far the book has come, on the spine of the obi.
-fn share(s: &StartScreen, room: &Room, c: &Chrome, cx: &App) -> Div {
-    let figure = |figure: String, unit: &'static str, size: f32| {
-        let large = div().face(Typeface::Figures, cx).text_size(room.em(size)).line_height(room.px(size));
-        // In lines of one height the smaller text stands higher by this much.
-        let sunk = room.px((size - 15.0) * 0.38);
-        let small = div().relative().top(sunk).text_size(room.em(15.0)).line_height(room.px(size));
-        div().flex().items_baseline().child(large.child(figure)).child(small.child(unit))
-    };
+fn share(s: &StartScreen, room: &Room, c: &Chrome) -> Div {
     let said = match s.front().filter(|_| s.form.is_none()) {
         None => {
             // The space after the last character doesn't count.
@@ -383,25 +375,17 @@ fn share(s: &StartScreen, room: &Room, c: &Chrome, cx: &App) -> Div {
             div().child(new.spacing(0.3).columns(1).mt(room.px(9.0)))
         }
         Some(book) => {
-            let n = book.chars;
-            let large = match book.details.targets.manuscript {
-                Some(target) => {
-                    let percent = TargetStatus::progress(n, target.get(), None).percent().min(100);
-                    figure(percent.to_string(), "%", 30.0)
-                }
-                None => {
-                    let written = format_int(n);
-                    let (size, unit) = counted(&written);
-                    figure(written, unit, size)
-                }
-            };
+            let target = book.details.targets.manuscript.map(NonZeroUsize::get);
+            let figure = Figure::new(book.chars.min(target.unwrap_or(book.chars)), target, Lang::Ja);
+            let size = figure_size(&figure, room);
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(room.px(6.0))
                 .child(div().text_size(room.em(15.0)).line_height(room.px(22.0)).child("原稿"))
-                .child(large)
+                .child(figure.draw(size, room.em(UNIT)))
         }
     };
     let depth = if c.dark { 0.3 } else { 0.11 };
@@ -410,8 +394,8 @@ fn share(s: &StartScreen, room: &Room, c: &Chrome, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(crease(true, room.px(8.0), depth, c.edge, c.eink))
-        .child(crease(false, room.px(8.0), depth, c.edge, c.eink))
+        .child(crease(true, room.px(CREASE), depth, c.edge, c.eink))
+        .child(crease(false, room.px(CREASE), depth, c.edge, c.eink))
         .child(said)
 }
 
@@ -563,16 +547,17 @@ fn strip(room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::size;
 
     #[test]
-    fn a_count_of_any_length_stays_on_the_spine() {
-        // The advances of the figures' face, in ems.
-        let wide = |c: char| if c == ',' { 0.325 } else { 0.59 };
-        for n in [0, 999, 1_783, 9_999, 94_429, 104_556, 1_234_567, 12_345_678] {
-            let written = format_int(n);
-            let (size, unit) = counted(&written);
-            let long = written.chars().map(wide).sum::<f32>() * size + if unit.is_empty() { 0.0 } else { 15.0 };
-            assert!((13.0..=30.0).contains(&size) && long <= SPINE - 4.0, "{written} is {long} px wide");
+    fn a_count_of_any_length_stays_between_the_creases() {
+        for window in [size(px(1520.0), px(990.0)), size(px(2560.0), px(1440.0))] {
+            let room = Room::new(window, false);
+            for n in [0, 99, 106, 1_783, 94_429, 104_556, 999_999, 1_234_567, 12_345_678] {
+                let figure = Figure::new(n, None, Lang::Ja);
+                let width = figure.width(figure_size(&figure, &room), room.em(UNIT));
+                assert!(width <= room.em(SPINE - 2.0 * CREASE), "{figure:?} is {width:?} wide");
+            }
         }
     }
 }

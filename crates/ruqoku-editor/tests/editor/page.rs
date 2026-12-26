@@ -10,6 +10,7 @@ use gpui_kit::{Capslock, ModifiersChangedEvent, VisualTestContext};
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::search::{Matcher, Query};
+use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::theme::{BuiltIn, Color, Colors};
 use ruqoku_editor::colors::hsla;
 use ruqoku_editor::{FindQuery, HeadMode, NameLine};
@@ -397,8 +398,8 @@ fn there_is_a_margin_only_for_notes_to_show(cx: &mut TestAppContext) {
 
         m.update(cx, |m, cx| m.add_comment(Pos::new(0, 0)..Pos::new(0, 3), Kind::FORESHADOWING, "傘".into(), cx));
         assert_ne!(head(&ed, cx), Some(HeadMode::None), "{mode:?}: for a note");
-        for (marks_only, want) in [(true, HeadMode::Mini), (false, HeadMode::Full)] {
-            settings(cx, |s| s.head_notes.marks_only = Some(marks_only));
+        for (margin, want) in [(HeadMargin::Marks, HeadMode::Mini), (HeadMargin::Full, HeadMode::Full)] {
+            settings(cx, |s| s.head_notes.margin = Some(margin));
             assert_eq!(head(&ed, cx), Some(want), "{mode:?}");
         }
         let margin = ed.view.read_with(cx, |v, _| v.head()).expect("a margin");
@@ -409,7 +410,7 @@ fn there_is_a_margin_only_for_notes_to_show(cx: &mut TestAppContext) {
         }
         settings(cx, |s| s.head_notes.foreshadowing = false);
         assert_eq!(head(&ed, cx), Some(HeadMode::None), "{mode:?}: nor for a kind that isn't shown");
-        settings(cx, |s| (s.head_notes.foreshadowing, s.head_notes.marks_only) = (true, None));
+        settings(cx, |s| (s.head_notes.foreshadowing, s.head_notes.margin) = (true, None));
         look(cx, &ed, |_| {});
         assert_eq!(head(&ed, cx), None, "{mode:?}: focus mode has none");
     }

@@ -7,6 +7,7 @@ use gpui_kit::VisualTestContext;
 
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
+use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::theme::{BuiltIn, Color, Colors};
 use ruqoku_editor::HeadNote;
 use ruqoku_editor::colors::hsla;
@@ -44,7 +45,7 @@ fn link() -> Target {
 /// Whether notes are written out or folded into marks is up to the test, not
 /// to the size of its window.
 fn marks_only(cx: &mut TestAppContext, on: bool) {
-    settings(cx, |s| s.head_notes.marks_only = Some(on));
+    settings(cx, |s| s.head_notes.margin = Some(if on { HeadMargin::Marks } else { HeadMargin::Full }));
 }
 
 fn boxed(mode: WritingMode, b: Bounds<Pixels>) -> LineBox {

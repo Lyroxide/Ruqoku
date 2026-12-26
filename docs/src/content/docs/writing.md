@@ -305,7 +305,7 @@ Click a note to go on from it:
 
 When a note is cut short with "…", or folded into a round mark because the margin is crowded, point at it to read all of it.
 
-**Head notes** on the toolbar chooses what the margin shows. Tick or untick **Synopsis**, **Revision notes**, **Foreshadowing** and **Links**. **Shorter** makes the margin lower. **Marks only** shows a round mark for each line that has notes. Ruqoku does this by itself when the window has too little room for the notes. The menu stays open while you try the choices, and they apply to every page.
+**Head notes** on the toolbar chooses what the margin shows. Tick or untick **Synopsis**, **Revision notes**, **Foreshadowing** and **Links**. Under **Height of the head notes**, choose one of three: **Full**, **Low**, which makes the margin over vertical text lower, or **Marks**, which shows only a round mark for each line that has notes. Until you choose, Ruqoku shows marks by itself when the window has too little room for the notes. The menu stays open while you try the choices, and they apply to every page.
 
 ### The Comments tab
 

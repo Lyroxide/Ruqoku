@@ -375,6 +375,38 @@ fn a_sorted_outline_says_so_and_goes_back_to_the_order_of_the_text(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_fill_of_a_target_under_the_pointer_is_as_wide_as_the_number(cx: &mut TestAppContext) {
+    use ruqoku_core::project::MetaChange;
+    setup(cx);
+    let b = board(cx, WritingMode::Vertical, 1);
+    let (ms, pane) = (b.win.manuscript(cx), b.win.pane(cx, 0));
+    b.win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms], w, cx)));
+    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).expect("the outline");
+    outline.update(cx, |v, cx| v.apply_meta(&b.scenes[0], MetaChange::TargetChars(600), cx));
+    b.win.settle(cx);
+    let cell = b.win.bounds_of(cx, "outline-tgt");
+    let fills = |cx: &mut TestAppContext| {
+        b.win.with(cx, |w, _| {
+            let k = w.scale_factor();
+            let places = w.painted_quads().into_iter().map(|q| q.bounds.map(|v| px(v.0 / k)));
+            places.filter(|q| cell.contains(&q.center()) && q.size.width <= cell.size.width).collect::<Vec<_>>()
+        })
+    };
+    let before = fills(cx);
+    // Over the number, and where the cell is empty.
+    for x in [cell.right() - px(10.0), cell.left() + px(4.0)] {
+        b.win.point_at(cx, x.as_f32(), cell.center().y.as_f32());
+        let new: Vec<_> = fills(cx).into_iter().filter(|q| !before.contains(q)).collect();
+        assert!(!new.is_empty(), "the number answers the pointer at {x:?}");
+        for fill in new {
+            assert_eq!(fill.right(), cell.right(), "the number stays at its column's edge");
+            assert!(fill.size.width < px(50.0), "{fill:?} in {cell:?}");
+        }
+    }
+    b.win.close(cx);
+}
+
+#[gpui::test]
 fn a_card_carried_along_the_top_of_a_board_stays_on_the_board(cx: &mut TestAppContext) {
     setup(cx);
     let b = board(cx, WritingMode::Vertical, 3);

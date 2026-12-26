@@ -69,7 +69,7 @@ pub(crate) fn bar_in_ink(
             .flex()
             .items_center()
             .justify_center()
-            .child(widgets::seal(27.0, &chrome(cx)))
+            .child(widgets::seal(widgets::BAR_SEAL, &chrome(cx)))
             .into_any_element()
     };
     // GPUI Kit's bar never shrinks below what it holds, so the row asks for

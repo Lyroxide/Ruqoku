@@ -12,8 +12,8 @@ use gpui_kit::{
 
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::WritingMode;
-use ruqoku_core::settings::{AppSettings, HeadNotes, ModeAppearance};
-use ruqoku_editor::{EditorConfig, EditorView, HeadMode, Translate};
+use ruqoku_core::settings::{AppSettings, HeadMargin, HeadNotes, ModeAppearance};
+use ruqoku_editor::{EditorConfig, EditorView, Translate};
 
 use super::{Pane, PaneEvent};
 use crate::fonts_ui;
@@ -38,31 +38,37 @@ const NOTES: [(&str, &str, fn(&mut HeadNotes) -> &mut bool); 4] = [
     ("head-notes-links", "head_notes.links", |n| &mut n.links),
 ];
 
-/// What `marks_only` is after its row is pressed. While nothing is chosen the
-/// margin shows marks only where it is `tight`, and a choice that says what
-/// the page would do anyway is none.
-fn next_marks(now: Option<bool>, tight: bool) -> Option<bool> {
-    let wanted = !now.unwrap_or(tight);
-    (wanted != tight).then_some(wanted)
+/// The margin of the page in a pane, as the menus choose it.
+#[derive(Clone, Copy)]
+struct Margin {
+    /// The one it has, whether the writer chose it or not.
+    now: HeadMargin,
+    /// The one it would have if nothing were chosen.
+    unchosen: HeadMargin,
+    /// A low one is for the notes over vertical lines.
+    vertical: bool,
 }
 
-/// The row for marks was pressed where the margin of `pane` was `tight`.
-/// While marks were chosen it can't be told whether the page has room for the
-/// notes, and with nothing chosen it may go on showing marks. Then the notes
-/// are asked for outright, so that no press goes without an effect.
-fn press_marks(pane: &WeakEntity<Pane>, tight: bool, window: &mut Window, cx: &mut App) {
-    let shown = cx.global::<EditorConfig>().settings().head_notes.marks_only.unwrap_or(tight);
-    toggle(cx, |s| s.head_notes.marks_only = next_marks(s.head_notes.marks_only, tight));
-    let pane = pane.clone();
-    // The first of these frames lays the page out, the second knows how.
-    window.on_next_frame(move |window, _| {
-        window.on_next_frame(move |window, cx| {
-            if shown && margin_is_tight(&pane, cx) {
-                toggle(cx, |s| s.head_notes.marks_only = Some(false));
-            }
-            window.refresh();
-        });
-    });
+impl Margin {
+    fn of(pane: &WeakEntity<Pane>, cx: &App) -> Margin {
+        let editor = pane.upgrade().and_then(|pane| pane.read(cx).editor().cloned());
+        let editor = editor.as_ref().map(|e| e.read(cx));
+        let unchosen = HeadMargin::unchosen(editor.and_then(|e| e.head()).is_some_and(|head| head.tight));
+        let chosen = cx.global::<EditorConfig>().settings().head_notes.margin;
+        let vertical = editor.is_none_or(|e| e.mode() == WritingMode::Vertical);
+        Margin { now: chosen.unwrap_or(unchosen), unchosen, vertical }
+    }
+
+    /// Each margin with its name, and whether it can be chosen here.
+    fn options(self, lang: Lang) -> [(HeadMargin, String, bool); 3] {
+        HeadMargin::ALL.map(|m| (m, lang.t(m.key()), self.vertical || m != HeadMargin::Low))
+    }
+
+    /// Choosing what the page has by itself leaves it to the page, which then
+    /// goes by its size again.
+    fn choose(self, margin: HeadMargin, cx: &mut App) {
+        toggle(cx, |s| s.head_notes.margin = (margin != self.unchosen).then_some(margin));
+    }
 }
 
 /// How the lines are set, by the sliders that set it.
@@ -178,7 +184,6 @@ impl Pane {
         let pane = cx.entity().downgrade();
         let folded = pane.clone();
         let panel = dropdown::panel("head-notes-menu", dropdown::word("head-notes", name.clone()), move |_, cx| {
-            let (tight, marked) = (margin_is_tight(&pane, cx), pane.clone());
             let mut notes = cx.global::<EditorConfig>().settings().head_notes;
             let lang = cx.lang();
             let mut rows = dropdown::rows();
@@ -191,17 +196,14 @@ impl Pane {
                     })
                 }));
             }
-            rows.child(dropdown::rule(cx))
-                .child(dropdown::tick("head-notes-low", lang.t("head_notes.low"), notes.low, cx, |_, cx| {
-                    toggle(cx, |s| s.head_notes.low = !s.head_notes.low)
-                }))
-                .child(dropdown::tick(
-                    "head-notes-marks",
-                    lang.t("head_notes.marks_only"),
-                    notes.marks_only.unwrap_or(tight),
-                    cx,
-                    move |window, cx| press_marks(&marked, tight, window, cx),
-                ))
+            let margin = Margin::of(&pane, cx);
+            let margins = pane.update(cx, |_, cx| {
+                widgets::wide_choices("head-notes-margin", margin.options(lang), margin.now, cx, move |_, m, _, cx| {
+                    margin.choose(m, cx)
+                })
+                .aria_label(lang.t("head_notes.margin"))
+            });
+            rows.child(dropdown::rule(cx)).child(dropdown::choices(lang.t("head_notes.margin"), margins.ok(), cx))
         });
         Part::new(ruler.drop(&name, false), panel).or_rows(Turn::Tool, move |menu, window, cx| {
             let pane = folded.clone();
@@ -294,17 +296,9 @@ impl Pane {
     }
 }
 
-/// Whether the page left to itself shows marks in its margin, having no room
-/// to write the notes out.
-fn margin_is_tight(pane: &WeakEntity<Pane>, cx: &App) -> bool {
-    let left_to_itself = cx.global::<EditorConfig>().settings().head_notes.marks_only.is_none();
-    let head = pane.upgrade().and_then(|pane| pane.read(cx).editor()?.read(cx).head());
-    left_to_itself && head.is_some_and(|head| head.mode == HeadMode::Mini)
-}
-
 /// The margin's notes in the … menu, where the toolbar has no room for theirs.
 fn head_notes_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let (tight, pane) = (margin_is_tight(pane, cx), pane.clone());
+    let margin = Margin::of(pane, cx);
     let mut notes = cx.global::<EditorConfig>().settings().head_notes;
     let menu = NOTES.into_iter().fold(menu, |menu, (_, key, field)| {
         let on = *field(&mut notes);
@@ -312,17 +306,11 @@ fn head_notes_rows(pane: &WeakEntity<Pane>, menu: PopupMenu, cx: &mut Context<Po
             toggle(cx, |s| *field(&mut s.head_notes) = !on)
         }))
     });
-    menu.separator()
-        .item(
-            PopupMenuItem::new(cx.t("head_notes.low"))
-                .checked(notes.low)
-                .on_click(|_, _, cx| toggle(cx, |s| s.head_notes.low = !s.head_notes.low)),
-        )
-        .item(
-            PopupMenuItem::new(cx.t("head_notes.marks_only"))
-                .checked(notes.marks_only.unwrap_or(tight))
-                .on_click(move |_, window, cx| press_marks(&pane, tight, window, cx)),
-        )
+    let menu = menu.separator().label(cx.t("head_notes.margin"));
+    margin.options(cx.lang()).into_iter().fold(menu, |menu, (m, name, enabled)| {
+        let row = PopupMenuItem::new(name).checked(m == margin.now).disabled(!enabled);
+        menu.item(row.on_click(move |_, _, cx| margin.choose(m, cx)))
+    })
 }
 
 /// What a menu can do for the type: the zoom, and the way to the settings.
@@ -531,18 +519,6 @@ impl Render for TypePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pressing_marks_only_always_changes_what_the_margin_shows() {
-        for tight in [false, true] {
-            for now in [None, Some(true), Some(false)] {
-                let next = next_marks(now, tight);
-                assert_ne!(now.unwrap_or(tight), next.unwrap_or(tight), "{now:?} {tight}");
-            }
-        }
-        assert_eq!(next_marks(Some(true), false), None, "the page decides again");
-        assert_eq!(next_marks(None, true), Some(false), "written out where there is hardly room");
-    }
 
     #[test]
     fn a_slider_reads_and_sets_its_own_measure() {

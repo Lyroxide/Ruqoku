@@ -368,7 +368,7 @@ pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
             .role(Role::Image)
             .aria_label(cx.t("app.name"))
             .flex_none()
-            .child(crate::widgets::seal(27.0, &crate::theme::chrome(cx)))
+            .child(crate::widgets::seal(crate::widgets::BAR_SEAL, &crate::theme::chrome(cx)))
             .into_any_element()
     }
     #[cfg(not(target_os = "macos"))]
@@ -405,7 +405,7 @@ mod popup {
                     .ghost()
                     .w(crate::scale::CONTROL)
                     .px_0()
-                    .child(widgets::seal(27.0, &crate::theme::chrome(cx)))
+                    .child(widgets::seal(widgets::BAR_SEAL, &crate::theme::chrome(cx)))
                     .accessibility_label(tip.clone())
                     .dropdown_menu(|menu, window, cx| {
                         let lang = cx.lang();

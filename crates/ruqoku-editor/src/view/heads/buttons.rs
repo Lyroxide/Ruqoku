@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::project::WritingMode;
+use ruqoku_core::settings::HeadMargin;
 
 use super::drawing::moved_into;
 use super::placing::{LINE, TAG};
@@ -166,7 +167,7 @@ impl EditorView {
         let paper = self.heads.paper?;
         let line = self.head()?.length;
         let cfg = cx.global::<EditorConfig>();
-        let (colors, low) = (*cfg.colors(), cfg.settings().head_notes.low);
+        let (colors, low) = (*cfg.colors(), cfg.settings().head_notes.margin == Some(HeadMargin::Low));
         let notes: Vec<Note> = {
             let plan = self.heads.plan.as_ref()?;
             s.notes.iter().filter_map(|id| plan.note(id).cloned()).collect()

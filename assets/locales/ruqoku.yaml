@@ -1361,6 +1361,7 @@ inspector.modified: {en: "Modified", ja: "更新"}
 inspector.chars_own: {en: "Characters", ja: "文字数"}
 inspector.chars_all: {en: "With contents", ja: "中身を含む文字数"}
 inspector.snapshot_title: {en: "Snapshot title (optional)", ja: "スナップショットの題（任意）"}
+inspector.snapshot_title_short: {en: "Snapshot title (optional)", ja: "スナショの題（任意）"}
 inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショットはまだありません"}
 inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
@@ -1728,8 +1729,6 @@ settings.cards_binding: {en: "As the book is bound", ja: "本の綴じに合わ�
 settings.look: {en: "Appearance", ja: "外観"}
 settings.changed: {en: "{n} changed from the default", ja: "既定から変更 {n}"}
 settings.automatic: {en: "Automatic", ja: "自動"}
-settings.always: {en: "Always", ja: "常に"}
-settings.never: {en: "Never", ja: "しない"}
 settings.underline_every_name: {en: "Underline every time a name appears", ja: "2回目以降の名前にも引く"}
 date.placeholder: {en: "YYYY-MM-DD", ja: "YYYY-MM-DD"}
 date.pick: {en: "Pick a date", ja: "日付を選択"}
@@ -1883,8 +1882,10 @@ head_notes.synopsis: {en: "Synopsis", ja: "あらすじ"}
 head_notes.revisions: {en: "Revision notes", ja: "推敲メモ"}
 head_notes.foreshadowing: {en: "Foreshadowing", ja: "伏線"}
 head_notes.links: {en: "Links", ja: "リンク"}
-head_notes.low: {en: "Shorter", ja: "低くする"}
-head_notes.marks_only: {en: "Marks only", ja: "印だけにする"}
+head_notes.margin: {en: "Height of the head notes", ja: "頭注の高さ"}
+head_notes.full: {en: "Full", ja: "標準"}
+head_notes.low: {en: "Low", ja: "低め"}
+head_notes.marks: {en: "Marks", ja: "印だけ"}
 head_notes.marks_hint: {en: "On automatic, notes become marks only where the text would have too little room.", ja: "自動では、書く場所が足りないときだけ印になります。"}
 head_notes.tag_revision: {en: "Revision", ja: "推敲"}
 head_notes.tag_link: {en: "Link", ja: "リンク"}

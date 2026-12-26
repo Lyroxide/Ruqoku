@@ -163,7 +163,7 @@ impl Inspector {
         let subs = vec![
             widgets::placeholder(&synopsis, "inspector.synopsis_hint", window, cx),
             widgets::placeholder(&keyword, "inspector.add_keyword", window, cx),
-            widgets::placeholder(&snapshot_title, "inspector.snapshot_title", window, cx),
+            widgets::placeholder(&snapshot_title, "inspector.snapshot_title_short", window, cx),
             cx.subscribe(&synopsis, |this: &mut Self, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Change => this.save_synopsis(cx),
                 InputEvent::Focus => input.update(cx, |s, cx| s.set_selection_focus(None, cx)),

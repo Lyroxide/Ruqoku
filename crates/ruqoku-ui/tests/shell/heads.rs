@@ -3,6 +3,7 @@
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::comments::Kind;
+use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::workspace::InspectorTab;
 
 /// The first pane's notes, written out however narrow it is.
@@ -22,7 +23,7 @@ fn press(cx: &mut TestAppContext, win: &Win, note: &str) {
 }
 
 fn open_with_notes(cx: &mut TestAppContext, f: &Fixture, item: &ItemId) -> Win {
-    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.head_notes.marks_only = Some(false)));
+    cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.head_notes.margin = Some(HeadMargin::Full)));
     let win = open(cx, &f.root);
     win.open_item(cx, item);
     win.settle(cx);
