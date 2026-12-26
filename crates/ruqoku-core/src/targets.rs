@@ -414,8 +414,18 @@ pub fn change_diff_counts(change: &Change) -> DiffCounts {
     if old_slice.is_empty() && new_slice.is_empty() {
         return DiffCounts::ZERO;
     }
-    let old_g: Vec<&str> = old_slice.iter().flat_map(|p| text::graphemes(&p.text).map(|(_, g)| g)).collect();
-    let new_g: Vec<&str> = new_slice.iter().flat_map(|p| text::graphemes(&p.text).map(|(_, g)| g)).collect();
+    // An edit in a long paragraph leaves most of it as it was: only what is
+    // left between the shared ends is taken apart.
+    let mut old: Vec<&str> = old_slice.iter().map(|p| p.text.as_str()).collect();
+    let mut new: Vec<&str> = new_slice.iter().map(|p| p.text.as_str()).collect();
+    if let (Some(a), Some(b)) = (old.first_mut(), new.first_mut()) {
+        text::cut_shared_start(a, b);
+    }
+    if let (Some(a), Some(b)) = (old.last_mut(), new.last_mut()) {
+        text::cut_shared_end(a, b);
+    }
+    let old_g: Vec<&str> = old.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g)).collect();
+    let new_g: Vec<&str> = new.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g)).collect();
     let prefix = old_g.iter().zip(&new_g).take_while(|(a, b)| a == b).count();
     let old_rem = &old_g[prefix..];
     let new_rem = &new_g[prefix..];
@@ -834,6 +844,69 @@ mod tests {
         assert_eq!((t.chars(), t.max_chars()), (3000, None));
         let t = DocumentTarget::new(3000, Some(0)).unwrap();
         assert_eq!((t.chars(), t.max_chars()), (3000, None));
+    }
+
+    /// The figures of a change with every cluster of it compared.
+    fn plain_diff_counts(old: &[&str], new: &[&str]) -> DiffCounts {
+        let clusters = |texts: &[&str]| -> Vec<String> {
+            texts.iter().flat_map(|s| text::graphemes(s).map(|(_, g)| g.to_string())).collect()
+        };
+        let (old, new) = (clusters(old), clusters(new));
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let (old, new) = (&old[start..], &new[start..]);
+        let end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
+        let count = |rest: &[String]| count_clusters(&rest.iter().map(String::as_str).collect::<Vec<_>>());
+        DiffCounts { inserted: count(&new[..new.len() - end]), removed: count(&old[..old.len() - end]) }
+    }
+
+    #[test]
+    fn a_change_counts_the_same_without_reading_what_it_leaves_alone() {
+        // Characters that join with their neighbours: marks, a joiner, a skin
+        // tone, flags, Hangul, and a conjunct.
+        let pieces = ["雪", "か", "\u{3099}", " ", "\u{3000}", "a", "\u{301}", "👩", "\u{200d}", "🏽", "🇯", "🇵"];
+        let more = ["\u{1100}", "\u{1161}", "क", "\u{94d}", "ष", "\u{fe0f}", "\u{600}"];
+        let pieces: Vec<&str> = pieces.into_iter().chain(more).collect();
+        let mut seed = 7u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            // Few kinds of characters repeat more, and so share more.
+            let kinds = 1 + below(pieces.len());
+            let from = below(pieces.len());
+            let mut paras: Vec<Vec<&str>> = (0..1 + below(3))
+                .map(|_| (0..below(12)).map(|_| pieces[(from + below(kinds)) % pieces.len()]).collect())
+                .collect();
+            let old: Vec<String> = paras.iter().map(|p| p.concat()).collect();
+            for _ in 0..1 + below(2) {
+                let i = below(paras.len());
+                let at = below(paras[i].len() + 1);
+                match below(4) {
+                    0 => paras[i].insert(at, pieces[(from + below(kinds)) % pieces.len()]),
+                    1 => drop(paras[i].drain(at..)),
+                    2 => {
+                        let rest = paras[i].split_off(at);
+                        paras.insert(i + 1, rest);
+                    }
+                    _ if i + 1 < paras.len() => {
+                        let next = paras.remove(i + 1);
+                        paras[i].extend(next);
+                    }
+                    _ => {}
+                }
+            }
+            let new: Vec<String> = paras.iter().map(|p| p.concat()).collect();
+            let of = |texts: &[String]| texts.iter().map(|s| Arc::new(Paragraph::new(s))).collect::<Vec<_>>();
+            let change = Change { start: 0, old: of(&old), new: of(&new) };
+            let plain = plain_diff_counts(
+                &old.iter().map(String::as_str).collect::<Vec<_>>(),
+                &new.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            assert_eq!(change_diff_counts(&change), plain, "{old:?} to {new:?}");
+        }
     }
 
     #[test]

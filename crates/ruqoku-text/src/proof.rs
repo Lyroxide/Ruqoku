@@ -224,10 +224,9 @@ fn positioned(
                 text.text[cluster.start as usize..end].trim_end_matches('\t').to_string()
             }
         });
-        let block = g.block - line as f32 * layout.pitch;
         let (x, y) = match mode {
-            WritingMode::Horizontal => (g.inline, block),
-            WritingMode::Vertical => (-block, g.inline),
+            WritingMode::Horizontal => (g.inline, g.block),
+            WritingMode::Vertical => (-g.block, g.inline),
         };
         out.push((
             line,

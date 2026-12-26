@@ -324,15 +324,27 @@ impl TreeView {
     }
 
     /// Lists the top-level folder `root`. The document being written in stays
-    /// chosen there, or the folder itself when that is elsewhere.
+    /// chosen there, or the folder itself when that is elsewhere. A closed
+    /// folder is chosen for what is in it, and nothing while the filter hides
+    /// the document.
     pub fn set_root(&mut self, root: &ItemId, cx: &mut Context<Self>) {
         if !self.turn_to(root, cx) {
             return;
         }
         let p = self.project.read(cx).project();
         let here = self.current.clone().filter(|c| p.root_of(c).as_ref() == Some(root));
-        let id = here.unwrap_or_else(|| root.clone());
+        let mut id = here.unwrap_or_else(|| root.clone());
+        if !self.filtering() {
+            let shown: HashSet<ItemId> = self.rows(cx).iter().map(|(r, _)| r.clone()).collect();
+            let p = self.project.read(cx).project();
+            while !shown.contains(&id)
+                && let Some(folder) = p.item(&id).and_then(|it| it.parent.clone())
+            {
+                id = folder;
+            }
+        }
         self.select_only(&id, cx);
+        self.keep_to_rows(cx);
         self.scroll_to(&id, cx);
     }
 
@@ -537,6 +549,12 @@ impl TreeView {
         if self.selection.len() != before {
             cx.emit(TreeEvent::SelectionChanged);
         }
+    }
+
+    /// What a command takes: what is chosen, and nothing the list doesn't show.
+    fn chosen(&mut self, cx: &mut Context<Self>) -> Vec<ItemId> {
+        self.keep_to_rows(cx);
+        self.selection(cx)
     }
 
     /// The row the keys are on, unless the filter hides it.
@@ -1958,7 +1976,8 @@ impl Render for TreeView {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SnapshotAllEpisodes, _, cx| {
-                cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, this.selection(cx)));
+                let ids = this.chosen(cx);
+                cx.emit(TreeEvent::Run(TreeCommand::SnapshotAllEpisodes, ids));
             }))
             .on_action(cx.listener(|this, _: &TreeRename, window, cx| {
                 if let Some(s) = this.cursor.clone() {
@@ -1966,11 +1985,11 @@ impl Render for TreeView {
                 }
             }))
             .on_action(cx.listener(|this, _: &TreeTrash, _, cx| {
-                let ids = this.selection(cx);
+                let ids = this.chosen(cx);
                 this.trash(&ids, cx)
             }))
             .on_action(cx.listener(|this, _: &TreeRestore, _, cx| {
-                let ids = this.selection(cx);
+                let ids = this.chosen(cx);
                 this.restore(&ids, cx)
             }))
             .on_action(cx.listener(Self::undo))

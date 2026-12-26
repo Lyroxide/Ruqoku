@@ -10,6 +10,9 @@
 //! | horizontal | left + inline    | top + block    |
 //! | vertical   | right − block    | top + inline   |
 
+mod again;
+
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -26,6 +29,8 @@ use ruqoku_core::text::{self, Strictness};
 
 use crate::fonts::{Face, FaceId, FontRegistry};
 use crate::shaping::{Dir, SGlyph, ShapeCache, Shaper};
+
+pub use again::LONG;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -93,7 +98,8 @@ pub enum GlyphKind {
     Tofu(char),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In the order a layout has their glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layer {
     Base,
     Ruby,
@@ -108,7 +114,7 @@ pub struct PGlyph {
     pub glyph: u32,
     pub size: f32,
     pub inline: f32,
-    /// Paragraph-relative.
+    /// From the start of its cluster's line.
     pub block: f32,
     /// The base cluster it belongs to, as an index into `clusters`: its own,
     /// or for ruby and emphasis marks the one they annotate.
@@ -122,7 +128,8 @@ pub struct ClusterBox {
     pub line: u32,
     pub inline0: f32,
     pub inline1: f32,
-    /// Horizontal-in-vertical digit: its block range in reading order.
+    /// Horizontal-in-vertical digit: its block range in reading order, from
+    /// the start of its line.
     pub tcy: Option<(f32, f32)>,
 }
 
@@ -165,15 +172,30 @@ pub struct Caret {
     pub in_cell: Option<(f32, f32, f32)>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParagraphLayout {
     pub lines: Vec<Line>,
     pub clusters: Vec<ClusterBox>,
+    /// By layer, and in the order of the text within each.
     pub glyphs: Vec<PGlyph>,
     pub rubies: Vec<RubyBox>,
     pub pitch: f32,
     pub size: f32,
+    pub trail: Trail,
 }
+
+/// What [`Engine::relayout`] has to know of how a layout came about, in byte
+/// offsets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trail {
+    /// Where each run of text that was shaped as one starts.
+    runs: Vec<u32>,
+    /// How far into the text each line's end was chosen by. [`TO_THE_END`]
+    /// where it was by there being no more.
+    looked: Vec<u32>,
+}
+
+const TO_THE_END: u32 = u32::MAX;
 
 pub struct Engine {
     pub fonts: Arc<FontRegistry>,
@@ -218,16 +240,20 @@ impl Engine {
     /// [`ParagraphLayout::extent`] of the paragraph, without placing its
     /// glyphs: for rows out of view, measured on another thread.
     pub fn measure_extent(&self, para: &Paragraph, style: &Style) -> f32 {
-        self.broken(Shaper::passing(&self.cache), para, style, false).ends.len().max(1) as f32 * style.pitch
+        let set = self.shape_paragraph(Shaper::passing(&self.cache), para, style, false);
+        Breaker::new(&para.text, &set, style).lines().len() as f32 * style.pitch
     }
 
     pub(crate) fn layout_paragraph(&self, para: &Paragraph, style: &Style, grid: bool) -> ParagraphLayout {
-        let b = self.broken(Shaper::new(&self.cache), para, style, grid);
-        position(para, &b.base, &b.rubies, &b.units, &b.ends, style, &b.faces)
+        let set = self.shape_paragraph(Shaper::new(&self.cache), para, style, grid);
+        let ends = Breaker::new(&para.text, &set, style).lines();
+        let mut out = position(para, &set, (0, 0), &ends, style);
+        out.trail.runs = set.base.runs;
+        out
     }
 
-    /// Shapes the paragraph and breaks it into lines.
-    fn broken(&self, mut shaper: Shaper, para: &Paragraph, style: &Style, grid: bool) -> Broken {
+    /// The paragraph in one line of any length.
+    fn shape_paragraph(&self, mut shaper: Shaper, para: &Paragraph, style: &Style, grid: bool) -> Unbroken {
         let faces: Vec<Arc<Face>> = style.chain.iter().map(|&f| self.fonts.face(f)).collect();
         let mut base = self.shape_text(&mut shaper, &para.text, style.size, style, &faces, style.tcy, &para.spans);
         if grid {
@@ -255,8 +281,7 @@ impl Engine {
             })
             .collect();
         let units = measure(para, &base, &rubies, style, grid);
-        let ends = break_lines(&para.text, &base, &units, style);
-        Broken { faces, base, rubies, units, ends }
+        Unbroken { faces, base, rubies, units }
     }
 
     #[allow(clippy::too_many_arguments, reason = "the base and the readings of a paragraph differ in most of them")]
@@ -326,6 +351,7 @@ impl Engine {
 
         let mut adv = vec![0f32; n];
         let mut glyphs: Vec<RelGlyph> = Vec::with_capacity(n);
+        let mut runs = Vec::new();
         let em = size;
         let mut i = 0;
         while i < n {
@@ -358,6 +384,7 @@ impl Engine {
                     i = r.end;
                 }
                 CK::Text { face, orient } => {
+                    runs.push(bounds[i] as u32);
                     let j = next_text_run_end(s, &bounds, &kinds, i);
                     let f = &faces[face as usize];
                     let dir = if vertical && orient == Orient::Upright { Dir::Ttb } else { Dir::Ltr };
@@ -368,7 +395,7 @@ impl Engine {
                 }
             }
         }
-        Shaped { bounds, kinds, adv, glyphs, tcy_groups }
+        Shaped { bounds, kinds, adv, glyphs, tcy_groups, runs }
     }
 }
 
@@ -450,7 +477,9 @@ fn safe_cut(s: &str, bounds: &[usize], j: usize) -> bool {
     let prev = s[..bounds[j]].chars().next_back();
     let next = s[bounds[j]..].chars().next();
     match (prev, next) {
-        (Some(a), Some(b)) => (a as u32) >= 0x3000 && (b as u32) >= 0x3000,
+        // Between words too, or a run of Latin text would be cut in the
+        // middle of one, and each time elsewhere as the text before it grows.
+        (Some(a), Some(b)) => ((a as u32) >= 0x3000 && (b as u32) >= 0x3000) || again::settled(s, bounds[j]),
         _ => false,
     }
 }
@@ -596,6 +625,8 @@ struct Shaped {
     adv: Vec<f32>,
     glyphs: Vec<RelGlyph>,
     tcy_groups: Vec<Range<usize>>,
+    /// The byte each run of text starts at.
+    runs: Vec<u32>,
 }
 
 impl Shaped {
@@ -645,15 +676,25 @@ struct FittedRuby {
     advance: f32,
 }
 
-/// A paragraph with its lines broken and its glyphs not yet placed.
-struct Broken {
+/// A paragraph shaped and measured, its lines not yet broken.
+struct Unbroken {
     faces: Vec<Arc<Face>>,
     base: Shaped,
     /// Each reading with its span.
     rubies: Vec<(usize, Shaped)>,
     units: Vec<Unit>,
-    /// The unit each line ends before.
-    ends: Vec<usize>,
+}
+
+impl Unbroken {
+    /// The byte `unit` starts at, or the end of the text past the last.
+    fn byte_at(&self, unit: usize) -> usize {
+        self.base.bounds[self.units.get(unit).map_or(self.base.n(), |u| u.clusters.start)]
+    }
+
+    /// The first unit to start at `byte` or after it.
+    fn unit_at(&self, byte: usize) -> usize {
+        self.units.partition_point(|u| self.base.bounds[u.clusters.start] < byte)
+    }
 }
 
 fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style, grid: bool) -> Vec<Unit> {
@@ -910,24 +951,49 @@ fn is_upright_letter(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '一'..='鿿')
 }
 
-fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usize> {
-    let n = units.len();
-    if n == 0 {
-        return vec![0];
+/// Where a line ends.
+#[derive(Clone, Copy)]
+struct End {
+    /// The unit it ends before.
+    unit: usize,
+    /// The first unit that had no part in the choice, one past the last if
+    /// the text ran out.
+    looked: usize,
+}
+
+struct Breaker<'a> {
+    s: &'a str,
+    set: &'a Unbroken,
+    style: &'a Style,
+    /// Only a break the two characters beside it don't settle takes going
+    /// through the whole text.
+    segmented: OnceCell<Vec<usize>>,
+}
+
+impl<'a> Breaker<'a> {
+    fn new(s: &'a str, set: &'a Unbroken, style: &'a Style) -> Self {
+        Breaker { s, set, style, segmented: OnceCell::new() }
     }
-    // Only a break the two characters beside it don't settle takes going
-    // through the whole paragraph.
-    let icu_cell: std::cell::OnceCell<Vec<usize>> = std::cell::OnceCell::new();
-    let byte_at = |u: usize| base.bounds[units[u].clusters.start];
-    let allowed = |k: usize| -> bool {
-        if k == 0 || k >= n {
+
+    fn lines(&self) -> Vec<End> {
+        let mut ends = vec![self.line(0)];
+        while let Some(end) = ends.last()
+            && end.unit < self.set.units.len()
+        {
+            ends.push(self.line(end.unit));
+        }
+        ends
+    }
+
+    fn allowed(&self, k: usize) -> bool {
+        if k == 0 || k >= self.set.units.len() {
             return true;
         }
-        let b = byte_at(k);
-        let prev = s[..b].chars().next_back();
-        let next = s[b..].chars().next();
+        let b = self.set.byte_at(k);
+        let prev = self.s[..b].chars().next_back();
+        let next = self.s[b..].chars().next();
         if let Some(nc) = next
-            && text::is_line_start_prohibited(nc, style.strictness)
+            && text::is_line_start_prohibited(nc, self.style.strictness)
         {
             return false;
         }
@@ -944,26 +1010,29 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
                 }
             }
         }
-        let icu = icu_cell.get_or_init(|| line_segmenter(style.strictness).segment_str(s).collect());
-        icu.binary_search(&b).is_ok()
-    };
-    let first_char = |u: usize| -> Option<char> { s[byte_at(u)..].chars().next() };
-    let span_of = |u: usize| match units.get(u).map(|x| &x.kind) {
-        Some(UKind::Ruby { span, .. }) => Some(*span),
-        _ => None,
-    };
-    // A span divided across lines starts a line of its own, so it is divided as few times as possible.
-    let opens_divided = |u: usize| span_of(u).is_some_and(|sp| span_of(u + 1) == Some(sp) && (u == 0 || span_of(u - 1) != Some(sp)));
-    let width = |u: usize, pen: f32| -> f32 {
-        match units[u].kind {
-            UKind::Tab => tab_width(pen, style.size),
-            _ => units[u].adv,
-        }
-    };
-    let limit = style.line_length + 0.01;
-    let mut ends = Vec::new();
-    let mut start = 0;
-    while start < n {
+        let segment = || line_segmenter(self.style.strictness).segment_str(self.s).collect();
+        self.segmented.get_or_init(segment).binary_search(&b).is_ok()
+    }
+
+    /// The end of the line that starts with unit `start`. Nothing of the
+    /// lines before it has a say.
+    fn line(&self, start: usize) -> End {
+        let (units, style) = (&self.set.units, self.style);
+        let n = units.len();
+        let span_of = |u: usize| match units.get(u).map(|x| &x.kind) {
+            Some(UKind::Ruby { span, .. }) => Some(*span),
+            _ => None,
+        };
+        // A span divided across lines starts a line of its own, so it is divided as few times as possible.
+        let opens_divided =
+            |u: usize| span_of(u).is_some_and(|sp| span_of(u + 1) == Some(sp) && (u == 0 || span_of(u - 1) != Some(sp)));
+        let width = |u: usize, pen: f32| -> f32 {
+            match units[u].kind {
+                UKind::Tab => tab_width(pen, style.size),
+                _ => units[u].adv,
+            }
+        };
+        let limit = style.line_length + 0.01;
         let mut pen = 0.0;
         let mut i = start;
         while i < n {
@@ -979,52 +1048,49 @@ fn break_lines(s: &str, base: &Shaped, units: &[Unit], style: &Style) -> Vec<usi
             i += 1;
         }
         if i >= n {
-            ends.push(n);
-            break;
+            return End { unit: n, looked: n + 1 };
         }
+        // Whether a line may end after unit `i` takes the one after it, and
+        // how far a reading there overhangs the two after it.
+        let looked = i + 3;
         let single = units[i].clusters.len() == 1 && matches!(units[i].kind, UKind::Plain);
-        let c = first_char(i);
-        if single && c.is_some_and(|c| c == ' ') && allowed(i + 1) {
-            ends.push(i + 1);
-            start = i + 1;
-            continue;
-        }
-        if style.hanging && single && c.is_some_and(text::is_hanging) && (i + 1 >= n || allowed(i + 1)) {
-            ends.push(i + 1);
-            start = i + 1;
-            continue;
+        let c = self.s[self.set.byte_at(i)..].chars().next();
+        let hangs = |c: char| c == ' ' || (style.hanging && text::is_hanging(c));
+        if single && c.is_some_and(hangs) && self.allowed(i + 1) {
+            return End { unit: i + 1, looked };
         }
         let mut k = i;
-        while k > start && !allowed(k) {
+        while k > start && !self.allowed(k) {
             k -= 1;
         }
-        let end = if k > start { k } else { i.max(start + 1) };
-        ends.push(end);
-        start = end;
+        End { unit: if k > start { k } else { i.max(start + 1) }, looked }
     }
-    ends
 }
 
+/// Places the lines from the one numbered `first_line`, which starts with
+/// unit `first_unit`. Everything but the number of a line counts from the
+/// start of `para`.
 fn position(
     para: &Paragraph,
-    base: &Shaped,
-    rubies: &[(usize, Shaped)],
-    units: &[Unit],
-    ends: &[usize],
+    set: &Unbroken,
+    (first_unit, first_line): (usize, usize),
+    ends: &[End],
     style: &Style,
-    faces: &[Arc<Face>],
 ) -> ParagraphLayout {
-    let n = base.n();
+    let Unbroken { faces, base, rubies, units } = set;
     let ls = style.letter_spacing * style.size;
     let gap = style.gap();
     let ruby_size = style.ruby_size();
     let mut out = ParagraphLayout { pitch: style.pitch, size: style.size, ..Default::default() };
-    let mut boxes: Vec<ClusterBox> = Vec::with_capacity(n);
+    let c0 = units.get(first_unit).map_or(0, |u| u.clusters.start);
+    let c1 = ends.last().and_then(|e| units[..e.unit].last()).map_or(c0, |u| u.clusters.end);
+    let mut boxes: Vec<ClusterBox> = Vec::with_capacity(c1 - c0);
     let mut ruby_glyphs: Vec<PGlyph> = Vec::new();
-    let mut ustart = 0;
-    for (li, &uend) in ends.iter().enumerate() {
+    let mut ustart = first_unit;
+    for (li, end) in (first_line..).zip(ends) {
+        let uend = end.unit;
         let em_start = li as f32 * style.pitch + gap;
-        let first_cluster = boxes.len();
+        let first_cluster = c0 + boxes.len();
         let mut pen = 0.0f32;
         for (k, u) in units[ustart..uend].iter().enumerate() {
             match &u.kind {
@@ -1068,7 +1134,7 @@ fn position(
                     } else {
                         (origin + (full - fit.advance) / 2.0, 1.0)
                     };
-                    let ruby_em = em_start - ruby_size * scale;
+                    let ruby_em = gap - ruby_size * scale;
                     let compress = fit.compress * scale;
                     let part = &fit.part;
                     let mut rpen = 0.0;
@@ -1101,7 +1167,7 @@ fn position(
                         line: li as u32,
                         inline0: r0,
                         inline1: r0 + fit.advance * scale,
-                        block0: ruby_em,
+                        block0: em_start - ruby_size * scale,
                         block1: em_start,
                         // At most three full-width kana per base cell (4 pt on the 12 pt grid).
                         truncated: fit.truncated || scale < 2.0 / 3.0,
@@ -1110,37 +1176,40 @@ fn position(
                 }
             }
         }
-        let (start, end) = if uend > ustart {
+        let (start, stop) = if uend > ustart {
             (base.bounds[units[ustart].clusters.start], base.bounds[units[uend - 1].clusters.end])
         } else {
             (0, 0)
         };
-        out.lines.push(Line { start, end, first_cluster, extent: pen });
+        out.lines.push(Line { start, end: stop, first_cluster, extent: pen });
+        out.trail.looked.push(if end.looked > units.len() { TO_THE_END } else { set.byte_at(end.looked) as u32 });
         ustart = uend;
     }
-    let mut glyphs: Vec<PGlyph> = Vec::with_capacity(base.glyphs.len() + ruby_glyphs.len());
-    for g in &base.glyphs {
-        let b = &boxes[g.cluster as usize];
-        let em_start = b.line as f32 * style.pitch + gap;
+    let from = base.glyphs.partition_point(|g| (g.cluster as usize) < c0);
+    let to = base.glyphs.partition_point(|g| (g.cluster as usize) < c1);
+    let mut glyphs: Vec<PGlyph> = Vec::with_capacity(to - from + ruby_glyphs.len());
+    for g in &base.glyphs[from..to] {
         glyphs.push(PGlyph {
             kind: g.kind.clone(),
             layer: Layer::Base,
             face: g.face,
             glyph: g.glyph,
             size: g.size,
-            inline: b.inline0 + g.d_inline,
-            block: em_start + g.d_block,
+            inline: boxes[g.cluster as usize - c0].inline0 + g.d_inline,
+            block: gap + g.d_block,
             cluster: g.cluster,
         });
     }
     for r in &base.tcy_groups {
-        let em_start = boxes[r.start].line as f32 * style.pitch + gap;
-        let (hi, lo) = tcy_block_range(&base.glyphs, r.start, em_start, style.size);
+        if r.end <= c0 || r.start >= c1 {
+            continue;
+        }
+        let (hi, lo) = tcy_block_range(&base.glyphs, r.start, gap, style.size);
         let k = r.len();
-        for (j, c) in r.clone().enumerate() {
+        for (j, c) in r.clone().enumerate().filter(|(_, c)| (c0..c1).contains(c)) {
             let a = hi - (hi - lo) * j as f32 / k as f32;
             let b = hi - (hi - lo) * (j + 1) as f32 / k as f32;
-            boxes[c].tcy = Some((a, b));
+            boxes[c - c0].tcy = Some((a, b));
         }
     }
     glyphs.extend(ruby_glyphs);
@@ -1176,17 +1245,15 @@ fn position(
             }
         };
         let Some((face_id, gid, mark_size, icx_s, icy_s)) = resolved else { continue };
-        let a = base.bounds.partition_point(|&b| b < sp.start);
-        let b = base.bounds.partition_point(|&b| b < sp.end).min(n);
-        #[allow(clippy::needless_range_loop, reason = "`c` indexes the cluster bounds as well as the boxes")]
+        let a = base.bounds.partition_point(|&b| b < sp.start).max(c0);
+        let b = base.bounds.partition_point(|&b| b < sp.end).min(c1);
         for c in a..b {
             if !carries_mark(&para.text[base.bounds[c]..base.bounds[c + 1]]) {
                 continue;
             }
-            let bx = &boxes[c];
-            let em_start = bx.line as f32 * style.pitch + gap;
+            let bx = &boxes[c - c0];
             let p_inline = (bx.inline0 + bx.inline1 - ls) / 2.0;
-            let p_block = em_start - ruby_size / 2.0;
+            let p_block = gap - ruby_size / 2.0;
             let (inline, block) = if style.vertical() {
                 (p_inline + icy_s, p_block + icx_s)
             } else {
@@ -1253,9 +1320,29 @@ impl ParagraphLayout {
     }
 
     fn line_clusters(&self, line: usize) -> &[ClusterBox] {
-        let Some(l) = self.lines.get(line) else { return &[] };
-        let end = self.lines.get(line + 1).map(|n| n.first_cluster).unwrap_or(self.clusters.len());
-        &self.clusters[l.first_cluster..end]
+        &self.clusters[self.clusters_on(line..line + 1)]
+    }
+
+    pub fn clusters_on(&self, lines: Range<usize>) -> Range<usize> {
+        let first = |line: usize| self.lines.get(line).map_or(self.clusters.len(), |l| l.first_cluster);
+        first(lines.start)..first(lines.end)
+    }
+
+    pub fn rubies_on(&self, lines: Range<usize>) -> &[RubyBox] {
+        let first = |line: usize| self.rubies.partition_point(|r| (r.line as usize) < line);
+        &self.rubies[first(lines.start)..first(lines.end)]
+    }
+
+    /// The glyphs of a layer that belong to `clusters`.
+    pub fn glyphs_of(&self, layer: Layer, clusters: Range<usize>) -> &[PGlyph] {
+        let first = |cluster: usize| self.glyphs.partition_point(|g| (g.layer, g.cluster as usize) < (layer, cluster));
+        &self.glyphs[first(clusters.start)..first(clusters.end)]
+    }
+
+    /// Where the line of a glyph starts along the block axis, which the
+    /// glyph's own place counts from.
+    pub fn line_start_of(&self, g: &PGlyph) -> f32 {
+        self.clusters[g.cluster as usize].line as f32 * self.pitch
     }
 
     pub fn line_range(&self, line: usize) -> Range<usize> {
@@ -1285,7 +1372,7 @@ impl ParagraphLayout {
                 && p.inline0 == c.inline0
                 && p.line == c.line
             {
-                return mk(c.line as usize, c.inline0, Some((a, c.inline0, c.inline1)));
+                return mk(c.line as usize, c.inline0, Some((c.line as f32 * self.pitch + a, c.inline0, c.inline1)));
             }
         }
         mk(c.line as usize, c.inline0, None)
@@ -1307,7 +1394,7 @@ impl ParagraphLayout {
             if inline < c.inline1 {
                 if let (Some((a, b)), Some(bl)) = (c.tcy, block) {
                     let mid = (a + b) / 2.0;
-                    return if bl > mid {
+                    return if bl - line as f32 * self.pitch > mid {
                         (c.start as usize, Affinity::Downstream)
                     } else {
                         (c.end as usize, Affinity::Downstream)

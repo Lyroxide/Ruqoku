@@ -689,6 +689,14 @@ impl AppSettings {
         Ok(crate::fsx::write_atomic(path, self.to_toml()?.as_bytes())?)
     }
 
+    /// Keeps under `now` the backups set up under `earlier`, unless there are
+    /// some under it already. Says whether there was anything to move.
+    pub fn move_backups(&mut self, earlier: &str, now: &str) -> bool {
+        let Some(set_up) = self.backups.remove(earlier) else { return false };
+        self.backups.entry(now.to_owned()).or_insert(set_up);
+        true
+    }
+
     pub fn sanitized(mut self) -> Self {
         self.vertical = self.vertical.clamped();
         self.horizontal = self.horizontal.clamped();

@@ -95,6 +95,22 @@ impl Source {
         &self.key
     }
 
+    /// The name this project's backups were set up under before 0.1.1
+    /// converted it. The conversion noted that beside the name it gave the
+    /// project where it stands, so a copy elsewhere, which the setting was
+    /// never for, has none.
+    pub fn earlier_key(&self) -> Option<String> {
+        let noted = self.root.join(".ruqoku/backup-key");
+        if fsx::redirected_in(&self.root, &noted) {
+            return None;
+        }
+        let noted = fs::read_to_string(noted).ok()?;
+        let (now, earlier) = noted.trim().split_once('\n')?;
+        let earlier = earlier.trim();
+        let is_key = earlier.len() == 24 && earlier.bytes().all(|b| b.is_ascii_hexdigit());
+        (now.trim() == self.key && earlier != self.key && is_key).then(|| earlier.to_owned())
+    }
+
     pub fn directory(&self, folder: &Path) -> PathBuf {
         let name = self.root.file_name().unwrap_or_default().to_string_lossy();
         let name = util::sanitize_folder_name(&name.chars().take(40).collect::<String>());
@@ -397,6 +413,31 @@ mod tests {
         assert_eq!(reopened.plain_file(&chapter, TextKind::Notes).read().unwrap(), "あらすじ");
         assert_eq!(reopened.snapshots(&chapter).read(&snap.id).unwrap(), doc);
         assert_ne!(Source::new(&reopened).key(), source.key());
+    }
+
+    #[test]
+    fn only_the_project_that_was_converted_has_an_earlier_name() {
+        let (temp, p, _) = sample();
+        let source = Source::new(&p);
+        assert_eq!(source.earlier_key(), None, "it was never converted");
+        let noted = p.root().join(".ruqoku/backup-key");
+        fs::create_dir_all(noted.parent().unwrap()).unwrap();
+        let old = "0123456789abcdef01234567";
+        fs::write(&noted, format!("{}\n{old}\n", source.key())).unwrap();
+        assert_eq!(source.earlier_key().as_deref(), Some(old));
+
+        let copy = temp.path().join("copy");
+        fs::create_dir_all(copy.join(".ruqoku")).unwrap();
+        for file in [MANIFEST, ".ruqoku/backup-key"] {
+            fs::copy(p.root().join(file), copy.join(file)).unwrap();
+        }
+        let copied = Project::open_unlocked(&copy, Lang::Ja).unwrap();
+        assert_eq!(Source::new(&copied).earlier_key(), None, "a copy keeps its own archives");
+
+        for bad in ["", old, &format!("{}\nnot a name", source.key()), &format!("{old}\n{old}")] {
+            fs::write(&noted, bad).unwrap();
+            assert_eq!(source.earlier_key(), None, "{bad:?}");
+        }
     }
 
     #[test]

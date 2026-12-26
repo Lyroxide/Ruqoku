@@ -623,8 +623,20 @@ struct Subject<'a> {
 }
 
 impl Subject<'_> {
+    /// The matches, whole grapheme clusters only: no part of one can be shown
+    /// selected or replaced, as the e of an é made of two characters.
     fn ranges(&self) -> impl Iterator<Item = Range<usize>> {
-        self.matcher.re.find_iter(&self.shadow.text).filter(|m| !m.is_empty()).map(|m| self.shadow.original(m.range()))
+        self.whole_matches().filter(|r| !r.is_empty())
+    }
+
+    /// [`Self::ranges`] with the empty ones.
+    fn whole_matches(&self) -> impl Iterator<Item = Range<usize>> {
+        let mut bounds = crate::text::Boundaries::new(self.text);
+        self.matcher
+            .re
+            .find_iter(&self.shadow.text)
+            .map(|m| self.shadow.original(m.range()))
+            .filter(move |r| r.is_empty() || (bounds.contains(r.start) && bounds.contains(r.end)))
     }
 
     fn replacement<'t>(&self, range: Range<usize>, template: &'t str) -> Cow<'t, str> {
@@ -774,7 +786,7 @@ impl Matcher {
     pub fn is_match(&self, s: &str) -> bool {
         let (width, kana) = self.folding.for_text(s);
         let folded = Shadow::fold(s, width, kana, |_, _| {});
-        self.re.is_match(&folded)
+        self.re.is_match(&folded) && self.subject(s).whole_matches().next().is_some()
     }
 
     fn subject<'a>(&'a self, text: &'a str) -> Subject<'a> {
@@ -1714,7 +1726,9 @@ mod tests {
                 let re = RegexBuilder::new(&regex::escape(&folded)).case_insensitive(true).build().unwrap();
                 for text in [&plain, &paired] {
                     let shadow = Shadow::new(text, true, kana);
-                    let want: Vec<_> = re.find_iter(&shadow.text).map(|m| shadow.original(m.range())).collect();
+                    let whole = |r: &Range<usize>| [r.start, r.end].iter().all(|&at| crate::text::is_boundary(text, at));
+                    let found = re.find_iter(&shadow.text).map(|m| shadow.original(m.range()));
+                    let want: Vec<_> = found.filter(whole).collect();
                     assert_eq!(matcher.find_in(text), want, "{query:?}");
                     assert_eq!(matcher.is_match(text), !want.is_empty(), "{query:?}");
                     if let Some(needle) = matcher.required.as_ref().and_then(SavedFilter::scan) {
@@ -1942,6 +1956,29 @@ mod tests {
         let plan = plan_replace(&m, &t, &[Field::Text], "cat");
         assert_eq!(plan.lines.len(), 1);
         assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "｜cat《キャット》 cat\n", "the ruby stays");
+    }
+
+    /// What the writer sees as one character is found and replaced whole.
+    #[test]
+    fn a_part_of_a_character_is_no_match() {
+        let count = |q: &str, text: &str| {
+            let m = Matcher::new(&Query::literal(q)).unwrap();
+            m.subject(text).ranges().count()
+        };
+        for (q, text, found) in [
+            ("e", "e\u{301}e", 1),
+            ("e\u{301}", "e\u{301}e", 1),
+            ("か", "か\u{3099}か", 1),
+            ("か\u{3099}", "か\u{3099}か", 1),
+            ("👩", "👩\u{200d}💻と👩", 1),
+            ("葛", "葛\u{e0100}と葛", 1),
+        ] {
+            assert_eq!(count(q, text), found, "{q:?} in {text:?}");
+        }
+        let doc = notation::read_document("か\u{3099}か\n");
+        let m = Matcher::new(&Query::literal("か")).unwrap();
+        let plan = plan_replace(&m, &ItemTexts { body: Some(&doc), ..Default::default() }, &[Field::Text], "き");
+        assert_eq!(notation::write_document(plan.body.as_ref().unwrap()), "か\u{3099}き\n", "no がき made of a き and a mark");
     }
 
     #[test]

@@ -142,10 +142,8 @@ impl EditorView {
 
 /// From where to where along a line its readings and marks of emphasis stand.
 fn beside(l: &ParagraphLayout, line: usize) -> Vec<(f32, f32)> {
-    let first = l.rubies.partition_point(|rb| (rb.line as usize) < line);
-    let readings = l.rubies[first..].iter().take_while(|rb| rb.line as usize == line);
-    // The marks are the last of the glyphs.
-    let marks = &l.glyphs[l.glyphs.partition_point(|m| m.layer != Layer::Mark)..];
-    let marked = marks.iter().filter_map(|m| l.clusters.get(m.cluster as usize)).filter(|c| c.line as usize == line);
-    readings.map(|rb| (rb.inline0, rb.inline1)).chain(marked.map(|c| (c.inline0, c.inline1))).collect()
+    let lines = line..line + 1;
+    let marks = l.glyphs_of(Layer::Mark, l.clusters_on(lines.clone()));
+    let marked = marks.iter().filter_map(|m| l.clusters.get(m.cluster as usize));
+    l.rubies_on(lines).iter().map(|rb| (rb.inline0, rb.inline1)).chain(marked.map(|c| (c.inline0, c.inline1))).collect()
 }

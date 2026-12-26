@@ -129,13 +129,15 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
     if !book.author.trim().is_empty() {
         creator = format!("<dc:creator>{}</dc:creator>", xml(&book.author));
     }
+    // The first identifier is the one readers tell books apart by.
+    let number = book.number.as_ref().map(|n| format!("\n<dc:identifier>{}</dc:identifier>", xml(n))).unwrap_or_default();
     zip.start_file("EPUB/package.opf", options)?;
     write!(
         zip,
         r#"<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="ja">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-<dc:identifier id="book-id">{}</dc:identifier>
+<dc:identifier id="book-id">{}</dc:identifier>{number}
 <dc:title>{title}</dc:title>{creator}
 <dc:language>ja</dc:language>
 <meta property="dcterms:modified">{}</meta>
@@ -216,7 +218,8 @@ mod tests {
         let art = || Block::Illustration { alt: "海と\"空\"".into(), png: png.clone() };
         let text = |s| Block::Text(Arc::new(read_paragraph(s)));
         let mut book = Book {
-            identifier: "urn:rqbn:2-261220-76868-4".into(),
+            identifier: "urn:uuid:0a1b2c3d-0000-8000-8000-000000000001".into(),
+            number: Some("urn:rqbn:2-261220-76868-4".into()),
             title: "灯<&>".into(),
             author: "海 & 空".into(),
             cover: None,
@@ -245,8 +248,16 @@ mod tests {
         let container = parse("META-INF/container.xml");
         let opf = parse(container.descendants().find_map(|n| n.attribute("full-path")).unwrap());
         let unique = opf.root_element().attribute("unique-identifier");
-        let identifier = opf.descendants().find(|n| n.has_tag_name("identifier")).unwrap();
-        assert_eq!((identifier.attribute("id"), identifier.text()), (unique, Some("urn:rqbn:2-261220-76868-4")));
+        let identifiers: Vec<_> = opf
+            .descendants()
+            .filter(|n| n.has_tag_name("identifier"))
+            .map(|n| (n.attribute("id"), n.text().unwrap()))
+            .collect();
+        assert_eq!(
+            identifiers,
+            [(unique, "urn:uuid:0a1b2c3d-0000-8000-8000-000000000001"), (None, "urn:rqbn:2-261220-76868-4")]
+        );
+        assert!(unique.is_some());
         assert_eq!(opf.descendants().find(|n| n.has_tag_name("title")).unwrap().text(), Some("灯<&>"));
         assert_eq!(opf.descendants().find(|n| n.has_tag_name("creator")).unwrap().text(), Some("海 & 空"));
         let mut manifest = HashMap::new();

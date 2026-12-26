@@ -57,6 +57,10 @@ impl Sum {
 /// The most paragraphs in a chunk of [`Lines`].
 const CHUNK: usize = 256;
 
+/// How many chunks may be moved along for each paragraph of a text before its
+/// lines are sooner made again.
+const MOVES: usize = 8;
+
 /// What is known of a paragraph without its text. Bytes are counted from its
 /// first character that isn't a space.
 #[derive(Clone, Debug)]
@@ -263,8 +267,15 @@ impl Lines {
 
     /// Takes in changes of the text, in the order they were made, and reads
     /// only the paragraphs they brought. False when they can't be of this
-    /// text, whose lines are to be made again then.
+    /// text, or are so many that its lines are sooner made again, which they
+    /// are to be then.
     pub fn follow<'a>(&mut self, changes: impl IntoIterator<Item = &'a Change>) -> bool {
+        // A replacement of all matches changes a paragraph here and another
+        // there, and leaves each one where it was. What stands before a chunk
+        // is added up once for all of them, and in a chunk before the next.
+        let mut open: Option<(usize, usize)> = None;
+        let mut lowest = usize::MAX;
+        let mut moved = 0;
         for c in changes {
             let end = c.start + c.old.len();
             if end > self.paras {
@@ -280,18 +291,42 @@ impl Lines {
             let to = if c.old.is_empty() { from } else { self.chunk_of(end - 1) };
             let (head, tail) = (c.start - self.chunks[from].first, end - self.chunks[to].first);
             if from == to && c.old.len() == c.new.len() {
-                let chunk = Arc::make_mut(&mut self.chunks[from].chunk);
-                chunk.paras.splice(head..tail, fresh);
-                chunk.add_up(head);
-            } else {
-                let mut paras = self.chunks[from].chunk.paras[..head].to_vec();
-                paras.extend(fresh);
-                paras.extend_from_slice(&self.chunks[to].chunk.paras[tail..]);
-                self.chunks.splice(from..=to, Self::chunked(paras));
+                let first = match open {
+                    Some((chunk, first)) if chunk == from => first.min(head),
+                    _ => {
+                        self.settle(open);
+                        head
+                    }
+                };
+                Arc::make_mut(&mut self.chunks[from].chunk).paras.splice(head..tail, fresh);
+                open = Some((from, first));
+                lowest = lowest.min(from);
+                continue;
             }
-            self.add_up(from);
+            self.settle(open.take());
+            moved += self.chunks.len() - from;
+            if moved > MOVES * self.paras.max(CHUNK) {
+                return false;
+            }
+            let mut paras = self.chunks[from].chunk.paras[..head].to_vec();
+            paras.extend(fresh);
+            paras.extend_from_slice(&self.chunks[to].chunk.paras[tail..]);
+            self.chunks.splice(from..=to, Self::chunked(paras));
+            self.add_up(from.min(lowest));
+            lowest = usize::MAX;
+        }
+        self.settle(open);
+        if lowest != usize::MAX {
+            self.add_up(lowest);
         }
         true
+    }
+
+    /// Adds up the paragraphs of a chunk from the first that changed on.
+    fn settle(&mut self, changed: Option<(usize, usize)>) {
+        if let Some((chunk, first)) = changed {
+            Arc::make_mut(&mut self.chunks[chunk].chunk).add_up(first);
+        }
     }
 
     /// Adds up what stands before each chunk from `first` on.
@@ -299,6 +334,8 @@ impl Lines {
         let past = |c: &Placed| (c.before.add(c.chunk.total), c.first + c.chunk.paras.len());
         let (mut sum, mut paras) = first.checked_sub(1).map_or_else(Default::default, |i| past(&self.chunks[i]));
         for c in &mut self.chunks[first..] {
+            #[cfg(test)]
+            tests::ADDED.with(|n| n.set(n.get() + 1));
             (c.before, c.first) = (sum, paras);
             (sum, paras) = past(c);
         }
@@ -660,6 +697,47 @@ mod tests {
     use crate::buffer::Buffer;
     use crate::edit::InsertMode;
     use crate::history::{Selection, Sequence, StepKind};
+
+    thread_local! {
+        /// How often what stands before a chunk was added up.
+        pub(super) static ADDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_replacement_in_every_paragraph_is_added_up_once() {
+        use crate::search::{Matcher, Query, replace_all};
+        let paras = (0..CHUNK * 40).map(|i| Paragraph::new(format!("　{}は、猫だ。", "あ".repeat(i % 70))));
+        let mut doc = Document::from_paragraphs(paras.collect());
+        let mut lines = Lines::of(&doc);
+        let chunks = lines.chunks.len();
+        let added = |lines: &mut Lines, changes: &[Change]| {
+            ADDED.set(0);
+            (lines.follow(changes), ADDED.get())
+        };
+
+        let cat = Matcher::new(&Query::literal("猫")).unwrap();
+        let changes = replace_all(&mut doc, &cat, "三毛猫", None);
+        assert_eq!(changes.len(), doc.len());
+        assert_eq!(added(&mut lines, &changes), (true, chunks), "each chunk once, not once for each change after it");
+        assert_eq!(lines, Lines::of(&doc));
+
+        // A few changes that move the paragraphs after them, among others
+        // that don't.
+        let mut edits = Vec::new();
+        for i in [9_000, 700, 699, 4_000, 3] {
+            edits.push(crate::edit::insert_text(&mut doc, Pos::new(i, 0)..Pos::new(i, 0), "　前の行").change);
+            edits.push(crate::edit::insert_text(&mut doc, Pos::new(i, 0)..Pos::new(i, 0), "別の段落\n").change);
+            edits.push(crate::edit::insert_text(&mut doc, Pos::new(i + 1, 0)..Pos::new(i + 1, 0), "「続き」").change);
+        }
+        assert!(lines.follow(&edits));
+        assert_eq!(lines, Lines::of(&doc));
+
+        // Every paragraph divided in two is sooner read anew.
+        let changes = replace_all(&mut doc, &Matcher::new(&Query::literal("、")).unwrap(), "\\n", None);
+        let (followed, added) = added(&mut lines, &changes);
+        assert!(!followed);
+        assert!(added <= (MOVES + 1) * doc.len(), "{added}");
+    }
 
     fn scene(chars: usize, target: usize) -> Scene {
         Scene { chars, target, lines: chars.div_ceil(LINE) }

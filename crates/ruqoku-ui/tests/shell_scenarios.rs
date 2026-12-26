@@ -59,6 +59,8 @@ mod dialogs;
 mod heads;
 #[path = "shell/history.rs"]
 mod history;
+#[path = "shell/outside.rs"]
+mod outside;
 #[path = "shell/panels.rs"]
 mod panels;
 #[path = "shell/settings.rs"]
@@ -3070,10 +3072,21 @@ fn replace_in_project_leaves_a_file_of_another_encoding_alone(cx: &mut TestAppCo
 /// A sync tool writes to a closed document while the preview is open.
 #[gpui::test]
 fn replace_in_project_leaves_what_changed_while_its_preview_was_open(cx: &mut TestAppContext) {
+    changed_under_its_preview(cx, false);
+}
+
+/// The document is open, and shows what the sync tool wrote.
+#[gpui::test]
+fn replace_in_project_leaves_an_open_document_reloaded_under_its_preview(cx: &mut TestAppContext) {
+    changed_under_its_preview(cx, true);
+}
+
+fn changed_under_its_preview(cx: &mut TestAppContext, shown: bool) {
     setup(cx);
     let f = fixture();
     set_texts(&f, "abcと猫", "abcと犬");
     let win = open(cx, &f.root);
+    win.open_item(cx, if shown { &f.b } else { &f.a });
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "abc");
@@ -3448,8 +3461,8 @@ fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
     let done = notices.read_with(cx, |n, _| {
         n.list().iter().find(|n| n.text == "Added ruby to 2 places in 2 documents").map(|n| n.action.clone())
     });
-    assert_eq!(done, Some(Some(NoticeAction::UndoTree)), "the notice offers Undo");
-    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(NoticeAction::UndoTree)));
+    let Some(Some(undo @ NoticeAction::UndoTree(_))) = done else { panic!("the notice offers Undo, not {done:?}") };
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
     cx.run_until_parked();
     assert_eq!(written(cx, &f.a), "蒼穹を見た。", "Undo takes the ruby back in the open document");
     assert_eq!(written(cx, &f.b), "蒼穹だ。", "and in the closed one");
@@ -8765,7 +8778,7 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&created)));
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), folder.clone()]);
     assert!(win.ws.read_with(cx, |ws, cx| {
-        ws.notices().read(cx).list().iter().any(|n| n.action == Some(NoticeAction::UndoTree))
+        ws.notices().read(cx).list().iter().any(|n| matches!(n.action, Some(NoticeAction::UndoTree(_))))
     }));
 
     win.with(cx, |w, cx| {
@@ -9713,7 +9726,7 @@ fn outline_drag_reorder_reparent_trash_and_undo(cx: &mut TestAppContext) {
     });
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&c)));
     assert!(win.ws.read_with(cx, |ws, cx| {
-        ws.notices().read(cx).list().iter().any(|n| n.action == Some(NoticeAction::UndoTree))
+        ws.notices().read(cx).list().iter().any(|n| matches!(n.action, Some(NoticeAction::UndoTree(_))))
     }));
     win.with(cx, |w, cx| {
         w.dispatch_action(Box::new(OutlineUndo), cx);
@@ -12095,7 +12108,8 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     tree.update(cx, |t, cx| t.add_to_collection(&col_id, std::slice::from_ref(&c_id), cx));
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone(), c_id.clone()]);
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&c_id), cx));
-    project.update(cx, |m, cx| m.delete_from_trash(std::slice::from_ref(&c_id), cx).unwrap());
+    let ids = std::slice::from_ref(&c_id);
+    project.update(cx, |m, cx| m.delete_planned(Some(ids), ids, cx).unwrap());
     cx.run_until_parked();
     win.with(cx, frame);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);

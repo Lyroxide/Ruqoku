@@ -61,9 +61,7 @@ impl<P: Place> GlyphCtx<'_, P> {
 
     /// The clusters on [`Self::lines_in_view`].
     pub fn clusters_in_view(&self, l: &ParagraphLayout, pb: f32) -> Range<usize> {
-        let lines = self.lines_in_view(l, pb);
-        let first = |line: usize| l.lines.get(line).map_or(l.clusters.len(), |x| x.first_cluster);
-        first(lines.start)..first(lines.end)
+        l.clusters_on(self.lines_in_view(l, pb))
     }
 }
 
@@ -78,7 +76,7 @@ pub(crate) fn emit_glyphs<P: Place>(
     let lift = c.place.lift();
     let mut emit_slice = |glyphs: &[PGlyph]| {
         for g in glyphs {
-            let block = pb + g.block - if g.layer == Layer::Base { 0.0 } else { lift };
+            let block = pb + l.line_start_of(g) + g.block - if g.layer == Layer::Base { 0.0 } else { lift };
             match &g.kind {
                 GlyphKind::Upright => {
                     let o = c.place.point(g.inline, block);
@@ -133,13 +131,10 @@ pub(crate) fn emit_glyphs<P: Place>(
             }
         }
     };
-    // The layout has them by layer, and in the order of the text within each,
-    // so a long paragraph is not gone through for the few lines in view.
+    // A long paragraph is not gone through for the few lines in view.
     let seen = c.clusters_in_view(l, pb);
-    for layer in l.glyphs.chunk_by(|a, b| a.layer == b.layer) {
-        let from = layer.partition_point(|g| (g.cluster as usize) < seen.start);
-        let to = layer.partition_point(|g| (g.cluster as usize) < seen.end);
-        emit_slice(&layer[from..to]);
+    for layer in [Layer::Base, Layer::Ruby, Layer::Mark] {
+        emit_slice(l.glyphs_of(layer, seen.clone()));
     }
 }
 

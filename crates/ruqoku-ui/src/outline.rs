@@ -33,7 +33,7 @@ use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
 use crate::actions::*;
 use crate::cards::label_tone;
-use crate::notices::{NoticeAction, NoticeKind, Notices};
+use crate::notices::Notices;
 use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
@@ -1567,10 +1567,8 @@ impl OutlineView {
                 self.projection_dirty = true;
                 self.rebuild_projection(cx);
                 self.select_at_or_clear(first_idx, cx);
-                self.notices.update(cx, |n, cx| {
-                    let undo = Some(NoticeAction::UndoTree);
-                    n.post_with(cx.t("tree.trashed"), Vec::new(), NoticeKind::Done, false, undo, cx)
-                });
+                let step = self.project.read(cx).project().next_undo();
+                self.notices.update(cx, |n, cx| n.undoable(cx.t("tree.trashed"), step, cx));
             }
             Err(e) => self.refused(e, cx),
         }

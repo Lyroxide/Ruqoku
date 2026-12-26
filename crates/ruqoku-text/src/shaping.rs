@@ -84,6 +84,13 @@ impl ShapeCache {
         found
     }
 
+    /// What is known of a run, without counting it as used: an old one that
+    /// moved up could fill the young ones and drop the rest of the old.
+    fn peek(&self, face: FaceId, dir: Dir, text: &str) -> Option<Arc<[SGlyph]>> {
+        let bucket = (face, dir);
+        [&self.young, &self.old].into_iter().find_map(|g| g.get(&bucket)?.get(text)).cloned()
+    }
+
     fn insert(&mut self, face: FaceId, dir: Dir, text: Box<str>, v: Arc<[SGlyph]>) {
         let bytes = entry_bytes(text.len(), v.len());
         if self.young_entries >= self.cap || self.young_bytes + bytes > self.max_bytes {
@@ -125,7 +132,10 @@ impl<'a> Shaper<'a> {
     }
 
     pub fn shape(&mut self, face: &Face, dir: Dir, text: &str) -> Arc<[SGlyph]> {
-        let known = self.cache.lock().unwrap().get(face.id, dir, text);
+        let known = {
+            let mut cache = self.cache.lock().unwrap();
+            if self.keep { cache.get(face.id, dir, text) } else { cache.peek(face.id, dir, text) }
+        };
         known.unwrap_or_else(|| {
             let shaped: Arc<[SGlyph]> = shape_with_buf(face, dir, text, &mut self.buf).into();
             if self.keep {
@@ -237,6 +247,21 @@ mod tests {
         c.shape(&f, Dir::Ltr, "y");
         let c = cache.lock().unwrap();
         assert!(c.len() <= 4);
+        assert_eq!((c.hits, c.misses), (1, 4));
+    }
+
+    #[test]
+    fn measuring_a_known_run_pushes_out_no_other() {
+        let r = FontRegistry::bundled().unwrap();
+        let f = r.face(r.load(&FamilyId::Bundled("noto-sans-jp".into()), 400).unwrap());
+        let cache = Mutex::new(ShapeCache::with_capacity(2));
+        let shown: Vec<_> = ["a", "b", "c", "d"].map(|s| Shaper::new(&cache).shape(&f, Dir::Ltr, s)).into();
+        let measured = Shaper::passing(&cache).shape(&f, Dir::Ltr, "a");
+        assert!(Arc::ptr_eq(&measured, &shown[0]), "measuring uses what is known");
+        Shaper::passing(&cache).shape(&f, Dir::Ltr, "e");
+        let again = Shaper::new(&cache).shape(&f, Dir::Ltr, "b");
+        assert!(Arc::ptr_eq(&again, &shown[1]));
+        let c = cache.lock().unwrap();
         assert_eq!((c.hits, c.misses), (1, 4));
     }
 }

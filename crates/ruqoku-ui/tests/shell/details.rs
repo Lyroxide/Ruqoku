@@ -512,6 +512,31 @@ fn a_merge_joins_the_notes_as_they_are_by_then(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+#[gpui::test]
+fn a_merge_is_waited_for_when_the_window_closes(cx: &mut TestAppContext) {
+    let (f, win) = merging(cx);
+    let p = saved_to_close(cx, &f, &win);
+    assert!(p.in_trash(&f.b));
+    assert_eq!(p.plain_file(&f.a, TextKind::Notes).read().unwrap(), "石段\n\n踊り場");
+    win.close(cx);
+}
+
+/// Leave to close without saving, given before it, is then out of date.
+#[gpui::test]
+fn a_merge_is_a_change_from_when_it_begins_to_read(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let win = wide(cx, &f);
+    let asked = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, cx| ws.queue(cx).submission_generation());
+    let before = asked(cx);
+    let both = vec![f.a.clone(), f.b.clone()];
+    win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::Merge, both)));
+    assert!(!win.project(cx).read_with(cx, |m, _| m.project().in_trash(&f.b)), "it is still reading");
+    assert_ne!(asked(cx), before);
+    win.settle(cx);
+    win.close(cx);
+}
+
 /// These fields save once they are left, and nobody leaves them when the
 /// window is closed from the keyboard.
 #[gpui::test]

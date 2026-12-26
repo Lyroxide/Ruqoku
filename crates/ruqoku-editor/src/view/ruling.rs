@@ -98,13 +98,16 @@ impl EditorView {
                 RowRef::Para(src, para) if g.breaks_beside_ruby => {
                     let composed = self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == para);
                     let l = if composed {
-                        self.comp_layout.as_ref().map(|(_, _, l)| l)
+                        self.comp_layout.as_ref().map(|c| &c.layout)
                     } else {
                         self.rows.row(row).layout.as_ref()
                     };
                     if let Some(l) = l {
                         let first = number(start);
-                        gaps.extend(beside_lines(l).map(|(line, ends)| (first + i64::from(line), ends)));
+                        let line = |n: i64| usize::try_from(n - first).unwrap_or(0);
+                        let from = line(*shown.start());
+                        let lines = from..line(*shown.end() + 1).max(from);
+                        gaps.extend(beside_lines(l, lines).map(|(line, ends)| (first + i64::from(line), ends)));
                     }
                 }
                 RowRef::Para(..) => {}
@@ -119,12 +122,12 @@ impl EditorView {
     }
 }
 
-/// The readings and the emphasis marks of a paragraph: the line each stands
-/// beside, and from where to where along it.
-pub(super) fn beside_lines(l: &ParagraphLayout) -> impl Iterator<Item = (u32, (f32, f32))> {
+/// The readings and the emphasis marks beside some lines of a paragraph: the
+/// line each stands beside, and from where to where along it.
+pub(super) fn beside_lines(l: &ParagraphLayout, lines: Range<usize>) -> impl Iterator<Item = (u32, (f32, f32))> {
     let clear = |i0: f32, i1: f32| (i0 - HAIR, i1 + HAIR);
-    let readings = l.rubies.iter().map(move |rb| (rb.line, clear(rb.inline0, rb.inline1)));
-    let marks = l.glyphs.iter().filter(|m| m.layer == Layer::Mark);
+    let readings = l.rubies_on(lines.clone()).iter().map(move |rb| (rb.line, clear(rb.inline0, rb.inline1)));
+    let marks = l.glyphs_of(Layer::Mark, l.clusters_on(lines)).iter();
     let marked = marks.filter_map(move |m| l.clusters.get(m.cluster as usize));
     readings.chain(marked.map(move |c| (c.line, clear(c.inline0, c.inline1))))
 }

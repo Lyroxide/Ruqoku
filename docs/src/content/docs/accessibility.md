@@ -125,6 +125,8 @@ Notices appear near the bottom of the window, above the middle of the band, up t
 - The mark on a notice says what kind it is: a tick for something done, an “i” for information and a triangle for an error.
 - A notice that goes by itself leaves after five seconds.
 - While the pointer moves over the notices, they stay. They leave five seconds after the pointer leaves them. A pointer that is already resting where a notice appears doesn't hold it, so move the pointer a little.
+- A notice also stays while the keyboard focus is on one of its buttons. When the notice closes, the focus goes back to where you were working.
 - When you type in a document, or open Settings or this guide, notices that the pointer was holding start their five seconds again.
+- A notice offers **Undo** only while its change is the last one you made to the project's structure.
 - An error stays until you close it with its **Dismiss** button.
 - The **Dismiss notices** command in the command palette closes every notice at once.

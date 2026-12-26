@@ -543,6 +543,55 @@ fn what_a_closed_folder_hides_is_chosen_no_more(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
+/// The panel turns to another folder and back while the document being written
+/// in is not in its list.
+#[gpui::test]
+fn a_document_the_list_does_not_show_is_not_chosen_on_coming_back(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::TreeTrash;
+    let (f, win) = start(cx);
+    let (tree, project, research) = (win.tree(cx), win.project(cx), win.research(cx));
+    let manuscript = win.manuscript(cx);
+    let folder = project
+        .update(cx, |m, cx| {
+            let at = Place::LastIn(manuscript.clone());
+            m.command(cx, |p| p.create_item(ItemKind::Folder, "F", at))
+        })
+        .unwrap();
+    let inside = Place::LastIn(folder.clone());
+    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), inside))).unwrap();
+    win.open_item(cx, &f.b);
+    let there_and_back = |cx: &mut TestAppContext| {
+        for root in [&research, &manuscript] {
+            tree.update(cx, |t, cx| t.set_root(root, cx));
+            win.settle(cx);
+        }
+        tree.read_with(cx, |t, cx| t.selection(cx))
+    };
+    let trash = |cx: &mut TestAppContext| {
+        win.focus_tree(cx);
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
+        win.settle(cx);
+        project.read_with(cx, |m, _| m.project().in_trash(&f.b))
+    };
+    assert_eq!(there_and_back(cx), std::slice::from_ref(&f.b));
+
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("A", w, cx)));
+    win.settle(cx);
+    assert!(!win.shown(cx, row(&f.b)));
+    assert!(!there_and_back(cx).contains(&f.b), "the filter hides it");
+    assert!(!trash(cx), "so it stays where it is");
+
+    win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
+    win.settle(cx);
+    if win.shown(cx, row(&f.b)) {
+        win.click_on(cx, leak(format!("tw-{folder}")));
+        win.settle(cx);
+    }
+    assert!(!win.shown(cx, row(&f.b)));
+    assert_eq!(there_and_back(cx), [folder], "the closed folder it is in is chosen");
+    win.close(cx);
+}
+
 #[gpui::test]
 fn an_item_that_goes_to_another_folder_is_chosen_no_more(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::TreeTrash;

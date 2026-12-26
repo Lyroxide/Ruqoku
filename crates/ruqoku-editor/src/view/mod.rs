@@ -46,7 +46,6 @@ use ruqoku_core::history::Selection;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
 use ruqoku_text::{Affinity, FaceId};
-use ruqoku_text::layout::ParagraphLayout;
 
 use crate::actions::*;
 use crate::backdrop::{self, EditorPaper};
@@ -165,7 +164,7 @@ pub struct EditorView {
     /// Display scale, element origin, caret box and composition when the
     /// platform last placed the input method's panel.
     ime_anchor: Option<(f32, Point<Pixels>, Option<Bounds<Pixels>>, Option<Composition>)>,
-    comp_layout: Option<(Composition, usize, Arc<ParagraphLayout>)>,
+    comp_layout: Option<frame::Composed>,
     comp_rows: Vec<usize>,
     layout_key: u64,
     ahead: ahead::Ahead,
@@ -363,6 +362,7 @@ impl EditorView {
         self.ahead = Default::default();
         self.comp_layout = None;
         self.comp_rows.clear();
+        self.a11y.forget();
         self.first_uses.clear();
         self.heads.put_away();
     }
@@ -472,11 +472,10 @@ impl EditorView {
         }
         self.sources[src].version = version;
         self.restore_comp_rows();
-        let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
         for ch in delta.changes() {
             let anchor = self.anchor_row();
             if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
-                self.after_splice(src, s, anchor, caret_row);
+                self.after_splice(src, s, anchor);
             }
         }
         if self.composing.as_ref().is_some_and(|c| c.src == src) {
@@ -498,9 +497,8 @@ impl EditorView {
             self.sources[src].version = version;
             self.restore_comp_rows();
             let anchor = self.anchor_row();
-            let caret_row = self.rows.para_row(self.sel.head.src, self.sel.head.pos.para);
             if let Some(s) = self.rows.sync(src, doc) {
-                self.after_splice(src, s, anchor, caret_row);
+                self.after_splice(src, s, anchor);
             }
             if self.composing.as_ref().is_some_and(|c| c.src == src) {
                 self.composing = None;
@@ -509,16 +507,13 @@ impl EditorView {
     }
 
     /// Keeps the text at the view's leading edge in place when rows above it
-    /// change, and has new rows measured unless only the caret's changed.
-    fn after_splice(&mut self, src: usize, s: Splice, anchor: Option<usize>, caret_row: usize) {
+    /// change.
+    fn after_splice(&mut self, src: usize, s: Splice, anchor: Option<usize>) {
         if anchor.is_some_and(|a| s.at + s.removed <= a) {
             self.move_on(s.new_extent - s.old_extent);
         }
         if let Some(uses) = self.first_uses.get_mut(src) {
             uses.forget_from(s.at - self.rows.para_row(src, 0));
-        }
-        if s.removed != 1 || s.inserted != 1 || s.at != caret_row {
-            self.ahead.from = self.ahead.from.min(s.at);
         }
     }
 

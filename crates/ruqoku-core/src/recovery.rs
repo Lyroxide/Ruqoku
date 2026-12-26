@@ -118,9 +118,11 @@ pub struct RecoveredText {
     pub on_disk: String,
 }
 
-/// The recovery files newer than their documents and different from them,
-/// sorted by item. Others are stale and are removed, except those of items
-/// not on disk, which may be new items whose files never landed.
+/// The recovery files that hold something their documents may lack, sorted by
+/// item. One that is the same as its document, or older than it, is stale and
+/// is removed. One as old as its document is offered: neither is known to be
+/// the later. Those of items not on disk stay, since they may be of new items
+/// whose files never landed.
 pub fn pending(root: &Path) -> Vec<RecoveredText> {
     let dir = recovery_dir(root);
     if fsx::redirected_in(root, &dir) {
@@ -148,14 +150,16 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
             continue;
         }
         let Ok(text) = fs::read(&file) else { continue };
-        let on_disk = fs::read(doc).unwrap_or_default();
-        let newer = modified(&file) > modified(doc);
-        if newer && text != on_disk {
-            let (text, on_disk) = (String::from_utf8_lossy(&text).into_owned(), import::decode(&on_disk).0);
-            out.push(RecoveredText { id, kind, file, text, on_disk });
-        } else {
+        let saved = fs::read(doc);
+        let unreadable = saved.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound);
+        let on_disk = saved.unwrap_or_default();
+        let older = matches!((modified(&file), modified(doc)), (Some(kept), Some(saved)) if kept < saved);
+        if !unreadable && (older || text == on_disk) {
             let _ = fsx::remove_durable(&file);
+            continue;
         }
+        let (text, on_disk) = (String::from_utf8_lossy(&text).into_owned(), import::decode(&on_disk).0);
+        out.push(RecoveredText { id, kind, file, text, on_disk });
     }
     out.sort_by(|a, b| (a.id.as_str(), a.kind as u8).cmp(&(b.id.as_str(), b.kind as u8)));
     out
@@ -216,6 +220,50 @@ mod tests {
         assert_eq!(fs::read_dir(recovery_dir(root)).unwrap().count(), 1, "the stale file went");
         discard(&p[0]).unwrap();
         assert!(pending(root).is_empty());
+    }
+
+    #[test]
+    fn a_text_as_old_as_its_document_is_offered_rather_than_lost() {
+        let d = tempfile::TempDir::new().unwrap();
+        let (project, a) = example(d.path());
+        let (root, body) = (project.root(), project.text_path(&a));
+        fs::write(&body, "保存した\n").unwrap();
+        let saved = fs::metadata(&body).unwrap().modified().unwrap();
+        let keep = |text: &str, at: SystemTime| {
+            assert_eq!(write_unsaved(root, &[(body.clone(), text.as_bytes().to_vec())]), 1);
+            let file = recovery_dir(root).join(format!("{a}.text.txt"));
+            fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+            file
+        };
+        let file = keep("まだ保存していない\n", saved);
+        let offered = pending(root);
+        assert_eq!(offered.len(), 1);
+        assert_eq!((offered[0].text.as_str(), offered[0].on_disk.as_str()), ("まだ保存していない\n", "保存した\n"));
+        assert!(file.exists(), "it stays until the writer answers");
+
+        let file = keep("保存した\n", saved);
+        assert!(pending(root).is_empty(), "the same text is nothing to ask about");
+        assert!(!file.exists());
+
+        let file = keep("前のもの\n", saved - std::time::Duration::from_secs(1));
+        assert!(pending(root).is_empty(), "the document was saved after it");
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_that_cannot_be_read_costs_no_recovered_text() {
+        let d = tempfile::TempDir::new().unwrap();
+        let (project, a) = example(d.path());
+        let (root, body) = (project.root(), project.text_path(&a));
+        assert_eq!(write_unsaved(root, &[(body.clone(), "まだ保存していない\n".into())]), 1);
+        // A folder in its place can be looked at but not read, and is newer.
+        fs::remove_file(&body).unwrap();
+        fs::create_dir(&body).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::open(&body).unwrap().set_modified(later).unwrap();
+        assert_eq!(pending(root).len(), 1);
+        assert!(recovery_dir(root).join(format!("{a}.text.txt")).exists());
     }
 
     #[test]

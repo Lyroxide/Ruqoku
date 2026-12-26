@@ -10,11 +10,12 @@ use gpui_kit::{
     WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
 
+use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
 use ruqoku_core::project::backup::Schedule;
-use ruqoku_core::project::{ManifestError, OpenError, Project};
+use ruqoku_core::project::{ItemId, ManifestError, OpenError, Project};
 use ruqoku_core::recent::{Details, RecentList};
 use ruqoku_core::save_queue::{Failure, ProjectRevision, SaveStatus};
 use ruqoku_core::settings::AppSettings;
@@ -28,6 +29,7 @@ use crate::fonts_ui;
 use crate::menus;
 use crate::motion;
 use crate::placement;
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
@@ -88,14 +90,23 @@ pub(crate) fn set_language(lang: Lang, cx: &mut App) {
     menus::install(cx);
 }
 
-/// Keeps for the start screen what it says of an open book. `opened` is the
-/// folder the book was opened at just now. The list lies outside the book and
-/// quotes it, so this is only for a book that is saved.
-fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
+/// When the list of recent projects is told of a book.
+#[derive(Clone, Copy)]
+enum Told<'a> {
+    /// It was opened at this folder just now.
+    Opened(&'a Path),
+    /// It was saved, and stays open.
+    Saved,
+    Closing,
+}
+
+/// Keeps for the start screen what it says of an open book. The list lies
+/// outside the book and quotes it, so this is only for a book that is saved.
+fn remember(ws: &Entity<Workspace>, told: Told, cx: &mut App) {
     let chars = ws.update(cx, |w, cx| w.manuscript_chars(cx));
     let w = ws.read(cx);
     let (root, title) = (w.root(cx), w.title(cx));
-    let at = opened.unwrap_or(&root);
+    let at = if let Told::Opened(folder) = told { folder } else { &root };
     let model = w.project().read(cx);
     let project = model.project();
     let scenes = project.manuscript_documents();
@@ -113,15 +124,76 @@ fn remember(ws: &Entity<Workspace>, opened: Option<&Path>, cx: &mut App) {
         .chain(menus::recent(cx).scene(at).cloned())
         .find(|id| scenes.contains(id))
         .or_else(|| scenes.first().cloned());
-    let body = scene.and_then(|id| Some((model.current_body(&id, cx).ok()?, id)));
-    let details = Details::new(project, body.as_ref().map(|(body, id)| (id, body)), cx.lang());
-    menus::update_recent(cx, |recent| {
-        match opened {
-            Some(folder) => recent.touch(folder, &title, chars),
-            None => recent.update_count(&root, &title, chars),
-        }
-        recent.update_details(at, details);
+    let model = w.project().clone();
+    menus::update_recent(cx, |recent| match told {
+        Told::Opened(folder) => recent.touch(folder, &title, chars),
+        Told::Saved | Told::Closing => recent.update_count(&root, &title, chars),
     });
+    let ready = scene.as_ref().is_none_or(|id| model.read(cx).open_doc(id).is_some());
+    // Nothing is left to wait for a book that closes.
+    if ready || matches!(told, Told::Closing) {
+        let body = scene.as_ref().and_then(|id| model.read(cx).current_body(id, cx).ok());
+        quote(&model, at, scene.as_ref().zip(body.as_ref()), cx);
+    } else if let Some(scene) = scene {
+        quote_once_read(ws, at.to_path_buf(), scene, cx);
+    }
+}
+
+fn quote(model: &Entity<ProjectModel>, at: &Path, scene: Option<(&ItemId, &Document)>, cx: &mut App) {
+    let details = Details::new(model.read(cx).project(), scene, cx.lang());
+    menus::update_recent(cx, |recent| recent.update_details(at, details));
+}
+
+/// Quotes a scene that isn't open yet once the load under way has it, or else
+/// from its file, read in the background. What the list said goes on being
+/// said until then, and longer if there is text that isn't saved: after that
+/// is saved the list is told again.
+fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut App) {
+    let model = ws.read(cx).project().clone();
+    let body = if model.read(cx).is_loading(&scene) {
+        let (loaded, body) = async_channel::bounded(1);
+        let id = scene.clone();
+        let sub = cx.subscribe(&model, move |model, ev: &ProjectEvent, cx| {
+            if ev.loaded(&id) {
+                let _ = loaded.try_send(model.read(cx).open_doc(&id).map(|doc| doc.read(cx).doc().clone()));
+            }
+        });
+        cx.spawn(async move |_| {
+            let body = body.recv().await.ok().flatten();
+            drop(sub);
+            body
+        })
+    } else {
+        let file = model.read(cx).project().body_file(&scene);
+        cx.background_spawn(async move { file.read().ok().map(|b| b.doc) })
+    };
+    let ws = ws.downgrade();
+    cx.spawn(async move |cx| {
+        let body = body.await;
+        let _ = ws.update(cx, |w, cx| {
+            let model = w.project().clone();
+            let project = model.read(cx).project();
+            if !project.queue().is_pending(&project.text_path(&scene)) {
+                quote(&model, &at, body.as_ref().map(|body| (&scene, body)), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Backups set up for a book before it was converted go on under the name it
+/// has since.
+fn keep_backups(ws: &Entity<Workspace>, cx: &mut App) {
+    if cx.global::<EditorConfig>().settings().backups.is_empty() {
+        return;
+    }
+    let source = ws.read(cx).project().read(cx).backups.clone();
+    let Some(earlier) = source.earlier_key() else { return };
+    if cx.global::<EditorConfig>().settings().backups.contains_key(&earlier) {
+        update_settings(cx, |s| {
+            s.move_backups(&earlier, source.key());
+        });
+    }
 }
 
 fn project_to_reopen(recent: &RecentList, reopen_last: bool) -> Option<PathBuf> {
@@ -247,7 +319,7 @@ impl RuqokuApp {
                 return false;
             }
             self.remembered = saved;
-            remember(&ws, None, cx);
+            remember(&ws, Told::Saved, cx);
         }
         self.remembering = None;
         true
@@ -338,7 +410,8 @@ impl RuqokuApp {
                 {
                     placement::restore_size(s, window, cx);
                 }
-                remember(&ws, Some(&path.folder), cx);
+                keep_backups(&ws, cx);
+                remember(&ws, Told::Opened(&path.folder), cx);
                 self.unfolded = None;
                 self.watch_project(&ws, path.root, window, cx);
                 self.screen = Screen::Project(ws);
@@ -698,7 +771,7 @@ impl RuqokuApp {
                 ws.read(cx).queue(cx).discard_failing();
             } else {
                 // The scene can be in one of the windows closed below.
-                remember(&ws, None, cx);
+                remember(&ws, Told::Closing, cx);
             }
             ws.update(cx, |w, cx| w.close_detached(cx));
         }
@@ -1727,6 +1800,37 @@ mod tests {
         cx.run_until_parked();
         assert!(window.update(cx, |_, _, _| ()).is_err());
         assert!(!dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn backups_go_on_for_a_book_that_was_converted(cx: &mut gpui_kit::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let (window, _) = backup_window(&temp, Schedule::Daily, cx);
+        let ws = window.update(cx, |app, _, _| app.workspace().unwrap().clone()).unwrap();
+        cx.update(|cx| {
+            let mut files = AppFiles::load(temp.path().join("settings.toml"), temp.path().join("keymap.toml")).0;
+            files.recent = temp.path().join("recent.json");
+            cx.set_global(files);
+        });
+        let (now, root) =
+            ws.read_with(cx, |ws, cx| (ws.project().read(cx).backups.key().to_owned(), ws.root(cx)));
+        let earlier = "0123456789abcdef01234567";
+        let set_up = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update(|cx| keep_backups(&ws, cx));
+            cx.update(|cx| cx.global::<EditorConfig>().settings().backups.clone())
+        };
+        let before = set_up(cx);
+        assert_eq!(before.keys().collect::<Vec<_>>(), [&now]);
+        cx.update_global::<EditorConfig, _>(|config, _| {
+            config.update_settings(|s| {
+                let it = s.backups.remove(&now).unwrap();
+                s.backups.insert(earlier.to_owned(), it);
+            });
+        });
+        assert_eq!(set_up(cx).keys().collect::<Vec<_>>(), [earlier], "nothing says it is this book's");
+        std::fs::create_dir_all(root.join(".ruqoku")).unwrap();
+        std::fs::write(root.join(".ruqoku/backup-key"), format!("{now}\n{earlier}\n")).unwrap();
+        assert_eq!(set_up(cx), before);
     }
 
     #[gpui_kit::test]

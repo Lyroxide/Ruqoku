@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui_kit::{Context, Hsla};
 
 use ruqoku_core::compare::{Extent, Mark, MarkKind};
@@ -69,7 +71,7 @@ impl Changes {
                 f.fill(on, tint);
                 match m.kind {
                     MarkKind::Inserted => {
-                        let readings = readings.get_or_insert_with(|| beside_words(p, l));
+                        let readings = readings.get_or_insert_with(|| beside_words(p, l, c.lines_in_view(l, pb)));
                         let here = readings.iter().filter(|(at, _)| *at == line).map(|(_, ends)| *ends);
                         for (i0, i1, b, thick) in lines_beside(g, (e0, e1), (i0, i1), here.collect(), beside) {
                             f.lines.push((g.line(i0, i1, pb + b, thick, scroll), ink));
@@ -125,16 +127,16 @@ fn covered<'l>(extent: &Extent, p: &Paragraph, l: &'l ParagraphLayout) -> Option
     Some(Covered { words, readings })
 }
 
-/// What has a reading or marks of emphasis beside it: the line, and from
-/// where to where along it, with all of the word a reading belongs to.
-fn beside_words(p: &Paragraph, l: &ParagraphLayout) -> Vec<(usize, (f32, f32))> {
+/// What has a reading or marks of emphasis beside it on these lines: the line,
+/// and from where to where along it, with all of the word a reading belongs to.
+fn beside_words(p: &Paragraph, l: &ParagraphLayout, lines: Range<usize>) -> Vec<(usize, (f32, f32))> {
     let word = |rb: &RubyBox| {
         let span = p.spans.get(rb.span)?;
         let on = l.range_rects(span.start..span.end).into_iter().find(|w| w.0 == rb.line as usize)?;
         Some((on.0, (on.1, on.2)))
     };
-    let beside = beside_lines(l).map(|(line, ends)| (line as usize, ends));
-    beside.chain(l.rubies.iter().filter_map(word)).collect()
+    let beside = beside_lines(l, lines.clone()).map(|(line, ends)| (line as usize, ends));
+    beside.chain(l.rubies_on(lines).iter().filter_map(word)).collect()
 }
 
 /// The line that marks added words, in pieces: from where to where along the

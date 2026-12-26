@@ -167,21 +167,23 @@ pub fn begin(root: &Path, begun: Timestamp, lang: Lang) -> Result<(), OpenError>
 }
 
 /// The identifier a published book carries, the same each time it is
-/// published: its number, or one made from the project's own id when the
-/// project doesn't say when it was begun.
+/// published. It comes from the project's own id, since a reader takes two
+/// books with one identifier for the same book, and two begun in the same
+/// second have the same number.
 pub fn identifier(m: &Manifest) -> String {
-    match m.created {
-        Some(created) => format!("urn:rqbn:{}", BookNumber::new(created)),
-        None => {
-            let hash = blake3::hash(m.id.as_bytes());
-            let mut id: [u8; 16] = std::array::from_fn(|i| hash.as_bytes()[i]);
-            // A UUID of the kind whose maker decides what the bits mean.
-            id[6] = (id[6] & 0x0F) | 0x80;
-            id[8] = (id[8] & 0x3F) | 0x80;
-            let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
-            format!("urn:uuid:{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-        }
-    }
+    let hash = blake3::hash(m.id.as_bytes());
+    let mut id: [u8; 16] = std::array::from_fn(|i| hash.as_bytes()[i]);
+    // A UUID of the kind whose maker decides what the bits mean.
+    id[6] = (id[6] & 0x0F) | 0x80;
+    id[8] = (id[8] & 0x3F) | 0x80;
+    let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    format!("urn:uuid:{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+/// The number on the book's cover as a published book gives it, beside its
+/// identifier; none when the project doesn't say when it was begun.
+pub fn published_number(m: &Manifest) -> Option<String> {
+    m.created.map(|created| format!("urn:rqbn:{}", BookNumber::new(created)))
 }
 
 /// Both codes with their digits under them, black on white, with the quiet
@@ -314,14 +316,16 @@ mod tests {
         let project = Project::open_unlocked(&path, Lang::Ja).unwrap();
         let mut m = project.manifest().clone();
         let id = identifier(&m);
-        assert_eq!(id, format!("urn:rqbn:{}", BookNumber::new(m.created.unwrap())));
+        assert_eq!((id.len(), &id[..9], &id[23..24]), (45, "urn:uuid:", "8"));
+        let number = published_number(&m);
+        assert_eq!(number, Some(format!("urn:rqbn:{}", BookNumber::new(m.created.unwrap()))));
         m.title = "灯台守".into();
-        assert_eq!(identifier(&m), id, "a new title makes no new book");
+        assert_eq!((identifier(&m), published_number(&m)), (id.clone(), number.clone()), "a new title makes no new book");
+        let mut twin = m.clone();
+        twin.id = "another".into();
+        assert_eq!(published_number(&twin), number, "it was begun in the same second");
+        assert_ne!(identifier(&twin), id, "but it is another book");
         m.created = None;
-        let unnumbered = identifier(&m);
-        assert_eq!((unnumbered.len(), &unnumbered[..9]), (45, "urn:uuid:"));
-        assert_eq!((&unnumbered[23..24], identifier(&m)), ("8", unnumbered.clone()));
-        m.id = "another".into();
-        assert_ne!(identifier(&m), unnumbered);
+        assert_eq!((identifier(&m), published_number(&m)), (id, None));
     }
 }

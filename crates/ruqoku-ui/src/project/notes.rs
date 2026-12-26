@@ -131,14 +131,18 @@ impl ProjectModel {
             return;
         }
         let file = self.project.comments_file(doc);
-        let read = cx.background_spawn(async move { file.read() });
+        let read = cx.background_spawn(async move { file.read_version() });
         let (doc, note) = (doc.clone(), note.to_string());
         cx.spawn(async move |this, cx| {
-            let Ok(mut list) = read.await else { return };
+            let Ok((mut list, Some(version))) = read.await else { return };
             let _ = this.update(cx, |m, cx| {
+                // It was opened, or its notes changed, while they were read.
+                if m.docs.contains_key(&doc) || !m.take_comments(&doc, &version, cx) {
+                    return m.remove_note(&doc, &note, cx);
+                }
                 let before = list.len();
                 list.retain(|c| c.id != note);
-                if list.len() != before && m.project.is_document(&doc) && !m.docs.contains_key(&doc) {
+                if list.len() != before && m.project.is_document(&doc) {
                     m.save_comments(&doc, &list, cx);
                 }
             });

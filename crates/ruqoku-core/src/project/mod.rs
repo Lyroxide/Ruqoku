@@ -75,7 +75,7 @@ use crate::journal::{self, Operation, RecoveryOutcome};
 use crate::lock::{self, LockError, ProjectLock};
 use crate::notation;
 use crate::order;
-use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue};
+use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue, Version};
 use crate::timestamp::Timestamp;
 use crate::workspace::{SavedLayouts, WorkspaceState};
 
@@ -219,6 +219,14 @@ pub struct Body {
     pub invalid_utf8: bool,
 }
 
+/// What a text holds once the conflict over it is settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub text: Text,
+    /// As for [`Body::invalid_utf8`].
+    pub invalid_utf8: bool,
+}
+
 /// The text files of an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextKind {
@@ -261,13 +269,12 @@ pub struct BodyFile {
 pub(crate) enum BodyData {
     Document(Document),
     Notation { text: String, invalid_utf8: bool },
-    /// A file for a search, not validated again: it held UTF-8 when it was
-    /// last seen with this size and time.
+    /// A file for a search, known to be UTF-8.
     Utf8Bytes(Vec<u8>),
 }
 
 impl BodyData {
-    fn from_file(bytes: Vec<u8>) -> BodyData {
+    pub(crate) fn from_file(bytes: Vec<u8>) -> BodyData {
         Self::from_validated(String::from_utf8(bytes))
     }
 
@@ -287,6 +294,14 @@ impl BodyData {
     }
 }
 
+/// What a text file holds, read as the item it belongs to reads it.
+pub fn decode_text(kind: TextKind, bytes: Vec<u8>) -> String {
+    match kind {
+        TextKind::Body => String::from_utf8(bytes).unwrap_or_else(|e| import::decode(e.as_bytes()).0),
+        TextKind::Synopsis | TextKind::Notes => import::decode(&bytes).0,
+    }
+}
+
 impl std::fmt::Debug for BodyFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BodyFile").field("path", &self.path).finish()
@@ -299,25 +314,38 @@ impl BodyFile {
         self.contents().map(BodyData::parse)
     }
 
+    /// [`Self::read`] for a text that a view or a command will go on from,
+    /// with the version it is of.
+    pub fn read_version(&self) -> Result<(Body, Version), ReadError> {
+        self.contents_noted(Self::noted).map(|(data, version)| (data.parse(), version))
+    }
+
     pub(crate) fn contents(&self) -> Result<BodyData, ReadError> {
-        self.contents_noted(Self::noted)
+        self.contents_noted(Self::noted).map(|(data, _)| data)
     }
 
     /// Reads the body for a search, which shows nothing that a save could go
     /// over: a file whose size and time are as they were last seen is not
-    /// hashed or validated again.
+    /// hashed again. They can be the same for another text, even one that is
+    /// not UTF-8.
     pub(crate) fn contents_for_search(&self) -> Result<BodyData, ReadError> {
-        self.contents_noted(|f, path, read| match read {
-            Read::File(Some((bytes, meta))) if f.seen.note_unchanged(path, &meta) => BodyData::Utf8Bytes(bytes),
-            read => f.noted(path, read),
+        self.contents_noted(|f, path, epoch, read| match read {
+            Read::File(Some((bytes, meta)))
+                if f.seen.seems_unchanged(path, &meta) && std::str::from_utf8(&bytes).is_ok() =>
+            {
+                BodyData::Utf8Bytes(bytes)
+            }
+            read => f.noted(path, epoch, read).0,
         })
     }
 
-    fn contents_noted(&self, noted: impl Fn(&Self, &Path, Read) -> BodyData) -> Result<BodyData, ReadError> {
+    fn contents_noted<T>(&self, noted: impl Fn(&Self, &Path, u64, Read) -> T) -> Result<T, ReadError> {
+        let epoch = self.seen.epoch();
         let Some((id, current)) = &self.current else {
-            return Ok(noted(self, &self.path, read_item(&self.dir, &self.path, &self.queue)?));
+            return Ok(noted(self, &self.path, epoch, read_item(&self.dir, &self.path, &self.queue)?));
         };
         loop {
+            let epoch = self.seen.epoch();
             let files = current.read().unwrap_or_else(|e| e.into_inner()).clone();
             let loc = files.get(id).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
             let path = loc.primary();
@@ -333,28 +361,31 @@ impl BodyFile {
             if matches!(read, Read::File(None)) && !loc.directory {
                 return Err(io::Error::new(io::ErrorKind::NotFound, path.display().to_string()).into());
             }
-            return Ok(noted(self, &path, read));
+            return Ok(noted(self, &path, epoch, read));
         }
     }
 
     /// Notes what was read from disk and validates it once, for the note and
     /// for the text.
-    fn noted(&self, path: &Path, read: Read) -> BodyData {
+    fn noted(&self, path: &Path, epoch: u64, read: Read) -> (BodyData, Version) {
         match read {
-            Read::Pending(Content::Text { doc, .. }) => BodyData::Document(doc),
-            Read::Pending(c) => BodyData::from_file(c.bytes()),
-            Read::File(None) => {
-                self.seen.note_read(path, None);
-                BodyData::from_file(Vec::new())
+            Read::Pending(content) => {
+                let version = Version::queued(path, epoch, content.clone());
+                let data = match content {
+                    Content::Text { doc, .. } => BodyData::Document(doc),
+                    c => BodyData::from_file(c.bytes()),
+                };
+                (data, version)
             }
+            Read::File(None) => (BodyData::from_file(Vec::new()), self.seen.looked(path, epoch, None)),
             Read::File(Some((bytes, meta))) => {
                 let text = String::from_utf8(bytes);
                 let (bytes, utf8) = match &text {
                     Ok(text) => (text.as_bytes(), true),
                     Err(e) => (e.as_bytes(), false),
                 };
-                self.seen.note_validated(path, bytes, &meta, utf8);
-                BodyData::from_validated(text)
+                let version = self.seen.looked(path, epoch, Some((bytes, &meta, utf8)));
+                (BodyData::from_validated(text), version)
             }
         }
     }
@@ -381,11 +412,16 @@ impl PlainFile {
     /// another program wrote is not taken here: a rescan takes it and tells
     /// them all.
     pub fn read(&self) -> Result<String, ReadError> {
+        self.read_version().map(|(text, _)| text)
+    }
+
+    /// [`Self::read`] for a text that a command will go on from, with the
+    /// version it is of.
+    pub fn read_version(&self) -> Result<(String, Version), ReadError> {
+        let epoch = self.seen.epoch();
         let read = read_item(&self.dir, &self.path, &self.queue)?;
-        if let Read::File(file) = &read {
-            self.seen.note_looked(&self.path, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta)));
-        }
-        Ok(import::decode(&read.bytes()).0)
+        let version = read.look(&self.path, epoch, &self.seen);
+        Ok((import::decode(&read.bytes()).0, version))
     }
 }
 
@@ -404,20 +440,25 @@ impl CommentsFile {
     /// are held as a conflict, as over a file changed outside Ruqoku, so the
     /// writer chooses before the file is replaced.
     pub fn read(&self) -> Result<Vec<Comment>, ReadError> {
+        self.read_version().map(|(list, _)| list)
+    }
+
+    /// [`Self::read`] for notes that an editor will change and save, with the
+    /// version they are of: none for a file that cannot be parsed.
+    pub fn read_version(&self) -> Result<(Vec<Comment>, Option<Version>), ReadError> {
         match self.read_list() {
-            Err(ReadError::MalformedComments) => Ok(Vec::new()),
-            result => result,
+            Ok((list, version)) => Ok((list, Some(version))),
+            Err(ReadError::MalformedComments) => Ok((Vec::new(), None)),
+            Err(e) => Err(e),
         }
     }
 
-    fn read_list(&self) -> Result<Vec<Comment>, ReadError> {
+    fn read_list(&self) -> Result<(Vec<Comment>, Version), ReadError> {
+        let epoch = self.seen.epoch();
         let read = read_item(&self.dir, &self.path, &self.queue)
             .inspect_err(|_| self.seen.note_unreadable(&self.path))?;
         match comments::from_toml(&String::from_utf8_lossy(&read.bytes())) {
-            Ok(list) => {
-                read.note(&self.path, &self.seen);
-                Ok(list)
-            }
+            Ok(list) => Ok((list, read.look(&self.path, epoch, &self.seen))),
             Err(e) => {
                 tracing::warn!(path = %self.path.display(), error = %e, "could not parse comments.toml");
                 self.seen.note_unreadable(&self.path);
@@ -429,16 +470,25 @@ impl CommentsFile {
     /// Open buffers and pending notes can both be missing illustrations
     /// until a repaired file is taken or the writer chooses Keep mine.
     pub fn check_for_export(&self) -> Result<(), ReadError> {
-        if self.seen.unreadable(&self.path) {
+        if self.is_damaged() {
             Err(ReadError::MalformedComments)
         } else {
             Ok(())
         }
     }
 
+    /// Whether the file could not be read or parsed when last seen.
+    pub fn is_damaged(&self) -> bool {
+        self.seen.unreadable(&self.path)
+    }
+
     pub fn read_checked(&self) -> Result<Vec<Comment>, ReadError> {
-        let list = self.read_list()?;
-        self.check_for_export()?;
+        let (list, version) = self.read_list()?;
+        // Notes waiting to be saved can be missing what a damaged file holds.
+        // A file that was read whole is no longer damaged.
+        if version.is_queued() {
+            self.check_for_export()?;
+        }
         Ok(list)
     }
 }
@@ -455,6 +505,18 @@ impl Read {
             Read::Pending(c) => c.bytes().into(),
             Read::File(Some((bytes, _))) => bytes.as_slice().into(),
             Read::File(None) => Default::default(),
+        }
+    }
+
+    /// The version read, for a text that views show: what another program
+    /// wrote is left for a rescan to take.
+    fn look(&self, path: &Path, epoch: u64, seen: &Fingerprints) -> Version {
+        match self {
+            Read::Pending(content) => Version::queued(path, epoch, content.clone()),
+            Read::File(file) => {
+                let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
+                seen.looked(path, epoch, file.as_ref().map(|(bytes, meta)| (bytes.as_slice(), meta, utf8(bytes))))
+            }
         }
     }
 
@@ -1448,10 +1510,10 @@ impl Project {
         self.queue.plain_changed(&self.item_dir(id).join(COMMENTS_FILE), Folder::Item { create: true }, &serialized);
     }
 
-    fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<Text, ReadError> {
+    fn read_text(&self, id: &ItemId, kind: TextKind) -> Result<(Text, Version), ReadError> {
         match kind {
-            TextKind::Body => self.body_file(id).read().map(|b| Text::Body(b.doc)),
-            k => self.plain_file(id, k).read().map(Text::Plain),
+            TextKind::Body => self.body_file(id).read_version().map(|(b, v)| (Text::Body(b.doc), v)),
+            k => self.plain_file(id, k).read_version().map(|(text, v)| (Text::Plain(text), v)),
         }
     }
 
@@ -1541,7 +1603,11 @@ impl Project {
         let mut op = Operation::journaled(&self.root, "use_recovered");
         let text = match r.kind {
             TextKind::Body => {
-                let on_disk = self.body_file(&r.id).read().map(|b| b.doc).unwrap_or_default();
+                let on_disk = self.body_file(&r.id).read_version().map(|(b, version)| {
+                    self.queue.accept(&version);
+                    b.doc
+                });
+                let on_disk = on_disk.unwrap_or_default();
                 let title = self.item(&r.id).map(|i| i.title.clone()).unwrap_or_default();
                 self.snapshot_steps(&mut op, &r.id, &on_disk, SnapshotKind::Auto, &title, Some(Reason::Recovery));
                 let doc = notation::read_document(&r.text);
@@ -1563,37 +1629,47 @@ impl Project {
     /// keep this version, or take the one on disk. The version
     /// given up is kept as an automatic snapshot when it is a body.
     /// Returns the text the document now has, for its pane to show.
-    pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Text> {
+    pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Settled> {
         let path = self.content_path(id, kind);
         let mine = self.queue.pending(&path)?;
         if fsx::redirected_in(&self.root, &path) {
             return None;
         }
-        let theirs_bytes = fs::read(&path).unwrap_or_default();
-        let theirs = import::decode(&theirs_bytes).0;
         let mine_doc = match &mine {
             Content::Text { doc, .. } => doc.clone(),
             c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),
         };
         let mut first = Operation::ordered("conflict");
         if kind == TextKind::Body {
-            let given_up = if keep_mine { notation::read_document(&theirs) } else { mine_doc.clone() };
+            let given_up = if keep_mine {
+                BodyData::from_file(fs::read(&path).unwrap_or_default()).parse().doc
+            } else {
+                mine_doc.clone()
+            };
             let title = self.item(id).map(|i| i.title.clone()).unwrap_or_default();
             self.snapshot_steps(&mut first, id, &given_up, SnapshotKind::Auto, &title, Some(Reason::Conflict));
         }
         self.queue.settle(&path, keep_mine, first);
-        let now = if keep_mine {
-            match kind {
+        if keep_mine {
+            let text = match kind {
                 TextKind::Body => Text::Body(mine_doc),
                 _ => Text::Plain(String::from_utf8_lossy(&mine.bytes()).into_owned()),
+            };
+            return Some(Settled { text, invalid_utf8: false });
+        }
+        Some(match self.read_text(id, kind) {
+            Ok((text, version)) => {
+                self.queue.accept(&version);
+                Settled { text, invalid_utf8: kind == TextKind::Body && version.not_utf8() }
             }
-        } else {
-            self.read_text(id, kind).unwrap_or_else(|_| match kind {
-                TextKind::Body => Text::Body(notation::read_document(&theirs)),
-                _ => Text::Plain(theirs),
-            })
-        };
-        Some(now)
+            Err(_) => {
+                let text = match kind {
+                    TextKind::Body => Text::Body(Document::default()),
+                    _ => Text::Plain(String::new()),
+                };
+                Settled { text, invalid_utf8: false }
+            }
+        })
     }
 
     /// Deletes a snapshot: its body first, so that a crash leaves only

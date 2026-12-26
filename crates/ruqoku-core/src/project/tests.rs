@@ -4,7 +4,7 @@ use super::*;
 use crate::doc::{Document, Pos};
 use crate::fsx;
 use crate::images::{ImageError, MAX_FILE_BYTES};
-use crate::save_queue::{Timing, WriteError};
+use crate::save_queue::{Accepted, Timing, WriteError};
 use crate::web::{self, Captured, PageError, SavedPage, Skipped, WebUrl};
 
 struct Dir {
@@ -43,6 +43,28 @@ fn flush(p: &Project) {
 
 fn replace(p: &mut Project, items: &[Replacement]) -> Result<Outcome, StoreError> {
     p.replace_in_project(items, &|_, _| None)
+}
+
+/// Reads a body as a view that will show it does.
+fn opened(p: &Project, id: &ItemId) -> Body {
+    let (body, version) = p.body_file(id).read_version().unwrap();
+    assert_ne!(p.queue().accept(&version), Accepted::Stale);
+    body
+}
+
+/// What is written on each of `ids`, as the window reads it for a command.
+fn texts_of(p: &Project, ids: &[ItemId]) -> Vec<(ItemId, DocumentTexts)> {
+    let read = |id: &ItemId| {
+        let plain = |kind| p.plain_file(id, kind).read().unwrap();
+        let body = p.body_file(id).read().unwrap().doc;
+        (id.clone(), DocumentTexts { body, synopsis: plain(TextKind::Synopsis), notes: plain(TextKind::Notes) })
+    };
+    ids.iter().map(read).collect()
+}
+
+fn copy(p: &mut Project, ids: &[ItemId], title: impl Fn(&Item) -> String) -> Result<Outcome, StoreError> {
+    let texts = texts_of(p, &p.duplicate_plan(ids)?);
+    p.duplicate(ids, texts, title)
 }
 
 fn reopen(p: &Project) -> Project {
@@ -1171,7 +1193,7 @@ fn names_and_marks_are_written_tidied_and_undone() {
     p.redo().unwrap().unwrap();
     p.redo().unwrap().unwrap();
     assert_eq!(reopen(&p).item(&page).unwrap().names, tidy);
-    let copies = p.duplicate(&[cast], &[], |it| format!("{}の写し", it.title)).unwrap();
+    let copies = copy(&mut p, &[cast], |it| format!("{}の写し", it.title)).unwrap();
     let copied = |id: &ItemId| (p.item(id).unwrap().recognise_names, p.item(id).unwrap().names.clone());
     assert_eq!(copies.items.iter().map(copied).collect::<Vec<_>>(), [(true, PageNames::default()), (false, tidy)]);
 }
@@ -1325,7 +1347,7 @@ fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
     p.undo().unwrap().unwrap();
     p.undo().unwrap().unwrap();
     assert!(!p.is_locked(&a));
-    let dup = p.duplicate(std::slice::from_ref(&a), &[], |it| format!("{} copy", it.title)).unwrap();
+    let dup = copy(&mut p, std::slice::from_ref(&a), |it| format!("{} copy", it.title)).unwrap();
     assert!(!p.is_locked(&dup.subject.unwrap()), "a copy is there to be edited");
     p.undo().unwrap().unwrap();
 
@@ -1512,7 +1534,7 @@ fn a_file_of_another_encoding_is_read_and_kept_when_rewritten() {
     let originals = p.root().join(".ruqoku/originals");
     let a = written(&mut p, "猫", "一");
     fs::write(p.text_path(&a), sjis("｜猫《ねこ》が鳴く\r\n犬\r\n")).unwrap();
-    let read = p.body_file(&a).read().unwrap();
+    let read = opened(&p, &a);
     assert!(read.invalid_utf8);
     assert_eq!(read.doc, doc("｜猫《ねこ》が鳴く\n犬"));
     let found = |p: &Project, what: &str| {
@@ -1557,7 +1579,7 @@ fn a_file_of_another_encoding_is_not_replaced_when_it_cannot_be_kept() {
     let a = written(&mut p, "A", "一");
     let sjis = encoding_rs::SHIFT_JIS.encode("猫が鳴く").0.into_owned();
     fs::write(p.text_path(&a), &sjis).unwrap();
-    let read = p.body_file(&a).read().unwrap();
+    let read = opened(&p, &a);
     let originals = p.root().join(".ruqoku/originals");
     fs::write(&originals, "in the way").unwrap();
     p.save_text(&a, read.doc, vec![]);
@@ -1610,7 +1632,7 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     let b = written(&mut p, "B", "二");
     let sjis = encoding_rs::SHIFT_JIS.encode("abc猫が鳴く\r\n犬\r\n").0.into_owned();
     fs::write(p.text_path(&a), &sjis).unwrap();
-    let read = p.body_file(&a).read().unwrap();
+    let read = opened(&p, &a);
     assert!(read.invalid_utf8 && p.is_not_utf8(&a) && !p.is_not_utf8(&b));
     let refused = Err(StoreError::NotUtf8);
 
@@ -1635,10 +1657,10 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
 
     // Once converted, or rewritten by the writer, the document is as any other.
     fs::write(p.text_path(&a), "abc猫\n").unwrap();
-    let read = p.body_file(&a).read().unwrap();
+    let read = opened(&p, &a);
     p.split(&a, &read.doc, Pos::new(0, 3), "A 2").unwrap();
     fs::write(p.text_path(&b), &sjis).unwrap();
-    let read = p.body_file(&b).read().unwrap();
+    let read = opened(&p, &b);
     assert_eq!(p.split(&b, &read.doc, Pos::new(1, 0), "B 2"), refused);
     p.save_text(&b, read.doc.clone(), vec![]);
     p.split(&b, &read.doc, Pos::new(1, 0), "B 2").unwrap();
@@ -1786,7 +1808,8 @@ fn external_change_is_not_overwritten() {
     flush(&p);
     assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "theirs, longer\n");
-    assert_eq!(p.resolve_conflict(&a, TextKind::Body, true), Some(Text::Body(doc("mine again"))));
+    let settled = |text| Some(Settled { text: Text::Body(doc(text)), invalid_utf8: false });
+    assert_eq!(p.resolve_conflict(&a, TextKind::Body, true), settled("mine again"));
     flush(&p);
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "mine again\n");
     let s = p.snapshots(&a).list();
@@ -1795,12 +1818,178 @@ fn external_change_is_not_overwritten() {
     fs::write(p.text_path(&a), "theirs again\n").unwrap();
     p.save_text(&a, doc("mine 3"), vec![]);
     flush(&p);
-    assert_eq!(p.resolve_conflict(&a, TextKind::Body, false), Some(Text::Body(doc("theirs again"))));
+    assert_eq!(p.resolve_conflict(&a, TextKind::Body, false), settled("theirs again"));
     flush(&p);
     assert_eq!(p.snapshots(&a).read(&p.snapshots(&a).list()[0].id).unwrap().plain_text(), "mine 3");
     p.save_text(&a, doc("after"), vec![]);
     flush(&p);
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "after\n");
+}
+
+/// Puts `bytes` in a file as some sync tools do: under the size and the time
+/// it had.
+fn swap_keeping_time(path: &Path, bytes: &[u8]) {
+    let before = fs::metadata(path).unwrap();
+    assert_eq!(before.len(), bytes.len() as u64, "the same size");
+    fs::write(path, bytes).unwrap();
+    fs::File::options().write(true).open(path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+}
+
+#[test]
+fn a_change_that_leaves_the_size_and_the_time_is_still_a_change() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "mine");
+    flush(&p);
+    let path = p.text_path(&a);
+    swap_keeping_time(&path, "them\n".as_bytes());
+    p.save_text(&a, doc("mine, longer"), vec![]);
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "them\n");
+    p.resolve_conflict(&a, TextKind::Body, false);
+
+    swap_keeping_time(&path, "back\n".as_bytes());
+    let r = rescan(std::slice::from_ref(&path), &mut p);
+    assert_eq!(r.texts[0].text, Text::Body(doc("back")), "word of a file is enough to read it");
+}
+
+/// A count, a load for another view or a merge reads a document in the
+/// background, while nothing on the screen shows what it found.
+#[test]
+fn reading_a_document_in_the_background_is_not_seeing_it() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "最初");
+    flush(&p);
+    let path = p.text_path(&a);
+    let (_, first) = p.body_file(&a).read_version().unwrap();
+    fs::write(&path, "届いた原稿\n").unwrap();
+    let (body, second) = p.body_file(&a).read_version().unwrap();
+    assert_eq!(body.doc, doc("届いた原稿"));
+    p.save_text(&a, doc("最初。"), vec![]);
+    flush(&p);
+    assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path), "the views still held the first");
+    p.resolve_conflict(&a, TextKind::Body, false);
+
+    // The conflict showed the second to the writer, so the first is out of
+    // date and the second is what they have seen.
+    assert_eq!(p.queue().accept(&first), Accepted::Stale);
+    assert_eq!(p.queue().accept(&second), Accepted::Known);
+
+    fs::write(&path, "三つ目の原稿\n").unwrap();
+    let (_, third) = p.body_file(&a).read_version().unwrap();
+    assert_eq!(p.queue().fingerprints().take_changed(), HashSet::from([path.clone()]), "a rescan is to tell the views");
+    assert_eq!(p.queue().accept(&third), Accepted::New);
+    assert_eq!(p.queue().accept(&third), Accepted::Known);
+    p.save_text(&a, doc("三つ目に足した"), vec![]);
+    assert_eq!(p.queue().accept(&third), Accepted::Stale, "Ruqoku is about to write something else");
+    let (_, queued) = p.body_file(&a).read_version().unwrap();
+    assert_eq!(p.queue().accept(&queued), Accepted::Known);
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(p.queue().accept(&queued), Accepted::Known, "written since");
+    p.save_text(&a, doc("四つ目"), vec![]);
+    flush(&p);
+    assert_eq!(p.queue().accept(&queued), Accepted::Stale);
+}
+
+/// A scan reads the files first and hands over what it found later.
+#[test]
+fn a_change_the_scan_could_not_hand_over_is_looked_at_again() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "最初");
+    flush(&p);
+    let path = p.text_path(&a);
+    fs::write(&path, "二つ目の版\n").unwrap();
+    let (_, second) = p.body_file(&a).read_version().unwrap();
+    let paths = [path.clone()];
+    let scanner = p.scanner();
+    fs::write(&path, "三つ目の版です\n").unwrap();
+    let scan = scanner.scan(&batch(&paths));
+    p.queue().accept(&second);
+    p.queue().fingerprints().take_changed();
+    assert!(p.apply_scan(scan, Lang::En).texts.is_empty(), "something was taken since the scan began");
+    let again: Vec<PathBuf> = p.queue().fingerprints().take_changed().into_iter().collect();
+    assert_eq!(again, paths);
+    let r = rescan(&again, &mut p);
+    assert_eq!(r.texts[0].text, Text::Body(doc("三つ目の版です")));
+}
+
+#[test]
+fn a_command_goes_by_the_file_it_was_checked_against() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "猫");
+    flush(&p);
+    let path = p.text_path(&a);
+    let dog = |seen: &str| Replacement {
+        id: a.clone(),
+        title: None,
+        texts: vec![(TextKind::Body, Text::Body(doc(seen)), Text::Body(doc("犬")))],
+    };
+    // The preview showed what another program had written, and no rescan came
+    // between.
+    fs::write(&path, "猫が二匹\n").unwrap();
+    assert!(replace(&mut p, &[dog("猫")]).unwrap().items.is_empty(), "it is another text by now");
+    assert_eq!(replace(&mut p, &[dog("猫が二匹")]).unwrap().items, std::slice::from_ref(&a));
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "犬\n");
+    p.undo().unwrap().unwrap();
+    flush(&p);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "猫が二匹\n");
+}
+
+#[test]
+fn taking_their_version_keeps_its_encoding() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "mine");
+    flush(&p);
+    let path = p.text_path(&a);
+    let sjis = encoding_rs::SHIFT_JIS.encode("アbc").0.into_owned();
+    let utf16: Vec<u8> = "\u{feff}アbc".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for theirs in [sjis, utf16] {
+        fs::write(&path, &theirs).unwrap();
+        p.save_text(&a, doc("mine again"), vec![]);
+        flush(&p);
+        assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
+        assert_eq!(decode_text(TextKind::Body, theirs.clone()), "アbc", "as the comparison shows it");
+        let settled = p.resolve_conflict(&a, TextKind::Body, false);
+        assert_eq!(settled, Some(Settled { text: Text::Body(doc("アbc")), invalid_utf8: true }));
+        assert_eq!(p.can_rewrite(&a), Err(StoreError::NotUtf8));
+        flush(&p);
+        assert_eq!(fs::read(&path).unwrap(), theirs, "nothing is converted unasked");
+        // The writer asks for it.
+        p.save_text(&a, doc("アbc"), vec![]);
+        flush(&p);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "アbc\n");
+    }
+}
+
+/// A search takes a file of the size and time it knows as it is, without
+/// hashing it. That says nothing of its encoding.
+#[test]
+fn a_search_reads_a_file_that_changed_its_encoding_behind_its_back() {
+    use crate::search::{Field, Matcher, Query, TextSource};
+
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "word");
+    flush(&p);
+    let path = p.text_path(&a);
+    let hits = |p: &Project, query: &str| {
+        let m = Matcher::new(&Query::literal(query)).unwrap();
+        let source = TextSource::new(p, &a, &[Field::Text], || None).unwrap();
+        let (r, failed) = source.search(&m, &[Field::Text], |_| None);
+        assert!(!failed);
+        r.hits.len()
+    };
+    assert_eq!((hits(&p, "word"), hits(&p, "abc")), (1, 0));
+    // ア is 83 41, and 41 is A.
+    swap_keeping_time(&path, b"\x83\x41bc\n");
+    for query in ["abc", "word", "Abc"] {
+        assert_eq!(hits(&p, query), 0, "{query}");
+    }
+    for query in ["ア", "bc", "アbc"] {
+        assert_eq!(hits(&p, query), 1, "{query}");
+    }
 }
 
 /// A search, the Cards or a collection rule reads notes that the inspector may
@@ -2646,12 +2835,7 @@ fn duplicating_copies_subtrees() {
         [ch.clone(), s1.clone(), s2.clone(), s21.clone()],
         "an item inside another is copied once"
     );
-    let texts = vec![
-        (s1.clone(), TextKind::Body, Text::Body(doc("本文"))),
-        (s2.clone(), TextKind::Synopsis, Text::Plain("要約".into())),
-        (s2.clone(), TextKind::Notes, Text::Plain(String::new())),
-    ];
-    let o = p.duplicate(std::slice::from_ref(&ch), &texts, |it| format!("{}（複製）", it.title)).unwrap();
+    let o = copy(&mut p, std::slice::from_ref(&ch), |it| format!("{}（複製）", it.title)).unwrap();
     assert_eq!(titles(&p, &ms), ["第一章", "第一章（複製）", "後"]);
     let copy = p.children(&ms)[1].clone();
     assert_eq!(o.subject.as_ref(), Some(&copy));
@@ -2680,12 +2864,28 @@ fn duplicating_copies_subtrees() {
 }
 
 #[test]
+fn a_duplicate_never_leaves_a_text_out() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let a = written(&mut p, "A", "一");
+    let b = written(&mut p, "B", "二");
+    let texts = texts_of(&p, &p.duplicate_plan(std::slice::from_ref(&a)).unwrap());
+    p.move_items(std::slice::from_ref(&b), Place::LastIn(a.clone())).unwrap();
+    let before = titles(&p, &ms);
+    let title = |it: &Item| format!("{} copy", it.title);
+    assert_eq!(p.duplicate(std::slice::from_ref(&a), texts, title), Err(StoreError::Changed));
+    assert_eq!(titles(&p, &ms), before, "nothing was copied without its text");
+    let o = copy(&mut p, std::slice::from_ref(&a), title).unwrap();
+    assert_eq!(o.items.iter().map(|id| body(&p, id)).collect::<Vec<_>>(), ["一", "二"]);
+}
+
+#[test]
 fn duplicating_several_items() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms.clone()));
     let b = text(&mut p, ItemKind::Text, "B", Place::LastIn(ms.clone()));
-    let o = p.duplicate(&[b.clone(), a.clone()], &[], |it| format!("{} copy", it.title)).unwrap();
+    let o = copy(&mut p, &[b.clone(), a.clone()], |it| format!("{} copy", it.title)).unwrap();
     assert_eq!(titles(&p, &ms), ["A", "A copy", "B", "B copy"]);
     assert_eq!(o.items.len(), 2);
     assert_eq!(p.item(&o.items[0]).unwrap().title, "A copy");
@@ -2714,6 +2914,38 @@ fn deleting_from_the_trash() {
     assert!(q.in_trash(&b));
     assert_eq!(body(&q, &b), "残す");
     assert!(p.undo().is_none(), "the undo history may name them");
+}
+
+#[test]
+fn only_what_the_writer_was_asked_about_is_deleted_for_good() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "消す");
+    let b = written(&mut p, "B", "あとから");
+    let c = written(&mut p, "C", "中へ");
+    p.move_to_trash(std::slice::from_ref(&a)).unwrap();
+    let asked = p.trash_plan(None).unwrap();
+    assert_eq!(asked, std::slice::from_ref(&a));
+    p.move_to_trash(std::slice::from_ref(&b)).unwrap();
+    assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
+
+    // As many as before, but not the same ones.
+    p.restore_from_trash(&a).unwrap();
+    assert_eq!(p.trash_plan(None).unwrap().len(), asked.len());
+    assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
+
+    // One that went into the item since.
+    let ids = std::slice::from_ref(&b);
+    let asked = p.trash_plan(Some(ids)).unwrap();
+    p.items.get_mut(&c).unwrap().parent = Some(b.clone());
+    p.rebuild_children();
+    assert_eq!(p.delete_planned(Some(ids), &asked), Err(StoreError::Changed));
+    for (id, text) in [(&a, "消す"), (&b, "あとから"), (&c, "中へ")] {
+        assert_eq!(body(&p, id), text);
+    }
+
+    let asked = p.trash_plan(Some(ids)).unwrap();
+    assert_eq!(p.delete_planned(Some(ids), &asked), Ok(2));
+    assert_eq!(body(&reopen(&p), &a), "消す");
 }
 
 #[test]
@@ -3304,7 +3536,7 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     assert!(!p.item(&b).unwrap().custom.contains_key(&f_text));
 
     // Duplicate preserves custom values.
-    let dup_out = p.duplicate(std::slice::from_ref(&a), &[], |it| format!("{} copy", it.title)).unwrap();
+    let dup_out = copy(&mut p, std::slice::from_ref(&a), |it| format!("{} copy", it.title)).unwrap();
     let dup_id = dup_out.subject.unwrap();
     assert_eq!(p.item(&dup_id).unwrap().custom, p.item(&a).unwrap().custom);
 

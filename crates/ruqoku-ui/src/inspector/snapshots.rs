@@ -140,19 +140,27 @@ impl Inspector {
         let file = p.body_file(&id);
         let read = cx.background_spawn(async move {
             let current = match open {
-                Some(d) => d,
-                None => file.read()?.doc,
+                Some(d) => (d, None),
+                None => file.read_version().map(|(body, version)| (body.doc, Some(version)))?,
             };
-            Ok::<_, ruqoku_core::project::ReadError>((current, snaps.read(&snap)?))
+            Ok::<_, ruqoku_core::project::ReadError>((current, snaps.read(&snap)?, snap))
         });
         cx.spawn_in(window, async move |this, cx| {
             let r = read.await;
             let _ = this.update_in(cx, |this: &mut Inspector, window, cx| {
-                let (current, snapshot) = match r {
+                let ((current, version), snapshot, snap) = match r {
                     Ok(t) => t,
                     Err(e) => return this.read_failed(&e, cx),
                 };
-                let current = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone()).unwrap_or(current);
+                let open = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
+                // The file changed while it was read, and what it has now is
+                // what the automatic snapshot is to keep.
+                if open.is_none()
+                    && !version.is_some_and(|v| this.project.update(cx, |m, cx| m.take_body(&id, &v, cx)))
+                {
+                    return this.restore_snapshot(id, snap, window, cx);
+                }
+                let current = open.unwrap_or(current);
                 let r = this
                     .project
                     .update(cx, |m, cx| m.command_with_texts(cx, |p| p.restore_snapshot(&id, &current, snapshot)));

@@ -32,8 +32,17 @@ use crate::widgets::{self, Named};
 /// by without laying out a whole book.
 const SHOWN_LINES: usize = 200;
 
+/// What is copied.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// One document, without those inside it.
+    Document(ItemId),
+    /// Items with all that is in them, or a collection.
+    All(Subject),
+}
+
 pub enum ChooserEvent {
-    Picked { profile: Profile, subject: Subject, notes: CommentExport },
+    Picked { profile: Profile, taken: Taken, notes: CommentExport },
     /// Leave for a problem in the text.
     Show(Jump),
     Dismissed,
@@ -50,7 +59,7 @@ pub struct Chooser {
     project: Entity<ProjectModel>,
     /// What can be copied, each with its name, first what was chosen when the
     /// dialog opened.
-    scopes: Vec<(String, Subject)>,
+    scopes: Vec<(String, Taken)>,
     scope: usize,
     site: usize,
     notes: CommentExport,
@@ -74,7 +83,7 @@ impl Chooser {
     /// site copied for `last`.
     pub fn new(
         project: Entity<ProjectModel>,
-        scopes: Vec<(String, Subject)>,
+        scopes: Vec<(String, Taken)>,
         last: Option<Profile>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -135,16 +144,16 @@ impl Chooser {
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        let subject = self.scopes[self.scope].1.clone();
-        cx.emit(ChooserEvent::Picked { profile: self.profile(), subject, notes: self.notes });
+        let taken = self.scopes[self.scope].1.clone();
+        cx.emit(ChooserEvent::Picked { profile: self.profile(), taken, notes: self.notes });
     }
 
     /// Reads the documents of the scope, then writes them out.
     fn read(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.parts = None;
-        let (subject, notes, lang) = (self.scopes[self.scope].1.clone(), self.notes, cx.lang());
-        let sources = self.project.update(cx, |m, cx| sources(m, &subject, cx));
+        let (taken, notes, lang) = (self.scopes[self.scope].1.clone(), self.notes, cx.lang());
+        let sources = self.project.update(cx, |m, cx| sources(m, &taken, cx));
         let read = cx.background_spawn(async move { read(sources, notes, lang) });
         self.work = cx.spawn(async move |this, cx| {
             let parts = read.await;
@@ -326,9 +335,12 @@ pub struct Part {
     pub notes: Vec<Comment>,
 }
 
-/// The documents of `subject` that go out, in their order.
-pub fn sources(m: &mut ProjectModel, subject: &Subject, cx: &mut Context<ProjectModel>) -> Vec<Source> {
-    let texts = m.export_texts_for_subject(subject, cx);
+/// The documents of what is `taken` that go out, in their order.
+pub fn sources(m: &mut ProjectModel, taken: &Taken, cx: &mut Context<ProjectModel>) -> Vec<Source> {
+    let texts = match taken {
+        Taken::Document(id) => m.exportable([id.clone()], cx),
+        Taken::All(subject) => m.export_texts_for_subject(subject, cx),
+    };
     texts
         .into_iter()
         .map(|(id, text)| {

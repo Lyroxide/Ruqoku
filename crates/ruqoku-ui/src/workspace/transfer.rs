@@ -15,7 +15,7 @@ use crate::export_dialog::{self, ExportDialog, ExportEvent, Pending, ScopeMember
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::notices::{NoticeAction, NoticeKind};
 use crate::pane::{Pane, collection_name};
-use crate::posting::{self, Chooser, ChooserEvent, Converted};
+use crate::posting::{self, Chooser, ChooserEvent, Converted, Taken};
 use crate::project::CaptureOutcome;
 use crate::search::SidebarTab;
 use crate::tree::References;
@@ -257,58 +257,58 @@ impl Workspace {
         pane.item().cloned().into_iter().collect()
     }
 
-    pub(super) fn posting_subject(&self, window: &Window, cx: &App) -> Option<Subject> {
+    pub(super) fn posting_subject(&self, window: &Window, cx: &App) -> Option<Taken> {
         let tree = self.tree.read(cx);
         if tree.focus_handle(cx).contains_focused(window, cx) {
             let selected = tree.selection(cx);
             if !selected.is_empty() {
-                return Some(Subject::Items(selected));
+                return Some(Taken::All(Subject::Items(selected)));
             }
         }
         let collections = self.collections.read(cx);
         if collections.focus_handle(cx).contains_focused(window, cx) {
             let sel = collections.selection();
             if !sel.is_empty() {
-                return Some(Subject::Items(sel));
+                return Some(Taken::All(Subject::Items(sel)));
             }
-            return Some(Subject::Collection(collections.selected_collection().clone()));
+            return Some(Taken::All(Subject::Collection(collections.selected_collection().clone())));
         }
         let pane = self.active_pane().read(cx);
         if pane.is_cards() || pane.is_outline() {
             let sel = pane.inspected_items(cx);
             if !sel.is_empty() {
-                return Some(Subject::Items(sel));
+                return Some(Taken::All(Subject::Items(sel)));
             }
-            return pane.pane_subject();
+            return pane.pane_subject().map(Taken::All);
         }
         if pane.is_continuous() {
-            return pane.pane_subject();
+            return pane.pane_subject().map(Taken::All);
         }
-        pane.item().cloned().map(|id| Subject::Items(vec![id]))
+        pane.item().cloned().map(Taken::Document)
     }
 
     pub(super) fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(subject) = self.posting_subject(window, cx) else {
+        let Some(taken) = self.posting_subject(window, cx) else {
             self.nothing_to_copy(cx);
             return;
         };
-        self.open_chooser_for(subject, window, cx);
+        self.open_chooser_for(taken, window, cx);
     }
 
-    pub(super) fn open_chooser_for(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&subject, Subject::Items(ids) if ids.is_empty()) {
+    pub(super) fn open_chooser_for(&mut self, taken: Taken, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&taken, Taken::All(Subject::Items(ids)) if ids.is_empty()) {
             self.nothing_to_copy(cx);
             return;
         }
         self.commit_compositions(window, cx);
-        let scopes = self.posting_scopes(subject, cx);
+        let scopes = self.posting_scopes(taken, cx);
         let (project, last) = (self.project.clone(), self.state.last_profile);
         let chooser = cx.new(|cx| Chooser::new(project, scopes, last, cx));
         let sub = cx.subscribe_in(&chooser, window, |ws: &mut Self, _, ev: &ChooserEvent, window, cx| match ev {
-            ChooserEvent::Picked { profile, subject, notes } => {
-                let (profile, subject, notes) = (*profile, subject.clone(), *notes);
+            ChooserEvent::Picked { profile, taken, notes } => {
+                let (profile, taken, notes) = (*profile, taken.clone(), *notes);
                 ws.close_chooser(window, cx);
-                ws.copy(profile, subject, notes, window, cx);
+                ws.copy(profile, taken, notes, window, cx);
             }
             ChooserEvent::Show(jump) => {
                 ws.close_chooser(window, cx);
@@ -321,26 +321,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What can be copied from here, each with its name: `subject`, then the
+    /// What can be copied from here, each with its name: `taken`, then the
     /// document in front and the whole manuscript where they are not that.
-    fn posting_scopes(&self, subject: Subject, cx: &App) -> Vec<(String, Subject)> {
+    fn posting_scopes(&self, taken: Taken, cx: &App) -> Vec<(String, Taken)> {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
-        let manuscript = Subject::Items(vec![p.manifest().manuscript.clone()]);
+        let manuscript = Taken::All(Subject::Items(vec![p.manifest().manuscript.clone()]));
         let front = self.active_pane().read(cx).item().filter(|id| p.in_manuscript(id) && p.is_document(id));
-        let front = front.map(|id| Subject::Items(vec![id.clone()]));
-        let name = |subject: &Subject| match subject {
-            s if front.as_ref() == Some(s) => lang.t(export::Scope::Document.key()),
-            s if *s == manuscript => lang.t(export::Scope::Manuscript.key()),
-            Subject::Items(ids) => match ids.as_slice() {
-                [id] => p.item(id).map(|it| display_title(it, lang)).unwrap_or_default(),
+        let front = front.map(|id| Taken::Document(id.clone()));
+        // A document with none inside it is the same either way.
+        let taken = match taken {
+            Taken::All(Subject::Items(ids)) => match ids.as_slice() {
+                [id] if p.is_document(id) && p.children(id).is_empty() => Taken::Document(id.clone()),
+                _ => Taken::All(Subject::Items(ids)),
+            },
+            taken => taken,
+        };
+        let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
+        let name = |taken: &Taken| match taken {
+            t if front.as_ref() == Some(t) => lang.t(export::Scope::Document.key()),
+            t if *t == manuscript => lang.t(export::Scope::Manuscript.key()),
+            Taken::Document(id) => title(id),
+            Taken::All(Subject::Items(ids)) => match ids.as_slice() {
+                [id] => title(id),
                 ids => lang.t_args("copy.selected", &[("n", &i18n::format_int(ids.len()))]),
             },
-            Subject::Collection(col) => collection_name(col, p, lang).unwrap_or_default(),
+            Taken::All(Subject::Collection(col)) => collection_name(col, p, lang).unwrap_or_default(),
         };
-        let mut scopes = vec![(name(&subject), subject)];
+        let mut scopes = vec![(name(&taken), taken)];
         for other in front.iter().chain([&manuscript]) {
-            if scopes.iter().all(|(_, s)| s != other) {
+            if scopes.iter().all(|(_, t)| t != other) {
                 scopes.push((name(other), other.clone()));
             }
         }
@@ -353,15 +363,15 @@ impl Workspace {
     }
 
     pub(super) fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(subject) = self.posting_subject(window, cx) else {
+        let Some(taken) = self.posting_subject(window, cx) else {
             self.nothing_to_copy(cx);
             return;
         };
-        if matches!(&subject, Subject::Items(ids) if ids.is_empty()) {
+        if matches!(&taken, Taken::All(Subject::Items(ids)) if ids.is_empty()) {
             self.nothing_to_copy(cx);
             return;
         }
-        self.copy(profile, subject, CommentExport::Omit, window, cx);
+        self.copy(profile, taken, CommentExport::Omit, window, cx);
     }
 
     fn nothing_to_copy(&mut self, cx: &mut Context<Self>) {
@@ -372,7 +382,7 @@ impl Workspace {
     fn copy(
         &mut self,
         profile: Profile,
-        subject: Subject,
+        taken: Taken,
         notes: CommentExport,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -381,7 +391,7 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let sources = self.project.update(cx, |m, cx| {
             m.queue().flush_soon();
-            posting::sources(m, &subject, cx)
+            posting::sources(m, &taken, cx)
         });
         if sources.is_empty() {
             self.nothing_to_copy(cx);
@@ -503,8 +513,11 @@ impl Workspace {
             if subject.is_empty() {
                 continue;
             }
-            let at_depth = p.members_at_depth(&subject).into_iter().filter(|(id, _)| p.in_manuscript(id));
-            let members: Vec<_> = at_depth.filter_map(|(id, depth)| member(id, depth)).collect();
+            // The document is what the pane shows, without those inside it.
+            let alone = scope == export::Scope::Document;
+            let mut at_depth = p.members_at_depth(&subject);
+            at_depth.retain(|(id, _)| p.in_manuscript(id) && (!alone || subject.contains(id)));
+            let members: Vec<_> = at_depth.into_iter().filter_map(|(id, depth)| member(id, depth)).collect();
             scopes.push((scope, members));
         }
         let mut collection_labels = Vec::with_capacity(user_collections.len());

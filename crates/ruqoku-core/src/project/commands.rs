@@ -9,7 +9,7 @@ use crate::collections::CollectionKind;
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
-use crate::save_queue::Content;
+use crate::save_queue::{Accepted, Content, Version};
 use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 
@@ -514,16 +514,30 @@ impl Project {
         self.history.undo.back().map(|e| e.id)
     }
 
+    /// The text now, and the version its file gave, when it is not open.
     fn current_text(
         &self,
         id: &ItemId,
         kind: TextKind,
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
-    ) -> Result<Text, StoreError> {
+    ) -> Result<(Text, Option<Version>), StoreError> {
         if let Some(t) = current(id, kind) {
-            return Ok(t);
+            return Ok((t, None));
         }
-        self.read_text(id, kind).map_err(|_| StoreError::TextUnavailable)
+        let (text, version) = self.read_text(id, kind).map_err(|_| StoreError::TextUnavailable)?;
+        if kind == TextKind::Body && version.not_utf8() {
+            return Err(StoreError::NotUtf8);
+        }
+        Ok((text, Some(version)))
+    }
+
+    /// Takes the versions a command has gone by, once nothing else can refuse
+    /// it: what it writes goes over those, and over nothing newer.
+    fn accept_all<'a>(&self, versions: impl IntoIterator<Item = &'a Version>) -> Result<(), StoreError> {
+        match versions.into_iter().any(|v| self.queue.accept(v) == Accepted::Stale) {
+            true => Err(StoreError::Changed),
+            false => Ok(()),
+        }
     }
 
     /// Whether a command may put another body in place of an item's own.
@@ -551,14 +565,18 @@ impl Project {
         {
             return Err(StoreError::Changed);
         }
+        let mut read = Vec::new();
         for t in &e.texts {
-            if self.current_text(&t.id, t.kind, current)? != t.expect {
+            let (now, version) = self.current_text(&t.id, t.kind, current)?;
+            if now != t.expect {
                 return Err(StoreError::Changed);
             }
+            read.extend(version);
         }
         for t in e.texts.iter().filter(|t| t.kind == TextKind::Body) {
             self.can_rewrite(&t.id)?;
         }
+        self.accept_all(&read)?;
         let ((), changed) = self.transact(|p| {
             for m in &e.members {
                 *p.manual_members_mut(&m.collection)? = m.target.clone();
@@ -1779,27 +1797,44 @@ impl Project {
         )
     }
 
-    /// Deletes everything in the trash for good, after the writer
-    /// confirmed. Each item's folder goes, snapshots included, as one
-    /// operation. The tree's undo history is cleared, since it may name
-    /// them. Returns how many items went.
+    #[cfg(test)]
     pub fn empty_trash(&mut self) -> usize {
-        let trash = self.manifest.trash.clone();
-        let gone: Vec<ItemId> = self.children(&trash).iter().flat_map(|c| self.subtree(c)).collect();
-        self.delete_for_good(gone, "empty_trash")
+        let all = self.trash_plan(None).unwrap();
+        self.delete_planned(None, &all).unwrap()
     }
 
-    /// Deletes items in the trash for good, each with its descendants,
-    /// after the writer confirmed ("Delete permanently"). It is written
-    /// and clears the undo history as [`Self::empty_trash`] does. Returns how
-    /// many items went.
+    /// Deletes items in the trash for good, each with its descendants, with
+    /// nobody to ask. Returns how many items went.
     pub fn delete_from_trash(&mut self, ids: &[ItemId]) -> Result<usize, StoreError> {
-        let tops = self.top_level(ids)?;
+        let all = self.trash_plan(Some(ids))?;
+        self.delete_planned(Some(ids), &all)
+    }
+
+    /// Every item that goes when `ids` in the trash are deleted for good,
+    /// each with its descendants, or when the trash is emptied (`None`), in
+    /// tree order. The writer is asked about these.
+    pub fn trash_plan(&self, ids: Option<&[ItemId]>) -> Result<Vec<ItemId>, StoreError> {
+        let tops = match ids {
+            Some(ids) => self.top_level(ids)?,
+            None => self.children(&self.manifest.trash).to_vec(),
+        };
         if tops.iter().any(|id| *id == self.manifest.trash || !self.in_trash(id)) {
             return Err(StoreError::NotInTrash);
         }
-        let gone: Vec<ItemId> = tops.iter().flat_map(|t| self.subtree(t)).collect();
-        Ok(self.delete_for_good(gone, "delete"))
+        Ok(tops.iter().flat_map(|t| self.subtree(t)).collect())
+    }
+
+    /// Deletes the items the writer confirmed, as [`Self::trash_plan`] of
+    /// `ids` gave them, for good. It refuses when the plan is another by now:
+    /// something they were not asked about would go. Each item's folder goes,
+    /// snapshots included, as one operation. The tree's undo history is
+    /// cleared, since it may name them. Returns how many items went.
+    pub fn delete_planned(&mut self, ids: Option<&[ItemId]>, confirmed: &[ItemId]) -> Result<usize, StoreError> {
+        if self.trash_plan(ids)? != confirmed {
+            return Err(StoreError::Changed);
+        }
+        let name = if ids.is_some() { "delete" } else { "empty_trash" };
+        Ok(self.delete_for_good(confirmed.to_vec(), name))
     }
 
     fn delete_for_good(&mut self, mut gone: Vec<ItemId>, name: &'static str) -> usize {
@@ -1917,18 +1952,21 @@ impl Project {
     /// directly after its original and is titled by `copy_title`; the
     /// copies of its descendants keep their titles. A copy keeps its
     /// original's label, status, keywords and other properties, except a
-    /// lock: a copy is there to be edited. It takes the texts given as
-    /// (original, kind, text): the originals' texts as they are now.
+    /// lock: a copy is there to be edited. `texts` are what is written on
+    /// each item of [`Self::duplicate_plan`] now, in its order. An item that
+    /// has come or gone since is not copied without its text: nothing is.
     /// Snapshots stay with the originals. One command, written
     /// as one operation; undo moves the copies to the trash. The outcome
     /// lists every copy in tree order; its subject is the first.
     pub fn duplicate(
         &mut self,
         ids: &[ItemId],
-        texts: &[(ItemId, TextKind, Text)],
+        texts: Vec<(ItemId, DocumentTexts)>,
         copy_title: impl Fn(&Item) -> String,
     ) -> Result<Outcome, StoreError> {
-        self.duplicate_plan(ids)?;
+        if !self.duplicate_plan(ids)?.iter().eq(texts.iter().map(|(id, _)| id)) {
+            return Err(StoreError::Changed);
+        }
         let tops = self.top_level(ids)?;
         let titles: Vec<String> = tops.iter().map(|t| copy_title(&self.items[t])).collect();
         let (copies, changed) = self.transact(|p| {
@@ -1947,15 +1985,19 @@ impl Project {
             }
             Ok(copies)
         })?;
-        let copy_of = |o: &ItemId| copies.iter().find(|(x, _)| x == o).map(|(_, c)| c.clone());
-        let new_texts: Vec<(ItemId, TextKind, Text)> = texts
-            .iter()
-            .filter(|(_, _, t)| match t {
-                Text::Body(d) => !d.is_empty(),
-                Text::Plain(s) => !s.is_empty(),
-            })
-            .filter_map(|(o, kind, t)| Some((copy_of(o)?, *kind, t.clone())))
-            .collect();
+        let copy_of: HashMap<&ItemId, &ItemId> = copies.iter().map(|(o, c)| (o, c)).collect();
+        let mut new_texts: Vec<(ItemId, TextKind, Text)> = Vec::new();
+        for (original, DocumentTexts { body, synopsis, notes }) in texts {
+            let copy = copy_of[&original];
+            if !body.is_empty() {
+                new_texts.push((copy.clone(), TextKind::Body, Text::Body(body)));
+            }
+            for (kind, text) in [(TextKind::Synopsis, synopsis), (TextKind::Notes, notes)] {
+                if !text.is_empty() {
+                    new_texts.push((copy.clone(), kind, Text::Plain(text)));
+                }
+            }
+        }
         let items = self.in_tree_order(&copies.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
         let done = Outcome { subject: copies.first().map(|(_, c)| c.clone()), items, texts: new_texts };
         Ok(self.finish(Operation::journaled(&self.root, "duplicate"), changed, Vec::new(), done))
@@ -1980,12 +2022,29 @@ impl Project {
         Ok(id)
     }
 
-    fn is_as_seen(&self, r: &Replacement, current: &dyn Fn(&ItemId, TextKind) -> Option<Text>) -> bool {
-        let Some(it) = self.items.get(&r.id) else { return false };
-        r.title.as_ref().is_none_or(|(seen, _)| *seen == it.title)
-            && r.texts
-                .iter()
-                .all(|(kind, seen, _)| self.current_text(&r.id, *kind, current).is_ok_and(|now| now == *seen))
+    /// The versions of the files the replacement changes, while the item is
+    /// still as the writer saw it, whatever encoding they are in.
+    fn as_seen(
+        &self,
+        r: &Replacement,
+        current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
+    ) -> Option<Vec<(TextKind, Version)>> {
+        let it = self.items.get(&r.id)?;
+        if r.title.as_ref().is_some_and(|(seen, _)| *seen != it.title) {
+            return None;
+        }
+        let mut read = Vec::new();
+        for (kind, seen, _) in &r.texts {
+            let (now, version) = match current(&r.id, *kind) {
+                Some(open) => (open, None),
+                None => self.read_text(&r.id, *kind).ok().map(|(text, version)| (text, Some((*kind, version))))?,
+            };
+            if now != *seen {
+                return None;
+            }
+            read.extend(version);
+        }
+        Some(read)
     }
 
     /// Replace in project: the titles and texts of several items
@@ -2003,7 +2062,11 @@ impl Project {
         items: &[Replacement],
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
     ) -> Result<Outcome, StoreError> {
-        let items: Vec<&Replacement> = items.iter().filter(|r| self.is_as_seen(r, current)).collect();
+        let mut read = Vec::new();
+        let items: Vec<&Replacement> = items
+            .iter()
+            .filter(|r| self.as_seen(r, current).map(|versions| read.extend(versions)).is_some())
+            .collect();
         if items.is_empty() {
             return Ok(Outcome::default());
         }
@@ -2019,6 +2082,10 @@ impl Project {
                 self.can_rewrite(&r.id)?;
             }
         }
+        if read.iter().any(|(kind, version)| *kind == TextKind::Body && version.not_utf8()) {
+            return Err(StoreError::NotUtf8);
+        }
+        self.accept_all(read.iter().map(|(_, version)| version))?;
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
         let ((), changed) = self.transact(|p| {
             for r in &items {

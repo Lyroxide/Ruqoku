@@ -13,11 +13,12 @@ use super::rows::RowRef;
 
 /// How much text is measured for one frame to take in, in bytes.
 const BATCH: usize = 1 << 18;
+/// What a row counts for besides its text: to find it and to take it in costs
+/// a frame something even when it is blank.
+const ROW: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Ahead {
-    /// Every row before this one is measured or being measured.
-    pub from: usize,
     measuring: Option<Task<()>>,
     /// For the next frame to take in.
     measured: Vec<Measured>,
@@ -49,12 +50,13 @@ impl EditorView {
             return !self.ahead.measured.is_empty();
         }
         let (mut batch, mut bytes) = (Vec::new(), 0);
-        while bytes < BATCH {
-            let Some(row) = self.rows.next_unlaid(self.ahead.from) else {
-                self.ahead.from = self.rows.len();
-                break;
-            };
-            self.ahead.from = row + 1;
+        while bytes < BATCH
+            && let Some(row) = self.rows.next_unmeasured()
+        {
+            bytes += ROW;
+            if !self.rows.is_unlaid(row) {
+                continue;
+            }
             let para = self.rows.row(row).para.clone();
             bytes += para.text.len();
             let (set, beside) = match self.rows.locate(row) {
@@ -67,7 +69,8 @@ impl EditorView {
             batch.push((set, Measured { row, para, extent: beside }));
         }
         if batch.is_empty() {
-            return false;
+            self.rows.measuring_done();
+            return self.rows.has_unmeasured();
         }
         let (engine, text, title) = (engine.clone(), g.style.clone(), g.title_style.clone());
         let wanted = Arc::new(());
@@ -112,6 +115,9 @@ impl EditorView {
         if let Some((a, start)) = anchor {
             self.move_on(self.rows.start(a) - start);
         }
+        if self.ahead.measuring.is_none() {
+            self.rows.measuring_done();
+        }
     }
 }
 
@@ -149,6 +155,42 @@ mod tests {
                 }
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn blank_lines_put_in_at_the_top_and_taken_out_again_leave_every_row_measured(cx: &mut TestAppContext) {
+        let model = cx.update(|cx| {
+            let fonts = ruqoku_text::FontRegistry::bundled().unwrap();
+            cx.set_global(EditorConfig::new(AppSettings::default(), fonts.into()));
+            crate::keymap::install_defaults(cx);
+            let doc = notation::read_document(&format!("{}\n{}", "\n".repeat(5000), paragraph(6)));
+            cx.new(|_| DocModel::new(ItemId::parse("a").unwrap(), "", doc, false, DocConfig::default(), Sequence::new()))
+        });
+        let docs = vec![model.clone()];
+        let window = cx.open_window(size(px(800.0), px(600.0)), move |window, cx| {
+            EditorView::with_sources(docs, WritingMode::Vertical, window, cx)
+        });
+        cx.run_until_parked();
+        check(&window, cx);
+        let (at, broken) = (Pos::new(0, 0), [Paragraph::new(""), Paragraph::new("")]);
+        for i in 0..12 {
+            model.update(cx, |m, cx| {
+                m.edit(cx, |b| b.replace(StepKind::Paste, at..at, &broken, InsertMode::Paste, Selection::caret(at)));
+            });
+            // Some while the rows before them are being measured.
+            if i % 3 == 0 {
+                cx.run_until_parked();
+            }
+        }
+        cx.run_until_parked();
+        check(&window, cx);
+        for _ in 0..12 {
+            model.update(cx, |m, cx| {
+                m.edit(cx, |b| b.undo());
+            });
+        }
+        cx.run_until_parked();
+        check(&window, cx);
     }
 
     #[gpui::test]

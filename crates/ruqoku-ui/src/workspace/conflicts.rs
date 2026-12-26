@@ -14,7 +14,7 @@ use ruqoku_core::compare::{self, Comparison};
 use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::notation;
-use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, MANIFEST, Scan, TextKind, WritingMode, decode_text, display_title};
 use ruqoku_core::recovery;
 use ruqoku_core::workspace::ComparePresentation;
 use ruqoku_editor::actions::InsertTab;
@@ -75,11 +75,7 @@ impl Workspace {
         }
         match self.project.read(cx).project().text_at(&path) {
             Some((id, kind)) => {
-                self.project.update(cx, |m, cx| {
-                    if let Some(t) = m.project().resolve_conflict(&id, kind, keep_mine) {
-                        m.apply_texts(&[(id, kind, t)], cx);
-                    }
-                });
+                self.project.update(cx, |m, cx| m.settle_conflict(&id, kind, keep_mine, cx));
             }
             None => {
                 let q = self.queue(cx);
@@ -242,14 +238,15 @@ impl Workspace {
     pub fn open_compare(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
         let mine = self.queue(cx).pending_bytes(&path).unwrap_or_default();
         let title = self.conflict_title(&path, cx);
-        let read: fn(&str) -> Document = match self.project.read(cx).project().text_at(&path) {
-            Some((_, kind)) => reader_for(kind),
-            None => plain_lines,
-        };
+        let kind = self.project.read(cx).project().text_at(&path).map(|(_, kind)| kind);
         let p = path.clone();
         let compared = cx.background_spawn(async move {
             let theirs = std::fs::read(&p).unwrap_or_default();
-            let [mine, theirs] = [mine, theirs].map(|bytes| read(&String::from_utf8_lossy(&bytes)));
+            // Theirs can be in another encoding, and reads as it would open.
+            let [mine, theirs] = [mine, theirs].map(|bytes| match kind {
+                Some(kind) => reader_for(kind)(&decode_text(kind, bytes)),
+                None => plain_lines(&String::from_utf8_lossy(&bytes)),
+            });
             Arc::new(compare::diff(&mine, &theirs))
         });
         cx.spawn_in(window, async move |ws, cx| {

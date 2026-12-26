@@ -28,7 +28,7 @@ use ruqoku_editor::keymap::context::CARDS;
 use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
-use crate::notices::{NoticeAction, NoticeKind, Notices};
+use crate::notices::Notices;
 use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
@@ -1132,10 +1132,8 @@ impl CardsView {
                     Some(n) => self.select_only(&n, cx),
                     None => self.clear_selection(cx),
                 }
-                self.notices.update(cx, |n, cx| {
-                    let undo = Some(NoticeAction::UndoTree);
-                    n.post_with(cx.t("tree.trashed"), Vec::new(), NoticeKind::Done, false, undo, cx)
-                });
+                let step = self.project.read(cx).project().next_undo();
+                self.notices.update(cx, |n, cx| n.undoable(cx.t("tree.trashed"), step, cx));
             }
             Err(e) => self.refused(e, cx),
         }

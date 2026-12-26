@@ -34,7 +34,7 @@ use ruqoku_core::collections::{CollectionRef, Subject};
 use ruqoku_core::fsx;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::backup::Schedule;
-use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, WritingMode, display_title};
+use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, StoreError, WritingMode, display_title};
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue, WriteError};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
@@ -56,7 +56,7 @@ use crate::inspector::{Inspector, InspectorEvent};
 use crate::notices::{Jump, NoticeAction, NoticeEvent, NoticeKind, Notices};
 use crate::pane::{Pane, PaneEvent, collection_name, is_container};
 use crate::placement;
-use crate::posting::Chooser;
+use crate::posting::{Chooser, Taken};
 use crate::project::{ProjectEvent, ProjectModel, ReachedTarget};
 use crate::replace_preview::ReplacePreview;
 use crate::search::{SearchPanel, SidebarTab};
@@ -187,6 +187,8 @@ pub struct Workspace {
     snapshot_prompt: Option<(Entity<SnapshotPrompt>, Subscription)>,
     /// Documents that are being read to take a snapshot of.
     snapshots: Deferred,
+    /// Texts being read for a merge or a duplicate.
+    merging: Deferred,
     web_prompt: Option<(Entity<WebPrompt>, Subscription)>,
     templates: Option<(Entity<crate::templates::Dialog>, Subscription)>,
     import: Option<PendingImport>,
@@ -289,7 +291,11 @@ impl Workspace {
                 NoticeEvent::Action(NoticeAction::OpenPage(id)) => ws.open_beside(id, None, window, cx),
                 NoticeEvent::Action(NoticeAction::OpenSettings) => cx.emit(WorkspaceEvent::OpenSettings),
                 NoticeEvent::Action(NoticeAction::UndoMemo(key)) => ws.undo_memo(*key, window, cx),
-                NoticeEvent::Action(NoticeAction::UndoTree) => {
+                NoticeEvent::KeysLeft => ws.restore_focus(window, cx),
+                NoticeEvent::Action(NoticeAction::UndoTree(step)) => {
+                    if ws.project.read(cx).project().next_undo() != Some(*step) {
+                        return ws.refused(StoreError::Changed, cx);
+                    }
                     if let Some(Err(e)) = ws.project.update(cx, |p, cx| p.undo_tree(false, cx)) {
                         ws.refused(e, cx);
                     }
@@ -301,6 +307,8 @@ impl Workspace {
                 if ws.state.card_face.prune(project.read(cx).project().manifest()) {
                     ws.sync_card_face(cx);
                 }
+                let step = project.read(cx).project().next_undo();
+                ws.notices.update(cx, |n, cx| n.keep_undo(step, cx));
                 cx.notify();
             }),
             cx.subscribe(&project, move |ws: &mut Self, _, ev: &ProjectEvent, cx| match ev {
@@ -400,6 +408,7 @@ impl Workspace {
             finder: None,
             snapshot_prompt: None,
             snapshots: Deferred::default(),
+            merging: Deferred::default(),
             web_prompt: None,
             templates: None,
             import: None,
@@ -1430,7 +1439,7 @@ impl Workspace {
                 self.take_snapshots(ids, &title, window, cx);
             }
             TreeCommand::Merge => self.merge_items(items, window, cx),
-            TreeCommand::CopyForPosting => self.open_chooser_for(Subject::Items(items), window, cx),
+            TreeCommand::CopyForPosting => self.open_chooser_for(Taken::All(Subject::Items(items)), window, cx),
             TreeCommand::Export => self.open_export(Some(items), window, cx),
             TreeCommand::EmptyTrash => self.delete_for_good(None, window, cx),
             TreeCommand::Duplicate => self.duplicate_items(items, window, cx),
@@ -1969,10 +1978,10 @@ impl Workspace {
     }
 
     /// What reaches the save queue only once a file is read: snapshots of
-    /// closed documents, pictures dropped on a memo, and deleted memos on
-    /// their way back.
-    fn deferred<'a>(&'a self, cx: &'a App) -> [&'a Deferred; 3] {
-        [&self.snapshots, self.inspector.read(cx).imports(), &self.slips.restoring]
+    /// closed documents, documents being merged or duplicated, pictures
+    /// dropped on a memo, and deleted memos on their way back.
+    fn deferred<'a>(&'a self, cx: &'a App) -> [&'a Deferred; 4] {
+        [&self.snapshots, &self.merging, self.inspector.read(cx).imports(), &self.slips.restoring]
     }
 
     /// What closing would lose without a write of it having failed.

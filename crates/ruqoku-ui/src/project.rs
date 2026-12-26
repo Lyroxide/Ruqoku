@@ -20,10 +20,10 @@ use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
     Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
-    Repair, Replacement, Scan, Scanner, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
+    Repair, Replacement, Scan, Scanner, Settled, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
     WritingMode, display_title,
 };
-use ruqoku_core::save_queue::{ProjectRevision, SaveQueue, WriteError};
+use ruqoku_core::save_queue::{Accepted, ProjectRevision, SaveQueue, Version, WriteError};
 use ruqoku_core::settings::AssistSettings;
 use ruqoku_core::targets::{
     self, DocumentTarget, DualCount, DualUnsigned, ProjectTargets, SessionLedger, SessionTarget, Stats,
@@ -83,6 +83,17 @@ pub enum ProjectEvent {
     Captured(ItemId, CaptureOutcome),
     /// A thumbnail asked for with [`ProjectModel::thumb`] is made, or could not be.
     ThumbnailDone(ItemId),
+}
+
+impl ProjectEvent {
+    /// Whether it tells that the reading of document `id` is over.
+    pub(crate) fn loaded(&self, id: &ItemId) -> bool {
+        match self {
+            ProjectEvent::Loaded(loaded, _) => loaded == id,
+            ProjectEvent::BatchLoaded(items) => items.iter().any(|(loaded, _)| loaded == id),
+            _ => false,
+        }
+    }
 }
 
 /// What a capture of a web page came to.
@@ -161,6 +172,8 @@ pub struct ProjectModel {
     daily_backup: Option<DailyBackup>,
     names: Arc<NameIndex>,
     docs: HashMap<ItemId, Entity<DocModel>>,
+    /// What each open document's file has, or will once the queue is empty.
+    in_file: HashMap<ItemId, InFile>,
     counts: CountCache,
     doc_subs: HashMap<ItemId, Subscription>,
     loading: HashMap<ItemId, u64>,
@@ -226,6 +239,10 @@ struct RuleEvalEntry {
 }
 
 type RuleKey = (u64, u64, u64);
+
+/// The version of an open document's text, and the paragraphs that are
+/// written blank.
+type InFile = (u64, Vec<usize>);
 
 struct Daily {
     day: Day,
@@ -308,6 +325,7 @@ impl ProjectModel {
             paper: cx.new(paper::new),
             backdrop_load: None,
             docs: HashMap::new(),
+            in_file: HashMap::new(),
             counts: CountCache::default(),
             doc_subs: HashMap::new(),
             loading: HashMap::new(),
@@ -504,35 +522,29 @@ impl ProjectModel {
         r
     }
 
-    /// Deletes everything in the trash for good, after the writer
-    /// confirmed. Documents open from it are closed first, so that nothing
-    /// writes their files again. Returns how many items went.
-    pub fn empty_trash(&mut self, cx: &mut Context<Self>) -> usize {
-        let trash = self.project.manifest().trash.clone();
-        self.close_for_good(&[trash]);
-        self.command(cx, |p| p.empty_trash())
-    }
-
-    /// Deletes items in the trash for good, after the writer
-    /// confirmed, closing documents open from them first as
-    /// [`Self::empty_trash`] does. Returns how many items went.
-    pub fn delete_from_trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
-        let trash = self.project.manifest().trash.clone();
-        if ids.iter().any(|id| *id == trash || !self.project.in_trash(id)) {
-            return Err(StoreError::NotInTrash);
+    /// Deletes for good what the writer confirmed: `ids` in the trash, or all
+    /// of it, for which `Project::trash_plan` gave `confirmed`. It refuses
+    /// when other items would go by now. Documents open from them are closed
+    /// first, so that nothing writes their files again. Returns how many
+    /// items went.
+    pub fn delete_planned(
+        &mut self,
+        ids: Option<&[ItemId]>,
+        confirmed: &[ItemId],
+        cx: &mut Context<Self>,
+    ) -> Result<usize, StoreError> {
+        if self.project.trash_plan(ids)? != confirmed {
+            return Err(StoreError::Changed);
         }
-        self.close_for_good(ids);
-        self.command(cx, |p| p.delete_from_trash(ids))
-    }
-
-    fn close_for_good(&mut self, ids: &[ItemId]) {
-        for id in ids.iter().flat_map(|i| self.project.subtree(i)).collect::<Vec<_>>() {
-            self.forget(&id);
+        for id in confirmed {
+            self.forget(id);
         }
+        self.command(cx, |p| p.delete_planned(ids, confirmed))
     }
 
     fn forget(&mut self, id: &ItemId) {
         self.docs.remove(id);
+        self.in_file.remove(id);
         self.doc_subs.remove(id);
         self.counts.open.remove(id);
         self.counts.warnings.remove(id);
@@ -936,15 +948,79 @@ impl ProjectModel {
             return None;
         }
         self.loading.remove(item);
-        Some(match r {
-            Ok(LoadedDoc { body, comments, reckoned }) => {
-                if !self.docs.contains_key(item) {
-                    self.insert_doc(item, body.doc, body.invalid_utf8, comments, Some(reckoned), cx);
-                }
-                None
-            }
-            Err(e) => Some(e.message(cx.lang())),
-        })
+        let LoadedDoc { body: (body, version), comments: (comments, of), reckoned } = match r {
+            Ok(loaded) => loaded,
+            Err(e) => return Some(Some(e.message(cx.lang()))),
+        };
+        if self.docs.contains_key(item) {
+            return Some(None);
+        }
+        // The others of a batch take their time, and either file can be
+        // another by now. A document shown as it was would be saved over it.
+        let current = self.take_body(item, &version, cx)
+            && match of {
+                Some(of) => self.take_comments(item, &of, cx),
+                // They were damaged when read, and may be whole since.
+                None => self.project.comments_file(item).is_damaged(),
+            };
+        if !current {
+            self.load_docs(std::slice::from_ref(item), cx);
+            return None;
+        }
+        self.insert_doc(item, body.doc, body.invalid_utf8, comments, Some(reckoned), cx);
+        Some(None)
+    }
+
+    /// Takes a body read in the background, to show, count or change it.
+    /// False when it is out of date: then it has to be read again. One that
+    /// another program wrote is told of, as a rescan would have. Of an open
+    /// document only a rescan can take another version, as it shows it too.
+    pub(crate) fn take_body(&mut self, id: &ItemId, version: &Version, cx: &mut Context<Self>) -> bool {
+        if self.docs.contains_key(id) {
+            return self.project.queue().knows(version);
+        }
+        let taken = self.project.queue().accept(version);
+        if taken == Accepted::New {
+            self.closed_body_changed(id, cx);
+        }
+        taken != Accepted::Stale
+    }
+
+    /// [`Self::take_body`] for a synopsis or notes.
+    pub(crate) fn take_plain(
+        &mut self,
+        id: &ItemId,
+        kind: TextKind,
+        text: &str,
+        version: &Version,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let taken = self.project.queue().accept(version);
+        if taken == Accepted::New {
+            self.touch_modified(id);
+            cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_owned()));
+            cx.emit(ProjectEvent::TextChanged(id.clone()));
+        }
+        taken != Accepted::Stale
+    }
+
+    /// [`Self::take_body`] for revision notes.
+    fn take_comments(&mut self, id: &ItemId, version: &Version, cx: &mut Context<Self>) -> bool {
+        let taken = self.project.queue().accept(version);
+        if taken == Accepted::New {
+            self.notes_changed(id, cx);
+            cx.emit(ProjectEvent::CommentsChanged(id.clone()));
+        }
+        taken != Accepted::Stale
+    }
+
+    /// Another program changed the text of a document that is not open.
+    fn closed_body_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.counts.disk.remove(id);
+        self.counts.manuscript_stats = None;
+        self.body_changed(id, cx);
+        self.touch_modified(id);
+        cx.emit(ProjectEvent::TextChanged(id.clone()));
     }
 
     fn insert_doc(
@@ -977,6 +1053,10 @@ impl ProjectModel {
                 self.seed_open_lines(id, lines, version);
             }
         }
+        // The manuscript's total may have been added up from another count.
+        if self.counts.open.get(id).map(|open| open.total) != self.counts.disk.get(id).copied() {
+            self.counts.manuscript_stats = None;
+        }
         let item = id.clone();
         let sub = cx.subscribe(&model, move |this: &mut Self, model, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
@@ -998,6 +1078,7 @@ impl ProjectModel {
         });
         self.doc_subs.insert(id.clone(), sub);
         self.docs.insert(id.clone(), model.clone());
+        self.note_in_file(id, cx);
         self.reseed_doc_target(id, cx);
         self.watch_daily(id, &model, cx);
         model
@@ -1161,11 +1242,13 @@ impl ProjectModel {
                     self.project.body_loaded(&t.id, t.invalid_utf8);
                     let doc = doc.clone();
                     m.update(cx, |m, cx| m.reload(doc, t.invalid_utf8, cx));
+                    self.note_in_file(&t.id, cx);
                     tracing::info!(item = %t.id, "a document changed outside Ruqoku was reloaded");
                 }
                 (Text::Body(_), None) => {
-                    self.counts.disk.remove(&t.id);
-                    self.body_changed(&t.id, cx);
+                    self.project.take_reload(t);
+                    self.closed_body_changed(&t.id, cx);
+                    continue;
                 }
                 (Text::Plain(text), _) => {
                     self.project.take_reload(t);
@@ -1309,9 +1392,13 @@ impl ProjectModel {
             self.queue_text(&id, cx);
             if let Some(c) = self.counts(&id, cx) {
                 self.counts.disk.insert(id.clone(), c);
+                if self.counts.open.get(&id).is_some_and(|open| open.reported_total != Some(c)) {
+                    self.counts.manuscript_stats = None;
+                }
             }
             self.counts.open.remove(&id);
             self.counts.warnings.remove(&id);
+            self.in_file.remove(&id);
             self.docs.remove(&id);
             self.doc_subs.remove(&id);
         }
@@ -1352,33 +1439,55 @@ impl ProjectModel {
     /// history from it. The files hold them already.
     pub fn apply_texts(&mut self, texts: &[(ItemId, TextKind, Text)], cx: &mut Context<Self>) {
         for (id, kind, text) in texts {
-            if let Text::Plain(t) = text {
-                cx.emit(ProjectEvent::PlainChanged(id.clone(), *kind, t.clone()));
-            }
-            if let (TextKind::Body, Text::Body(doc)) = (kind, text) {
-                match self.docs.get(id) {
-                    Some(m) => {
-                        let doc = doc.clone();
-                        m.update(cx, |m, cx| m.reset(doc, cx));
+            self.apply_text(id, *kind, text, false, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_text(&mut self, id: &ItemId, kind: TextKind, text: &Text, invalid_utf8: bool, cx: &mut Context<Self>) {
+        if let Text::Plain(t) = text {
+            cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, t.clone()));
+        }
+        if let (TextKind::Body, Text::Body(doc)) = (kind, text) {
+            match self.docs.get(id) {
+                Some(m) => {
+                    let doc = doc.clone();
+                    m.update(cx, |m, cx| m.reload(doc, invalid_utf8, cx));
+                    self.note_in_file(id, cx);
+                }
+                None if self.loading.remove(id).is_some() => {
+                    // The load this replaces would have read the notes;
+                    // without them the next note saved would drop the rest.
+                    let (comments, of) = self.project.comments_file(id).read_version().unwrap_or_default();
+                    if let Some(of) = of {
+                        self.take_comments(id, &of, cx);
                     }
-                    None if self.loading.remove(id).is_some() => {
-                        // The load this replaces would have read the notes;
-                        // without them the next note saved would drop the rest.
-                        let comments = self.project.comments_file(id).read().unwrap_or_default();
-                        self.insert_doc(id, doc.clone(), false, comments, None, cx);
-                        self.body_changed(id, cx);
-                        cx.emit(ProjectEvent::Loaded(id.clone(), None));
-                    }
-                    None => {
-                        self.counts.disk.insert(id.clone(), count::count_document(doc));
-                        self.counts.manuscript_stats = None;
-                        self.body_changed(id, cx);
-                    }
+                    self.insert_doc(id, doc.clone(), invalid_utf8, comments, None, cx);
+                    self.body_changed(id, cx);
+                    cx.emit(ProjectEvent::Loaded(id.clone(), None));
+                }
+                None => {
+                    self.counts.disk.insert(id.clone(), count::count_document(doc));
+                    self.counts.manuscript_stats = None;
+                    self.body_changed(id, cx);
                 }
             }
-            self.touch_modified(id);
-            cx.emit(ProjectEvent::TextChanged(id.clone()));
         }
+        self.touch_modified(id);
+        cx.emit(ProjectEvent::TextChanged(id.clone()));
+    }
+
+    /// Settles a text held because another program changed its file, and
+    /// shows the version that was kept. Theirs opens read-only when it is not
+    /// UTF-8, as it would have from the file.
+    pub(crate) fn settle_conflict(&mut self, id: &ItemId, kind: TextKind, keep_mine: bool, cx: &mut Context<Self>) {
+        let Some(Settled { text, invalid_utf8 }) = self.project.resolve_conflict(id, kind, keep_mine) else { return };
+        let repairs = self.project.repairs().len();
+        self.project.body_loaded(id, invalid_utf8);
+        if self.project.repairs().len() != repairs {
+            cx.emit(ProjectEvent::Repaired);
+        }
+        self.apply_text(id, kind, &text, invalid_utf8, cx);
         cx.notify();
     }
 
@@ -1581,18 +1690,41 @@ impl ProjectModel {
         self.docs.contains_key(id) && !self.hidden.contains(id)
     }
 
+    /// Whether the document is being read to be opened.
+    pub(crate) fn is_loading(&self, id: &ItemId) -> bool {
+        self.loading.contains_key(id)
+    }
+
     pub fn open_items(&self) -> impl Iterator<Item = &ItemId> {
         self.docs.keys()
     }
 
-    /// Queues an open document's text. Its edit event does this too,
-    /// but only once the current update ends: a composition committed just
-    /// before a flush is queued here so that the flush includes it.
-    pub fn queue_text(&self, id: &ItemId, cx: &App) {
-        let Some(m) = self.docs.get(id) else { return };
-        let m = m.read(cx);
-        if !m.buffer().is_read_only() {
-            self.project.save_text(id, m.doc().clone(), m.buffer().blank_on_save());
+    /// Queues an open document's text, if its file has another. Its edit
+    /// event does this too, but only once the current update ends: a
+    /// composition committed just before a flush is queued here so that the
+    /// flush includes it. A document that was only read is never written.
+    pub fn queue_text(&mut self, id: &ItemId, cx: &App) {
+        let now = self.docs.get(id).map(|m| in_file(m.read(cx)));
+        if now.is_some() && self.in_file.get(id) != now.as_ref() {
+            self.rewrite_text(id, cx);
+        }
+    }
+
+    /// Queues an open document's text even as its file has it, for one the
+    /// writer has converted to UTF-8.
+    pub fn rewrite_text(&mut self, id: &ItemId, cx: &App) {
+        let Some(m) = self.docs.get(id).map(|m| m.read(cx)) else { return };
+        if m.buffer().is_read_only() {
+            return;
+        }
+        let now = in_file(m);
+        self.project.save_text(id, m.doc().clone(), now.1.clone());
+        self.in_file.insert(id.clone(), now);
+    }
+
+    fn note_in_file(&mut self, id: &ItemId, cx: &App) {
+        if let Some(m) = self.docs.get(id) {
+            self.in_file.insert(id.clone(), in_file(m.read(cx)));
         }
     }
 
@@ -1665,10 +1797,11 @@ impl ProjectModel {
         self.counts.reading.extend(files.iter().map(|(id, _, _)| id.clone()));
         let read = cx.background_spawn(async move {
             let count_one = |(id, f, want_lines): (ItemId, BodyFile, bool)| {
-                let r = f.read().map(|b| {
-                    let counts = count::count_document(&b.doc);
-                    let lines = want_lines.then(|| Lines::of(&b.doc));
-                    (counts, lines, b.invalid_utf8)
+                let r = f.read_version().map(|(b, version)| CountedFile {
+                    version,
+                    counts: count::count_document(&b.doc),
+                    lines: want_lines.then(|| Lines::of(&b.doc)),
+                    invalid_utf8: b.invalid_utf8,
                 });
                 (id, want_lines, r)
             };
@@ -1686,29 +1819,45 @@ impl ProjectModel {
 
     fn counted(
         &mut self,
-        counted: Vec<(ItemId, bool, Result<(Counts, Option<Lines>, bool), ReadError>)>,
+        counted: Vec<(ItemId, bool, Result<CountedFile, ReadError>)>,
         cx: &mut Context<Self>,
     ) {
         let repairs = self.project.repairs().len();
         let mut seeded_lines = false;
+        let mut out_of_date = Vec::new();
         for (id, want_lines, r) in counted {
             self.counts.reading.remove(&id);
-            let (c, lines) = match r {
-                Ok((c, lines, invalid_utf8)) => {
-                    self.project.body_loaded(&id, invalid_utf8);
-                    (c, lines)
+            // One opened meanwhile has been counted as it is there.
+            let closed = self.project.is_document(&id) && !self.docs.contains_key(&id);
+            let read = match r {
+                Ok(read) if closed && !self.take_body(&id, &read.version, cx) => {
+                    if want_lines {
+                        self.finish_disk_lines_read(id.clone(), None, false);
+                    }
+                    out_of_date.push((id, want_lines));
+                    continue;
                 }
+                Ok(read) => Some(read),
                 Err(e) => {
                     tracing::warn!(item = %id, error = %e, "could not read a document to count it");
-                    (Counts::default(), None)
+                    None
                 }
             };
-            self.counts.disk.insert(id.clone(), c);
+            let (counts, lines) = read.map_or_else(Default::default, |read| {
+                self.project.body_loaded(&id, read.invalid_utf8);
+                (read.counts, read.lines)
+            });
+            if closed {
+                self.counts.disk.insert(id.clone(), counts);
+            }
             if want_lines {
-                let keep = self.project.is_document(&id) && !self.docs.contains_key(&id);
-                self.finish_disk_lines_read(id, lines, keep);
+                self.finish_disk_lines_read(id, lines, closed);
                 seeded_lines = true;
             }
+        }
+        for seed_lines in [true, false] {
+            let again = out_of_date.iter().filter(|(_, lines)| *lines == seed_lines);
+            self.count_files(again.map(|(id, _)| id.clone()).collect(), seed_lines, cx);
         }
         self.counts.manuscript_stats = None;
         self.eval_gen += 1;
@@ -1792,6 +1941,12 @@ impl ProjectModel {
             }
         }
         if complete {
+            // What an edit changes is told from what was added up here.
+            for id in &docs {
+                if let Some(open) = self.counts.open.get_mut(id) {
+                    open.reported_total = Some(open.total);
+                }
+            }
             let stats = Stats { counts, documents: docs.len() };
             self.counts.manuscript_stats = Some(stats);
             self.counts.last_manuscript_stats = Some(stats);
@@ -1834,7 +1989,7 @@ impl ProjectModel {
 
     /// The texts of `ids`, in their order, keeping only items in the
     /// manuscript and included in export.
-    fn exportable(&self, ids: impl IntoIterator<Item = ItemId>, cx: &App) -> Vec<(ItemId, ExportText)> {
+    pub(crate) fn exportable(&self, ids: impl IntoIterator<Item = ItemId>, cx: &App) -> Vec<(ItemId, ExportText)> {
         let p = &self.project;
         ids.into_iter()
             .filter(|id| p.in_manuscript(id) && p.item(id).is_some_and(|it| it.kind.has_text() && it.include_in_export))
@@ -2094,12 +2249,12 @@ impl ProjectModel {
             let mut texts = HashMap::new();
             let mut counts = HashMap::new();
             for (item_id, file) in missing_body {
-                if let Ok(body) = file.read() {
+                if let Ok((body, version)) = file.read_version() {
                     if needs.text {
                         texts.insert(item_id.clone(), doc_plain_text(&body.doc));
                     }
                     if needs.chars {
-                        counts.insert(item_id, count::count_document(&body.doc));
+                        counts.insert(item_id, (count::count_document(&body.doc), version));
                     }
                 }
             }
@@ -2135,8 +2290,8 @@ impl ProjectModel {
                 if m.rule_eval_pending.get(&col_id) == Some(&key) {
                     m.rule_eval_pending.remove(&col_id);
                 }
-                for (item_id, c) in &counts {
-                    if !m.docs.contains_key(item_id) {
+                for (item_id, (c, version)) in &counts {
+                    if !m.docs.contains_key(item_id) && m.project.queue().knows(version) {
                         m.counts.disk.entry(item_id.clone()).or_insert(*c);
                     }
                 }
@@ -2178,7 +2333,7 @@ impl ProjectModel {
                 if needs.chars {
                     for item_id in non_trash_items(&m.project) {
                         if m.project.is_document(&item_id)
-                            && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).copied())
+                            && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).map(|(c, _)| *c))
                         {
                             eval_data.chars.insert(item_id, c.primary(basis));
                         }
@@ -2253,6 +2408,10 @@ impl ProjectModel {
     ) -> Result<(), StoreError> {
         self.command(cx, |p| p.reorder_collection_items(id, visible_order))
     }
+}
+
+fn in_file(m: &DocModel) -> InFile {
+    (m.buffer().version(), m.buffer().blank_on_save())
 }
 
 fn picture_refs(project: &Project) -> HashMap<ItemId, Option<ImageRef>> {
@@ -2350,9 +2509,18 @@ struct DocFiles {
 }
 
 struct LoadedDoc {
-    body: Body,
-    comments: Vec<Comment>,
+    body: (Body, Version),
+    /// Without a version when they can't be read, and so are not to be saved.
+    comments: (Vec<Comment>, Option<Version>),
     reckoned: Reckoned,
+}
+
+/// A document that is not open, as its file was when it was counted.
+struct CountedFile {
+    version: Version,
+    counts: Counts,
+    lines: Option<Lines>,
+    invalid_utf8: bool,
 }
 
 /// What the views ask of a document first, worked out where it was read
@@ -2366,14 +2534,14 @@ struct Reckoned {
 impl DocFiles {
     fn read(self) -> (ItemId, u64, Result<LoadedDoc, ReadError>) {
         let DocFiles { id, token, body, comments, checks, in_manuscript } = self;
-        let loaded = body.read().map(|body| {
-            let comments = comments.read().unwrap_or_default();
+        let loaded = body.read_version().map(|(body, version)| {
+            let comments = comments.read_version().unwrap_or_default();
             let mut counts = OpenCounts::default();
             counts.recount(&body.doc, 0);
             let warnings =
                 (checks != warnings::Checks::default()).then(|| OpenWarnings::from_doc(&body.doc, &checks, 0));
             let lines = in_manuscript.then(|| Arc::new(Lines::of(&body.doc)));
-            LoadedDoc { body, comments, reckoned: Reckoned { counts, warnings, lines } }
+            LoadedDoc { body: (body, version), comments, reckoned: Reckoned { counts, warnings, lines } }
         });
         (id, token, loaded)
     }

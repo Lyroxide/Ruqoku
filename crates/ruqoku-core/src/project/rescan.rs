@@ -75,16 +75,27 @@ impl Project {
     pub fn apply_scan(&mut self, scan: Scan, lang: Lang) -> Rescan {
         let seen = self.queue.fingerprints().clone();
         let busy = |path: &Path| self.queue.is_pending(path) || seen.noted_since(path, scan.epoch);
+        // What was noted meanwhile can be older than what the scan found, and
+        // no other event may come: a file left out here is looked at again.
+        let current = |found: &Found| {
+            let busy = busy(&found.path);
+            if busy && !self.queue.is_pending(&found.path) {
+                seen.look_again(found);
+            }
+            !busy
+        };
         let reported = self.repairs.len();
         let mut out = Rescan::default();
         let take_tree = !busy(&self.root.join(MANIFEST));
         out.retry = !take_tree && (scan.disk.is_some() || scan.manifest.is_some());
         // Reconciliation transfers fingerprints to the new paths. Check
         // for newer saves before doing so, not against our own transfer.
-        let texts: Vec<_> = scan.texts.into_iter().filter(|r| !busy(&r.found.path)).collect();
+        let texts: Vec<_> = scan.texts.into_iter().filter(|r| current(&r.found)).collect();
+        let comments: Vec<_> = scan.comments.into_iter().filter(|r| current(&r.found)).collect();
         if take_tree && let Some((f, index)) = scan.manifest {
             let Some(index) = index else {
                 tracing::warn!("cannot reload the changed project index");
+                texts.iter().map(|r| &r.found).chain(comments.iter().map(|r| &r.found)).for_each(|f| seen.look_again(f));
                 return out;
             };
             seen.take(&f);
@@ -114,15 +125,7 @@ impl Project {
                     && (r.kind != TextKind::Body || r.found.bytes.is_some() || self.files[&r.id].directory)
             })
             .collect();
-        out.comments = scan
-            .comments
-            .into_iter()
-            .filter(|r| {
-                self.items.contains_key(&r.id)
-                    && !self.queue.is_pending(&r.found.path)
-                    && !seen.noted_since(&r.found.path, scan.epoch)
-            })
-            .collect();
+        out.comments = comments.into_iter().filter(|r| self.items.contains_key(&r.id)).collect();
         out.repairs = self.repairs[reported..].to_vec();
         out
     }
@@ -190,7 +193,10 @@ impl Scanner {
             if fsx::redirected_in(&self.root, path) {
                 return None;
             }
-            self.seen.peek(path).unwrap_or_else(|e| {
+            // Word came of a named file, whatever its size and time say.
+            let found =
+                if batch.paths.contains(path) { self.seen.peek(path) } else { self.seen.peek_quickly(path) };
+            found.unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "cannot read a changed file");
                 None
             })

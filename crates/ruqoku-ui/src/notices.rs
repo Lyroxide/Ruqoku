@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    App, Bounds, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
     Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::*, px,
 };
 
@@ -43,13 +43,18 @@ pub struct Notice {
     pub action: Option<NoticeAction>,
     sticky: bool,
     linger: Option<Task<()>>,
+    pub focus: FocusHandle,
+    /// Whether one of its buttons had the keys when it was drawn last.
+    focused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
     SaveRepairs,
     OpenFolder(PathBuf),
-    UndoTree,
+    /// Undo a change to the tree, by its number, while nothing was changed
+    /// after it.
+    UndoTree(u64),
     /// Open a page beside the text.
     OpenPage(ItemId),
     OpenSettings,
@@ -62,7 +67,7 @@ impl NoticeAction {
         match self {
             NoticeAction::SaveRepairs => "load.save_repairs",
             NoticeAction::OpenFolder(_) => "export.open_folder",
-            NoticeAction::UndoTree | NoticeAction::UndoMemo(_) => "cmd.undo",
+            NoticeAction::UndoTree(_) | NoticeAction::UndoMemo(_) => "cmd.undo",
             NoticeAction::OpenPage(_) => "name_page.open",
             NoticeAction::OpenSettings => "cmd.open_settings",
         }
@@ -73,6 +78,9 @@ pub enum NoticeEvent {
     Show(Jump),
     /// The writer pressed a notice's button; the notice goes.
     Action(NoticeAction),
+    /// The button that had the keys is gone, and something else has to have
+    /// them.
+    KeysLeft,
 }
 
 const SHOWN: usize = 4;
@@ -195,14 +203,14 @@ fn width_of(text: &str) -> f32 {
 }
 
 /// About how much room a notice takes, `action` being the words on its button.
-fn size_of(n: &Notice, action: Option<&str>) -> (f32, f32) {
+fn size_of(text: &str, detail: &[(String, Option<Jump>)], action: Option<&str>) -> (f32, f32) {
     let button = action.map_or(0.0, |a| width_of(a) + 24.0);
     let beside = 14.0 + scale::ICON.as_f32() + 9.0 + button + scale::MINI.as_f32() + 19.0;
-    let longest = n.detail.iter().map(|(t, _)| width_of(t)).fold(width_of(&n.text), f32::max);
+    let longest = detail.iter().map(|(t, _)| width_of(t)).fold(width_of(text), f32::max);
     let width = (beside + longest).min(WIDEST);
     let lines = |text: &str| (width_of(text) / (width - beside)).ceil().max(1.0);
-    let detail: f32 = n.detail.iter().map(|(t, _)| lines(t) * 22.0 + 2.0).sum();
-    (width, 16.0 + lines(&n.text) * 24.0 + detail.min(DETAIL))
+    let detail: f32 = detail.iter().map(|(t, _)| lines(t) * 22.0 + 2.0).sum();
+    (width, 16.0 + lines(text) * 24.0 + detail.min(DETAIL))
 }
 
 impl EventEmitter<NoticeEvent> for Notices {}
@@ -227,10 +235,30 @@ impl Notices {
             && last.detail.is_empty()
             && last.action.is_none()
         {
-            last.linger = (!self.hovered).then(|| Self::linger(last.id, cx));
+            last.linger = (!self.hovered && !last.focused).then(|| Self::linger(last.id, cx));
             return;
         }
         self.post_with(text, Vec::new(), kind, false, None, cx);
+    }
+
+    /// Says that `step` is done, the last change to the tree, and offers to
+    /// undo it.
+    pub fn undoable(&mut self, text: impl Into<String>, step: Option<u64>, cx: &mut Context<Self>) {
+        self.post_with(text.into(), Vec::new(), NoticeKind::Done, false, step.map(NoticeAction::UndoTree), cx);
+    }
+
+    /// Takes the offer to undo from every notice but that of `step`, which
+    /// undo would revert next. It would undo something else.
+    pub fn keep_undo(&mut self, step: Option<u64>, cx: &mut Context<Self>) {
+        for n in &mut self.list {
+            if matches!(n.action, Some(NoticeAction::UndoTree(of)) if Some(of) != step) {
+                n.action = None;
+                if std::mem::take(&mut n.focused) {
+                    cx.emit(NoticeEvent::KeysLeft);
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// An error, shown until dismissed.
@@ -250,9 +278,24 @@ impl Notices {
         self.next += 1;
         let id = self.next;
         let linger = (!sticky && !self.hovered).then(|| Self::linger(id, cx));
-        self.list.push(Notice { id, text, detail, kind, action, sticky, linger });
+        let focus = cx.focus_handle();
+        self.list.push(Notice { id, text, detail, kind, action, sticky, linger, focus, focused: false });
         if self.list.len() > SHOWN {
-            self.list.remove(0);
+            // The one the keys are on is being read.
+            let oldest = self.list.iter().find(|n| !n.focused).unwrap_or(&self.list[0]).id;
+            self.remove(|n| n.id == oldest, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove(&mut self, gone: impl Fn(&Notice) -> bool, cx: &mut Context<Self>) {
+        let focused = self.list.iter().any(|n| n.focused && gone(n));
+        self.list.retain(|n| !gone(n));
+        if self.list.is_empty() {
+            self.hovered = false;
+        }
+        if focused {
+            cx.emit(NoticeEvent::KeysLeft);
         }
         cx.notify();
     }
@@ -269,23 +312,28 @@ impl Notices {
             return;
         }
         self.hovered = hovered;
-        for n in self.list.iter_mut().filter(|n| !n.sticky) {
+        for n in self.list.iter_mut().filter(|n| !n.sticky && !n.focused) {
             n.linger = (!hovered).then(|| Self::linger(n.id, cx));
         }
     }
 
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.list.retain(|n| n.id != id);
-        if self.list.is_empty() {
-            self.hovered = false;
-        }
-        cx.notify();
+        self.remove(|n| n.id == id, cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.list.clear();
-        self.hovered = false;
-        cx.notify();
+        self.remove(|_| true, cx);
+    }
+
+    /// A notice stays while the keys are on one of its buttons, as it does
+    /// under the pointer.
+    fn follow_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for n in &mut self.list {
+            let focused = n.focus.contains_focused(window, cx);
+            if std::mem::replace(&mut n.focused, focused) != focused && !n.sticky {
+                n.linger = (!focused && !self.hovered).then(|| Self::linger(n.id, cx));
+            }
+        }
     }
 
     /// The notices shown, oldest first.
@@ -383,6 +431,9 @@ impl Notices {
             .icon_tip(IconName::Close, cx.t("notice.dismiss"));
         widgets::lifted(div().id(SharedString::from(format!("notice-{id}"))), c)
             .debug_selector(move || format!("notice-{id}"))
+            // A click on the text of a notice leaves the keys where they are.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .track_focus(&n.focus)
             .role(if error { Role::Alert } else { Role::Status })
             .max_w(px(WIDEST))
             .bg(ink.ground)
@@ -425,13 +476,16 @@ impl Render for Notices {
         )
         .absolute()
         .size_full();
+        self.follow_keys(window, cx);
         let over = div().absolute().inset_0().child(measure);
         if self.list.is_empty() {
             return over;
         }
         let c = chrome(cx);
         let ink = Ink::new(&c);
-        let sizes = self.list.iter().map(|n| size_of(n, n.action.as_ref().map(|a| cx.t(a.key())).as_deref()));
+        let sizes = self.list.iter().map(|n| {
+            size_of(&n.text, &n.detail, n.action.as_ref().map(|a| cx.t(a.key())).as_deref())
+        });
         let size = sizes.fold((0.0_f32, -8.0_f32), |(w, h), n| (w.max(n.0), h + n.1 + 8.0));
         let room = self.room.unwrap_or(Bounds { origin: Default::default(), size: window.viewport_size() });
         let (x, y) = (room.origin.x.as_f32(), room.origin.y.as_f32());
@@ -537,19 +591,10 @@ mod tests {
 
     #[test]
     fn a_long_message_is_counted_as_more_lines() {
-        let notice = |text: &str| Notice {
-            id: 1,
-            text: text.into(),
-            detail: Vec::new(),
-            kind: NoticeKind::Done,
-            action: None,
-            sticky: false,
-            linger: None,
-        };
-        let short = size_of(&notice("保存しました"), None);
+        let short = size_of("保存しました", &[], None);
         assert!(short.0 < 200.0 && short.1 == 40.0, "{short:?}");
-        assert!(size_of(&notice("保存しました"), Some("元に戻す")).0 > short.0);
-        let long = size_of(&notice(&"長い知らせ".repeat(20)), None);
+        assert!(size_of("保存しました", &[], Some("元に戻す")).0 > short.0);
+        let long = size_of(&"長い知らせ".repeat(20), &[], None);
         assert_eq!(long.0, WIDEST);
         assert!(long.1 > 60.0, "{long:?}");
     }

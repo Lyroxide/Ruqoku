@@ -65,7 +65,7 @@ EPUB 3 turns pages right to left and sets the text vertically, with ruby, emphas
 
 To include a cover, first click the cover at the top of the **Collections** panel and choose a picture. Then turn on **Include project cover** in EPUB export. It's off by default.
 
-Every EPUB of a project carries the same identifier, made from the book's [number](../getting-started/), so a file you export again can be recognised as the same book.
+Every EPUB of a project carries the same identifier, so a file you export again can be recognised as the same book. The file also carries the book's [number](../getting-started/).
 
 ### DOCX for editing
 
@@ -120,7 +120,7 @@ Two settings in **Settings > Project** change how emphasis is written:
 ## Copy for posting
 
 1. Show what you want to copy. Ruqoku copies one of these:
-   - The document open in the active pane.
+   - The document open in the active pane, without the items under it.
    - Every document in a Continuous view.
    - The selected cards in Cards or the outline, or the whole view when nothing is selected.
    - The selected items, when the tree has the focus.
@@ -177,7 +177,7 @@ The bottom bar gives the number of files and characters, and the number of probl
 |---|---|
 | **Manuscript** | Everything in **Manuscript**. |
 | **Selection** | The items selected in the tree, with their contents. |
-| **Document** | The document open in the active pane. |
+| **Document** | The document open in the active pane, without the items under it. |
 | **Collection** | The members of a collection. A menu beside the scope picks which one. It appears when the project has collections. |
 
 A scope with nothing in it can't be chosen. Export takes only items that are in **Manuscript**, whatever the scope.

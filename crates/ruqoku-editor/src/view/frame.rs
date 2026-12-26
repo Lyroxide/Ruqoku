@@ -7,12 +7,11 @@ use std::sync::Arc;
 use gpui_kit::{App, Background, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
 
 use ruqoku_core::comments::{Comment, Kind};
-use ruqoku_core::doc::Pos;
+use ruqoku_core::doc::{Paragraph, Pos};
 use ruqoku_core::names::NameMatch;
 use ruqoku_core::focus::Dimming;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::BoundaryStyle;
-use ruqoku_core::warnings;
 use ruqoku_text::layout::{GlyphKind, Layer, PGlyph, ParagraphLayout};
 use ruqoku_text::{Engine, FaceId, Style};
 
@@ -21,7 +20,7 @@ use super::geom::{self, Geom, Scrolled};
 use super::heads::Passage;
 use super::page::{self, Page, Room};
 use super::place::{Held, around_caret};
-use super::rows::{Estimate, RowRef};
+use super::rows::{Estimate, LaidOut, RowRef};
 use super::ruling::Ruling;
 use super::{By, DocPos, EditorEvent, EditorView};
 use crate::colors::hsla;
@@ -41,6 +40,15 @@ struct Measure {
     page: Option<Page>,
     margin: f32,
     pad: f32,
+}
+
+/// The paragraph being composed in, laid out with the marked text in it.
+pub(super) struct Composed {
+    comp: Composition,
+    /// Which paragraph it is without the marked text, by its address.
+    within: usize,
+    para: Paragraph,
+    pub layout: Arc<ParagraphLayout>,
 }
 
 /// What a look's dimming leaves at full ink in the caret's paragraph.
@@ -287,7 +295,11 @@ impl EditorView {
                     }
                 }
                 let p = self.rows.row(row).para.clone();
-                let l = self.cached_layout(row, || engine.layout(&p, &g.style));
+                let was = self.rows.take_was(row);
+                let l = self.cached_layout(row, || match was {
+                    Some(LaidOut { para, layout }) => engine.relayout(&p, &g.style, &para, layout),
+                    None => engine.layout(&p, &g.style),
+                });
                 self.set_row_extent(row, l.extent());
                 Some(l)
             }
@@ -305,16 +317,21 @@ impl EditorView {
 
     fn composed_layout(&mut self, row: usize, g: &Geom, engine: &Engine, cx: &App) -> Arc<ParagraphLayout> {
         let c = self.composing.as_ref().expect("composing");
-        let ptr = Arc::as_ptr(&self.rows.row(row).para) as usize;
-        if let Some((cc, p, l)) = &self.comp_layout
-            && *cc == c.comp
-            && *p == ptr
-        {
-            return l.clone();
+        let plain = self.rows.row(row);
+        let within = Arc::as_ptr(&plain.para) as usize;
+        let before = self.comp_layout.take().filter(|b| b.within == within);
+        if let Some(b) = before.as_ref().filter(|b| b.comp == c.comp) {
+            let l = b.layout.clone();
+            self.comp_layout = before;
+            return l;
         }
-        let (cp, _) = c.comp.composed_paragraph(self.doc(c.src, cx));
-        let l = Arc::new(engine.layout(&cp, &g.style));
-        self.comp_layout = Some((c.comp.clone(), ptr, l.clone()));
+        let (para, _) = c.comp.composed_paragraph(self.doc(c.src, cx));
+        let l = Arc::new(match (before, &plain.layout) {
+            (Some(b), _) => engine.relayout(&para, &g.style, &b.para, b.layout),
+            (None, Some(l)) => engine.relayout(&para, &g.style, &plain.para, l.clone()),
+            (None, None) => engine.layout(&para, &g.style),
+        });
+        self.comp_layout = Some(Composed { comp: c.comp.clone(), within, para, layout: l.clone() });
         l
     }
 
@@ -728,7 +745,6 @@ impl EditorView {
             }
         }
         let mut vis_comments: Vec<(usize, Vec<usize>)> = Vec::new();
-        let mut findings = Vec::new();
         for row in vis.clone() {
             let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
             if self.source(src).read(cx).comments().is_empty() {
@@ -994,8 +1010,7 @@ impl EditorView {
                 }
             } else {
                 let checks = &self.source(src).read(cx).config().checks;
-                findings.clear();
-                warnings::paragraph_warnings(&self.rows.row(row).para, i, checks, &mut findings);
+                let findings = self.rows.warnings(row, checks);
                 let seen = ctx.lines_in_view(&l, pb);
                 let from = l.lines.get(seen.start).map_or(0, |line| line.start);
                 let to = l.lines.get(seen.end).map_or(usize::MAX, |line| line.start);

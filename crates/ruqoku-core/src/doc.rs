@@ -198,14 +198,15 @@ impl Paragraph {
         // Fast path: spans parsed from canonical notation or shifted by an edit
         // are almost always already sorted, non-overlapping, boundary-aligned
         // and merged.
+        let mut bounds = text::Boundaries::new(text);
         let mut prev_end = 0;
         let mut prev_emphasis: Option<(Mark, usize)> = None;
         let already_clean = self.spans.iter().all(|s| {
             let ok = s.start >= prev_end
                 && s.start < s.end
                 && s.end <= len
-                && text::is_boundary(text, s.start)
-                && text::is_boundary(text, s.end)
+                && bounds.contains(s.start)
+                && bounds.contains(s.end)
                 && match &s.kind {
                     SpanKind::Ruby(r) => {
                         prev_emphasis = None;
@@ -586,6 +587,16 @@ mod tests {
     fn ruby_with_bad_base_removed() {
         let p = Paragraph::with_spans("あ｜い", vec![ruby(0, 9, "x")]);
         assert!(p.spans.is_empty());
+    }
+
+    #[test]
+    fn ruby_stays_on_characters_written_with_a_mark() {
+        // か and が, each as two code points.
+        let p = Paragraph::with_spans("か\u{3099}き\u{3099}", vec![ruby(0, 6, "が"), ruby(6, 12, "ぎ")]);
+        assert_eq!(p.spans, vec![ruby(0, 6, "が"), ruby(6, 12, "ぎ")]);
+        let p = Paragraph::with_spans("か\u{3099}き\u{3099}", vec![ruby(0, 3, "か"), ruby(6, 12, "ぎ")]);
+        assert_eq!(p.spans.last(), Some(&ruby(6, 12, "ぎ")));
+        assert!(p.spans.iter().all(|s| s.start != 3 && s.end != 3), "no span ends inside a character: {:?}", p.spans);
     }
 
     #[test]

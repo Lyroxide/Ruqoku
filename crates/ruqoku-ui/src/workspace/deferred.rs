@@ -1,6 +1,7 @@
 //! What has to be read before there is anything to save: documents to take a
-//! snapshot of, pictures dropped on a memo, and the memos a deleted one goes
-//! back among. The save queue can't wait for these, so closing does.
+//! snapshot of, to merge or to duplicate, pictures dropped on a memo, and the
+//! memos a deleted one goes back among. The save queue can't wait for these,
+//! so closing does.
 
 use std::path::{Path, PathBuf};
 

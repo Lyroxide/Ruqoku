@@ -87,6 +87,7 @@ pub struct Publication {
     layout: Layout,
     cover: bool,
     identifier: String,
+    number: Option<String>,
     title: String,
     author: String,
     art: Arc<Artwork>,
@@ -105,6 +106,7 @@ impl Publication {
             layout,
             cover: false,
             identifier: rqbn::identifier(project.manifest()),
+            number: rqbn::published_number(project.manifest()),
             title: project.manifest().title.clone(),
             author: project.manifest().author.clone(),
             art: Arc::new(Artwork::new(project)),
@@ -171,6 +173,7 @@ impl ExportDialog {
         let mode = WritingMode::Vertical;
         let mut book = Book {
             identifier: p.identifier.clone(),
+            number: p.number.clone(),
             title: p.title.clone(),
             author: if format == Format::Epub || layout.paper().running_title {
                 p.author.clone()

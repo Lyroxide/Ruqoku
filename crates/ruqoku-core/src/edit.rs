@@ -108,12 +108,12 @@ impl Change {
             i += 1;
         }
         let prefix =
-            old[..i].iter().map(|p| p.text.len() + 1).sum::<usize>() + common_prefix(&old[i].text, &new[i].text);
+            old[..i].iter().map(|p| p.text.len() + 1).sum::<usize>() + text::shared_start(&old[i].text, &new[i].text);
         let mut suffix = 0;
         let (mut io, mut inn) = (old.len(), new.len());
         loop {
             let (o, n) = (&old[io - 1].text, &new[inn - 1].text);
-            let k = common_suffix(o, n);
+            let k = text::shared_end(o, n);
             suffix += k;
             if k < o.len() || k < n.len() || io == 1 || inn == 1 {
                 break;
@@ -144,22 +144,6 @@ fn locate(paras: &[Arc<Paragraph>], mut x: usize) -> (usize, usize) {
         x -= p.text.len() + 1;
     }
     unreachable!("offset beyond the paragraphs")
-}
-
-fn common_prefix(a: &str, b: &str) -> usize {
-    let mut n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    while !a.is_char_boundary(n) {
-        n -= 1;
-    }
-    n
-}
-
-fn common_suffix(a: &str, b: &str) -> usize {
-    let mut n = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
-    while !a.is_char_boundary(a.len() - n) {
-        n -= 1;
-    }
-    n
 }
 
 /// A replaced stretch of text: the range it covered in the document before,

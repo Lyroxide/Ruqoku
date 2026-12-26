@@ -1946,7 +1946,7 @@ impl Pane {
         }
         let id = e.read(cx).caret_source().read(cx).item().clone();
         e.update(cx, |e, cx| e.commit_composition(cx));
-        self.project.read(cx).queue_text(&id, cx);
+        self.project.update(cx, |m, cx| m.queue_text(&id, cx));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -2331,8 +2331,10 @@ impl Pane {
                         m.edit(cx, |b| b.set_read_only(false));
                         cx.notify();
                     });
-                    this.project.read(cx).queue_text(&id, cx);
-                    this.project.read(cx).queue().flush_soon();
+                    this.project.update(cx, |m, cx| {
+                        m.rewrite_text(&id, cx);
+                        m.queue().flush_soon();
+                    });
                     cx.notify();
                 });
             }

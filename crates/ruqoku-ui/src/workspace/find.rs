@@ -497,12 +497,9 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
         let mut reps = Vec::new();
-        for mut t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
-            if t.body.is_some()
-                && let Some(d) = self.project.read(cx).open_doc(&t.id)
-            {
-                t.body = Some(d.read(cx).doc().clone());
-            }
+        // What changes is worked out from the texts the preview showed: an item
+        // that is no longer as it was there is left alone.
+        for t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
             let plan = rsearch::plan_replace(&r.matcher, &t.texts(), &r.fields, &r.with);
             let mut texts = Vec::new();
             if let (Some(before), Some(after)) = (t.body, plan.body) {

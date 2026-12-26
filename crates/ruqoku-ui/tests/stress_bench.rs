@@ -9,13 +9,16 @@ use gpui_kit::{
     Window, point, px, size,
 };
 
+use ruqoku_core::count::{count_document, count_paragraph};
+use ruqoku_core::doc::Pos;
 use ruqoku_core::history::Sequence;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{ItemId, Project, WritingMode};
 use ruqoku_core::search::{Matcher, Query};
 use ruqoku_core::settings::AppSettings;
+use ruqoku_core::text::floor_boundary;
 use ruqoku_editor::keymap;
-use ruqoku_editor::{DocConfig, DocModel, EditorConfig, EditorView, FindQuery};
+use ruqoku_editor::{DocConfig, DocModel, DocPos, EditorConfig, EditorView, FindQuery};
 use ruqoku_text::FontRegistry;
 use ruqoku_ui::project::ProjectModel;
 use ruqoku_ui::search::{MAX_HITS, SearchPanel};
@@ -70,6 +73,66 @@ fn frame(window: &mut Window, cx: &mut App) {
     window.simulate_next_frame(cx);
     window.refresh();
     window.draw(cx).clear(cx);
+}
+
+fn short(count: usize) -> String {
+    match count {
+        1_000_000.. => format!("{:.2}M", count as f64 / 1e6),
+        1_000.. => format!("{:.1}k", count as f64 / 1e3),
+        _ => count.to_string(),
+    }
+}
+
+/// How many characters an editor's documents have together, for a label.
+fn chars_in(editor: &Entity<EditorView>, cx: &mut TestAppContext) -> String {
+    let count: usize = editor.read_with(cx, |v, cx| {
+        (0..v.source_count()).map(|i| count_document(v.source(i).read(cx).doc()).all).sum()
+    });
+    short(count)
+}
+
+/// Types 25 characters at the caret. As an input method does, asks for the
+/// selection and the caret's place after each, and then draws the frame. What
+/// the rest of the app does about the edit once that is over, with a frame of
+/// its own, is only in the breakdown.
+fn type_and_report(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    editor: &Entity<EditorView>,
+    kana: [&str; 5],
+    name: &str,
+) {
+    let mut samples = Vec::new();
+    let mut parts = [Duration::ZERO; 5];
+    for i in 0..25 {
+        let t = Instant::now();
+        let [replaced, selected, placed, drawn] = cx
+            .update_window(window, |_, w, cx| {
+                let mut ih = ElementInputHandler::new(gpui_kit::Bounds::default(), editor.clone());
+                ih.replace_text_in_range(None, kana[i % 5], w, cx);
+                let replaced = t.elapsed();
+                let sel = ih.selected_text_range(false, w, cx);
+                let selected = t.elapsed();
+                if let Some(s) = sel {
+                    let _ = ih.bounds_for_range(s.range, w, cx);
+                }
+                let placed = t.elapsed();
+                frame(w, cx);
+                [replaced, selected, placed, t.elapsed()]
+            })
+            .unwrap();
+        let ends = [Duration::ZERO, replaced, selected, placed, drawn, t.elapsed()];
+        for (part, w) in parts.iter_mut().zip(ends.windows(2)) {
+            *part += w[1] - w[0];
+        }
+        samples.push(drawn);
+    }
+    report(name, &samples);
+    let [replace, selected, bounds, frame, after] = parts.map(|d| d.as_secs_f64() * 1000.0 / samples.len() as f64);
+    println!(
+        "     breakdown (avg ms): replace={replace:.2}  selected={selected:.2}  bounds={bounds:.2}  frame={frame:.2}  \
+         after={after:.2}"
+    );
 }
 
 fn install(cx: &mut App) {
@@ -218,17 +281,19 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let t_open = Instant::now();
     let project = Project::open_unlocked(&root, Lang::Ja).expect("open stress project");
     let open_dt = t_open.elapsed();
-    report_one("1a. Project::open (1034 items)", open_dt);
+    report_one(&format!("1a. Project::open ({} items)", project.items().count()), open_dt);
 
     let id_a = ItemId::parse("mega_doc_a").unwrap();
     let id_b = ItemId::parse("mega_doc_b").unwrap();
     let id_c = ItemId::parse("mega_doc_c").unwrap();
+    let id_lp = ItemId::parse("mega_long_para").unwrap();
     let _guard = RestoreGuard::save(&[
         root.join(".ruqoku/workspace.json"),
         root.join(ruqoku_core::project::MANIFEST),
         project.text_path(&id_a),
         project.text_path(&id_b),
         project.text_path(&id_c),
+        project.text_path(&id_lp),
         project.text_path(&ItemId::parse("cont_ch_0001").unwrap()),
     ]);
 
@@ -258,7 +323,7 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     }
     report("2. 40 frames with 4 tiled heavy panes (idle layout)", &idle_samples);
 
-    // Inspect panes: Pane 0 = mega_doc_a (3.1M), Pane 1 = continuous (500 docs, 2.07M), Pane 2 = mega_doc_b (2.1M), Pane 3 = mega_doc_c (1.2M)
+    // Inspect panes: Pane 0 = mega_doc_a, Pane 1 = continuous, Pane 2 = mega_doc_b, Pane 3 = mega_doc_c
     let panes = ws.read_with(cx, |w, _| w.panes());
     assert_eq!(panes.len(), 4, "expected 4 tiled panes");
 
@@ -266,47 +331,15 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
         panes[idx].read_with(cx, |p, _| p.editor().cloned().expect("editor loaded"))
     };
 
-    // 3. Typing + IME in 3.1M-char doc (Pane 0) while 4 heavy panes are tiled
+    // 3. Typing + IME in the longest doc (Pane 0) while 4 heavy panes are tiled
     let ed0 = editor_of(cx, 0);
-    let mut type_mega_samples = Vec::new();
-    let (mut t_rep_sum, mut t_sel_sum, mut t_bnd_sum, mut t_frm_sum) =
-        (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
-    for i in 0..25 {
-        let ch = ["あ", "い", "う", "え", "お"][i % 5];
-        let dt = cx
-            .update_window(window, |_, w, cx| {
-                let mut ih = ElementInputHandler::new(gpui_kit::Bounds::default(), ed0.clone());
-                let t = Instant::now();
-                ih.replace_text_in_range(None, ch, w, cx);
-                let t1 = Instant::now();
-                let sel = ih.selected_text_range(false, w, cx);
-                let t2 = Instant::now();
-                if let Some(s) = sel {
-                    let _ = ih.bounds_for_range(s.range, w, cx);
-                }
-                let t3 = Instant::now();
-                frame(w, cx);
-                let t4 = Instant::now();
-                t_rep_sum += t1 - t;
-                t_sel_sum += t2 - t1;
-                t_bnd_sum += t3 - t2;
-                t_frm_sum += t4 - t3;
-                t4 - t
-            })
-            .unwrap();
-        type_mega_samples.push(dt);
-    }
-    report("3. IME type+query+frame in 3.1M doc (4 panes tiled)", &type_mega_samples);
-    println!(
-        "     breakdown (avg ms): replace={:.2}  selected={:.2}  bounds={:.2}  frame={:.2}",
-        t_rep_sum.as_secs_f64() * 40.0,
-        t_sel_sum.as_secs_f64() * 40.0,
-        t_bnd_sum.as_secs_f64() * 40.0,
-        t_frm_sum.as_secs_f64() * 40.0,
-    );
+    let [chars_a, chars_b, chars_c] = [0, 2, 3].map(|idx| chars_in(&editor_of(cx, idx), cx));
+    let name = format!("3. IME type+query+frame in {chars_a} doc (4 panes tiled)");
+    type_and_report(cx, window, &ed0, ["あ", "い", "う", "え", "お"], &name);
 
-    // 4. Scrolling & typing in 500-doc Continuous pane (Pane 1, 2.07M chars) while 4 panes tiled
+    // 4. Scrolling & typing in the Continuous pane (Pane 1) while 4 panes tiled
     let ed_cont = editor_of(cx, 1);
+    let cont = format!("{}, {} docs", chars_in(&ed_cont, cx), ed_cont.read_with(cx, |v, _| v.source_count()));
     let end_scroll = cx
         .update_window(window, |_, w, cx| {
             ed_cont.update(cx, |v, _| v.set_scroll(f32::MAX));
@@ -328,7 +361,7 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
             .unwrap();
         cont_jump_samples.push(dt);
     }
-    report("4a. Continuous (2.07M, 500 docs) scrollbar jump (15x)", &cont_jump_samples);
+    report(&format!("4a. Continuous ({cont}) scrollbar jump (15x)"), &cont_jump_samples);
 
     let _ = cx.update_window(window, |_, w, cx| {
         ed_cont.update(cx, |v, _| v.set_scroll(end_scroll * 0.5));
@@ -349,30 +382,12 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
             .unwrap();
         cont_wheel_samples.push(dt);
     }
-    report("4b. Continuous (2.07M, 500 docs) wheel scroll (30x)", &cont_wheel_samples);
+    report(&format!("4b. Continuous ({cont}) wheel scroll (30x)"), &cont_wheel_samples);
 
-    let mut cont_type_samples = Vec::new();
-    for i in 0..25 {
-        let ch = ["か", "き", "く", "け", "こ"][i % 5];
-        let dt = cx
-            .update_window(window, |_, w, cx| {
-                let mut ih = ElementInputHandler::new(gpui_kit::Bounds::default(), ed_cont.clone());
-                let t = Instant::now();
-                ih.replace_text_in_range(None, ch, w, cx);
-                let sel = ih.selected_text_range(false, w, cx);
-                if let Some(s) = sel {
-                    let _ = ih.bounds_for_range(s.range, w, cx);
-                }
-                frame(w, cx);
-                t.elapsed()
-            })
-            .unwrap();
-        cont_type_samples.push(dt);
-    }
-    report("4c. Continuous (2.07M, 500 docs) IME typing (25x)", &cont_type_samples);
+    let name = format!("4c. Continuous ({cont}) IME typing (25x)");
+    type_and_report(cx, window, &ed_cont, ["か", "き", "く", "け", "こ"], &name);
 
     // 5. Switching Pane 0 between heavy multi-million-char documents (warm & cold)
-    let id_lp = ItemId::parse("mega_long_para").unwrap();
     let mut switch_warm_samples = Vec::new();
     for target in [&id_c, &id_b, &id_a, &id_c, &id_b, &id_a] {
         let dt = cx
@@ -385,15 +400,38 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
             .unwrap();
         switch_warm_samples.push(dt);
     }
-    report("5a. Switch Pane 0 among 1.2M/2.1M/3.1M docs (warm)", &switch_warm_samples);
+    report(&format!("5a. Switch Pane 0 among {chars_c}/{chars_b}/{chars_a} docs (warm)"), &switch_warm_samples);
 
-    // Cold switch to 50k-char single-paragraph document
+    // Cold switch to the document that is nearly all one paragraph
     let t_cold = Instant::now();
     let _ = cx.update_window(window, |_, w, cx| {
         ws.update(cx, |ws, cx| ws.open_in(0, &id_lp, true, w, cx));
     });
     wait_all_panes_loaded(cx, &ws, window);
-    report_one("5b. Switch Pane 0 to 50k-char single-para doc (cold)", t_cold.elapsed());
+    let cold_dt = t_cold.elapsed();
+    let ed_lp = editor_of(cx, 0);
+    let (para, chars_lp) = ed_lp.read_with(cx, |v, cx| {
+        let paras = v.source(0).read(cx).doc().paragraphs();
+        let longest = (0..paras.len()).max_by_key(|&i| paras[i].text.len()).expect("a paragraph");
+        (longest, short(count_paragraph(&paras[longest]).all))
+    });
+    report_one(&format!("5b. Switch Pane 0 to {chars_lp}-char single-para doc (cold)"), cold_dt);
+
+    // 6. Typing in its long paragraph
+    for (place, part) in [("start", 0), ("middle", 1), ("end", 2)] {
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            ed_lp.update(cx, |v, cx| {
+                let text = &v.source(0).read(cx).doc().para(para).text;
+                let off = floor_boundary(text, text.len() * part / 2);
+                v.jump_to(DocPos::new(0, Pos::new(para, off)), cx);
+            });
+            frame(w, cx);
+        })
+        .unwrap();
+        let name = format!("6. IME type at {place} of {chars_lp}-char paragraph");
+        type_and_report(cx, window, &ed_lp, ["さ", "し", "す", "せ", "そ"], &name);
+    }
 
     // Wait for background manuscript counting to finish (if still running) and report final RSS/HWM.
     cx.run_until_parked();

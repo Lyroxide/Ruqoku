@@ -101,7 +101,8 @@ fn paragraph(out: &mut String, text: &str, l: &ParagraphLayout, face_no: &dyn Fn
         let ClusterBox { start, end, line, inline0, inline1, tcy } = *c;
         write!(out, "cluster {start}..{end} line {line} inline {}..{}", format_coord(inline0), format_coord(inline1))
             .unwrap();
-        if let Some((b0, b1)) = tcy {
+        let line_start = line as f32 * l.pitch;
+        if let Some((b0, b1)) = tcy.map(|(b0, b1)| (line_start + b0, line_start + b1)) {
             write!(out, " cell {}..{}", format_coord(b0), format_coord(b1)).unwrap();
         }
         out.push('\n');
@@ -125,7 +126,7 @@ fn paragraph(out: &mut String, text: &str, l: &ParagraphLayout, face_no: &dyn Fn
             face_no(*face),
             format_coord(*size),
             format_coord(*inline),
-            format_coord(*block)
+            format_coord(l.line_start_of(g) + *block)
         )
         .unwrap();
     }

@@ -130,24 +130,29 @@ fn main() -> ExitCode {
         report(&format!("{m}: layout 300 heavy-ruby paras (cold)"), &ruby_cold);
     }
 
-    // 2. Typing at start of 50k-char real Aozora paragraph
+    // 2. Typing in a long real Aozora paragraph, laid out from what it was as in the editor
     let long_p = doc_lp.para(1).clone();
+    let long = long_p.text.chars().count();
     let e = Engine::new(fonts.clone());
     let st = style(&e, WritingMode::Vertical);
-    e.layout(&long_p, &st);
-    let mut doc = Document::from_paragraphs(vec![long_p.clone()]);
-    let mut caret = Pos::new(0, 0);
-    let mut lp_type = Vec::new();
-    for i in 0..15 {
-        let c = ["あ", "い", "う"][i % 3];
-        let t = Instant::now();
-        caret = edit::insert_text(&mut doc, caret..caret, c).inserted_end;
-        std::hint::black_box(e.layout(doc.para(0), &st).line_count());
-        lp_type.push(t.elapsed());
+    for (place, at) in [("start", 0), ("middle", long_p.text.len() / 2), ("end", long_p.text.len())] {
+        let mut doc = Document::from_paragraphs(vec![long_p.clone()]);
+        let mut layout = Arc::new(e.layout(&long_p, &st));
+        let mut caret = Pos::new(0, ruqoku_core::text::floor_boundary(&long_p.text, at));
+        let mut lp_type = Vec::new();
+        for i in 0..15 {
+            let c = ["あ", "い", "う"][i % 3];
+            let was = doc.paragraphs()[0].clone();
+            let t = Instant::now();
+            caret = edit::insert_text(&mut doc, caret..caret, c).inserted_end;
+            layout = Arc::new(e.relayout(doc.para(0), &st, &was, layout));
+            lp_type.push(t.elapsed());
+        }
+        std::hint::black_box(layout.line_count());
+        report(&format!("vert: type at {place} of {long}-char Aozora para"), &lp_type);
     }
-    report("vert: type at start of 50k-char Aozora para", &lp_type);
 
-    // 3. range_rects for 500 matches on 50k-char paragraph
+    // 3. range_rects for 500 matches on the long paragraph
     let layout = e.layout(&long_p, &st);
     let byte_len = long_p.text.len();
     let step = (byte_len / 500).max(12);
@@ -170,7 +175,7 @@ fn main() -> ExitCode {
             dt
         })
         .collect();
-    report("ParagraphLayout::range_rects (500 hits on 50k para)", &rr);
+    report(&format!("ParagraphLayout::range_rects (500 hits in {long} chars)"), &rr);
 
     // 4. Memory footprint of Engine after shaping 500k chars
     let e_mem = Engine::new(fonts.clone());

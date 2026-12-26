@@ -265,6 +265,7 @@ mod tests {
         let prose = |s| Block::Text(Arc::new(read_paragraph(s)));
         Book {
             identifier: String::new(),
+            number: None,
             title: "<灯>".into(),
             author: String::new(),
             tcy: Tcy::TwoDigits,

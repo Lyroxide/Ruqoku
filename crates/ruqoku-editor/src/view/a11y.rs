@@ -15,13 +15,15 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::accesskit::{Node, NodeId, Role, TextDirection, TextPosition, TextSelection};
-use gpui_kit::{A11ySubtreeBuilder, App, EntityId, SharedString};
+use gpui_kit::{A11ySubtreeBuilder, App, SharedString};
 
 use ruqoku_core::doc::ParaKey;
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::text;
 
-use super::EditorView;
+use super::rows::RowRef;
+use super::{DocPos, EditorView};
+use crate::fenwick::Fenwick;
 
 /// The characters in a run. AccessKit's per-run lists hold `u8`s, and a
 /// paragraph's last run keeps one more place for its line break.
@@ -112,10 +114,19 @@ impl ParaText {
 /// The paragraphs of the exposed window around the caret, kept from frame to frame.
 #[derive(Default)]
 pub(super) struct Cache {
-    seen: Vec<(EntityId, u64)>,
+    /// What the rows' count of changes was.
+    changes: u64,
+    /// In rows. Empty before there is anything to keep.
     window: Range<usize>,
     paras: Rc<[Rc<ParaText>]>,
     keys: HashMap<ParaKey, Rc<ParaText>>,
+}
+
+impl Cache {
+    /// The rows are other ones now.
+    pub(super) fn forget(&mut self) {
+        self.window = 0..0;
+    }
 }
 
 /// What the editor gives assistive technology in one frame.
@@ -133,64 +144,51 @@ pub(super) struct Exposed {
 
 impl EditorView {
     pub(super) fn exposed(&mut self, cx: &App) -> Option<Exposed> {
-        let mut seen = Vec::with_capacity(self.sources.len());
-        let mut first = Vec::with_capacity(self.sources.len());
-        let mut byte_lens = Vec::new();
-        for s in &self.sources {
-            let m = s.model.read(cx);
-            seen.push((s.model.entity_id(), m.buffer().version()));
-            first.push(byte_lens.len());
-            byte_lens.extend(m.doc().paragraphs().iter().map(|p| p.text.len()));
-        }
-        let total = byte_lens.len();
-        if total == 0 {
+        self.sync(cx);
+        if self.rows.len() == self.rows.sources() {
             return None;
         }
         let anchor_pos = self.clamp(self.sel.anchor, cx);
         let focus_pos = self.clamp(self.sel.head, cx);
-        let anchor_flat = first[anchor_pos.src] + anchor_pos.pos.para;
-        let focus_flat = first[focus_pos.src] + focus_pos.pos.para;
-        let window = window_lens(&byte_lens, focus_flat);
-        if self.a11y.seen != seen || self.a11y.window != window {
+        let row_of = |p: DocPos| self.rows.para_row(p.src, p.pos.para);
+        let (anchor_row, focus_row) = (row_of(anchor_pos), row_of(focus_pos));
+        let window = rows_around(self.rows.bytes(), focus_row);
+        let changes = self.rows.changes();
+        if self.a11y.changes != changes || self.a11y.window != window {
             let mut old = std::mem::take(&mut self.a11y.keys);
             let mut paras = Vec::with_capacity(window.len());
             let mut keys = HashMap::with_capacity(window.len());
-            for (src, s) in self.sources.iter().enumerate() {
-                let start = first[src];
-                let doc = s.model.read(cx).doc();
-                let end = start + doc.len();
-                let lo = window.start.max(start);
-                let hi = window.end.min(end);
-                if lo >= hi {
-                    continue;
-                }
-                for p in &doc.paragraphs()[lo - start..hi - start] {
-                    let key = ParaKey::new(p);
-                    let text = old.remove(&key).unwrap_or_else(|| Rc::new(ParaText::new(&p.text)));
-                    keys.insert(key, text.clone());
-                    paras.push(text);
-                }
+            for p in self.rows.paras_among(window.clone()) {
+                let key = ParaKey::new(p);
+                let text = old.remove(&key).unwrap_or_else(|| Rc::new(ParaText::new(&p.text)));
+                keys.insert(key, text.clone());
+                paras.push(text);
             }
-            self.a11y = Cache { seen, window: window.clone(), paras: paras.into(), keys };
+            self.a11y = Cache { changes, window: window.clone(), paras: paras.into(), keys };
         }
         let c = &self.a11y;
-        let local = |flat: usize, off: usize| {
-            if flat < window.start {
+        // The headings before the window, which are rows without a text.
+        let skipped = match self.rows.locate(window.start) {
+            RowRef::Heading(src) => src,
+            RowRef::Para(src, _) => src + 1,
+        };
+        let local = |src: usize, row: usize, off: usize| {
+            if row < window.start {
                 (0, 0)
-            } else if flat >= window.end {
+            } else if row >= window.end {
                 let last = c.paras.len() - 1;
                 (last, c.paras[last].len())
             } else {
-                let idx = flat - window.start;
+                let idx = row - window.start - (src + 1 - skipped);
                 (idx, c.paras[idx].index(off))
             }
         };
         let model = self.sources[focus_pos.src].model.read(cx);
         Some(Exposed {
             paras: c.paras.clone(),
-            ends_text: window.end == total,
-            anchor: local(anchor_flat, anchor_pos.pos.off),
-            focus: local(focus_flat, focus_pos.pos.off),
+            ends_text: window.end == self.rows.len(),
+            anchor: local(anchor_pos.src, anchor_row, anchor_pos.pos.off),
+            focus: local(focus_pos.src, focus_row, focus_pos.pos.off),
             label: SharedString::from(model.title().to_string()),
             vertical: self.mode == WritingMode::Vertical,
             read_only: !model.buffer().is_editable(),
@@ -198,31 +196,22 @@ impl EditorView {
     }
 }
 
-/// The paragraphs to give: all of them, or as many around paragraph `at` as
-/// fit in [`LIMIT`] bytes.
-fn window_lens(byte_lens: &[usize], at: usize) -> Range<usize> {
-    let mut bytes: usize = byte_lens.iter().map(|&b| b + 1).sum();
-    if bytes <= LIMIT {
-        return 0..byte_lens.len();
+/// The rows whose text to give: all of them, or as many around row `at` as fit
+/// in [`LIMIT`] bytes. Half of those are before it, unless there is less text.
+fn rows_around(bytes: &Fenwick<i64>, at: usize) -> Range<usize> {
+    let (rows, limit) = (bytes.len(), LIMIT as i64);
+    let total = bytes.start(rows);
+    if total <= limit {
+        return 0..rows;
     }
-    let (mut lo, mut hi) = (at, at + 1);
-    bytes = byte_lens[at] + 1;
-    loop {
-        let mut grew = false;
-        if hi < byte_lens.len() && bytes + byte_lens[hi] < LIMIT {
-            bytes += byte_lens[hi] + 1;
-            hi += 1;
-            grew = true;
-        }
-        if lo > 0 && bytes + byte_lens[lo - 1] < LIMIT {
-            bytes += byte_lens[lo - 1] + 1;
-            lo -= 1;
-            grew = true;
-        }
-        if !grew {
-            return lo..hi;
-        }
-    }
+    let (start, end) = (bytes.start(at), bytes.start(at + 1));
+    let room = (limit - (end - start)).max(0);
+    let after = (total - end).min((room / 2).max(room - start));
+    let from = start - start.min(room - after);
+    let to = end + after;
+    let first = bytes.at(from);
+    let first = if bytes.start(first) < from { first + 1 } else { first };
+    first..if to == total { rows } else { bytes.at(to) }
 }
 
 impl Exposed {
@@ -343,14 +332,26 @@ mod tests {
     #[test]
     fn a_large_text_gives_the_paragraphs_around_the_caret() {
         let byte_len = "あ".repeat(1000).len();
-        let lens = vec![byte_len; 1000];
-        let w = window_lens(&lens, 500);
-        assert!(w.contains(&500));
-        let bytes: usize = lens[w.clone()].iter().map(|&b| b + 1).sum();
-        assert!(bytes <= LIMIT, "{bytes}");
-        assert!(w.len() >= 340, "{w:?}");
-        assert_eq!(window_lens(&lens, 0).start, 0);
-        assert_eq!(window_lens(&lens, 999).end, 1000);
-        assert_eq!(window_lens(&lens[..10], 3), 0..10);
+        let lens = Fenwick::new(vec![byte_len as i64 + 1; 1000]);
+        let bytes = |w: &Range<usize>| lens.start(w.end) - lens.start(w.start);
+        for at in [0, 3, 500, 990, 999] {
+            let w = rows_around(&lens, at);
+            assert!(w.contains(&at));
+            assert!(bytes(&w) <= LIMIT as i64, "{w:?}");
+            assert!(w.len() >= 340, "{w:?}");
+        }
+        assert_eq!(rows_around(&lens, 0).start, 0);
+        assert_eq!(rows_around(&lens, 999).end, 1000);
+        assert_eq!(rows_around(&Fenwick::new(vec![byte_len as i64 + 1; 10]), 3), 0..10);
+    }
+
+    #[test]
+    fn a_paragraph_too_long_to_give_with_others_is_given_alone() {
+        let lens = Fenwick::new(vec![0, 10, 10, 2 * LIMIT as i64, 10, 0, 10]);
+        assert_eq!(rows_around(&lens, 3), 3..4);
+        let w = rows_around(&lens, 1);
+        assert!(w.contains(&1) && w.contains(&2) && !w.contains(&3), "{w:?}");
+        let w = rows_around(&lens, 6);
+        assert!(w.contains(&4) && w.end == 7 && !w.contains(&3), "{w:?}");
     }
 }

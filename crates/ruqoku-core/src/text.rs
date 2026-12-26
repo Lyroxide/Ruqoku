@@ -134,6 +134,22 @@ pub(crate) fn is_simple_grapheme(c: char) -> bool {
     )
 }
 
+/// The commonest characters that only ever go on with the cluster before them:
+/// voiced sound marks, accents and variation selectors. A simple character
+/// after one starts another cluster.
+#[inline]
+fn is_common_mark(c: char) -> bool {
+    matches!(c as u32, 0x0300..=0x036F | 0x3099 | 0x309A | 0xFE00..=0xFE0F | 0xFF9E | 0xFF9F)
+}
+
+/// Whether the characters on either side of `off` are enough to tell that a
+/// cluster ends there.
+#[inline]
+fn is_plain_boundary(s: &str, off: usize) -> bool {
+    s[off..].chars().next().is_some_and(is_simple_grapheme)
+        && s[..off].chars().next_back().is_some_and(|c| is_simple_grapheme(c) || is_common_mark(c))
+}
+
 /// Finds a guaranteed grapheme boundary at or before `off` (typically O(1)
 /// bytes back) so local boundary queries do not scan from byte 0.
 #[inline]
@@ -146,12 +162,48 @@ fn local_anchor(s: &str, off: usize) -> usize {
     let mut prev_simple = s[pos..].chars().next().is_some_and(is_simple_grapheme);
     while let Some((i, c)) = iter.next() {
         let simple = is_simple_grapheme(c);
-        if simple && prev_simple {
+        if prev_simple && (simple || is_common_mark(c)) {
             return i + c.len_utf8();
         }
         prev_simple = simple;
     }
     0
+}
+
+/// Tells of offsets asked about in rising order whether a grapheme cluster
+/// starts or ends there. It reads the text once, however many are asked about
+/// and however few of its characters can stand alone.
+pub(crate) struct Boundaries<'a> {
+    text: &'a str,
+    /// The last boundary known.
+    at: usize,
+}
+
+impl<'a> Boundaries<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Boundaries { text, at: 0 }
+    }
+
+    pub(crate) fn contains(&mut self, off: usize) -> bool {
+        let s = self.text;
+        if off < self.at {
+            return is_boundary(s, off);
+        }
+        if off == 0 || off == s.len() {
+            return true;
+        }
+        if off > s.len() || !s.is_char_boundary(off) {
+            return false;
+        }
+        if is_plain_boundary(s, off) {
+            self.at = off;
+            return true;
+        }
+        let rest = &s[self.at..];
+        let from = self.at + local_anchor(rest, off - self.at);
+        self.at = boundaries_after_start(&s[from..]).map(|b| from + b).take_while(|&b| b <= off).last().unwrap_or(from);
+        self.at == off
+    }
 }
 
 /// Byte offsets of every word boundary in `s`, including 0 and `s.len()`.
@@ -273,14 +325,63 @@ pub fn is_boundary(s: &str, off: usize) -> bool {
     if off > s.len() || !s.is_char_boundary(off) {
         return false;
     }
-    if s[..off].chars().next_back().is_some_and(is_simple_grapheme)
-        && s[off..].chars().next().is_some_and(is_simple_grapheme)
-    {
+    if is_plain_boundary(s, off) {
         return true;
     }
     let anchor = local_anchor(s, off);
     let rel = off - anchor;
     boundaries_after_start(&s[anchor..]).take_while(|&b| b <= rel).any(|b| b == rel)
+}
+
+/// How many bytes `a` and `b` share at the start, in whole characters. It
+/// compares blocks: in a debug build only the comparison of whole slices is
+/// fast.
+pub fn shared_start(a: &str, b: &str) -> usize {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let most = x.len().min(y.len());
+    let mut n = 0;
+    for step in [4096, 64, 1] {
+        while n + step <= most && x[n..n + step] == y[n..n + step] {
+            n += step;
+        }
+    }
+    while !a.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+/// How many bytes `a` and `b` share at the end, in whole characters.
+pub fn shared_end(a: &str, b: &str) -> usize {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let most = x.len().min(y.len());
+    let mut n = 0;
+    for step in [4096, 64, 1] {
+        while n + step <= most && x[x.len() - n - step..x.len() - n] == y[y.len() - n - step..y.len() - n] {
+            n += step;
+        }
+    }
+    while !a.is_char_boundary(a.len() - n) {
+        n -= 1;
+    }
+    n
+}
+
+/// Takes from the start of both texts the same grapheme clusters, most of
+/// those they share there. The characters on either side of the cut are in
+/// what they share, so that it falls between clusters in both.
+pub(crate) fn cut_shared_start(a: &mut &str, b: &mut &str) {
+    let shared = &a[..shared_start(a, b)];
+    let cut = local_anchor(shared, shared.len());
+    (*a, *b) = (&a[cut..], &b[cut..]);
+}
+
+/// [`cut_shared_start`] at the end.
+pub(crate) fn cut_shared_end(a: &mut &str, b: &mut &str) {
+    let shared = &a[a.len() - shared_end(a, b)..];
+    let kept = shared.char_indices().map(|(i, _)| i).skip(1).find(|&i| is_plain_boundary(shared, i));
+    let cut = shared.len() - kept.unwrap_or(shared.len());
+    (*a, *b) = (&a[..a.len() - cut], &b[..b.len() - cut]);
 }
 
 /// Kanji: script Han, plus 〆 and ヶ.
@@ -562,6 +663,31 @@ mod tests {
     }
 
     #[test]
+    fn boundaries_are_the_same_however_they_are_asked_for() {
+        let marks = "か\u{3099}き\u{3099}き\u{3099}字a\u{301}b";
+        let flags = "🇯🇵🇫🇷🇩🇪🇯🇵";
+        let emoji = "👍🏽👩\u{200D}🚀1\u{FE0F}\u{20E3}葛\u{E0100}ﾊﾟｶﾞ\u{301}\n각क्षि";
+        let texts = [marks, flags, emoji, &format!("{emoji}{marks}{flags}"), &format!("{flags}{emoji}{marks}"), ""];
+        for s in texts {
+            let table = grapheme_boundaries(s);
+            let mut rising = Boundaries::new(s);
+            for off in 0..=s.len() + 1 {
+                let expected = table.contains(&off);
+                assert_eq!(is_boundary(s, off), expected, "{s:?} at {off}");
+                assert_eq!(rising.contains(off), expected, "{s:?} at {off}, going on");
+                assert_eq!(rising.contains(off), expected, "{s:?} at {off}, asked again");
+                if off <= s.len() {
+                    let before = table.iter().rev().find(|&&b| b <= off).copied().unwrap();
+                    assert_eq!(floor_boundary(s, off), before, "{s:?} before {off}");
+                }
+            }
+            for &off in &table {
+                assert!(Boundaries::new(s).contains(off), "{s:?} at {off}, asked first");
+            }
+        }
+    }
+
+    #[test]
     fn graphemes_combine() {
         let s = "a\u{0301}字👍🏽";
         let b = grapheme_boundaries(s);
@@ -616,6 +742,27 @@ mod tests {
         assert!(!is_emoji_cluster("漢"));
         assert!(!is_emoji_cluster("©"));
         assert!(is_emoji_cluster("©\u{FE0F}"));
+    }
+
+    #[test]
+    fn what_two_texts_share_is_in_whole_characters() {
+        let long = "雪が降っていた。".repeat(700);
+        for (a, b, start, end) in [
+            ("", "", 0, 0),
+            ("雪", "", 0, 0),
+            ("雪国", "雪国", 6, 6),
+            ("雪国", "雪", 3, 0),
+            // 国 and 図 begin with the same two bytes, and 中 and 伭 end with
+            // the same one.
+            ("雪国", "雪図", 3, 0),
+            ("a中", "b伭", 0, 0),
+        ] {
+            assert_eq!((shared_start(a, b), shared_end(a, b)), (start, end), "{a:?} and {b:?}");
+        }
+        for at in [0, 3, 63, 66, 4095, 4098, 12_000, long.len()] {
+            let edited = format!("{}夜{}", &long[..at], &long[at..]);
+            assert_eq!((shared_start(&long, &edited), shared_end(&long, &edited)), (at, long.len() - at));
+        }
     }
 
     #[test]

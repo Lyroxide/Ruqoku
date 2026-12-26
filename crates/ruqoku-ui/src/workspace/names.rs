@@ -233,14 +233,12 @@ impl Workspace {
             if ticked.is_empty() {
                 continue;
             }
-            let before = match self.project.read(cx).open_doc(id) {
-                Some(d) => d.read(cx).doc().clone(),
-                None => doc.clone(),
-            };
-            let mut after = before.clone();
+            // The places are in the text that was read for the preview. A
+            // document that has another by now is left alone.
+            let mut after = doc.clone();
             let given = name_ruby::apply(&mut after, &ticked);
             if given > 0 {
-                let texts = vec![(TextKind::Body, Text::Body(before), Text::Body(after))];
+                let texts = vec![(TextKind::Body, Text::Body(doc.clone()), Text::Body(after))];
                 reps.push((Replacement { id: id.clone(), title: None, texts }, given));
             }
         }
@@ -249,8 +247,8 @@ impl Workspace {
         {
             let items = cx.t_args(RUBY.items, &[("n", &i18n::format_int(items))]);
             let msg = cx.t_args("name_ruby.done", &[("n", &i18n::format_int(n)), ("items", &items)]);
-            let undo = Some(NoticeAction::UndoTree);
-            self.notices.update(cx, |nt, cx| nt.post_with(msg, Vec::new(), NoticeKind::Done, false, undo, cx));
+            let step = self.project.read(cx).project().next_undo();
+            self.notices.update(cx, |nt, cx| nt.undoable(msg, step, cx));
         }
         self.overlay_closed(true, window, cx);
     }

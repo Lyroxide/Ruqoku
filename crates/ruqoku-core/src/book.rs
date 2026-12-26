@@ -15,6 +15,9 @@ use crate::text;
 pub struct Book {
     /// Tells this book from every other wherever it is published.
     pub identifier: String,
+    /// The number on its cover, for a person to know it by. Two books begun in
+    /// the same second have the same one.
+    pub number: Option<String>,
     pub title: String,
     pub author: String,
     pub chapters: Vec<Chapter>,

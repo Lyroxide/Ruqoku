@@ -16,12 +16,13 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject, OpenSettings};
-use crate::app::{Screen, install_interface_font, remember};
+use crate::app::{Screen, Told, install_interface_font, remember};
 use crate::menus;
 use crate::pane::PaneEvent;
 use crate::settings_page::AppFiles;
 use crate::start::StartEvent;
 use crate::tree::{PaneTarget, TreeEvent};
+use crate::workspace::Workspace;
 
 struct Books {
     temp: TempDir,
@@ -391,7 +392,7 @@ fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext
     cx.run_until_parked();
     let one = main_for(&books.one, cx);
     let quoted = |cx: &mut TestAppContext| {
-        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), None, cx));
+        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), Told::Closing, cx));
         cx.update(|cx| menus::recent(cx)).projects.remove(0).details.unwrap().last_line
     };
     one.document(false, cx);
@@ -420,6 +421,89 @@ fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext
     });
     assert_eq!(quoted(cx), "朝になった");
     one.request_quit(cx);
+}
+
+/// A document can be opened while its file is read, for a copy of it say, and
+/// what is read then is not what it shows.
+#[gpui_kit::test]
+fn a_text_read_for_something_else_is_not_taken_for_what_an_open_document_shows(cx: &mut TestAppContext) {
+    use ruqoku_core::notation::read_document;
+    let (_books, one, _two) = open_pair(cx);
+    let path = one.document(false, cx);
+    let model = one.with(cx, |app, _, cx| app.workspace().unwrap().read(cx).project().clone());
+    let queue = one.queue(cx);
+    queue.flush(Duration::from_secs(5)).unwrap();
+    let (id, file) = model.read_with(cx, |m, _| {
+        let p = m.project();
+        let id = p.items().map(|it| it.id.clone()).find(|id| p.text_path(id) == path).unwrap();
+        assert!(m.open_doc(&id).is_some());
+        (id.clone(), p.body_file(&id))
+    });
+    let (_, shown) = file.read_version().unwrap();
+    assert!(model.update(cx, |m, cx| m.take_body(&id, &shown, cx)));
+
+    fs::write(&path, "外の版\n").unwrap();
+    let (_, theirs) = file.read_version().unwrap();
+    assert!(!model.update(cx, |m, cx| m.take_body(&id, &theirs, cx)));
+    model.update(cx, |m, _| m.project().save_text(&id, read_document("自分の版"), Vec::new()));
+    let _ = queue.flush(Duration::from_secs(5));
+    assert_eq!(queue.conflicts(), [path.clone()]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
+}
+
+/// The list lies outside the book, so it never has what the book hasn't.
+#[gpui_kit::test]
+fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext) {
+    use ruqoku_core::notation::read_document;
+    use ruqoku_core::workspace::WorkspaceState;
+    let books = setup(cx);
+    let mut project = Project::open_unlocked(&books.one, Lang::En).unwrap();
+    let parent = project.manifest().manuscript.clone();
+    let scene = project.create_item(ItemKind::Text, "Scene", Place::LastIn(parent)).unwrap();
+    project.save_text(&scene, read_document("霧が出た"), Vec::new());
+    // Left with nothing open.
+    project.save_workspace_state(&WorkspaceState::default());
+    project.queue().flush(Duration::from_secs(5)).unwrap();
+    let path = project.text_path(&scene);
+    let window = cx.open_window(size(px(1000.), px(800.)), move |window, cx| Workspace::new(project, window, cx));
+    cx.run_until_parked();
+    let ws = window.update(cx, |_, _, cx| cx.entity()).unwrap();
+    let model = ws.read_with(cx, |ws, _| ws.project().clone());
+    let is_open = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.open_doc(&scene).is_some());
+    let quoted = |cx: &mut TestAppContext| {
+        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.map(|d| d.last_line)
+    };
+    let held = |text: &str, cx: &mut TestAppContext| {
+        model.update(cx, |m, _| m.project().save_text(&scene, read_document(text), Vec::new()));
+        let _ = model.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)));
+    };
+
+    cx.update(|cx| remember(&ws, Told::Opened(&books.one), cx));
+    assert_eq!(cx.update(|cx| menus::recent(cx)).projects[0].title, "Book 1", "at once, whatever has to be read");
+    assert_eq!(quoted(cx), None);
+    cx.run_until_parked();
+    assert_eq!(quoted(cx).as_deref(), Some("霧が出た"));
+    assert!(!is_open(cx));
+
+    held("朝になった", cx);
+    cx.update(|cx| remember(&ws, Told::Saved, cx));
+    // Another program writes, and what Ruqoku has next is not saved over it.
+    fs::write(&path, "外の版\n").unwrap();
+    held("まだ秘密", cx);
+    cx.run_until_parked();
+    cx.update(|cx| remember(&ws, Told::Saved, cx));
+    cx.run_until_parked();
+    assert_ne!(quoted(cx).as_deref(), Some("まだ秘密"), "what is not saved is not quoted");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
+
+    window.update(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx)).unwrap();
+    model.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5))).unwrap();
+    window.update(cx, |ws, w, cx| ws.open_in(0, &scene, true, w, cx)).unwrap();
+    assert!(!is_open(cx), "it is being read for its pane");
+    cx.update(|cx| remember(&ws, Told::Saved, cx));
+    cx.run_until_parked();
+    assert!(is_open(cx));
+    assert_eq!(quoted(cx).as_deref(), Some("まだ秘密"));
 }
 
 /// The kit forgets how its carets are to be whenever its theme changes, and
@@ -472,7 +556,7 @@ fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppConte
     cx.run_until_parked();
     let one = main_for(&books.one, cx);
     let look = |cx: &mut TestAppContext| {
-        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), None, cx));
+        one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), Told::Closing, cx));
     };
     one.document(false, cx);
     one.edit("朝になった", false, cx);

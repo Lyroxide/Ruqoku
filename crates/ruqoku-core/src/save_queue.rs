@@ -124,6 +124,16 @@ impl Content {
         }
     }
 
+    /// Whether both write the same file.
+    fn same_text(&self, other: &Content) -> bool {
+        match (self, other) {
+            (Content::Text { doc: a, blank: x }, Content::Text { doc: b, blank: y }) => a == b && x == y,
+            (Content::Bytes(a), Content::Bytes(b)) => a == b,
+            (Content::Absent, Content::Absent) => true,
+            _ => self.bytes() == other.bytes(),
+        }
+    }
+
     pub(crate) fn recoverable(&self) -> Option<Vec<u8>> {
         match self {
             Content::Absent => None,
@@ -265,6 +275,17 @@ struct Book {
     changed: HashSet<PathBuf>,
 }
 
+impl Book {
+    fn note(&mut self, path: &Path, seen: Option<Seen>) {
+        self.epoch += 1;
+        self.noted.insert(path.to_path_buf(), self.epoch);
+        match seen {
+            Some(s) => self.seen.insert(path.to_path_buf(), s),
+            None => self.seen.remove(path),
+        };
+    }
+}
+
 /// A file as found on disk, read without noting it: someone else's
 /// version, until Ruqoku takes it with [`Fingerprints::take`].
 #[derive(Clone, Debug)]
@@ -274,6 +295,75 @@ pub struct Found {
     pub bytes: Option<Vec<u8>>,
     seen: Seen,
     identity: Option<fsx::Identity>,
+}
+
+/// Which version of a file a reader was given. The text goes on to a view, a
+/// count or a command while the file can change again, so whoever keeps it
+/// asks [`SaveQueue::accept`] first.
+#[derive(Clone)]
+pub struct Version {
+    path: PathBuf,
+    /// What had been noted when the reading began.
+    epoch: u64,
+    held: Held,
+}
+
+#[derive(Clone)]
+enum Held {
+    File(Seen, Option<fsx::Identity>),
+    /// Not on disk yet: what the queue was about to write.
+    Queued(Content),
+}
+
+/// What became of a [`Version`] by the time its text is to be kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accepted {
+    /// It is what Ruqoku had last seen, or is about to write.
+    Known,
+    /// Another program wrote it. Ruqoku has now seen it, so whatever was
+    /// worked out from the text before it is out of date.
+    New,
+    /// Something newer was taken since. The file has to be read again.
+    Stale,
+}
+
+impl Version {
+    pub(crate) fn queued(path: &Path, epoch: u64, content: Content) -> Version {
+        Version { path: path.to_path_buf(), epoch, held: Held::Queued(content) }
+    }
+
+    pub(crate) fn is_queued(&self) -> bool {
+        matches!(self.held, Held::Queued(_))
+    }
+
+    /// Whether the file held text of another encoding.
+    pub(crate) fn not_utf8(&self) -> bool {
+        matches!(self.held, Held::File(Seen::Present { utf8: false, .. }, _))
+    }
+
+    /// Whether the file still has the size and time it was read with, to be
+    /// asked where it was read once everything else is. It tells of a change
+    /// that no rescan has come across yet.
+    pub fn is_current(&self) -> bool {
+        let Held::File(seen, _) = &self.held else { return true };
+        match (seen, std::fs::metadata(&self.path)) {
+            (Seen::Present { len, modified, .. }, Ok(m)) => *len == m.len() && *modified == m.modified().ok(),
+            (Seen::Absent, Err(e)) => e.kind() == io::ErrorKind::NotFound,
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Version").field("path", &self.path).finish()
+    }
+}
+
+/// Windows needs a handle to get the file number. Discovery, saves and
+/// reloads collect it, not a second open while noting a read.
+fn read_identity(path: &Path, meta: &std::fs::Metadata) -> Option<fsx::Identity> {
+    cfg!(unix).then(|| fsx::identity(path, meta))
 }
 
 fn seen_of(read: Option<(&[u8], &std::fs::Metadata)>) -> Seen {
@@ -289,65 +379,57 @@ impl Fingerprints {
     }
 
     fn set(&self, path: &Path, seen: Option<Seen>) {
-        let mut b = self.lock();
-        b.epoch += 1;
-        let epoch = b.epoch;
-        b.noted.insert(path.to_path_buf(), epoch);
-        match seen {
-            Some(s) => b.seen.insert(path.to_path_buf(), s),
-            None => b.seen.remove(path),
-        };
+        self.lock().note(path, seen);
     }
 
     /// Notes a file as it was read: its content and metadata from the same
     /// open file, or None when there was none.
     pub fn note_read(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
-        // Windows needs a handle to get the file number. Discovery, saves
-        // and reloads collect it, not a second open while noting a read.
-        #[cfg(unix)]
-        if let Some((_, meta)) = read {
-            self.identify(path, fsx::identity(path, meta));
+        if let Some(identity) = read.and_then(|(_, meta)| read_identity(path, meta)) {
+            self.identify(path, identity);
         }
         self.set(path, Some(seen_of(read)));
     }
 
-    /// [`Self::note_read`] of a file whose text the caller has validated.
-    pub(crate) fn note_validated(&self, path: &Path, bytes: &[u8], meta: &std::fs::Metadata, utf8: bool) {
-        #[cfg(unix)]
-        self.identify(path, fsx::identity(path, meta));
-        self.set(path, Some(Seen::validated(bytes, meta.len(), meta.modified().ok(), utf8)));
-    }
-
-    /// Notes a file read for a search, without hashing it, when it was last
-    /// seen as UTF-8 with this size and time. Says whether it was.
-    pub(crate) fn note_unchanged(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+    /// Whether a file read for a search was last seen as UTF-8 with this size
+    /// and time, so that it need not be hashed.
+    pub(crate) fn seems_unchanged(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
         let Ok(modified) = meta.modified() else { return false };
-        let mut b = self.lock();
-        let unchanged = matches!(
-            b.seen.get(path),
+        matches!(
+            self.lock().seen.get(path),
             Some(Seen::Present { len, modified: Some(m), utf8: true, .. }) if *len == meta.len() && *m == modified
-        );
-        if unchanged {
-            b.epoch += 1;
-            let epoch = b.epoch;
-            b.noted.insert(path.to_path_buf(), epoch);
-            #[cfg(unix)]
-            b.identities.insert(path.to_path_buf(), fsx::identity(path, meta));
-        }
-        unchanged
+        )
     }
 
-    /// Notes a file that was read without telling every view what it holds,
-    /// as for a search. Another program's version is left for a rescan to
+    /// Notes a file read since `epoch` without telling every view what it
+    /// holds, as for a search or a count, or on a background thread, and
+    /// gives the version it was. Another program's is left for a rescan to
     /// take: noted here, it would pass for the text the views still show, and
-    /// the next edit in one of them would go over it.
-    pub(crate) fn note_looked(&self, path: &Path, read: Option<(&[u8], &std::fs::Metadata)>) {
-        let found = seen_of(read);
+    /// the next edit in one of them would go over it. The caller has
+    /// validated the text and says whether it is UTF-8.
+    pub(crate) fn looked(
+        &self,
+        path: &Path,
+        epoch: u64,
+        read: Option<(&[u8], &std::fs::Metadata, bool)>,
+    ) -> Version {
+        let identity = read.and_then(|(_, meta, _)| read_identity(path, meta));
+        let seen = match read {
+            Some((bytes, meta, utf8)) => Seen::validated(bytes, meta.len(), meta.modified().ok(), utf8),
+            None => Seen::Absent,
+        };
+        self.look(path, seen.clone(), identity);
+        Version { path: path.to_path_buf(), epoch, held: Held::File(seen, identity) }
+    }
+
+    fn look(&self, path: &Path, found: Seen, identity: Option<fsx::Identity>) {
         let mut b = self.lock();
         match b.seen.get_mut(path) {
             None => {
-                drop(b);
-                self.note_read(path, read);
+                if let Some(identity) = identity {
+                    b.identities.insert(path.to_path_buf(), identity);
+                }
+                b.note(path, Some(found));
             }
             Some(known) if known.same_content(&found) => *known = found,
             Some(_) => {
@@ -356,7 +438,33 @@ impl Fingerprints {
         }
     }
 
-    /// The files [`Self::note_looked`] found changed since the last call, for
+    /// Takes a version read from the file as what Ruqoku has seen, unless
+    /// something else was noted of the file since it was read.
+    fn accept(&self, path: &Path, epoch: u64, seen: &Seen, identity: Option<fsx::Identity>) -> Accepted {
+        let mut b = self.lock();
+        if b.seen.get(path).is_some_and(|known| known.same_content(seen)) {
+            return Accepted::Known;
+        }
+        if b.noted.get(path).is_some_and(|at| *at > epoch) {
+            return Accepted::Stale;
+        }
+        if let Some(identity) = identity {
+            b.identities.insert(path.to_path_buf(), identity);
+        }
+        b.note(path, Some(seen.clone()));
+        Accepted::New
+    }
+
+    /// Asks for another look at a file whose version a scan found but could
+    /// not take, when what was noted meanwhile is another version.
+    pub(crate) fn look_again(&self, found: &Found) {
+        let mut b = self.lock();
+        if !b.seen.get(&found.path).is_some_and(|known| known.same_content(&found.seen)) {
+            b.changed.insert(found.path.clone());
+        }
+    }
+
+    /// The files [`Self::looked`] found changed since the last call, for
     /// a rescan to look at.
     pub fn take_changed(&self) -> HashSet<PathBuf> {
         std::mem::take(&mut self.lock().changed)
@@ -376,6 +484,18 @@ impl Fingerprints {
 
     pub(crate) fn unreadable(&self, path: &Path) -> bool {
         matches!(self.lock().seen.get(path), Some(Seen::Unreadable))
+    }
+
+    /// Whether the file held these bytes when last seen; no bytes also for a
+    /// file that was not there.
+    fn holds(&self, path: &Path, bytes: &[u8]) -> bool {
+        match self.lock().seen.get(path) {
+            Some(Seen::Present { len, hash, .. }) => {
+                *len == bytes.len() as u64 && blake3::hash(bytes).as_bytes() == hash
+            }
+            Some(Seen::Absent) => bytes.is_empty(),
+            Some(Seen::Unreadable) | None => false,
+        }
     }
 
     /// Whether the file held text of another encoding when last seen.
@@ -441,26 +561,30 @@ impl Fingerprints {
     /// The file as it is now, when it is not as Ruqoku last saw it or was
     /// never seen; None when it is. Nothing is noted, so that a rescan can
     /// look at a file and leave it to the writer to take what it found.
+    /// Its content decides.
     pub fn peek(&self, path: &Path) -> io::Result<Option<Found>> {
         self.peek_at(path, path)
+    }
+
+    /// [`Self::peek`] among many files with no word that this one changed:
+    /// one of the size and time last seen is not read.
+    pub(crate) fn peek_quickly(&self, path: &Path) -> io::Result<Option<Found>> {
+        // On its own, so that no other file waits for this one's drive.
+        let known = self.lock().seen.get(path).cloned();
+        if let Some(Seen::Present { len, modified: Some(modified), .. }) = known
+            && let Ok(meta) = std::fs::metadata(path)
+            && meta.len() == len
+            && meta.modified().is_ok_and(|m| m == modified)
+        {
+            return Ok(None);
+        }
+        self.peek(path)
     }
 
     /// Compare a file moved by another program with the content last
     /// read at its old location, without accepting either change yet.
     pub(crate) fn peek_at(&self, previous: &Path, path: &Path) -> io::Result<Option<Found>> {
         let known = self.lock().seen.get(previous).cloned();
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => Some(m),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        match (&known, &meta) {
-            (Some(Seen::Absent) | None, None) => return Ok(None),
-            (Some(Seen::Present { len, modified, .. }), Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
-                return Ok(None);
-            }
-            _ => {}
-        }
         let read = match fsx::read_with_meta(path) {
             Ok(r) => Some(r),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -490,9 +614,9 @@ impl Fingerprints {
     }
 
     /// Whether the file is as Ruqoku last saw it. A file never seen counts
-    /// as unchanged. Only the size and time are compared until they differ;
-    /// then the content decides, so a tool that rewrites a file unchanged is
-    /// not taken for an edit.
+    /// as unchanged. The content decides: a tool that rewrites a file as it
+    /// was is not taken for an edit, and an edit that leaves the size and
+    /// the time as they were still is one.
     pub fn check(&self, path: &Path) -> OnDisk {
         let Some(seen) = self.lock().seen.get(path).cloned() else { return OnDisk::Unchanged };
         let meta = match std::fs::metadata(path) {
@@ -501,23 +625,25 @@ impl Fingerprints {
             Err(_) => return OnDisk::Unchanged,
         };
         match (&seen, meta) {
-            (Seen::Absent | Seen::Unreadable, None) => return OnDisk::Unchanged,
-            (Seen::Absent | Seen::Unreadable, Some(_)) | (Seen::Present { .. }, None) => return OnDisk::Changed,
-            (Seen::Present { len, modified, .. }, Some(m)) if *len == m.len() && *modified == m.modified().ok() => {
-                return OnDisk::Unchanged;
-            }
-            (Seen::Present { hash, .. }, Some(_)) => {
+            (Seen::Absent | Seen::Unreadable, None) => OnDisk::Unchanged,
+            (Seen::Absent | Seen::Unreadable, Some(_)) | (Seen::Present { .. }, None) => OnDisk::Changed,
+            (Seen::Present { len, .. }, Some(m)) if *len != m.len() => OnDisk::Changed,
+            (Seen::Present { .. }, Some(_)) => {
                 let (bytes, meta) = match fsx::read_with_meta(path) {
                     Ok(r) => r,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => return OnDisk::Changed,
                     Err(_) => return OnDisk::Unchanged,
                 };
-                if *blake3::hash(&bytes).as_bytes() == *hash {
-                    self.note_read(path, Some((&bytes, &meta)));
-                    OnDisk::Unchanged
-                } else {
-                    OnDisk::Changed
+                let found = seen_of(Some((&bytes, &meta)));
+                if !seen.same_content(&found) {
+                    return OnDisk::Changed;
                 }
+                if seen != found
+                    && let Some(known) = self.lock().seen.get_mut(path).filter(|known| known.same_content(&found))
+                {
+                    *known = found;
+                }
+                OnDisk::Unchanged
             }
         }
     }
@@ -1094,6 +1220,35 @@ impl SaveQueue {
     /// operation for it is waiting or under way: a read sees its own writes.
     pub fn pending(&self, path: &Path) -> Option<Content> {
         self.shared.state().pending(path)
+    }
+
+    /// Whether what was read is still what a save of it would go over. If
+    /// so, that is what Ruqoku has seen of the file from now on, and a
+    /// change after it is held as a conflict. Only for a text about to be
+    /// kept or acted on, in place of every older one.
+    pub fn accept(&self, v: &Version) -> Accepted {
+        match (&v.held, self.pending(&v.path)) {
+            (Held::File(seen, identity), None) => self.shared.seen.accept(&v.path, v.epoch, seen, *identity),
+            (_, queued) if self.is_known(v, queued.as_ref()) => Accepted::Known,
+            _ => Accepted::Stale,
+        }
+    }
+
+    /// Whether what was read is what Ruqoku had last seen, or is about to
+    /// write, taking nothing.
+    pub fn knows(&self, v: &Version) -> bool {
+        self.is_known(v, self.pending(&v.path).as_ref())
+    }
+
+    fn is_known(&self, v: &Version, queued: Option<&Content>) -> bool {
+        let seen = &self.shared.seen;
+        match (&v.held, queued) {
+            (Held::Queued(was), Some(now)) => was.same_text(now),
+            (Held::Queued(was), None) => seen.holds(&v.path, &was.bytes()),
+            (Held::File(Seen::Present { hash, .. }, _), Some(now)) => blake3::hash(&now.bytes()).as_bytes() == hash,
+            (Held::File(..), Some(now)) => now.bytes().is_empty(),
+            (Held::File(was, _), None) => seen.lock().seen.get(&v.path).is_some_and(|known| known.same_content(was)),
+        }
     }
 
     /// Whether `path` was last seen to hold bytes that are not UTF-8, which
