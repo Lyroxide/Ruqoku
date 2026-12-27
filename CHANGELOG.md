@@ -29,6 +29,7 @@ A few defaults are new: a line spacing of 2.2, ruled lines between the lines of 
 - **Inspector.** The **Snapshots**, **Comments** and **Related** commands give what they open the keyboard, so you can use it without a mouse.
 - **Panes.** Selected text is fainter in the panes that don't have the keyboard, so you can tell where you are typing.
 - **Resizing.** The edge of the inspector or of the panel beside the spine, and the divider between two panes, are easier to take hold of. Dragging the divider no longer moves the caret in the pane beside it.
+- **Lists in Settings.** The mouse wheel moves only the list of fonts or focus-mode presets under the pointer. The page follows once the list is at its end.
 - **Export and Copy for posting.** The **Document** scope is the document in the pane, without the items under it.
 - **Speed on Linux.** The window opens sooner and Ruqoku takes up less memory, because it no longer starts an OpenGL driver that it doesn't draw with.
 - **Project format.** Projects and project templates now require the current `project.toml` format. A project that 0.1.1 converted keeps its automatic backup settings. Existing ZIPs are unchanged.

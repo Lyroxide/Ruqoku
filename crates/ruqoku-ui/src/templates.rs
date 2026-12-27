@@ -11,8 +11,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Role, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use ruqoku_core::project::{
     CaptureOptions, DocumentTarget, DocumentTemplate, ItemId, ItemKind, MetaChange, Place, ProjectBlueprint,
@@ -242,6 +242,7 @@ pub struct Dialog {
     text: String,
     error: Option<String>,
     focus: FocusHandle,
+    folders: ScrollHandle,
     _enter: Subscription,
 }
 
@@ -303,6 +304,7 @@ impl Dialog {
             text: String::new(),
             error: None,
             focus,
+            folders: ScrollHandle::new(),
             _enter: enter,
         };
         if mode == Mode::Document {
@@ -537,6 +539,7 @@ impl Dialog {
             .id("template-folders")
             .max_h(px(150.0))
             .overflow_y_scroll()
+            .track_scroll(&self.folders)
             .px(px(10.0))
             .py(px(8.0))
             .rounded(px(widgets::CONTROL_RADIUS))
@@ -573,7 +576,7 @@ impl Dialog {
                 );
             }
         }
-        body.child(list)
+        body.child(widgets::inner_scroll(list, &self.folders))
     }
 }
 

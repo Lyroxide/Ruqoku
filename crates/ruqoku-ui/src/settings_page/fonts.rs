@@ -347,13 +347,11 @@ impl SettingsPage {
                 .gap_2()
                 .child(Self::field(&search).cleanable(true).prefix(Icon::new(IconName::Search).text_color(c.muted)))
                 .child(
-                    div()
+                    widgets::inner_scroll(list, &scroll)
                         .id(SharedString::from(format!("{pre}-picker-list")))
                         .role(Role::ListBox)
                         .aria_label(lang.t("settings.font"))
-                        .relative()
                         .h(px((count as f32 * ROW).min(LIST_H)))
-                        .child(list)
                         .vertical_scrollbar(&scroll),
                 )
                 .into_any_element()

@@ -751,7 +751,7 @@ impl SettingsPage {
             .flex_col()
             .gap_3()
             .child(self.preset_toolbar(selected, &default, cx))
-            .child(div().relative().child(grid).vertical_scrollbar(&self.preset_scroll))
+            .child(widgets::inner_scroll(grid, &self.preset_scroll).vertical_scrollbar(&self.preset_scroll))
             .into_any_element()
             .into();
         Entry { terms, element }

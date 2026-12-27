@@ -1,6 +1,6 @@
 use super::details::focus_on;
 use super::*;
-use gpui_kit::{Pixels, VisualTestContext, WindowHandle};
+use gpui_kit::{Pixels, ScrollDelta, ScrollEvent, VisualTestContext, WindowHandle};
 use ruqoku_core::settings::{Accent, BandHeight, InterfaceFont, ThemeChoice};
 use ruqoku_core::theme::OwnTheme;
 
@@ -586,5 +586,44 @@ fn every_tab_stays_in_a_narrow_window(cx: &mut TestAppContext) {
         let search = bounds(cx, page.into(), "page-search").unwrap();
         assert_eq!(search.size.height, px(32.0), "as tall as the buttons beside it");
         page.update(cx, |_, w, _| w.remove_window()).unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_wheel_moves_a_list_to_its_end_before_the_page_around_it(cx: &mut TestAppContext) {
+    let (dir, page) = settings_at(cx, Category::Editor, 1000.0, 1100.0);
+    system_fonts(cx);
+    cx.update(|cx| {
+        cx.set_global(ruqoku_ui::focus::Presets::load(dir.path().join("focus")));
+        for _ in 0..16 {
+            ruqoku_ui::focus::update_presets(cx, |p| p.create(Lang::En));
+        }
+    });
+    let families = cx.update(|cx| cx.global::<EditorConfig>().engine().fonts.families());
+    let font: &'static str = Box::leak(format!("font-family-{}", families[4].name).into_boxed_str());
+
+    for (category, row, beside) in
+        [(Category::Editor, font, "settings-preview"), (Category::Focus, "focus-preset-4", "focus-new")]
+    {
+        page.update(cx, |p, w, cx| p.set_category(category, w, cx)).unwrap();
+        cx.run_until_parked();
+        draw(cx, page.into());
+        let position = bounds(cx, page.into(), row).unwrap().center();
+        let turn = |cx: &mut TestAppContext, by: f32| {
+            let delta = ScrollDelta::Pixels(point(px(0.0), px(by)));
+            let event = ScrollEvent { position, delta, ..Default::default() };
+            cx.update_window(page.into(), |_, w, cx| {
+                w.dispatch_event(event.to_platform_input(), cx);
+                frame(w, cx);
+            })
+            .unwrap();
+            [row, beside].map(|part| bounds(cx, page.into(), part).unwrap().top())
+        };
+        let start = turn(cx, 0.0);
+        assert_eq!(turn(cx, -20.0), [start[0] - px(20.0), start[1]], "{category:?}: only the list goes down");
+        assert_eq!(turn(cx, 20.0), start, "{category:?}: and up again");
+        let end = (0..100).map(|_| turn(cx, -20.0)).find(|at| at[1] != start[1]).expect("the page scrolls");
+        assert!(end[0] < start[0] - px(60.0), "{category:?}: the page moves once the list is at its end");
+        assert_eq!(turn(cx, 20.0), [end[0] + px(20.0), end[1]], "{category:?}: the list goes back up first");
     }
 }

@@ -1,13 +1,14 @@
 use gpui_kit::assets::{IconName as Glyph, IconNamed};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Enter, Input, InputState, TextareaState};
+use gpui_kit::component::scroll::{ScrollableMask, ScrollbarHandle};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Global, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, PromptButton,
-    PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
+    AnimationExt, AnyElement, App, Axis, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Global,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    PromptButton, PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
 };
 
 use std::time::Instant;
@@ -722,6 +723,12 @@ pub fn dialog(id: &'static str, title: impl Into<SharedString>, width: f32, c: &
 /// than push the footer's buttons off a short window.
 pub fn dialog_body(id: &'static str) -> Stateful<Div> {
     div().id(id).flex_1().min_h_0().overflow_y_scroll().pt(px(14.0)).pb(px(18.0)).px(px(20.0)).flex().flex_col()
+}
+
+/// A list that scrolls inside a page that scrolls. The wheel moves the list as
+/// far as it goes and only then the page. GPUI on its own moves both at once.
+pub fn inner_scroll(list: impl IntoElement, scroll: &(impl ScrollbarHandle + Clone)) -> Div {
+    div().relative().child(list).child(ScrollableMask::new(Axis::Vertical, scroll))
 }
 
 pub const FIELD_NAME_WIDTH: f32 = 128.0;

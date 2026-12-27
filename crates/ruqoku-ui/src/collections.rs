@@ -840,16 +840,13 @@ impl CollectionsPanel {
             )
             .track_scroll(&self.scroll)
             .size_full();
-            let scroll = self.scroll.clone();
-            div()
+            widgets::inner_scroll(list, &self.scroll)
                 .id("col-members")
                 .debug_selector(|| "col-members".into())
                 .role(Role::ListBox)
                 .aria_label(lang.t("collection.title"))
                 .h(tall(MEMBERS_SHOWN))
                 .min_h(tall(MIN_MEMBERS_SHOWN))
-                .on_scroll(move |_, _, cx| keep_wheel_while_scrollable(&scroll, cx))
-                .child(list)
                 .into_any_element()
         };
         div()
@@ -1613,13 +1610,5 @@ impl RuleRow {
                 Ok(Rule::CustomField { field_id: field_id.clone(), op })
             }
         }
-    }
-}
-
-fn keep_wheel_while_scrollable(scroll: &UniformListScrollHandle, cx: &mut App) {
-    let list = scroll.0.borrow().base_handle.clone();
-    let (at, end) = (list.offset().y, -list.max_offset().y);
-    if at < px(0.0) && at > end {
-        cx.stop_propagation();
     }
 }
