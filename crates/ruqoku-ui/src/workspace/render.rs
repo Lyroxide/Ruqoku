@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use gpui_kit::component::input as text_input;
-use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::{InteractiveElementExt, Selectable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, Entity, InteractiveElement,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement, Render, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
@@ -59,6 +59,36 @@ pub(super) fn pulled_widths(
     let room = panels_room(window);
     let width = to.clamp(limits.0, limits.1.min(room - others_limits.0));
     (width, other.min(room - width))
+}
+
+const LINE: f32 = 1.0;
+const GRAB_BEFORE_LINE: f32 = 4.0;
+const GRAB_RIGHT_OF_LINE: f32 = 8.0;
+const GRAB_ABOVE_PANE_BUTTONS: f32 = 4.0;
+
+fn resize_overlay<T: Clone + Render>(
+    id: impl Into<ElementId>,
+    axis: Axis,
+    drag: T,
+    reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let mut handle = resize_handle::<T, T>(id, axis)
+        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        .on_double_click(reset);
+    // The kit's handle sets its own size and leaves no way to ask for more. A
+    // least size outranks it.
+    let least = &mut handle.interactivity().base_style.min_size;
+    let line = match axis {
+        Axis::Horizontal => {
+            least.width = Some(px(GRAB_BEFORE_LINE + LINE + GRAB_RIGHT_OF_LINE).into());
+            div().top_0().h_full().w(px(LINE))
+        }
+        Axis::Vertical => {
+            least.height = Some(px(GRAB_BEFORE_LINE + LINE + GRAB_ABOVE_PANE_BUTTONS).into());
+            div().left_0().w_full().h(px(LINE))
+        }
+    };
+    line.absolute().child(handle)
 }
 
 impl Workspace {
@@ -140,26 +170,20 @@ impl Workspace {
         let row = axis == layout::Axis::Row;
         let id = format!("divider-{}", path.iter().map(|s| if *s { '1' } else { '0' }).collect::<String>());
         let (drag_path, eq_path) = (path.clone(), path.clone());
-        // A hairline like every other rule, with a handle wider than it to
-        // take hold of.
-        let handle = div()
-            .id(gpui_kit::SharedString::from(id))
-            .absolute()
-            .when(row, |d| d.top_0().bottom_0().left(px(-3.0)).w(px(7.0)).cursor_col_resize())
-            .when(!row, |d| d.left_0().right_0().top(px(-3.0)).h(px(7.0)).cursor_row_resize())
-            .on_drag(ResizeSplit { path: path.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
-            .on_double_click(cx.listener(move |ws, _, _, cx| {
-                ws.layout.set_ratio(&eq_path, 0.5);
-                ws.save_state(cx);
-                cx.notify();
-            }));
+        let even = cx.listener(move |ws: &mut Self, _: &ClickEvent, _, cx| {
+            ws.layout.set_ratio(&eq_path, 0.5);
+            ws.save_state(cx);
+            cx.notify();
+        });
+        let handle_axis = if row { Axis::Horizontal } else { Axis::Vertical };
+        let handle = resize_overlay(gpui_kit::SharedString::from(id), handle_axis, ResizeSplit { path }, even);
+        let at = gpui_kit::relative(ratio);
+        let handle = if row { handle.left(at) } else { handle.top(at) };
         let divider = div()
             .flex_none()
-            .relative()
             .bg(c.border)
-            .when(row, |d| d.w(px(1.0)).h_full())
-            .when(!row, |d| d.h(px(1.0)).w_full())
-            .child(handle);
+            .when(row, |d| d.w(px(LINE)).h_full())
+            .when(!row, |d| d.h(px(LINE)).w_full());
         let first_cell = div()
             .flex()
             .flex_none()
@@ -171,6 +195,7 @@ impl Workspace {
         let second_cell = div().flex().flex_1().min_w_0().min_h_0().child(b);
         div()
             .size_full()
+            .relative()
             .flex()
             .when(!row, |d| d.flex_col())
             .on_drag_move(cx.listener(move |ws, ev: &DragMoveEvent<ResizeSplit>, _, cx| {
@@ -179,6 +204,7 @@ impl Workspace {
             .child(first_cell)
             .child(divider)
             .child(second_cell)
+            .child(handle)
             .into_any_element()
     }
 
@@ -205,7 +231,6 @@ impl Workspace {
             t.set_heading_height(head, cx);
             t.set_memos_out(memos, cx);
         });
-        let inner = |right: bool| if right { HandleEdge::Leading } else { HandleEdge::Trailing };
         let details_width_at_grab = self.state.inspector_visible.then_some(details_width);
         let resize_tree = ResizeTree { details_width_at_grab };
         let resize_inspector = ResizeInspector { tree_width_at_grab: sidebar.is_some().then_some(side_width) };
@@ -217,16 +242,16 @@ impl Workspace {
                 .h_full()
                 .relative()
                 .child(slide(if right { -details } else { details }, panel(&self.inspector, window)))
-                .child(
-                    resize_handle::<ResizeInspector, ResizeInspector>("inspector-edge", Axis::Horizontal)
-                        .inside(inner(!right))
-                        .on_drag(resize_inspector, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .on_double_click(cx.listener(|ws, _, _, cx| {
-                            ws.state.inspector_width = WorkspaceState::default().inspector_width;
-                            ws.save_state(cx);
-                            cx.notify();
-                        })),
-                )
+        });
+        let inspector_edge = self.state.inspector_visible.then(|| {
+            let reset = cx.listener(|ws: &mut Self, _: &ClickEvent, _, cx| {
+                ws.state.inspector_width = WorkspaceState::default().inspector_width;
+                ws.save_state(cx);
+                cx.notify();
+            });
+            let edge = resize_overlay("inspector-edge", Axis::Horizontal, resize_inspector, reset);
+            let at = px(details_width - LINE);
+            if right { edge.left(at) } else { edge.right(at) }
         });
         let side = sidebar.map(|tab| {
             let content = match tab {
@@ -264,12 +289,12 @@ impl Workspace {
                 .h_full()
                 .on_drag_move(cx.listener(Self::drag_tree_edge))
                 .child(slide(if right { opening } else { -opening }, sidebar.into_any_element()))
-                .child(
-                    resize_handle::<ResizeTree, ResizeTree>("tree-edge", Axis::Horizontal)
-                        .inside(inner(right))
-                        .on_drag(resize_tree, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .on_double_click(cx.listener(|ws, _, _, cx| ws.reset_tree_width(cx))),
-                )
+        });
+        let side_edge = sidebar.is_some().then(|| {
+            let reset = cx.listener(|ws: &mut Self, _: &ClickEvent, _, cx| ws.reset_tree_width(cx));
+            let edge = resize_overlay("tree-edge", Axis::Horizontal, resize_tree, reset);
+            let at = px(SPINE + side_width - LINE);
+            if right { edge.right(at) } else { edge.left(at) }
         });
         let panes = self.render_thread(cx).unwrap_or_else(|| self.render_panes(c, cx));
         let panes = self.render_slips(panes, c, window, cx);
@@ -289,6 +314,8 @@ impl Workspace {
             .children(side)
             .child(panes)
             .children(inspector)
+            .children(side_edge)
+            .children(inspector_edge)
             .child(self.head_probe(head, cx))
             .children(ends)
             .children(self.render_notices(cx));

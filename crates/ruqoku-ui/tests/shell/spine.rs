@@ -674,6 +674,36 @@ fn the_edge_of_a_panel_stays_under_the_pointer_in_a_small_window(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_panel_is_pulled_from_either_side_of_its_edge(cx: &mut TestAppContext) {
+    setup(cx);
+    for binding in [WritingMode::Vertical, WritingMode::Horizontal] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = Project::create(dir.path(), "novel", Template::WebNovel, binding, Lang::En).unwrap();
+        let win = open(cx, &root);
+        win.settle(cx);
+        for panel in ["tree", "inspector"] {
+            let edge = |cx: &mut TestAppContext| {
+                let bounds = win.bounds_of(cx, panel);
+                let on_right = (panel == "tree") == (binding == WritingMode::Vertical);
+                if on_right { bounds.left().as_f32() } else { bounds.right().as_f32() }
+            };
+            for (from, held) in [(-7.0, false), (-4.0, true), (0.0, true), (7.0, true), (11.0, false)] {
+                let line = edge(cx);
+                win.drag(cx, line + from, &[line + 10.0, line + 20.0]);
+                win.settle(cx);
+                let expected = if held { line + 20.0 } else { line };
+                assert_eq!(edge(cx), expected, "{binding:?}: the {panel}, held {from} px from its edge");
+                if held {
+                    win.drag(cx, line + 20.0, &[line + 10.0, line]);
+                    win.settle(cx);
+                }
+            }
+        }
+        win.close(cx);
+    }
+}
+
+#[gpui::test]
 fn a_click_on_a_tab_opens_its_panel_and_another_closes_it(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let research = win.research(cx);

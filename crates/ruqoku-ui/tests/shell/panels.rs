@@ -372,3 +372,54 @@ fn the_portraits_under_the_collections_can_be_seen_in_a_low_window(cx: &mut Test
     assert!(win.bounds_of(cx, portrait).bottom() <= floor, "and the rest is scrolled to");
     win.close(cx);
 }
+
+#[gpui::test]
+fn the_line_between_two_panes_is_pulled_from_either_side(cx: &mut TestAppContext) {
+    for beside in [true, false] {
+        let (f, win) = start(cx);
+        win.open_item(cx, &f.a);
+        let split = if beside { "ruqoku::SplitRight" } else { "ruqoku::SplitDown" };
+        win.with(cx, |w, cx| w.dispatch_action(cx.build_action(split, None).unwrap(), cx));
+        win.settle(cx);
+        assert_eq!((win.panes(cx).len(), win.active(cx)), (2, 1));
+
+        let area = win.bounds_of(cx, "tile-area").center();
+        let spot = |along: f32| if beside { point(px(along), area.y) } else { point(area.x, px(along)) };
+        let line = |cx: &mut TestAppContext| {
+            let second = win.bounds_of(cx, "pane-header");
+            (if beside { second.left() } else { second.top() }).as_f32() - 1.0
+        };
+        let pull = |cx: &mut TestAppContext, from: f32, to: f32| {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            win.with(cx, |w, cx| {
+                let position = spot(from);
+                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+                w.dispatch_event(down.to_platform_input(), cx);
+                frame(w, cx);
+                for along in [(from + to) / 2.0, to] {
+                    let moved = MouseMoveEvent { position: spot(along), pressed_button: Some(button), modifiers };
+                    w.dispatch_event(moved.to_platform_input(), cx);
+                    frame(w, cx);
+                }
+                let up = MouseUpEvent { button, position: spot(to), modifiers, click_count: 1 };
+                w.dispatch_event(up.to_platform_input(), cx);
+            });
+            win.settle(cx);
+        };
+
+        let start = line(cx);
+        for from in if beside { [-3.5, 0.5, 8.5] } else { [-3.5, 0.5, 4.5] } {
+            pull(cx, start + from, start + 40.0);
+            assert!((line(cx) - start - 40.0).abs() <= 1.0, "{split}: pulled from {from}, it is at {}", line(cx));
+            assert_eq!(win.active(cx), 1, "{split}: the text beside the line isn't clicked, from {from}");
+            let now = line(cx);
+            pull(cx, now + 0.5, start);
+            assert!((line(cx) - start).abs() <= 1.0, "{split}: and put back");
+        }
+        let grip = win.bounds_of(cx, "pane-grip");
+        assert!(beside || grip.top().as_f32() >= line(cx) + 5.0, "the buttons below the line are clear of it");
+        pull(cx, start - 6.0, start + 40.0);
+        assert!((line(cx) - start).abs() <= 1.0, "{split}: further off is the text's");
+        win.close(cx);
+    }
+}
