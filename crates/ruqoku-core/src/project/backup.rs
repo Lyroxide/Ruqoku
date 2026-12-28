@@ -228,7 +228,9 @@ fn collect(root: &Path, name: String, meta: fs::Metadata, files: &mut Vec<Entry>
         if leaf.starts_with('.') && (leaf.ends_with(".tmp") || leaf.ends_with(".next")) {
             continue;
         }
-        collect(root, format!("{name}/{leaf}"), entry.metadata()?, files)?;
+        // The listing itself may have an old size and time on Windows.
+        let meta = fs::symlink_metadata(entry.path())?;
+        collect(root, format!("{name}/{leaf}"), meta, files)?;
     }
     Ok(())
 }
@@ -506,13 +508,14 @@ mod tests {
         fs::create_dir_all(p.root().join(".ruqoku/data/memo-images")).unwrap();
         fs::write(p.root().join(".ruqoku/data/memo-images/a.png"), b"unique-payload").unwrap();
         settings.schedule = Schedule::Daily;
-        let path = Source::new(&p).write(&settings).unwrap().path;
+        let source = Source::new(&p);
+        let path = source.write(&settings).unwrap().path;
         let mut bytes = fs::read(&path).unwrap();
         let start = bytes.windows(14).position(|w| w == b"unique-payload").unwrap();
         bytes[start] ^= 1;
         fs::write(&path, bytes).unwrap();
-        assert!(verify(File::open(&path).unwrap(), &inventory(p.root(), Source::new(&p).key()).unwrap()).is_err());
-        let retry = Source::new(&p).write(&settings).unwrap();
+        assert!(verify(File::open(&path).unwrap(), &inventory(&source.root, source.key()).unwrap()).is_err());
+        let retry = source.write(&settings).unwrap();
         assert_ne!(retry.path, path, "a damaged ZIP doesn't count as today's backup");
     }
 

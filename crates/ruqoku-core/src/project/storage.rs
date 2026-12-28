@@ -116,7 +116,9 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
             ItemKind::Text => directory,
             _ => false,
         };
-        let location = Location { path: root.join(path), directory, modified, record: None };
+        // Discovery compares whole paths as text, so use the system's separator.
+        let path = root.join(path.split('/').collect::<PathBuf>());
+        let location = Location { path, directory, modified, record: None };
         if item.kind == ItemKind::Image
             && item.image.is_none()
             && !item.toml.get("image").is_some_and(|i| i.get("link").is_some())

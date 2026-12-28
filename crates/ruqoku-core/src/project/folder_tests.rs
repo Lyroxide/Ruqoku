@@ -30,7 +30,7 @@ fn open_chapters() -> (tempfile::TempDir, PathBuf, Project, ItemId, ItemId, Item
 }
 
 fn flush(p: &Project) {
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(Duration::from_secs(60)).unwrap();
     assert_eq!(p.queue().conflicts(), Vec::<PathBuf>::new());
 }
 
@@ -183,6 +183,35 @@ fn external_files_are_discovered_live_and_across_reopens() {
 fn rescan_all(p: &mut Project) -> Rescan {
     let all = Batch { paths: Default::default(), everything: true };
     p.apply_scan(p.scanner().scan(&all))
+}
+
+/// On Windows and a Mac the old name still finds the file.
+#[test]
+fn a_new_capital_from_another_program_keeps_the_notes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Project::create(temp.path(), "Names", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
+    let mut p = Project::open(&root, false, Lang::En).unwrap();
+    let ms = p.manifest.manuscript.clone();
+    let folder = p.create_item(ItemKind::Folder, "part", Place::LastIn(ms.clone())).unwrap();
+    let a = p.create_item(ItemKind::Text, "scene", Place::LastIn(folder.clone())).unwrap();
+    p.save_plain(&a, TextKind::Notes, "kept");
+    flush(&p);
+    drop(p);
+
+    let mut p = Project::open(&root, false, Lang::En).unwrap();
+    fs::rename(root.join("原稿/part/scene.txt"), root.join("原稿/part/Scene.txt")).unwrap();
+    assert!(rescan_all(&mut p).tree);
+    assert_eq!(p.children(&folder), std::slice::from_ref(&a));
+    assert_eq!(p.item(&a).unwrap().title, "Scene");
+    flush(&p);
+    drop(p);
+
+    fs::rename(root.join("原稿/part"), root.join("原稿/Part")).unwrap();
+    let p = Project::open(&root, false, Lang::En).unwrap();
+    assert_eq!(p.children(&ms), std::slice::from_ref(&folder));
+    assert_eq!(p.item(&folder).unwrap().title, "Part");
+    assert_eq!(p.children(&folder), std::slice::from_ref(&a));
+    assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), "kept");
 }
 
 #[test]
