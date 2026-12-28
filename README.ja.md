@@ -6,7 +6,15 @@
 
 縦書き・横書きと禁則処理に対応し、ルビ（`｜漢字《かんじ》`）や傍点（`《《傍点》》`）を書きながら表示する日本語小説向けエディタです。プロジェクトはカクヨム・小説家になろう互換の UTF-8 テキストファイルとフォルダで構成されるため、鏤刻がなくてもそのまま読めます。アカウント登録、利用状況の送信、自動更新はありません。
 
-![縦書きの本文と上の余白の頭注、右の背のタブ、下端の原稿帯](docs/src/assets/screenshot.png)
+<table>
+  <tr>
+    <td colspan="2"><img src="docs/src/assets/screenshot.png" alt="エディタ：ルビと頭注のある縦書きの本文、右のツリーと背、下端の原稿帯"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/src/assets/screenshot-start.png" alt="スタート画面：青海波のカバーに鏤刻の印、帯には書きかけの物語"></td>
+    <td width="50%"><img src="docs/src/assets/screenshot-cards.png" alt="自由配置のカード（暗いテーマ）：場面と手描きの地図をラベル付きの矢印でつないだところ"></td>
+  </tr>
+</table>
 
 ## 主な機能
 

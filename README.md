@@ -6,7 +6,15 @@
 
 Ruqoku sets Japanese manuscripts vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, live ruby (`｜漢字《かんじ》`) and emphasis dots (`《《傍点》》`). Projects are plain UTF-8 `.txt` files and folders on disk in カクヨム / 小説家になろう notation, readable without Ruqoku. No account, telemetry or automatic updates.
 
-![Vertical Japanese text with head notes in the margin, a spine on the right with project tabs, and a manuscript band along the bottom](docs/src/assets/screenshot.png)
+<table>
+  <tr>
+    <td colspan="2"><img src="docs/src/assets/screenshot.png" alt="The editor: vertical Japanese text with ruby and head notes, the project tree and spine on the right, and a manuscript band along the bottom"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/src/assets/screenshot-start.png" alt="The start screen: a book jacket printed with blue waves, the seal of Ruqoku, and the current story on its paper band"></td>
+    <td width="50%"><img src="docs/src/assets/screenshot-cards.png" alt="Freeform cards in a dark theme: scenes and a hand-drawn map joined by labelled arrows"></td>
+  </tr>
+</table>
 
 ## Features
 
