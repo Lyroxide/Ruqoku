@@ -276,7 +276,7 @@ id = "stress-aozora-project"
 title = "{toml_escape(title)}"
 author = "青空文庫ストレステスト"
 created = 2026-12-14T00:00:00Z
-app_version = "0.1.1"
+app_version = "0.2.0"
 
 [writing]
 default_mode = "vertical"

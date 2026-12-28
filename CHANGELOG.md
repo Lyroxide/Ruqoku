@@ -2,11 +2,13 @@
 
 All notable changes to Ruqoku. The release workflow takes each release's notes from its section here.
 
-## Unreleased
+## 0.2.0
 
-**File formats.** Ruqoku reads the current formats without converting earlier ones. Projects and templates require `project.toml` format 2. Every note in `comments.toml` needs a `kind`, including `kind = "revision"` for a revision note, and both `quote` and `body`. A named layout needs its side panel folder. If the recent list lacks cover details or character counts, open the projects from their folders to list them again.
+**Upgrading from 0.1.1?** Close the project on every device and copy the whole folder somewhere safe. The list of recent projects starts empty, so open each project from its folder once. 0.2.0 can't open a 0.1.0 project: open it in 0.1.1 first, which converts it. If a project was made in 0.1.0, turn its automatic backups on again in **Settings > General**.
 
-**Settings.** Choose the theme, brightness and accent colour in **Settings > Appearance**. Ruqoku doesn't translate old palettes or replace saved values that happened to match an earlier default. New defaults include 2.2 line spacing, ruled lines, the theme's accent colour, card rows that follow the binding, and BIZ UDゴシック for menus and buttons. In the manuscript, converting `...` and `--` and adding a full-width space after `！` or `？` are now on by default.
+**Revision notes.** 0.1.1 saved ordinary revision notes without a `kind`, and 0.2.0 can't read them. If **Comments** says it could not read `comments.toml`, it shows none of that document's notes, but the file hasn't changed. Close the project and open `.ruqoku/data/attachments/<id>/comments.toml` in a text editor, where `<id>` is the document's `id` in `project.toml`. Add the line `kind = "revision"` under each `[[comments]]` that has no `kind`.
+
+**Settings.** Themes replace the page colours of 0.1.1, starting with Thin ink (薄墨). Choose another in **Settings > Appearance**. Ruled lines, and BIZ UDゴシック for menus and buttons, are new defaults too. Your other saved settings stay, so only a new installation starts with 2.2 line spacing, the theme's own accent colour and card rows that follow the binding.
 
 - **Window.** One toolbar above the page holds the tools of the document you are in. On Windows and Linux, the menus open from Ruqoku's seal at its left end. **Details** opens the inspector, on the side away from the spine.
 - **Spine and side panel.** The top-level folders, Collections, Search, Proofread, Trash and Settings are tabs on the spine. It stands on the right in vertical writing and on the left in horizontal writing. Click a tab to open its panel beside the spine, and click it again to close it.
