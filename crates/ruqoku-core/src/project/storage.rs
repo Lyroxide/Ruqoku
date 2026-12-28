@@ -51,6 +51,10 @@ pub(super) struct Index {
     pub next_item: u64,
 }
 
+fn with_native_separators(stored: &str) -> PathBuf {
+    stored.split('/').collect()
+}
+
 pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, ManifestError> {
     let invalid = |key| ManifestError::InvalidTree(lang.t(key));
     let bad_item = |key, id: &ItemId| ManifestError::InvalidTree(lang.t_args(key, &[("id", id.as_str())]));
@@ -116,8 +120,7 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
             ItemKind::Text => directory,
             _ => false,
         };
-        // Discovery compares whole paths as text, so use the system's separator.
-        let path = root.join(path.split('/').collect::<PathBuf>());
+        let path = root.join(with_native_separators(path));
         let location = Location { path, directory, modified, record: None };
         if item.kind == ItemKind::Image
             && item.image.is_none()

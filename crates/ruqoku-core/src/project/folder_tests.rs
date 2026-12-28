@@ -185,7 +185,6 @@ fn rescan_all(p: &mut Project) -> Rescan {
     p.apply_scan(p.scanner().scan(&all))
 }
 
-/// On Windows and a Mac the old name still finds the file.
 #[test]
 fn a_new_capital_from_another_program_keeps_the_notes() {
     let temp = tempfile::tempdir().unwrap();

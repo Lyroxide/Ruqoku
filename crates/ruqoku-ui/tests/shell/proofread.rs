@@ -57,7 +57,7 @@ fn manuscript_scan_uses_export_order_and_opens_a_closed_folder_body_in_an_unlock
     ] {
         p.save_text(id, notation::read_document(text), vec![]);
     }
-    p.queue().flush(SAVING).unwrap();
+    p.queue().flush(SAVE_TIMEOUT).unwrap();
     drop(p);
 
     let win = open(cx, &f.root);

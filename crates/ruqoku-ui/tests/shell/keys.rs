@@ -2,8 +2,7 @@ use gpui_kit::{KeyBinding, KeyBindingContextPredicate};
 
 use super::*;
 
-/// What the kit binds with Ctrl or Alt in its own parts on Linux.
-const ON_LINUX: [(&str, &str, &str); 29] = [
+const KIT_KEYS_ON_LINUX: [(&str, &str, &str); 29] = [
     ("Input", "ctrl-a", "SelectAll"),
     ("Input", "ctrl-c", "Copy"),
     ("Input", "ctrl-insert", "Copy"),
@@ -36,9 +35,8 @@ const ON_LINUX: [(&str, &str, &str); 29] = [
 ];
 
 /// The kit's fields and pages have the keys of the system it is built for.
-/// This gives them the Ctrl and Alt keys of Linux.
 pub(super) fn as_on_linux(cx: &mut App) {
-    let given = ON_LINUX.map(|(within, keys, action)| {
+    let given = KIT_KEYS_ON_LINUX.map(|(within, keys, action)| {
         let action = cx.build_action(&format!("input::{action}"), None).unwrap();
         let within = KeyBindingContextPredicate::parse(within).unwrap();
         KeyBinding::load(keys, action, Some(within.into()), false, None, cx).unwrap()

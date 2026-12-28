@@ -210,10 +210,9 @@ pub fn stand(
 }
 
 fn label_within(room: f32, note: &Note, hand: &Hand, cx: &mut App) -> Label {
-    // Only its label tells that a revision note is resolved.
-    let word = note.state(cx).filter(|_| note.topic == Topic::Revision).unwrap_or_else(|| note.topic.name(cx));
+    let most_needed = note.state(cx).filter(|_| note.topic == Topic::Revision).unwrap_or_else(|| note.topic.name(cx));
     let mut label = hand.label(&note.label(false, cx), cx);
-    for shorter in [word, note.topic.letter(cx)] {
+    for shorter in [most_needed, note.topic.letter(cx)] {
         if label.extent <= room {
             break;
         }

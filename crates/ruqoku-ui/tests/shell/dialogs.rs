@@ -357,7 +357,7 @@ fn one_inside_the_other(cx: &mut TestAppContext) -> (Fixture, Win) {
     let f = fixture();
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.move_items(std::slice::from_ref(&f.b), Place::LastIn(f.a.clone())).unwrap();
-    p.queue().flush(SAVING).unwrap();
+    p.queue().flush(SAVE_TIMEOUT).unwrap();
     drop(p);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);

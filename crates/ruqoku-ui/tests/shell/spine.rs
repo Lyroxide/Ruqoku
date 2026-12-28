@@ -27,7 +27,7 @@ fn novel(cx: &mut TestAppContext, names: Option<[&str; 3]>, height: f32) -> Nove
     for (id, name) in folders[1..4].iter().zip(names.into_iter().flatten()) {
         p.rename(id, name).unwrap();
     }
-    p.queue().flush(SAVING).unwrap();
+    p.queue().flush(SAVE_TIMEOUT).unwrap();
     drop(p);
     let win = open_sized(cx, &root, size(px(1280.0), px(height)));
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
@@ -583,7 +583,7 @@ fn crowded(cx: &mut TestAppContext) -> (Fixture, Win) {
     };
     let project = Project::open_unlocked(&f.root, Lang::En).unwrap();
     project.save_workspace_state(&state);
-    project.queue().flush(SAVING).unwrap();
+    project.queue().flush(SAVE_TIMEOUT).unwrap();
     drop(project);
     let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
     win.open_item(cx, &f.a);
@@ -811,7 +811,7 @@ fn a_row_shows_what_its_item_has(cx: &mut TestAppContext) {
         let status = p.manifest().statuses[0].id.clone();
         p.set_meta(std::slice::from_ref(&f.b), MetaChange::Status(Some(status))).unwrap();
         p.set_meta(std::slice::from_ref(&f.b), MetaChange::IncludeInExport(false)).unwrap();
-        p.queue().flush(SAVING).unwrap();
+        p.queue().flush(SAVE_TIMEOUT).unwrap();
     }
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);

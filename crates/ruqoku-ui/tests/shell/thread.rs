@@ -25,7 +25,7 @@ fn plant_another(f: &Fixture, words: &str, body: &str) {
     notes.push(Comment::new(&doc, phrase(PLANTED_IN_A, words), Kind::FORESHADOWING, body.into()));
     sort_comments(&mut notes);
     p.save_comments(&f.a, &notes);
-    p.queue().flush(SAVING).unwrap();
+    p.queue().flush(SAVE_TIMEOUT).unwrap();
 }
 
 fn put_caret(cx: &mut TestAppContext, win: &Win, id: &ItemId, at: Pos) {

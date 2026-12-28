@@ -160,14 +160,13 @@ fn the_toolbar_fits_whatever_it_shows_at_every_width(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
-    // Its own window buttons leave a Mac's toolbar more room.
-    const MORE: f32 = if cfg!(target_os = "macos") { 65.0 } else { 0.0 };
+    const MORE_ROOM_ON_A_MAC: f32 = if cfg!(target_os = "macos") { 65.0 } else { 0.0 };
     let (f, win) = start(cx);
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
     resize(cx, &win, 1536.0);
     assert!(win.shown(cx, "mode-lock-tip"));
-    resize(cx, &win, 960.0 - MORE);
+    resize(cx, &win, 960.0 - MORE_ROOM_ON_A_MAC);
     assert!(!win.shown(cx, "mode-lock-tip"), "what is pressed now and then goes first");
     assert!(win.shown(cx, "head-notes") && win.shown(cx, "type-menu"));
     win.click_on(cx, "pane-menu-tip");
@@ -185,7 +184,7 @@ fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
             p.set_cards_arrangement(CardArrangement::Freeform, cx);
         })
     });
-    resize(cx, &win, 920.0 - MORE);
+    resize(cx, &win, 920.0 - MORE_ROOM_ON_A_MAC);
     for gone in ["cards-tidy", "cards-apply-order", "cards-zoom", "cards-width-slider"] {
         assert!(!win.shown(cx, gone), "{gone}");
     }

@@ -406,7 +406,7 @@ fn merging(cx: &mut TestAppContext) -> (Fixture, Win) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_plain(&f.a, TextKind::Notes, "石段");
     p.save_plain(&f.b, TextKind::Notes, "踊り場");
-    p.queue().flush(SAVING).unwrap();
+    p.queue().flush(SAVE_TIMEOUT).unwrap();
     drop(p);
     let win = wide(cx, &f);
     let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
