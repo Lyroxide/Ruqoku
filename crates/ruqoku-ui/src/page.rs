@@ -234,7 +234,7 @@ pub(crate) fn width(window: &Window) -> f32 {
 pub(crate) fn search(field: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     let c = chrome(cx);
     let whole = window.viewport_size().width.as_f32();
-    let width = (whole - 400.0).clamp(120.0, COLUMN_W);
+    let width = (whole - 420.0).clamp(120.0, COLUMN_W);
     let keys = field
         .read(cx)
         .value()
