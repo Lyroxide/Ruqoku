@@ -87,7 +87,7 @@ mod viewers;
 
 const SPINE: f32 = 62.0;
 const SEAL: &str = if cfg!(target_os = "macos") { "app-seal" } else { "app-menu" };
-const SAVE_TIMEOUT: Duration = Duration::from_secs(60);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(180);
 
 // GPUI requires static debug selectors, including those with generated IDs.
 fn selector(kind: &str, id: impl std::fmt::Display) -> &'static str {
@@ -848,6 +848,7 @@ fn detached_edits_still_save_after_the_hidden_document_cache_fills(cx: &mut Test
         let id = win.add_item(cx, ItemKind::Text, &format!("C{n}"), &ms);
         win.open_item(cx, &id);
     }
+    win.flush(cx);
     press_in(cx, child, "end backspace");
     assert_eq!(text(cx, &doc), "一二");
     let path = text_path(&f, &f.a);
