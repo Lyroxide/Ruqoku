@@ -41,20 +41,12 @@ struct Chapter {
 
 const CHAPTERS: &[Chapter] = &[
     Chapter { key: "guide.start", icon: Lucide::BookOpen, pages: pages!["getting-started"] },
-    Chapter {
-        key: "guide.write",
-        icon: Lucide::PenLine,
-        pages: pages!["writing", "project-tree", "views", "panes", "focus-mode"],
-    },
+    Chapter { key: "guide.write", icon: Lucide::PenLine, pages: pages!["writing", "project-tree", "views", "panes"] },
     Chapter { key: "guide.plan", icon: Lucide::LayoutGrid, pages: pages!["planning", "research", "names", "targets"] },
     Chapter { key: "guide.revise", icon: Lucide::ListChecks, pages: pages!["snapshots", "search", "proofreading"] },
-    Chapter { key: "guide.share", icon: Lucide::ArrowRightLeft, pages: pages!["import", "export"] },
+    Chapter { key: "guide.share", icon: Lucide::ArrowRightLeft, pages: pages!["import-export"] },
     Chapter { key: "guide.work", icon: Lucide::Folder, pages: pages!["saving", "project-files", "privacy"] },
-    Chapter {
-        key: "guide.customize",
-        icon: Lucide::Settings2,
-        pages: pages!["settings", "fonts", "shortcuts", "accessibility"],
-    },
+    Chapter { key: "guide.customize", icon: Lucide::Settings2, pages: pages!["settings", "shortcuts", "accessibility"] },
     Chapter { key: "guide.help", icon: Lucide::LifeBuoy, pages: pages!["troubleshooting"] },
 ];
 
@@ -633,7 +625,7 @@ mod tests {
         let en = topics(Lang::En);
         let hits = search(&en, "  FONTS ");
         let (topic, section) = best(&en, &hits, "  FONTS ").unwrap();
-        assert_eq!((en[topic].slug, section), ("fonts", None));
+        assert_eq!((en[topic].slug, section), ("settings", None));
         assert!(hits.iter().any(|h| en[h.topic].slug == "troubleshooting"));
         assert!(search(&en, "notarealtopic").is_empty());
         let ja = topics(Lang::Ja);
@@ -688,7 +680,7 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "enter");
         window
             .update(cx, |guide, w, cx| {
-                assert_eq!(guide.topics[guide.active].slug, "fonts");
+                assert_eq!(guide.topics[guide.active].slug, "settings");
                 assert!(guide.results.is_none());
                 assert!(guide.search.read(cx).value().is_empty());
                 assert!(guide.tabs[guide.chapter()].is_focused(w));
@@ -857,6 +849,11 @@ mod tests {
         let ja = topics(Lang::Ja);
         for topic in en.iter().chain(&ja) {
             assert!(!topic.sections.is_empty(), "{} has a section, and so a stroke", topic.slug);
+            assert!(
+                !topic.sections.iter().any(|s| s.heading.contains('`') || s.heading.contains("**")),
+                "{} has raw markdown in a section heading",
+                topic.slug
+            );
             assert!(!topic.texts().any(|t| t.contains("![")), "the guide must never load remote images");
         }
     }

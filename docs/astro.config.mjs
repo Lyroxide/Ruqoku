@@ -35,7 +35,7 @@ export default defineConfig({
 				{
 					label: 'Write',
 					translations: { ja: '書く' },
-					items: ['writing', 'project-tree', 'views', 'panes', 'focus-mode'],
+					items: ['writing', 'project-tree', 'views', 'panes'],
 				},
 				{
 					label: 'Plan',
@@ -48,9 +48,9 @@ export default defineConfig({
 					items: ['snapshots', 'search', 'proofreading'],
 				},
 				{
-					label: 'Share',
+					label: 'Import & export',
 					translations: { ja: '取り込みと書き出し' },
-					items: ['import', 'export'],
+					items: ['import-export'],
 				},
 				{
 					label: 'Your work',
@@ -60,7 +60,7 @@ export default defineConfig({
 				{
 					label: 'Customize',
 					translations: { ja: 'カスタマイズ' },
-					items: ['settings', 'fonts', 'shortcuts', 'accessibility'],
+					items: ['settings', 'shortcuts', 'accessibility'],
 				},
 				{
 					label: 'Help',

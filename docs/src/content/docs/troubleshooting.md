@@ -1,109 +1,54 @@
 ---
 title: Troubleshooting
-description: What to do when Japanese input, fonts, opening, saving or starting Ruqoku goes wrong, where the log is, and how to report a problem without sharing your writing.
+description: Japanese IME on Linux, Vulkan/FUSE startup issues, project open errors, corrupt config files, logs and bug reports.
 ---
 
-This page lists problems with a known cause and what to do about each. It ends with where to find the log and how to report a problem that isn't here.
+## Japanese input on Linux
 
-## Japanese input doesn't work
+Verify your IME works in other apps first.
 
-First check that your input method works in another program and is switched on. While you are converting, keys go to the input method. Clicking elsewhere or switching panes confirms the text as it stands.
+- **Wayland:** Uses Wayland's text-input protocol; run fcitx5 or IBus as your desktop's Wayland input method.
+- **X11:** Connects via XIM using `XMODIFIERS`, e.g. `XMODIFIERS=@im=fcitx` or `XMODIFIERS=@im=ibus`.
 
-On Linux, Ruqoku reaches the input method in one of two ways:
+## Startup and rendering
 
-- **Wayland.** Ruqoku takes Japanese input through Wayland's text input protocol. The input method has to run as your desktop's Wayland input method, as fcitx5 and IBus can.
-- **X11.** Ruqoku connects through XIM, which finds the input method through the `XMODIFIERS` environment variable. Start Ruqoku with it set for your input method, for example `XMODIFIERS=@im=fcitx` or `XMODIFIERS=@im=ibus`.
+- **Unsigned first-launch warning:** Windows: **More info** > **Run anyway**. macOS: **Done**, then **System Settings > Privacy & Security > Open Anyway**.
+- **Blank, slow or missing window on Linux:** Requires a working Vulkan driver (software drivers are slow; missing drivers log `could not open a project window`). Install your GPU's Vulkan driver package.
+- **AppImage fails to launch:** Needs FUSE; without it, run with `--appimage-extract-and-run`.
+- **File dialogs don't open on Linux:** Install `xdg-desktop-portal-gtk` (or another file-chooser portal backend) and sign out and back in.
+- **Exits immediately on launch:** Keep the `assets` folder beside the `ruqoku` binary (terminal prints `the bundled fonts could not be found` if moved apart).
 
-## Fonts look different on another computer
+## Project won't open
 
-Fonts belong to Ruqoku on each computer, not to a project. When the font you chose isn't on this computer, a notice says **System font “…” is not installed; using the default font**, and Ruqoku uses its default font.
-
-- Install the font on this computer, or import its file in **Settings > Editor**, under **Imported fonts**. An imported font is copied into Ruqoku's font folder.
-- Or choose one of the bundled fonts, which every copy of Ruqoku has.
-
-If a notice says **Skipped unreadable font file:** and a file name, a file in Ruqoku's font folder can't be read. Delete that file from the `fonts` folder in Ruqoku's settings folder, then import the original font again. See [Fonts](../fonts/).
-
-## A project won't open
-
-| Message | What to do |
+| Message | Fix |
 |---|---|
-| **This is not a Ruqoku project** | Choose the folder that holds `project.toml`, or that file itself. |
-| **Folder not found**, on a recent project | The folder was moved or renamed. Click the project on the start screen, choose **Find the folder…** and select the folder where it is now. **Remove from list** takes the entry away. |
-| **This project was saved by a newer version of Ruqoku** | Install the newer version of Ruqoku that the message names. |
-| **The project file could not be read** | `project.toml` is damaged. The details give the line. If you edited the file, fix it in a text editor. Otherwise use your backup. |
-| **Another file or folder is in the way** | Move the **destination** named in the message somewhere safe outside the project. Leave the source and `.ruqoku/` in place and reopen the project to finish the interrupted operation. |
-| **Could not finish saving** | Close other programs using the file and check access to the path shown. Reopen the same folder without removing `.ruqoku/`. |
-| **This project is already open in Ruqoku on…** | Another Ruqoku on this computer has it open. Switch to that window. |
-| **This project appears to be open on another computer…** | Close it on the other computer and let the sync finish. See [Saving and recovery](../saving/). |
-| **The project could not be locked for editing. Try again in a moment.** | Try again. |
-| **Could not open the project:** and a reason | The reason comes from the system. Ruqoku writes to a project folder when it opens it, so a folder you can only read, or a permission error, stops it opening. Copy the project to a folder you can write to. |
+| **This is not a Ruqoku project** | Open the folder containing `project.toml`, or `project.toml` itself. |
+| **Folder not found** (recent list) | Click the book > **Find the folder…** to relink, or right-click **Remove from list**. |
+| **Saved by a newer version of Ruqoku** | Update Ruqoku to the version named. |
+| **The project file could not be read** | Fix the line reported in `project.toml`, or restore a backup. |
+| **Another file or folder is in the way** | Move the named destination outside the project, keep the source and `.ruqoku/` intact, and reopen. |
+| **Could not finish saving** | Close other apps locking the path, check permissions, and reopen without deleting `.ruqoku/`. |
+| **Already open on this computer / another computer** | Switch to the open window, or close on the other computer and let sync finish. If a stale local lock survives a restart, quit Ruqoku and delete `.ruqoku/lock`. |
+| **Could not open the project:** (permission / read-only) | Ruqoku needs write access; copy the project to a writable folder. |
 
-If the message says the project is open in Ruqoku on this computer but no Ruqoku window is open, restart the computer. Ruqoku clears a lock whose program is no longer running. If the message still appears, quit Ruqoku and delete the file `lock` in the project's hidden `.ruqoku` folder.
+For save failures, frequent external-edit conflicts, or read-only non-UTF-8 documents, see [Saving and recovery](../saving/) and [The project folder](../project-files/).
 
-## A save fails
+## Corrupt settings, keymap, presets or fonts
 
-The band at the bottom of the window shows **Not saved:** and a reason, and Ruqoku keeps trying every 5 seconds. Don't close the window. Use **Save a copy elsewhere…** to keep your latest text, then fix the cause, such as a full disk or a folder that was moved. [Saving and recovery](../saving/) explains each reason.
+When `settings.toml`, `keymap.toml`, `focus/presets.toml` or `fonts/imported.toml` cannot be read, Ruqoku refuses to overwrite it so your file isn't lost. Fix or delete the file in Ruqoku's config folder (see [The project folder](../project-files/)) and restart. For `Skipped unreadable font file`, delete that file from `<config>/fonts/` and re-import.
 
-If **A file was changed outside Ruqoku** appears often, another program, such as a sync service, is writing to the project while you work. Let it finish before you write, or work on a copy outside the synced folder.
-
-## A document opens read-only
-
-The toolbar shows **Read-only** when the document's text file isn't valid UTF-8, such as a file saved in Shift_JIS. If the text reads correctly, click **Read-only** and choose **Rewrite as UTF-8** to edit it. Ruqoku keeps a copy of the original file. See [The project folder](../project-files/).
-
-## Settings or shortcuts aren't saved
-
-- A notice says **Some settings could not be read**, and every tab in **Settings** shows at the top what is wrong in `settings.toml`. Ruqoku uses the defaults for those settings and doesn't overwrite the file. If the notice says that the project is not being backed up automatically, set up its [backups](../saving/) again once the file is fixed, or check that they are back. Changes to the app's settings apply until you quit but aren't saved. Shortcuts and project settings are still saved. Fix the file in a text editor, or remove it, and restart Ruqoku.
-- **Settings > Keyboard** says **keymap.toml could not be read**. Fix or remove `keymap.toml` and restart Ruqoku to change shortcuts again.
-
-Both files are in Ruqoku's settings folder. See [The project folder](../project-files/).
-
-## A warning the first time you start Ruqoku
-
-A release may not be signed with a paid code-signing certificate, so the system warns you the first time:
-
-- **Windows** shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
-- **macOS** says that it can't check Ruqoku for malicious software. Choose **Done**, then open **System Settings > Privacy & Security** and choose **Open Anyway** next to Ruqoku.
-
-## Ruqoku doesn't start on Linux, or its window is blank or slow
-
-Ruqoku draws its window with Vulkan. Without a working Vulkan driver, the window stays blank or doesn't open. A software driver that draws without the graphics card makes it slow. Install the Vulkan driver for your graphics card from your distribution. When the window can't open at all, the log says **could not open a project window**.
-
-The AppImage needs FUSE. Without it, start the AppImage with `--appimage-extract-and-run`.
-
-## Ruqoku closes as soon as it starts
-
-Ruqoku needs its bundled fonts, which come in an `assets` folder beside the program. If you moved the program file away from that folder, Ruqoku quits at once. Started from a terminal, it says **the bundled fonts could not be found**. Run the program from where you installed or unpacked it, or install it again.
-
-## Find the log
-
-The log records what Ruqoku did, without your text, titles or web addresses. [Privacy](../privacy/) describes what it contains.
+## Logs and reporting problems
 
 | System | Log folder |
 |---|---|
-| Linux | `~/.local/state/ruqoku/logs`, or `$XDG_STATE_HOME/ruqoku/logs` when that is set |
+| Linux | `~/.local/state/ruqoku/logs` (or `$XDG_STATE_HOME/ruqoku/logs`) |
 | macOS | `~/Library/Logs/Ruqoku` |
 | Windows | `%LOCALAPPDATA%\Ruqoku\logs` |
 
-The current log is `ruqoku.log`. Older ones are `ruqoku.log.1` to `ruqoku.log.4`. On Linux and macOS, starting Ruqoku from a terminal also shows the log there. To record more detail, start Ruqoku with the environment variable `RUQOKU_LOG=debug`.
+The active log is `ruqoku.log` (rotated to `.1`–`.4` at 5 MB). Run with `RUQOKU_LOG=debug` for verbose output.
 
-## Report a problem
+Report bugs on [GitHub Issues](https://github.com/Lyroxide/Ruqoku/issues) with:
 
-Report a problem on the [issue page](https://github.com/Lyroxide/Ruqoku/issues). Include these details:
-
-- Your Ruqoku version, which **Help > About Ruqoku** shows under **About** in **Settings > General**
-- Your system and its version
-- For a typing problem, your input method
-- The steps that show the problem, what you expected and what happened
-
-Use a short invented example, never your own story. Start from a new **Blank** project if you can. A report could read like this:
-
-```
-1. Create a Blank project and add a document.
-2. Type ｜猫《ねこ》が鳴いた。 and press Enter.
-3. Select 猫 and press Ctrl+R.
-
-Expected: the ruby box shows ねこ.
-Happened: the ruby box is empty.
-```
-
-Before you attach a screenshot or the log, remove titles, file paths and web addresses. A project folder is named after the story's title, so paths can give it away.
+- Ruqoku version (**Help > About Ruqoku**), OS version, and IME (for typing issues)
+- Minimal reproduction steps using invented text (not your manuscript), expected vs actual result
+- Logs or screenshots scrubbed of titles, URLs and file paths (project folder paths include the project title)

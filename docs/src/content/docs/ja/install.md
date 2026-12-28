@@ -1,42 +1,36 @@
 ---
 title: インストール
-description: Windows、macOS、Linux 用の鏤刻をダウンロードするか、ソースからビルドします。
+description: Windows・macOS・Linux 向けのダウンロードと、ソースからのビルド手順。
 ---
 
-[リリースページ](https://github.com/Lyroxide/Ruqoku/releases)から、お使いのシステム用のファイルをダウンロードします。
+[リリースページ](https://github.com/Lyroxide/Ruqoku/releases)から OS に合うファイルをダウンロードします。SHA-256 チェックサムは `SHA256SUMS.txt` にあります。
 
-| システム | ファイル |
+| OS | パッケージ |
 |---|---|
-| Windows 10・11（x64） | `ruqoku-<バージョン>-windows-x86_64-setup.exe` は、ログイン中のユーザーだけにインストールするもので、管理者権限は要りません。`.zip` は展開した場所でそのまま使えます。 |
-| macOS 11以降（Appleシリコン・Intel） | `ruqoku-<バージョン>-macos-universal.dmg`。鏤刻を「アプリケーション」にドラッグします。 |
-| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage` に実行権限を付けて起動します。`.tar.gz` の中の `install.sh` は `~/.local` にインストールします。`~/.local/bin` が `PATH` に含まれていなくても、アプリケーションメニューから起動できます。 |
+| Windows 10・11（x64） | `ruqoku-<バージョン>-windows-x86_64-setup.exe`（ユーザー単位で導入、管理者権限不要）または展開して使う `.zip` |
+| macOS 11 以降（Apple シリコン／Intel） | `ruqoku-<バージョン>-macos-universal.dmg`（アプリケーションフォルダへドラッグ） |
+| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage`（実行権限を付けて起動）または `.tar.gz`（`install.sh` で `~/.local` に導入。`PATH` になくてもアプリ一覧から起動可能） |
 
-各リリースの `SHA256SUMS.txt` に SHA-256 チェックサムがあります。
+## 署名のないビルドを開くとき
 
-## 署名のないビルドを初めて開くとき
+有償のコード署名が付いていない場合、初回起動時に OS の警告が出ます。
 
-リリースには、有償のコード署名が付いていないことがあります。
+- **Windows：**「Windows によって PC が保護されました」で「**詳細情報**」→「**実行**」。
+- **macOS：**「**完了**」のあと、「**システム設定 > プライバシーとセキュリティ**」で鏤刻の「**このまま開く**」。
 
-- Windows で「WindowsによってPCが保護されました」と表示されたら、「詳細情報」を選び、「実行」を押します。
-- macOS で悪質なソフトウェアかどうかを確認できないと表示されたら、「完了」を押してから「システム設定 > プライバシーとセキュリティ」を開き、鏤刻の「このまま開く」を押します。
+## Linux の動作要件
 
-## Linux で必要なもの
-
-Wayland か X11 のセッション、動作する Vulkan ドライバ、`libxkbcommon-x11`（ほとんどのデスクトップに入っています）が必要です。AppImage は FUSE を使います。FUSE がない場合は `--appimage-extract-and-run` を付けて起動してください。
-
-ファイル選択画面には `xdg-desktop-portal` と、ファイル選択機能を提供するバックエンドが必要です。お使いのデスクトップにこの機能がない場合は `xdg-desktop-portal-gtk` をインストールし、ログインし直してください。
-
-## はじめかた
-
-サンプル作品、画面の各部、覚えておきたいキーなど、最初に使うときの流れは「[はじめかた](../getting-started/)」で紹介しています。
+- Wayland または X11 セッション、動作する Vulkan ドライバ、`libxkbcommon-x11`。
+- AppImage には FUSE が必要です。ない場合は `--appimage-extract-and-run` を付けて起動します。
+- ファイル選択画面には `xdg-desktop-portal` とファイル選択バックエンドが必要です。開かない場合は `xdg-desktop-portal-gtk` を導入し、ログインし直してください。
 
 ## ソースからのビルド
 
-Rust 1.100 以降と Python 3、Linux では xcb、xkbcommon、Wayland、fontconfig の開発用ファイルが必要です（Debian・Ubuntu では `libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev`）。
+Rust 1.100 以降と Python 3、Linux では xcb・xkbcommon・Wayland・fontconfig の開発用ファイルが必要です（Debian・Ubuntu：`libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev`）。
 
 ```sh
 scripts/fetch-fonts.sh          # 同梱フォントをチェックサム付きで取得
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-最初のビルドでは GPUI フレームワークもコンパイルするため、時間がかかります。リリース用のパッケージは `scripts/package-linux.sh`、`scripts/package-macos.sh`、`scripts/package-windows.sh` で作ります。バージョンタグを push すると CI がこれらを実行します（`.github/workflows/release.yml`）。詳しくは [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md) をご覧ください。
+パッケージ生成スクリプト（`scripts/package-linux.sh`、`package-macos.sh`、`package-windows.sh`）などの詳細は [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md) を参照してください。導入後の基本操作は「[はじめかた](../getting-started/)」へ。

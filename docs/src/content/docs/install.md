@@ -3,40 +3,34 @@ title: Install
 description: Download Ruqoku for Windows, macOS or Linux, or build it from source.
 ---
 
-Download the file for your system from the [releases page](https://github.com/Lyroxide/Ruqoku/releases).
+Download a release from [GitHub Releases](https://github.com/Lyroxide/Ruqoku/releases). Each release includes SHA-256 checksums in `SHA256SUMS.txt`.
 
-| System | File |
+| System | Package |
 |---|---|
-| Windows 10 or 11, x64 | `ruqoku-<version>-windows-x86_64-setup.exe` installs for your user only and needs no administrator rights. The `.zip` runs from wherever you unpack it. |
-| macOS 11 or later, Apple silicon or Intel | `ruqoku-<version>-macos-universal.dmg`. Drag Ruqoku to Applications. |
-| Linux, x86-64 | `ruqoku-<version>-linux-x86_64.AppImage`: make it executable and run it. The `.tar.gz` holds an `install.sh` that installs into `~/.local`. You can then start Ruqoku from the application menu even if `~/.local/bin` is not on your `PATH`. |
+| Windows 10/11 (x64) | `ruqoku-<version>-windows-x86_64-setup.exe` (installs per-user without admin rights) or portable `.zip` |
+| macOS 11+ (Apple silicon / Intel) | `ruqoku-<version>-macos-universal.dmg` — drag Ruqoku to Applications |
+| Linux (x86-64) | `ruqoku-<version>-linux-x86_64.AppImage` (make executable and run) or `.tar.gz` (`install.sh` installs to `~/.local` and adds a desktop entry) |
 
-Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
+## Unsigned builds
 
-## First launch of an unsigned build
+Releases may not carry a paid code-signing certificate:
 
-Releases may not carry a paid code-signing identity.
+- **Windows:** In "Windows protected your PC", choose **More info** > **Run anyway**.
+- **macOS:** Click **Done**, then open **System Settings > Privacy & Security** and click **Open Anyway** next to Ruqoku.
 
-- Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
-- macOS says it cannot check Ruqoku for malicious software. Choose **Done**, then open **System Settings > Privacy & Security** and choose **Open Anyway** next to Ruqoku.
+## Linux requirements
 
-## What Linux needs
-
-A Wayland or X11 session, a working Vulkan driver, and `libxkbcommon-x11` (installed on almost every desktop). The AppImage needs FUSE. Without it, run it with `--appimage-extract-and-run`.
-
-File dialogs need `xdg-desktop-portal` and a backend that provides a file chooser. If your desktop doesn't provide one, install `xdg-desktop-portal-gtk` and sign out and back in.
-
-## Getting started
-
-[Getting started](../getting-started/) takes you through a first session: the sample story, the parts of the window, and the keys to remember.
+- Wayland or X11 session, a working Vulkan driver, and `libxkbcommon-x11`.
+- FUSE for the AppImage. Without FUSE, run it with `--appimage-extract-and-run`.
+- `xdg-desktop-portal` with a file-chooser backend for file dialogs. If file pickers fail to open, install `xdg-desktop-portal-gtk` and sign out and back in.
 
 ## Build from source
 
-You need Rust 1.100 or later, Python 3, and on Linux the development files for xcb, xkbcommon, Wayland and fontconfig (on Debian or Ubuntu: `libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev`).
+Requires Rust 1.100+, Python 3, and on Linux the development packages for xcb, xkbcommon, Wayland and fontconfig (Debian/Ubuntu: `libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev`).
 
 ```sh
-scripts/fetch-fonts.sh          # the bundled fonts, pinned by checksum
+scripts/fetch-fonts.sh          # bundled fonts, verified by checksum
 cargo build --release --locked  # target/release/ruqoku
 ```
 
-The first build compiles the GPUI framework and takes a while. `scripts/package-linux.sh`, `scripts/package-macos.sh` and `scripts/package-windows.sh` make the release packages. CI runs them from a version tag (`.github/workflows/release.yml`). [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md) has the rest.
+Release packaging scripts (`scripts/package-linux.sh`, `package-macos.sh`, `package-windows.sh`) and crate details are in [CONTRIBUTING.md](https://github.com/Lyroxide/Ruqoku/blob/main/CONTRIBUTING.md). Next: [Getting started](../getting-started/).

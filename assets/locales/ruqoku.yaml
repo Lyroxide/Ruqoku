@@ -968,7 +968,7 @@ guide.start: {en: "Start here", ja: "はじめに"}
 guide.write: {en: "Write", ja: "書く"}
 guide.plan: {en: "Plan", ja: "構想する"}
 guide.revise: {en: "Revise", ja: "推敲する"}
-guide.share: {en: "Share", ja: "取り込みと書き出し"}
+guide.share: {en: "Import & export", ja: "取り込みと書き出し"}
 guide.work: {en: "Your work", ja: "作品の保管"}
 guide.customize: {en: "Customize", ja: "カスタマイズ"}
 guide.help: {en: "Help", ja: "ヘルプ"}

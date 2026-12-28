@@ -1,10 +1,10 @@
 ---
 title: Ruqoku
-description: A desktop editor for writing Japanese stories, with vertical writing, ruby, emphasis dots and the tools to keep a long manuscript in order.
+description: A desktop editor for writing Japanese stories, with vertical writing, ruby, emphasis dots and tools for long manuscripts.
 template: splash
 hero:
   title: Ruqoku 鏤刻
-  tagline: A place to write Japanese stories.
+  tagline: A desktop editor for Japanese stories.
   image:
     file: ../../assets/logo.svg
     alt: The seal of Ruqoku, 鏤刻
@@ -19,46 +19,29 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-Ruqoku is a desktop editor for novels written in Japanese. It sets your text vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, shows ruby and emphasis dots as you write them, and keeps a long manuscript in order: chapters and scenes in a tree, cards, an outline, targets and snapshots.
+Projects are plain UTF-8 `.txt` files and folders in カクヨム / 小説家になろう notation, readable without Ruqoku. No account, telemetry or automatic updates.
 
-A project is a folder of plain UTF-8 text files, written in the notation that カクヨム and 小説家になろう use. Your story stays on your computer and remains readable without Ruqoku.
-
-![The sample story in the Japanese interface: a page of vertical Japanese text with notes in the margin above it, a spine at the right with the book's title and tabs, and a band along the foot that shows the whole manuscript](../../assets/screenshot.png)
-
-## What it does
+![Vertical Japanese text with head notes in the margin, a spine on the right with project tabs, and a manuscript band along the bottom](../../assets/screenshot.png)
 
 <CardGrid>
 	<Card title="Japanese typesetting" icon="pencil">
-		Vertical and horizontal writing, ruby (`｜漢字《かんじ》`), emphasis dots (`《《傍点》》`), Japanese line breaking and your input method. Text zooms to 300%.
+		Vertical and horizontal writing, ruby (`｜漢字《かんじ》`), emphasis dots (`《《傍点》》`), 縦中横, kinsoku line breaking and zoom up to 300%.
 	</Card>
-	<Card title="Structure" icon="list-format">
-		Documents of any size in a tree you rearrange by dragging. Read a chapter as one continuous text, plan it on cards (grid, lanes or freeform) or check it in an outline. Show up to four panes at once.
+	<Card title="Structure and panes" icon="list-format">
+		Drag-and-drop project tree, Continuous view, Cards (grid, lanes, freeform), Outline, up to four panes, detached windows and Focus mode.
 	</Card>
-	<Card title="Planning" icon="notes">
-		A synopsis and notes for each scene, labels, statuses, keywords and fields of your own, and collections that gather scenes without moving them.
+	<Card title="Planning and names" icon="notes">
+		Synopses, floating memo slips, labels, statuses, keywords, custom fields, rule-based collections, and automatic character/place name tracking.
 	</Card>
-	<Card title="Revision" icon="magnifier">
-		Snapshots you can compare with today's draft, find and replace, and project search that can ignore the difference between hiragana and katakana and search ruby readings too.
+	<Card title="Revision and proofreading" icon="magnifier">
+		Snapshots with inline/side-by-side compare, kana-insensitive and regex project search/replace, and local proofreading for spelling variants, repeats and kanji ratios.
 	</Card>
-	<Card title="Progress" icon="analytics">
-		Character targets for the manuscript, a document and a writing session, a deadline, statistics, a daily writing history and a focus mode. You can share manuscript progress on Discord.
+	<Card title="Targets and research" icon="open-book">
+		Manuscript, document and session targets, deadlines, writing history, plus images, PDFs and offline web captures kept beside the draft.
 	</Card>
-	<Card title="Research" icon="open-book">
-		Text notes, images, PDFs and web pages saved for offline reading.
-	</Card>
-	<Card title="Export and posting" icon="document">
-		Preview vertical pages and export a PDF, EPUB, DOCX or plain text. Copy a scene for カクヨム or 小説家になろう.
-	</Card>
-	<Card title="Private and offline" icon="padlock">
-		No account, no telemetry and no automatic updates. Saving web pages, checking for updates and sharing progress are optional.
-	</Card>
-	<Card title="Languages and fonts" icon="translate">
-		English and Japanese interface, eight bundled Japanese fonts, and your system's or your own fonts.
+	<Card title="Import and export" icon="document">
+		Import `.txt` files with auto-splitting. Print preview and export to PDF, EPUB 3, DOCX or text, and copy formatted for nine Japanese publishing sites.
 	</Card>
 </CardGrid>
 
-## Licence
-
-Ruqoku is free software: you can redistribute it and change it under the terms of the [GNU General Public License, version 3](https://github.com/Lyroxide/Ruqoku/blob/main/LICENSE) or (at your option) any later version.
-
-The bundled fonts are under the SIL Open Font License 1.1. Each font's licence is beside it in `assets/fonts`. The licences of the Rust crates Ruqoku is built from are collected in `THIRD-PARTY-NOTICES.txt` in every package, written by `scripts/licenses.py`.
+Licensed under [GPL-3.0-or-later](https://github.com/Lyroxide/Ruqoku/blob/main/LICENSE). Bundled fonts (eight Japanese families) are SIL OFL 1.1.
