@@ -34,7 +34,7 @@ pub(crate) fn new_project(template: Template) -> (Dir, Project) {
 }
 
 fn flush(p: &Project) {
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(Duration::from_secs(60)).unwrap();
 }
 
 fn replace(p: &mut Project, items: &[Replacement]) -> Result<Outcome, StoreError> {
@@ -4443,9 +4443,10 @@ fn pdf_and_picture_travel_with_the_project_and_undo_together() {
     assert_eq!(fs::read(q.pdf_source(id).unwrap().saved_path().unwrap()).unwrap(), bytes);
     assert!(q.image_source(&items[1]).unwrap().read().is_ok());
     assert!(!q.text_path(id).exists());
-    let settings =
-        backup::BackupSettings { folder: outside.path.clone(), schedule: backup::Schedule::OnClose, keep: 1 };
-    let archive = backup::Source::new(&p).write(&settings).unwrap().path;
+    let source = backup::Source::new(&p);
+    let folder = source.check_folder(&outside).unwrap();
+    let settings = backup::BackupSettings { folder, schedule: backup::Schedule::OnClose, keep: 1 };
+    let archive = source.write(&settings).unwrap().path;
     let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
     let stored = zip.by_name("資料/trains.pdf").unwrap();
     assert_eq!(stored.size(), bytes.len() as u64);

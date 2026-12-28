@@ -76,9 +76,13 @@ jobs:
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
       # Dependencies only (GPUI above all); the workspace's own crates are rebuilt.
+      # Kept after a failure too, for the run that tries the fix.
       - name: Restore the build cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       # The one command that covers every crate with a single GPUI build (AGENTS.md).
+      # It goes on after a failure, so that one run shows them all.
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast

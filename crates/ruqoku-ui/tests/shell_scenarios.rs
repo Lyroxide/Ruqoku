@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, Focusable,
-    InputEvent, InputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, TestAppContext, Window, WindowBounds, point, px, size,
+    InputEvent, InputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, TestAppContext, Window, WindowBounds, point, px,
+    size,
 };
 
 use gpui_kit::component::input::InputState;
@@ -89,15 +90,19 @@ fn selector(kind: &str, id: impl std::fmt::Display) -> &'static str {
 }
 
 fn setup(cx: &mut TestAppContext) {
-    cx.update(|cx| install(AppSettings::default(), cx));
+    install(AppSettings::default(), cx);
 }
 
-fn install(settings: AppSettings, cx: &mut App) {
-    gpui_kit::init(cx);
-    ruqoku_ui::app::install_interface_font(cx);
-    let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
-    cx.set_global(EditorConfig::new(settings, Arc::new(FontRegistry::new(fonts))));
-    keymap::install_defaults(cx);
+/// The shortcuts are those of Linux and Windows on every system.
+fn install(settings: AppSettings, cx: &mut TestAppContext) {
+    cx.set_platform_info(PlatformInfo { os: OperatingSystem::Linux, target: PlatformTarget::Native });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ruqoku_ui::app::install_interface_font(cx);
+        let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
+        cx.set_global(EditorConfig::new(settings, Arc::new(FontRegistry::new(fonts))));
+        keymap::install_defaults(cx);
+    });
 }
 
 #[gpui_kit::test]
@@ -2669,7 +2674,7 @@ fn replace_one_identical_match_keeps_its_reading(cx: &mut TestAppContext) {
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     let before = doc.read_with(cx, |m, _| m.doc().clone());
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.press(cx, "ctrl-h");
     win.type_text(cx, "母");
     win.press(cx, "tab");
     win.type_text(cx, "母");
@@ -3060,10 +3065,7 @@ fn a_short_split_reveals_replace_all_before_changing_the_text(cx: &mut TestAppCo
     cx.simulate_window_resize(win.window, size(px(960.0), px(600.0)));
     win.press(cx, "secondary-\\ secondary-shift-\\");
     win.settle(cx);
-    win.press(
-        cx,
-        if cfg!(target_os = "macos") { "cmd-up shift-right cmd-alt-f" } else { "ctrl-home shift-right ctrl-h" },
-    );
+    win.press(cx, "ctrl-home shift-right ctrl-h");
     win.type_text(cx, "雪");
     win.settle(cx);
     let doc = win.doc(cx, 0);
@@ -3102,7 +3104,7 @@ fn find_passage_follows_edits_and_survives_reopening_and_an_empty_query(cx: &mut
     win.press(cx, "secondary-f");
     win.type_text(cx, "雨");
     win.focus_pane(cx, 0);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-up" } else { "ctrl-home" });
+    win.press(cx, "ctrl-home");
     win.press(cx, "enter");
     pane.update(cx, |p, cx| p.toggle_within(cx));
     assert_eq!(find_count(cx, &pane).unwrap().1, 2);
@@ -3122,7 +3124,7 @@ fn replace_all_skips_unchanged_matches_in_snapshots_and_undo(cx: &mut TestAppCon
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
     let pane = win.pane(cx, 0);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.press(cx, "ctrl-h");
     win.type_text(cx, "ガラス");
     assert_eq!(find_count(cx, &pane).unwrap().1, 2);
     replace_all(cx, &win, &pane, "ガラス");
@@ -3530,7 +3532,7 @@ fn replace_preview_wraps_both_sides_of_long_dialogue(cx: &mut TestAppContext) {
 
 fn restored_indent(cx: &mut TestAppContext) -> (Fixture, Win) {
     let (f, win) = story(cx, "雨\n　", "晴れ");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.press(cx, "ctrl-end enter");
     win.type_text(cx, "雪");
     win.press(cx, "secondary-z");
     let doc = win.doc(cx, 0);
@@ -3639,14 +3641,14 @@ fn redoing_formatting_saves_only_the_typed_indent(cx: &mut TestAppContext) {
 fn replace_all_counts_and_saves_an_explicit_space_over_an_automatic_one(cx: &mut TestAppContext) {
     let (f, win) = story(cx, "雨", "晴れ");
     let path = text_path(&f, &f.a);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.press(cx, "ctrl-end enter");
     win.type_text(cx, "雪");
     win.press(cx, "secondary-z");
     win.flush(cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n\n");
 
     let pane = win.pane(cx, 0);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.press(cx, "ctrl-h");
     win.type_text(cx, r"\n");
     replace_all(cx, &win, &pane, r"\n　");
     assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t_args("find.replaced", &[("n", "1")]))));
@@ -3667,7 +3669,7 @@ fn replace_all_counts_and_saves_an_explicit_space_over_an_automatic_one(cx: &mut
 fn replace_all_snapshot_omits_the_provisional_indent_but_editor_undo_restores_it(cx: &mut TestAppContext) {
     let (f, win) = restored_indent(cx);
     let pane = win.pane(cx, 0);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.press(cx, "ctrl-h");
     win.type_text(cx, r"\n");
     replace_all(cx, &win, &pane, "");
     let doc = win.doc(cx, 0);
@@ -4388,10 +4390,8 @@ fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
     let settings_path = dir.path().join("settings.toml");
     let (files, _) = AppFiles::load(settings_path.clone(), dir.path().join("keymap.toml"));
     let queue = files.queue.clone();
-    cx.update(|cx| {
-        install(AppSettings::default(), cx);
-        cx.set_global(files);
-    });
+    install(AppSettings::default(), cx);
+    cx.update(|cx| cx.set_global(files));
     let f = fixture_texts("東京へ", "四五");
     name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
@@ -5976,10 +5976,8 @@ fn an_unreadable_settings_file_is_kept(cx: &mut TestAppContext) {
     std::fs::write(&file, broken).unwrap();
     let (files, settings) = AppFiles::load(file.clone(), dir.path().join("keymap.toml"));
     let queue = files.queue.clone();
-    cx.update(|cx| {
-        install(settings, cx);
-        cx.set_global(files);
-    });
+    install(settings, cx);
+    cx.update(|cx| cx.set_global(files));
     let before = cx.update(|cx| cx.lang());
     let other = if before == Lang::En { Lang::Ja } else { Lang::En };
     cx.update(|cx| set_language(other, cx));
@@ -6006,10 +6004,8 @@ fn settings_that_cannot_be_read_are_reported_in_the_project(cx: &mut TestAppCont
         let file = dir.path().join("settings.toml");
         std::fs::write(&file, &text).unwrap();
         let (files, settings) = AppFiles::load(file, dir.path().join("keymap.toml"));
-        cx.update(|cx| {
-            install(settings, cx);
-            cx.set_global(files);
-        });
+        install(settings, cx);
+        cx.update(|cx| cx.set_global(files));
         let win = open(cx, &root);
         let said: Vec<(String, bool)> = win.ws.read_with(cx, |ws, cx| {
             ws.notices().read(cx).list().iter().map(|n| (n.text.clone(), n.action.is_some())).collect()
@@ -6034,8 +6030,8 @@ fn stored_names(p: &Project) -> Vec<String> {
 fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let dir = tempfile::TempDir::new().unwrap();
     let settings = dir.path().join("config").join("settings.toml");
+    install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
     cx.update(|cx| {
-        install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
         let keymap_file = dir.path().join("config").join("keymap.toml");
         cx.set_global(AppFiles::load(settings.clone(), keymap_file).0);
     });
@@ -6351,8 +6347,8 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
 
     let dir = tempfile::TempDir::new().unwrap();
     let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
+    install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
     cx.update(|cx| {
-        install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
         cx.set_global(files);
         menus::install(cx);
     });
@@ -6431,10 +6427,8 @@ fn invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
     let settings_path = dir.path().join("settings.toml");
     let (files, _) = AppFiles::load(settings_path.clone(), dir.path().join("keymap.toml"));
     let queue = files.queue.clone();
-    cx.update(|cx| {
-        install(AppSettings::default(), cx);
-        cx.set_global(files);
-    });
+    install(AppSettings::default(), cx);
+    cx.update(|cx| cx.set_global(files));
     let f = fixture();
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -7785,12 +7779,26 @@ fn press_in(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
         cx.update_window(window, |_, w, cx| {
             let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
             frame(w, cx);
+            let key = as_the_kit_has_it(key, w, cx);
             w.dispatch_keystroke(key, cx);
             frame(w, cx);
         })
         .unwrap();
         cx.run_until_parked();
     }
+}
+
+/// The kit's text fields have the keys of the system they are built for, so
+/// on a Mac they know ⌘ where a test says Ctrl.
+fn as_the_kit_has_it(key: Keystroke, w: &Window, cx: &App) -> Keystroke {
+    if !cfg!(target_os = "macos") || !key.modifiers.control {
+        return key;
+    }
+    let mut mac = key.clone();
+    (mac.modifiers.control, mac.modifiers.platform) = (false, true);
+    let input = std::slice::from_ref(&mac);
+    let (bound, _) = cx.key_bindings().borrow().bindings_for_input(input, &w.context_stack());
+    if bound.is_empty() { key } else { mac }
 }
 
 /// A click on `selector` in `window`, with the tasks it starts left waiting.
@@ -9505,7 +9513,7 @@ fn saving_a_card_does_not_overwrite_a_newer_title_or_strand_the_focus(cx: &mut T
             win.type_text(cx, typed);
         }
         project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.a, newer)).unwrap());
-        win.press(cx, if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        win.press(cx, "ctrl-s");
         assert_eq!(tree_titles(cx, &win), [newer, "B"]);
         assert!(cards.read_with(cx, |v, _| v.title_input().is_none()));
         assert!(win.with(cx, |w, cx| cards.read(cx).focus_handle(cx).is_focused(w)));
@@ -9542,7 +9550,7 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     win.type_text(cx, "one");
     win.press(cx, "enter");
     win.type_text(cx, "two");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.press(cx, "ctrl-enter");
     assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()));
     project.read_with(cx, |p, _| {
         p.queue().flush(Duration::from_secs(5)).unwrap();
@@ -10095,13 +10103,13 @@ fn outline_edits_the_entire_synopsis_of_one_row_even_in_a_selection(cx: &mut Tes
     assert!(win.shown(cx, "outline-synopsis-editor"));
     win.press(cx, "down up");
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.press(cx, "ctrl-end enter");
     win.type_text(cx, "fin");
     win.settle(cx);
     let inspector = win.ws.read_with(cx, |ws, cx| ws.inspector().read(cx).synopsis_input().clone());
     assert_eq!(inspector.read_with(cx, |s, _| s.value().to_string()), format!("{raw}\nfin"));
     assert!(win.shown(cx, "outline-synopsis-editor"), "the inspector updates before closing the editor");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.press(cx, "ctrl-enter");
     assert!(!win.shown(cx, "outline-synopsis-editor"));
     win.press(cx, "down shift-f2");
     assert!(win.shown(cx, "outline-synopsis-editor"), "an empty row can start a synopsis");
@@ -10136,7 +10144,7 @@ fn outline_and_cards_follow_external_synopses_until_typing_starts(cx: &mut TestA
     win.click_on(cx, "outline-synopsis");
     fs::write(&path, "第二稿").unwrap();
     win.rescan_files(cx, [path.clone()]);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.press(cx, "ctrl-end");
     win.type_text(cx, "続き");
     win.press(cx, "escape");
     win.flush(cx);
@@ -10152,13 +10160,13 @@ fn outline_and_cards_follow_external_synopses_until_typing_starts(cx: &mut TestA
     fs::write(&path, "第三稿").unwrap();
     win.rescan_files(cx, [path.clone()]);
     assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "第三稿");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.press(cx, "ctrl-end");
     win.type_text(cx, "手元");
     win.away_and_back(cx);
     fs::write(&path, "別の版").unwrap();
     win.rescan_files(cx, [path.clone()]);
     assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "第三稿手元");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.press(cx, "ctrl-enter");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(&path).unwrap(), "別の版");
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
@@ -10196,11 +10204,11 @@ fn outline_autosave_keeps_a_filtered_synopsis_open_until_escape(cx: &mut TestApp
     project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "雨上がり", cx));
     let outline = win.show_outline(cx, &ms);
     win.settle(cx);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.press(cx, "ctrl-f");
     win.type_text(cx, "雨");
     win.press(cx, "enter");
     win.click_on(cx, "outline-synopsis");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    win.press(cx, "ctrl-a");
     win.type_text(cx, "晴れ");
     win.settle(cx);
     assert!(win.shown(cx, "outline-synopsis-editor"));
@@ -10316,7 +10324,7 @@ fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppConte
         win.with(cx, frame);
         win.away_and_back(cx);
         assert!(outline.read_with(cx, |v, _| v.title_input().is_some() || v.target_input().is_some()));
-        win.press(cx, if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        win.press(cx, "ctrl-s");
         assert_eq!(item(cx, &f.b), ("B".to_string(), tb));
         assert!(outline.read_with(cx, |v, _| v.title_input().is_none() && v.target_input().is_none()));
     }
@@ -13555,7 +13563,7 @@ fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut T
     let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     let before = cards.read_with(cx, |v, cx| v.freeform_positions(cx));
     cards.update(cx, |v, cx| v.select_all(cx));
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.press(cx, "ctrl-f");
     assert!(win.shown(cx, "board-filter"));
     win.type_text(cx, "tokyo");
     win.settle(cx);
@@ -13567,7 +13575,7 @@ fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut T
         v.drop_items(None, std::slice::from_ref(&f.a), cx);
     });
     win.press(cx, "enter");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-3" } else { "ctrl-3" });
+    win.press(cx, "ctrl-3");
     win.settle(cx);
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     outline.update(cx, |v, cx| {
@@ -13597,7 +13605,7 @@ fn board_filter_keeps_the_synopsis_open_when_tab_renames_away_the_match(cx: &mut
     let cards = win.show_cards(cx, &ms, None);
     win.settle(cx);
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.press(cx, "ctrl-f");
     win.type_text(cx, "A");
     win.press(cx, "enter f2");
     win.type_text(cx, "First");
@@ -13606,17 +13614,17 @@ fn board_filter_keeps_the_synopsis_open_when_tab_renames_away_the_match(cx: &mut
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.a.clone()]);
     assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_some()));
     win.type_text(cx, "Rain");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.press(cx, "ctrl-enter");
     win.settle(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.a.clone()], "the synopsis now matches");
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), [f.a.clone()], "the matching card stays selected");
     win.press(cx, "f2 tab");
     let input = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
     assert_eq!(input.read_with(cx, |t, _| t.value().to_string()), "Rain");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    win.press(cx, "ctrl-a");
     win.type_text(cx, "Snow");
     assert_eq!(input.read_with(cx, |t, _| t.value().to_string()), "Snow");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    win.press(cx, "ctrl-enter");
     win.settle(cx);
     assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
     assert!(win.shown(cx, "board-filter"));
@@ -14067,7 +14075,7 @@ fn freeform_fits_the_measured_pane_on_entry_not_after_navigation(cx: &mut TestAp
     win.press(cx, "right");
     cx.simulate_window_resize(win.window, size(px(1280.0), px(820.0)));
     assert_eq!(measure(cx).read_with(cx, |v, _| v.freeform_zoom()), 1.25);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-3 cmd-2" } else { "ctrl-3 ctrl-2" });
+    win.press(cx, "ctrl-3 ctrl-2");
     assert_eq!(measure(cx).read_with(cx, transform), fit(cx));
     win.close(cx);
 }
@@ -14315,7 +14323,7 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     win.click_at(cx, canvas.left().as_f32() + edge + 18.0, mid_y);
     win.press(cx, "delete");
     assert_eq!(arrow(&f.b, &f.a, cx), None);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    win.press(cx, "ctrl-z");
     assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"));
     assert!(cards.read_with(cx, |v, _| v.selection().is_empty()));
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), [f.a.clone(), f.b.clone()]);
@@ -14329,7 +14337,7 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     let win = open(cx, &f.root);
     win.settle(cx);
     assert!(win.shown(cx, "arrow-label"));
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+    win.press(cx, "ctrl-f");
     win.type_text(cx, "a");
     win.settle(cx);
     assert!(!win.shown(cx, "arrow-label"));
@@ -16266,11 +16274,8 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
     keep_settings_in(cx, files_dir.path());
 
     for &lang in &[Lang::En, Lang::Ja] {
-        cx.update(|cx| {
-            let mut s = cx.global::<EditorConfig>().settings().clone();
-            s.language = Some(lang);
-            install(s, cx);
-        });
+        let settings = cx.update(|cx| cx.global::<EditorConfig>().settings().clone());
+        install(AppSettings { language: Some(lang), ..settings }, cx);
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let win = open_sized(cx, &f.root, size(px(width), px(720.0)));
             let marks = ["app-menu", "pane-path", "pane-menu-tip", "tb-inspector"].map(|m| win.bounds_of(cx, m));
@@ -16335,7 +16340,7 @@ fn comment_jumps_keep_the_chosen_inner_note_until_the_caret_moves(cx: &mut TestA
     win.settle(cx);
     assert_eq!(active(cx), Some(outer.id.clone()));
     win.press(cx, "secondary-2");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-[" } else { "alt-left" });
+    win.press(cx, "alt-left");
     win.settle(cx);
     assert_eq!(active(cx), Some(outer.id));
     win.close(cx);

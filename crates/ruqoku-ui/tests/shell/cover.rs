@@ -20,10 +20,8 @@ struct Cover {
 }
 
 fn ready(cx: &mut TestAppContext, still: bool) {
-    cx.update(|cx| {
-        install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
-        cx.set_reduce_motion(still);
-    });
+    install(AppSettings { language: Some(Lang::En), ..AppSettings::default() }, cx);
+    cx.update(|cx| cx.set_reduce_motion(still));
 }
 
 fn book(dir: &Path, title: &str) -> PathBuf {

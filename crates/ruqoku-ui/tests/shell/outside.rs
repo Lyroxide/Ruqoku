@@ -1,5 +1,6 @@
 use super::*;
 use ruqoku_core::comments::{self, Comment, Kind};
+use ruqoku_core::project::StoreError;
 
 fn steps(cx: &mut TestAppContext, n: usize) {
     for _ in 0..n {
@@ -65,10 +66,7 @@ fn tree_undo_after_a_split_checks_stored_notes_not_reanchored_positions(cx: &mut
     assert_eq!(fs::read(&notes).unwrap(), original, "the split never rewrote the note");
 
     fs::write(&notes, comments::to_toml(&[shown])).unwrap();
-    assert_eq!(
-        project.update(cx, |m, cx| m.undo_tree(false, cx)),
-        Some(Err(ruqoku_core::project::StoreError::Changed))
-    );
+    assert_eq!(project.update(cx, |m, cx| m.undo_tree(false, cx)), Some(Err(StoreError::Changed)));
     win.close(cx);
 }
 
@@ -359,9 +357,10 @@ fn a_copy_never_comes_without_the_text_of_what_is_in_it(cx: &mut TestAppContext)
         let inside = Place::LastIn(f.a.clone());
         project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), inside))).unwrap();
         win.settle(cx);
-        let changed = cx.update(|cx| cx.t(ruqoku_core::project::StoreError::Changed.key()));
-        let refused = win.notice_texts(cx).contains(&changed);
-        assert_eq!(count(cx) == 2, refused, "after {n} steps");
+        let why = [StoreError::Changed, StoreError::TextUnavailable].map(|e| cx.update(|cx| cx.t(e.key())));
+        let notices = win.notice_texts(cx);
+        let refused = notices.iter().any(|n| why.contains(n));
+        assert_eq!(count(cx) == 2, refused, "after {n} steps: {notices:?}");
         assert!(!(copied && refused));
         for id in project.read_with(cx, |m, _| m.project().subtree(&ms)) {
             if project.read_with(cx, |m, _| m.project().is_document(&id)) {

@@ -106,7 +106,7 @@ fn the_details_stand_over_their_own_panel(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_toolbar_fits_whatever_it_shows_at_every_width(cx: &mut TestAppContext) {
     for lang in [Lang::En, Lang::Ja] {
-        cx.update(|cx| install(AppSettings { language: Some(lang), ..AppSettings::default() }, cx));
+        install(AppSettings { language: Some(lang), ..AppSettings::default() }, cx);
         let f = fixture();
         let win = open(cx, &f.root);
         let ms = win.manuscript(cx);

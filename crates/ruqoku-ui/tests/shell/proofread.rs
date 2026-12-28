@@ -3,7 +3,7 @@ use super::*;
 #[gpui::test]
 fn proofread_sees_the_draft_and_selects_visible_text_without_the_notation(cx: &mut TestAppContext) {
     let (f, win) = story(cx, "｜春《はる》の朝。\n\n｜《鈴》を見た。なぜか寒い。", "雨。");
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.press(cx, "ctrl-end");
     win.type_text(cx, "何故か足が止まった。");
     let view = win.pane(cx, 0);
     let doc = win.doc(cx, 0);
@@ -483,7 +483,7 @@ fn in_continuous_view_document_scope_follows_the_caret_and_hits_keep_the_view(cx
     win.press(cx, "enter enter");
     assert!(win.shown(cx, "proofread-empty"));
     win.focus_pane(cx, 0);
-    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.press(cx, "ctrl-end");
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert!(win.shown(cx, "proofread-scan"));
     win.click_on(cx, "proofread-scan");
