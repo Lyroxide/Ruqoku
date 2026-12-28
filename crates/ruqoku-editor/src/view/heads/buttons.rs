@@ -167,8 +167,9 @@ impl EditorView {
             let label = hand.label(&n.label(true, cx), cx);
             set.push((label, hand.body(&n.text, open.length, Some(lines), cx), n, across));
         }
+        let length = set.iter().map(|(label, ..)| label.extent).fold(open.length, f32::max);
         let box_across = (open.across, open.across + end - BETWEEN + pad_across);
-        let bounds = paper.rect(box_across, (open.along, open.along + open.length + 2.0 * pad_along));
+        let bounds = paper.rect(box_across, (open.along, open.along + length + 2.0 * pad_along));
         let bounds = moved_into(bounds, room);
         self.heads.slip = Some(bounds);
 
@@ -181,7 +182,7 @@ impl EditorView {
         let mut children = Vec::with_capacity(set.len());
         config::register_pending_fonts(cx);
         for (k, (label, body, n, across)) in set.into_iter().enumerate() {
-            let at = own.rect(across, (pad_along, pad_along + open.length));
+            let at = own.rect(across, (pad_along, pad_along + length));
             let corner = at.origin - view.origin;
             let (inks, mode) = (n.topic.inks(&colors), self.mode);
             let (pointed, opened) = (n.id.clone(), n.id.clone());

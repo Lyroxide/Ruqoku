@@ -2,6 +2,7 @@ use gpui_kit::VisualTestContext;
 
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
+use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::theme::{BuiltIn, Color, Colors};
 use ruqoku_editor::HeadNote;
@@ -297,6 +298,24 @@ fn a_note_that_is_cut_short_opens_a_slip_with_all_of_it(cx: &mut TestAppContext)
         ed.with(cx, frame);
         assert_eq!(ed.named(cx, "head-slip"), None, "{mode:?}: and goes with the pointer");
     }
+}
+
+#[gpui::test]
+fn a_slip_is_long_enough_for_its_label(cx: &mut TestAppContext) {
+    setup(cx);
+    marks_only(cx, false);
+    let long = "鍵を拾う場面で回収する。雨の音だけを残す。".repeat(8);
+    let [english, japanese] = Lang::ALL.map(|lang| {
+        settings(cx, |s| s.language = Some(lang));
+        let m = lines(cx, 30);
+        note(cx, &m, 6, 0..2, Kind::FORESHADOWING, &long);
+        let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
+        let cut = ed.notes(cx).remove(0);
+        assert!(!cut.folded && cut.lines.0 < cut.lines.1, "{lang:?}: {cut:?}");
+        ed.point(cx, cut.bounds.center(), None);
+        ed.named(cx, "head-slip").unwrap_or_else(|| panic!("{lang:?}: a slip")).size.height
+    });
+    assert!(english > japanese, "Foreshadowing Open takes more than 伏線 未回収: {english} and {japanese}");
 }
 
 #[gpui::test]

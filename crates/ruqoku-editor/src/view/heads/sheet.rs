@@ -197,8 +197,8 @@ pub fn stand(
     let from = over - TAG / 2.0;
     let length = page.head.length;
     let top = snap_ties_down(foot - length, thread.scale);
-    let label = note.label(false, cx);
-    let written = (hand.label(&label, cx), hand.body(&note.text, length, Some(spot.lines), cx));
+    let room = if vertical && stem.is_some() { length - past_label(note) } else { length };
+    let written = (label_within(room, note, hand, cx), hand.body(&note.text, length, Some(spot.lines), cx));
     Stand {
         over,
         stem,
@@ -209,13 +209,29 @@ pub fn stand(
     }
 }
 
+fn label_within(room: f32, note: &Note, hand: &Hand, cx: &mut App) -> Label {
+    // Only its label tells that a revision note is resolved.
+    let word = note.state(cx).filter(|_| note.topic == Topic::Revision).unwrap_or_else(|| note.topic.name(cx));
+    let mut label = hand.label(&note.label(false, cx), cx);
+    for shorter in [word, note.topic.letter(cx)] {
+        if label.extent <= room {
+            break;
+        }
+        label = hand.label(&[shorter], cx);
+    }
+    label
+}
+
+fn past_label(note: &Note) -> f32 {
+    if note.number.is_some() { PAST_LABEL_NUMBERED } else { PAST_LABEL }
+}
+
 fn thread_start(note: &Note, at: &Stand, zone: &Zone, mode: WritingMode) -> f32 {
     let Some((label, _)) = at.written.as_ref().filter(|_| at.part.is_some_and(|p| p.tag)) else {
         return zone.edge;
     };
-    let past = if note.number.is_some() { PAST_LABEL_NUMBERED } else { PAST_LABEL };
     match mode {
-        WritingMode::Vertical => (at.along.0 + label.extent + past).min(zone.edge),
+        WritingMode::Vertical => (at.along.0 + label.extent + past_label(note)).min(zone.edge),
         WritingMode::Horizontal => zone.edge - PAST_LABEL,
     }
 }
@@ -264,4 +280,70 @@ pub(super) fn shown(plan: &Plan, stands: &[Stand], paper: &Paper, view: f32) -> 
         })
     };
     plan.spots.iter().zip(stands).filter_map(show).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use ruqoku_core::i18n::Lang;
+    use ruqoku_core::settings::AppSettings;
+
+    use super::super::placing::{Folds, Want};
+    use super::*;
+    use crate::config::EditorConfig;
+
+    const LOW: f32 = 92.0;
+    const TALL: f32 = 130.0;
+    const TALLEST: f32 = 220.0;
+
+    fn note(topic: Topic, done: Option<bool>, number: Option<usize>) -> Note {
+        Note {
+            id: NoteId { src: 0, comment: None },
+            topic,
+            done,
+            text: "傘".into(),
+            passage: 0.0,
+            number,
+            line_count: 1,
+            row: 0.0,
+            want: Want { at: 0.0, stem: Some(10.0), folds: Folds::Last, lines: 1, folded: None },
+        }
+    }
+
+    #[gpui::test]
+    fn a_label_ends_before_its_thread_and_says_all_it_has_room_for(cx: &mut TestAppContext) {
+        let kinds = [
+            (Topic::Revision, None),
+            (Topic::Revision, Some(true)),
+            (Topic::Foreshadowing, Some(false)),
+            (Topic::Foreshadowing, Some(true)),
+            (Topic::Link, None),
+            (Topic::Illustration, None),
+        ];
+        for lang in Lang::ALL {
+            cx.update(|cx| {
+                let fonts = ruqoku_text::FontRegistry::bundled().unwrap();
+                let settings = AppSettings { language: Some(lang), ..AppSettings::default() };
+                cx.set_global(EditorConfig::new(settings, fonts.into()));
+                let hand = Hand::new(WritingMode::Vertical, cx);
+                for (topic, done) in kinds {
+                    for number in [None, Some(3)] {
+                        let n = note(topic, done, number);
+                        let all = n.label(false, cx);
+                        for length in [LOW, TALL, TALLEST] {
+                            let room = length - past_label(&n);
+                            let label = label_within(room, &n, &hand, cx);
+                            assert!(label.extent <= room, "{lang:?}, {topic:?}, {done:?}: {} in {room}", label.extent);
+                            let whole = lang == Lang::Ja || length == TALLEST;
+                            assert!(!whole || label.len() == all.len(), "{lang:?}, {topic:?}, {done:?} in {room}");
+                        }
+                    }
+                }
+                let resolved = note(Topic::Revision, Some(true), None);
+                let word = hand.label(&[resolved.state(cx).unwrap()], cx);
+                assert!(label_within(LOW - PAST_LABEL, &resolved, &hand, cx).extent >= word.extent, "{lang:?}");
+            });
+        }
+    }
 }

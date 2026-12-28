@@ -52,6 +52,13 @@ pub struct Label {
     pub extent: f32,
 }
 
+#[cfg(test)]
+impl Label {
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+}
+
 impl Hand {
     pub fn new(mode: WritingMode, cx: &App) -> Hand {
         let settings = cx.global::<EditorConfig>().settings();
