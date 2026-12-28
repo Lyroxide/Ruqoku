@@ -185,7 +185,7 @@ fn a_switch_that_is_off_is_pale_and_one_that_is_on_takes_the_dye(cx: &mut TestAp
                 let c = chrome(cx);
                 let (off, on) = (over(switch_inks(false, &c).0, c.bg), switch_inks(true, &c).0);
                 assert!(chroma(off) < 0.2, "{theme:?} {accent:?}: an off switch is pale, not {off:?}");
-                assert!(chroma(on) > 0.3, "{theme:?} {accent:?}: an on switch takes the dye, not {on:?}");
+                assert_eq!(on, c.primary, "{theme:?} {accent:?}: an on switch takes the dye");
             }
         }
     });

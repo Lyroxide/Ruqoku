@@ -149,8 +149,8 @@ impl Oklch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BuiltIn {
-    #[default]
     Wara,
+    #[default]
     Usuzumi,
     Matsuba,
     Asagi,
@@ -163,8 +163,8 @@ pub enum BuiltIn {
 
 impl BuiltIn {
     pub const ALL: [BuiltIn; 9] = [
-        BuiltIn::Wara,
         BuiltIn::Usuzumi,
+        BuiltIn::Wara,
         BuiltIn::Matsuba,
         BuiltIn::Asagi,
         BuiltIn::Sakura,
@@ -1198,7 +1198,7 @@ mod tests {
             }
             assert_eq!((c.pick, c.pick_ink), (c.ink, c.page), "selected text is turned round");
         }
-        let wara = Colors::new(&Theme::default(), true, false, None);
+        let wara = Colors::new(&Theme::BuiltIn(BuiltIn::Wara), true, false, None);
         assert_eq!(wara.seal.to_hex(), 0xC8372D, "the seal is red whatever the theme's dye is");
     }
 

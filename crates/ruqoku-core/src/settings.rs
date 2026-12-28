@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn a_dark_side_follows_the_light_one_until_it_is_chosen() {
         let mut s = AppSettings::default();
-        assert_eq!((s.theme_of(false).id(), s.theme_of(true).id()), ("wara", "wara"));
+        assert_eq!((s.theme_of(false).id(), s.theme_of(true).id()), ("usuzumi", "usuzumi"));
         s.wear("matsuba", false);
         assert_eq!(s.theme_of(true).id(), "matsuba");
         s.wear("kon", true);
@@ -753,8 +753,8 @@ mod tests {
         s.own_themes.clear();
         assert_eq!(s.theme_of(true).id(), "sakura", "a theme that is gone leaves the light one");
         s.theme_light = "gone".into();
-        assert_eq!(s.theme_of(false).id(), "wara");
-        assert_eq!(s.colors(true).page.to_hex(), 0x241E19);
+        assert_eq!(s.theme_of(false).id(), "usuzumi");
+        assert_eq!(s.colors(true).page.to_hex(), 0x1E1F21);
         s.theme_black = true;
         assert_eq!(s.colors(true).page.to_hex(), 0);
     }
@@ -981,7 +981,7 @@ paper = 35
         assert_eq!((s.language, s.reading_speed), (None, 700));
         let themes: Vec<_> = s.own_themes.iter().map(|t| (t.id.as_str(), t.name.as_str(), t.hue, t.strength)).collect();
         assert_eq!(themes, [("own1", "夜明け", 340, 60), ("own3", "朝焼け", 20, 100), ("own4", "菖蒲", 325, 60)]);
-        assert_eq!(s.theme_of(false).id(), "wara");
+        assert_eq!(s.theme_of(false).id(), "usuzumi");
         assert_eq!(s.clone().sanitized(), s, "and they keep those ids");
     }
 

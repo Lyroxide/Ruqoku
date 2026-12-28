@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_theme_is_called_what_the_interface_calls_it() {
-        let straw = Theme::default();
+        let straw = Theme::BuiltIn(BuiltIn::Wara);
         assert_eq!((name(&straw, Lang::Ja), reading(&straw, Lang::Ja)), ("藁".into(), "わら"));
         assert_eq!((name(&straw, Lang::En), reading(&straw, Lang::En)), ("Straw".into(), ""));
         let own = Theme::Own(OwnTheme::draft("own1".into()));

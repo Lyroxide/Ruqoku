@@ -15,7 +15,7 @@ Settings applies and saves changes immediately (the **Project** tab, **Project t
 
 Choose **Automatic**, **Light** or **Dark** (plus **Pure black background in dark**). Click a theme's light or dark book independently to pair different themes for light and dark mode (dark follows light until chosen separately).
 
-Nine themes are built in: **Straw** (default), **Thin ink**, **Pine needle**, **Pale indigo**, **Grey cherry**, **Unbleached**, **Navy**, **Kerria** and **E-paper** (monochrome, disables animations and caret blink, renders labels/images in greyscale).
+Nine themes are built in: **Thin ink** (default), **Straw**, **Pine needle**, **Pale indigo**, **Grey cherry**, **Unbleached**, **Navy**, **Kerria** and **E-paper** (monochrome, disables animations and caret blink, renders labels/images in greyscale).
 
 - **Custom themes:** Click **Make a theme** or the copy button under any built-in theme except **E-paper**. Ruqoku computes lightness automatically to guarantee readable contrast. Name takes up to 8 characters (defaults to the nearest traditional Japanese colour). After deleting a custom theme, **Restore** recovers it until you close Settings or add/edit another theme.
 - **Share codes:** Format is `name/hue/strength/tint` (append `/濃` for a bold band), e.g. `菖蒲/325/60/35`. **Add from text** accepts full-width `／` and digits too.

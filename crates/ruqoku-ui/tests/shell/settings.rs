@@ -152,7 +152,7 @@ fn line_spacing_keeps_its_hundredths_after_stepping_in_settings(cx: &mut TestApp
 fn the_dark_side_follows_the_light_theme_until_it_has_its_own(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
     let window = page.into();
-    assert_eq!(worn(cx), ["wara", "wara"]);
+    assert_eq!(worn(cx), ["usuzumi", "usuzumi"]);
     assert!(bounds(cx, window, "themes-reset").is_none(), "nothing to go back from");
 
     click_in(cx, window, "volume-asagi-light");
@@ -163,7 +163,7 @@ fn the_dark_side_follows_the_light_theme_until_it_has_its_own(cx: &mut TestAppCo
     assert_eq!(worn(cx), ["matsuba", "kon"], "the dark side keeps the one chosen for it");
 
     click_in(cx, window, "themes-reset");
-    assert_eq!(worn(cx), ["wara", "wara"]);
+    assert_eq!(worn(cx), ["usuzumi", "usuzumi"]);
     assert_eq!(now(cx).theme_dark, None, "and follows again");
     assert!(bounds(cx, window, "themes-reset").is_none());
 }
@@ -283,7 +283,7 @@ fn a_theme_is_made_changed_deleted_and_brought_back(cx: &mut TestAppContext) {
     click_in(cx, window, "theme-edit-own1");
     click_in(cx, window, "look-delete");
     assert!(now(cx).own_themes.is_empty());
-    assert_eq!(worn(cx), ["wara", "wara"]);
+    assert_eq!(worn(cx), ["usuzumi", "usuzumi"]);
     click_in(cx, window, "look-restore");
     assert_eq!(now(cx).own_themes, changed);
     assert_eq!(worn(cx), ["own1", "own1"], "worn again where it was");
